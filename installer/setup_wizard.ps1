@@ -1586,7 +1586,7 @@ function Invoke-WizardStep {
                     $pubKeyPath = Join-Path $env:USERPROFILE ".ssh\backoffice_user_${uSlug}_ed25519.pub"
                     if (Test-Path -LiteralPath $pubKeyPath -PathType Leaf) {
                         $pubTxt = (Get-Content -LiteralPath $pubKeyPath -Raw -Encoding UTF8).Trim()
-                        try { Set-Clipboard -Value $pubTxt } catch {}
+                        try { Set-ClipboardTextSafe -Text $pubTxt } catch {}
                         Add-JobLog -LogList $logs -Message "OK: Chiave RW generata e GIA' COPIATA negli appunti! Ora clicca '2. Apri Deploy Keys su GitHub', incollala e spunta 'Allow write access'."
                     }
                 }
@@ -1720,7 +1720,7 @@ function Invoke-WizardStep {
                         'python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG" 2>&1 || true'
                     ) -join "`n"
                     try {
-                        Set-Clipboard -Value $setupBash
+                        Set-ClipboardTextSafe -Text $setupBash
                         Add-JobLog -LogList $logs -Message 'Setup Script copiato negli appunti! Incollalo su Antigravity Web in Back-Office Remoto -> Project Settings -> Environment -> Setup script -> Save.'
                     } catch {
                         $ok = $false; $exitCode = 1
@@ -1743,12 +1743,23 @@ function Invoke-WizardStep {
     }
 }
 
+function Set-ClipboardTextSafe {
+    param([string]$Text)
+    try {
+        Set-Clipboard -Value $Text -ErrorAction Stop
+    } catch {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+        [System.Windows.Forms.Clipboard]::SetText($Text)
+    }
+}
+
 $script:Jobs = [hashtable]::Synchronized(@{})
 
 $WorkerFunctionNames = @(
     'Write-InstallerLog',
     'Add-JobLog',
     'Set-JobProgress',
+    'Set-ClipboardTextSafe',
     'Refresh-ProcessPath',
     'Resolve-ExePath',
     'Test-RealPythonExe',
@@ -1798,6 +1809,8 @@ function Start-AsyncWizardJob {
         $iss.Commands.Add($entry)
     }
     $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
+    $rs.ApartmentState = [System.Threading.ApartmentState]::STA
+    $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
     $rs.Open()
     $rs.SessionStateProxy.SetVariable('DryRun', [bool]$DryRun)
     $rs.SessionStateProxy.SetVariable('EngineRoot', $EngineRoot)
