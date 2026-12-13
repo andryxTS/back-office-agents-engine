@@ -163,24 +163,24 @@ Regole su uscita di `wait`:
 - **Chiusura turno su `SHIFT_ENDED:<reason>` / `SHIFT_QUOTA_EXHAUSTED` (lato L1)**: su `SHIFT_ENDED:<reason>`, attendi fine eventuale lavorazione utente già avviata (graceful drain), termina `backoffice_watcher.py run --remote-telegram` via `manage_task(Action="kill")`, esegui `release --reason <reason>` e chiudi la chat senza rilanciare `wait`. Su `SHIFT_QUOTA_EXHAUSTED` (sandbox già fermata per esaurimento quota giornaliera), **non** eseguire `release` né altri comandi sulla VM (il lease KV scade automaticamente in 10 minuti per TTL `600s`) e chiudi la chat. Dettagli completi in [`Manutentore/PRD_TELEGRAM_BRIDGE.md`](../Manutentore/PRD_TELEGRAM_BRIDGE.md) Sez. 8.
 
 #### Template Prompt Ufficiale Cloud Automations (4 turni: `08:00 / 12:00 / 16:00 / 20:00` → `22:58` — Modello GUI: `Flash`, 100% portabile)
-Da incollare tale e quale in ciascuna delle 4 Cloud Automations giornaliere — impostate TASSATIVAMENTE su ambiente **`Remote`**, sul progetto remoto del cliente (con entrambi i repo: Engine + Utente) e con selettore modello GUI su **`Flash`**:
+Da incollare tale e quale in ciascuna delle 4 Cloud Automations giornaliere — impostate TASSATIVAMENTE su ambiente **`Remote`**, sul progetto remoto **`Back-Office Remoto`** (repo utente + Engine auto-clonato dal Setup Script, oppure 2 repo se montati) e con selettore modello GUI su **`Flash`**:
 
 ````text
 Avvia il turno della staffetta Telegram Back-Office (Architettura Opzione C: tu sei L1 su Flash; il Subagente Listener gira su flash_lite).
 
-1. Leggi `Skills/SKILL_TELEGRAM_BRIDGE.md` (in particolare Sez. 2.5, 2.6, 6 e 7).
+1. Risolvi la root Engine (`<ENG_DIR>`): usa `.` se contiene `tools/telegram_shift_relay.py`, altrimenti `../back-office-agents-engine` (o `../back-office-agents-suite`). Esegui tutte le letture `Skills/` e tutti i comandi `python3 tools/...` da `<ENG_DIR>`. Leggi `<ENG_DIR>/Skills/SKILL_TELEGRAM_BRIDGE.md` (in particolare Sez. 2.5, 2.6, 6 e 7).
 2. Acquisisci il turno ed avvia poller + watcher remoto (`--remote-telegram` gestito automaticamente da `acquire`/`release`):
-   `python3 tools/telegram_shift_relay.py acquire --slot-hours 8,12,16,20,23 --tz Europe/Rome --margin-seconds 120`
+   `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py acquire --slot-hours 8,12,16,20,23 --tz Europe/Rome --margin-seconds 120`
    - Salva mentalmente `recent_context` restituito nel JSON di `acquire` (ultimi messaggi e `recent_media` con `file_id` del turno precedente).
    - Se `acquire` esce con codice 3 (`previous_shift_still_active`), fermati e riporta l'esito.
-3. Spawna il Subagente Listener Ultra-Snello con `invoke_subagent(TypeName="self", Model="flash_lite", Role="Telegram Shift Listener")` passando questo micro-prompt inline (sostituendo `<L1_CONV_ID>` con il tuo conversation ID):
-   "Sei il Subagente Listener Ultra-Snello del turno Telegram. Parent L1: <L1_CONV_ID>.
+3. Spawna il Subagente Listener Ultra-Snello con `invoke_subagent(TypeName="self", Model="flash_lite", Role="Telegram Shift Listener")` passando questo micro-prompt inline (sostituendo `<L1_CONV_ID>` con il tuo conversation ID e `<ENG_DIR>` con la root Engine risolta al punto 1):
+   "Sei il Subagente Listener Ultra-Snello del turno Telegram. Parent L1: <L1_CONV_ID>. Root Engine (`cwd`): <ENG_DIR>.
    DIVIETO ASSOLUTO: NON leggere skill/AGENTS.md, NON elaborare richieste utente e NON rispondere mai nel merito su Telegram (unico invio consentito: feedback presa in carico).
-   Lancia subito `python3 tools/telegram_shift_relay.py wait --max-wait 540` con `IsDaemon: false` e `WaitMsBeforeAsync: 500`.
+   Lancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540` con `IsDaemon: false` e `WaitMsBeforeAsync: 500`.
    Su uscita di `wait`:
-   - `idle`: rilancia subito `python3 tools/telegram_shift_relay.py wait --max-wait 540` senza testo superfluo.
-   - `telegram_message` / `telegram_batch` / `pending_events`: se contiene messaggi utente autorizzati (`auth.status != 'unknown_unverified'`) e NON è un semplice riscontro breve senza richieste/allegati (`ok`, `va bene`, `grazie`, `perfetto`, `ricevuto`, `👍`), invia 1 solo feedback `python3 tools/telegram_bridge.py send --chat-id <id> --text "⏳ Ricevuto, ci sto lavorando..."`; poi inoltra l'intero payload JSON a L1 via `send_message`, esegui `python3 tools/telegram_bridge.py ack <id1> [id2 ...]` e rilancia subito `wait --max-wait 540`.
-   - `poller_down`: 1 retry `python3 tools/telegram_bridge.py start-poller` (`IsDaemon: false`); se ok rilancia `wait`, altrimenti invia `POLLER_DOWN_ESCALATION` a L1 e fermati in `idle`.
+   - `idle`: rilancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540` senza testo superfluo.
+   - `telegram_message` / `telegram_batch` / `pending_events`: se contiene messaggi utente autorizzati (`auth.status != 'unknown_unverified'`) e NON è un semplice riscontro breve senza richieste/allegati (`ok`, `va bene`, `grazie`, `perfetto`, `ricevuto`, `👍`), invia 1 solo feedback `cd <ENG_DIR> && python3 tools/telegram_bridge.py send --chat-id <id> --text "⏳ Ricevuto, ci sto lavorando..."`; poi inoltra l'intero payload JSON a L1 via `send_message`, esegui `cd <ENG_DIR> && python3 tools/telegram_bridge.py ack <id1> [id2 ...]` e rilancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540`.
+   - `poller_down`: 1 retry `cd <ENG_DIR> && python3 tools/telegram_bridge.py start-poller` (`IsDaemon: false`); se ok rilancia `wait`, altrimenti invia `POLLER_DOWN_ESCALATION` a L1 e fermati in `idle`.
    - `shift_end`: invia `SHIFT_ENDED:<reason>` a L1 via `send_message` e fermati in `idle` (NON rilanciare `wait`).
    - Errore quota/sandbox (`sandbox is stopped` / `today's allowance of remote agent environment time`): NON ritentare alcun comando, invia `SHIFT_QUOTA_EXHAUSTED` a L1 via `send_message` e fermati in `idle`."
 4. Regole operative per L1 (Flash) quando ricevi messaggi dal Listener:

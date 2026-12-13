@@ -134,6 +134,13 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
        ENG_DIR="${ENG_DIR:-$HOME/back-office-agents-engine}"
        git clone --depth 1 --branch release --single-branch https://github.com/andryxTS/back-office-agents-engine.git "$ENG_DIR" >> "$LOG" 2>&1 || true
        CM="$ENG_DIR/tools/credentials_manager.py"
+     else
+       ENG_DIR="$(dirname "$(dirname "$CM")")"
+     fi
+     echo "eng=$ENG_DIR cm=$CM" >> "$LOG"
+     if [ -f "$ENG_DIR/AGENTS.md" ]; then
+       mkdir -p "$HOME/.gemini"
+       cp "$ENG_DIR/AGENTS.md" "$HOME/.gemini/AGENTS.md" 2>> "$LOG" || true
      fi
      if [ -f "$CM" ]; then
        BACKOFFICE_SECRETS_KEY='<PassphraseAltaEntropia20+Char>' python3 "$CM" unlock >> "$LOG" 2>&1
@@ -141,7 +148,7 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
      python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG" 2>&1 || true
      ```
 5. **Creazione delle 4 Automazioni della Staffetta del Listener Telegram (`08:00 / 12:00 / 16:00 / 20:00 → 22:58`, Opzione C — OBBLIGATORIO perché il bot risponda)**:
-   - **SPECIFICAZIONE IMPORTANTISSIMA**: tutte e 4 le automazioni vanno impostate su **`Remote`** (MAI in locale / *This Computer*), agganciate al **progetto remoto** appena creato (con i 2 repo) e con modello **`Flash`**.
+   - **SPECIFICAZIONE IMPORTANTISSIMA**: tutte e 4 le automazioni vanno impostate su **`Remote`** (MAI in locale / *This Computer*), agganciate al progetto remoto **`Back-Office Remoto`** e con modello **`Flash`**.
    - Crea le **4 automazioni giornaliere** alle **`08:00`**, **`12:00`**, **`16:00`** e **`20:00`** (fuso `Europe/Rome`).
    - Leggi [`SKILL_TELEGRAM_BRIDGE.md`](./SKILL_TELEGRAM_BRIDGE.md) (Sez. 2.5) e **fornisci direttamente in chat il Template Prompt Ufficiale pronto da copiare** (in blocco da 4 backtick) da inserire nelle 4 automazioni (o per generarle tramite prompt in *Automations*).
 
