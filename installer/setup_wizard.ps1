@@ -1684,8 +1684,16 @@ function Invoke-WizardStep {
             }
         }
         'copy-remote-setup-script' {
-            $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
-            $uDir = [string]$stU.user_github.user_repo_path
+            Set-JobProgress -JobRef $JobRef -TaskLabel 'Generazione e copia Setup Script...'
+            $uDir = ''
+            if (-not [string]::IsNullOrWhiteSpace($CurrentBaseDir) -and (Test-Path -LiteralPath $CurrentBaseDir -PathType Container)) {
+                $candU = Get-ChildItem -LiteralPath $CurrentBaseDir -Directory -Filter 'back-office-utente-*' -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($candU) { $uDir = $candU.FullName }
+            }
+            if ([string]::IsNullOrWhiteSpace($uDir)) {
+                $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
+                $uDir = [string]$stU.user_github.user_repo_path
+            }
             if ([string]::IsNullOrWhiteSpace($uDir)) {
                 $ok = $false; $exitCode = 1
                 Add-JobLog -LogList $logs -Message 'Repository utente non trovato.'

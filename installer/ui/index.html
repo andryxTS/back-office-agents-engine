@@ -1066,12 +1066,12 @@
             <div class="check-meta" style="margin-top:4px;">
               1. <strong>Accedi ad Antigravity Web</strong> (<code>https://antigravity.google.com/</code>) con l'<strong>account Google del cliente</strong> <em>(richiede piano Google AI Pro / Ultra)</em>.<br/>
               2. <strong>Crea il nuovo progetto remoto</strong>: nella barra laterale sinistra clicca <strong><code>+</code></strong> accanto a <strong>Projects</strong> <em>(oppure dall'app desktop: <strong>New Project → Remote</strong>)</em>.<br/>
-              3. <strong>Collega le 2 Risorse Obbligatorie (<code>+ Add Resource</code>)</strong>:<br/>
-              &nbsp;&nbsp;• <strong>GitHub (<code>+ Add Resource → GitHub</code>)</strong>: alla prima volta clicca <strong>Connect / Authorize GitHub</strong> accedendo con l'<strong>account GitHub del cliente</strong> (passo <code>6.1</code>), poi seleziona <strong>solo il repository privato del cliente</strong>: <code>${fullUserRepoLabel}</code>. <em>(È normale vedere solo i repository del cliente e non repo esterni: il motore pubblico <code>andryxTS/back-office-agents-engine</code> viene clonato automaticamente dallo script al passo <code>6.6</code> in 2 secondi.)</em><br/>
-              &nbsp;&nbsp;• <strong>Google Drive (<code>+ Add Resource → Google Drive</code>) — MOLTO IMPORTANTE</strong>: collega la <strong>cartella di lavoro del cliente su Google Drive</strong> (o <em>Il mio Drive</em>), così l'agente remoto può leggere e consultare i documenti aziendali anche dal cloud / Telegram.<br/>
+              3. <strong>Collega le Risorse (<code>+ Add Resource</code>)</strong>:<br/>
+              &nbsp;&nbsp;• <strong>GitHub (<code>+ Add Resource → GitHub</code>) — OBBLIGATORIO</strong>: alla prima volta clicca <strong>Connect / Authorize GitHub</strong> accedendo con l'<strong>account GitHub del cliente</strong> (passo <code>6.1</code>), poi seleziona <strong>solo il repository privato del cliente</strong>: <code>${fullUserRepoLabel}</code>. <em>(È normale vedere solo i repository del cliente e non repo esterni: il motore pubblico <code>andryxTS/back-office-agents-engine</code> viene clonato automaticamente dallo script al passo <code>6.6</code> in 2 secondi.)</em><br/>
+              &nbsp;&nbsp;• <strong>Google Drive (<code>+ Add Resource → Google Drive</code>) — Facoltativo (solo singole cartelle)</strong>: il selettore Google consente di scegliere solo singole cartelle (non l'intero <em>Il mio Drive</em>). Se il cliente ha 1–2 cartelle principali di lavoro collegale qui; per accedere a <strong>tutto Google Drive</strong> (lettura e scrittura) basta invece il <strong>plugin ufficiale Google Drive</strong> al punto 5.<br/>
               4. <strong>Nome Progetto OBBLIGATORIO — Esattamente <code>Back-Office Remoto</code></strong>: clicca <strong>Next</strong>, inserisci come nome progetto <strong>esattamente</strong> <strong><code>Back-Office Remoto</code></strong> <em>(rispetta maiuscole, trattino e spazio: le automazioni e gli script remoti cercano questo nome esatto)</em> e clicca <strong>Create</strong>.<br/>
               5. <strong>Plugin Google Workspace (incluso Gmail) &amp; Permessi Remote</strong>:<br/>
-              &nbsp;&nbsp;• In <strong>Customizations → Installed / Marketplace</strong> verifica che siano installati e connessi (<em>Signed in with Google</em>) i <strong>5 plugin ufficiali Google Workspace</strong>: <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong>, <strong>Google Sheets</strong> <em>(sincronizzati sull'account Google: così Gmail funziona subito anche da remoto via OAuth; i plugin locali come Back-Office Suite / Computer Use invece esistono solo su PC Windows e NON vanno cercati in remoto)</em>.<br/>
+              &nbsp;&nbsp;• In <strong>Customizations → Installed / Marketplace</strong> verifica che siano installati e connessi (<em>Signed in with Google</em>) i <strong>5 plugin ufficiali Google Workspace</strong>: <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong>, <strong>Google Sheets</strong> <em>(danno accesso completo a <strong>tutto Google Drive</strong> e a <strong>Gmail via OAuth</strong> anche da remoto/Telegram senza App Password; i plugin locali come Back-Office Suite / Computer Use invece esistono solo su PC Windows e NON vanno cercati in remoto)</em>.<br/>
               &nbsp;&nbsp;• In <strong>Settings → Permissions</strong> (su Antigravity Web o voce <em>Remote</em> nell'app desktop) verifica che sia attivo <strong>Always proceed (Turbo)</strong>, poi spunta la casella a sinistra.
             </div>
             <div class="actions-bar" style="margin-top:8px;">
@@ -1097,7 +1097,7 @@
               3. Incolla (<code>Ctrl+V</code>) nel campo <strong>Setup script</strong>, clicca <strong>Save</strong> e spunta la casella a sinistra.
             </div>
             <div class="actions-bar" style="margin-top:8px;">
-              <button class="btn btn-sec btn-sm" onclick="copyRemoteSetupScript()">Copia Setup Script negli Appunti</button>
+              <button id="btnCopyRemoteSetupScript" class="btn btn-sec btn-sm" onclick="copyRemoteSetupScript(this)">Copia Setup Script negli Appunti</button>
               <span class="btn-pair">
                 <button class="btn btn-sec btn-sm" onclick="runStep('open-antigravity-web', {})">Apri Antigravity Web (Remote)</button>
                 <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://antigravity.google.com/')">📋</button>
@@ -1352,11 +1352,37 @@
       await executeAsyncStep('push-and-autosync-user-repo', { owner, repo_name: repoName });
     }
 
-    async function copyRemoteSetupScript() {
+    async function copyRemoteSetupScript(btn) {
+      if (btn) btn.textContent = '⏳ Generazione e copia in corso...';
       const res = await executeAsyncStep('copy-remote-setup-script', {});
       if (res && res.ok) {
         localStorage.setItem('bo_chk_remote_setup_copied', '1');
         if (lastState) renderState(lastState); else refreshState();
+        const b = document.getElementById('btnCopyRemoteSetupScript') || btn;
+        if (b) {
+          b.textContent = '✓ Setup Script copiato negli appunti!';
+          b.style.background = '#dcfce7';
+          b.style.color = '#166534';
+          b.style.borderColor = '#86efac';
+          setTimeout(() => {
+            const bNow = document.getElementById('btnCopyRemoteSetupScript') || b;
+            if (bNow) {
+              bNow.textContent = 'Copia Setup Script negli Appunti';
+              bNow.style.background = '';
+              bNow.style.color = '';
+              bNow.style.borderColor = '';
+            }
+          }, 3000);
+        }
+      } else {
+        const b = document.getElementById('btnCopyRemoteSetupScript') || btn;
+        if (b) {
+          b.textContent = '❌ Errore copia — vedi log sotto';
+          setTimeout(() => {
+            const bNow = document.getElementById('btnCopyRemoteSetupScript') || b;
+            if (bNow) bNow.textContent = 'Copia Setup Script negli Appunti';
+          }, 3000);
+        }
       }
     }
 
