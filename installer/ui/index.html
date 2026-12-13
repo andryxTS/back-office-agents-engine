@@ -435,7 +435,7 @@
       2: ['2. Repository & Profilo', 'Clona il repository Engine pubblico (HTTPS, branch release) e crea il repository utente.'],
       3: ['3. Dipendenze & Build', 'Installa pacchetti Python, sidecar Node, Playwright JS e pre-scarica il modello ONNX.'],
       4: ['4. Integrazioni Windows', 'Regole globali, avvio automatico anteprima documenti, AHK Dock, Tray, Menu Contestuale e Auto-Update.'],
-      5: ['5. Configura Antigravity', 'Checklist guidata: login, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, MCP browser, plugin Google e App Password Gmail.'],
+      5: ['5. Configura Antigravity', 'Checklist guidata: impostazioni Antigravity, plugin Google, App Password Gmail, Bot Telegram e repository GitHub privato obbligatorio per Antigravity Remote.'],
       6: ['6. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, App Password Gmail, canali e smoke test).']
     };
 
@@ -550,6 +550,8 @@
       const w = st.windows || {};
       const h = st.health || {};
       const chk = (k) => localStorage.getItem('bo_chk_' + k) === '1';
+      const ug = st.user_github || {};
+      const step5kOk = !!(ug.remote_url && ug.autosync_task);
       const step5Ok = !!(
         chk('login') &&
         chk('proj') &&
@@ -562,7 +564,8 @@
         chk('projfilter') &&
         chk('models') &&
         w.chrome_devtools_mcp &&
-        w.suite_plugins_enabled
+        w.suite_plugins_enabled &&
+        step5kOk
       );
       const step6Ok = !!(
         lastStepBaseOk.s1 &&
@@ -720,6 +723,10 @@
       const gmailSaved = !!v.gmail_app_password_saved;
       const tgSaved = !!v.telegram_bot_token_saved;
       const gmailAddrVal = (localStorage.getItem('bo_gmail_addr') || v.gmail_email || '').replace(/"/g, '&quot;');
+      const ug = st.user_github || {};
+      const ugRepoName = ug.repo_name || 'back-office-utente-azienda';
+      const ugOwnerVal = (localStorage.getItem('bo_gh_owner') || ug.github_owner || '').replace(/"/g, '&quot;');
+      const ugOk = !!(ug.remote_url && ug.autosync_task);
 
       document.getElementById('agyChecklist').innerHTML = `
         <div class="guide-item">
@@ -893,6 +900,35 @@
             </div>
           </div>
         </div>
+        <div class="guide-item" style="border-color:#93c5fd;background:#eff6ff;">
+          <input type="checkbox" ${ugOk ? 'checked' : ''} disabled />
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">5k. Repository GitHub Privato Utente, Auto-Sync 3h &amp; Setup Script Remoto (OBBLIGATORIO per Antigravity Remote e Bot Telegram)</div>
+              <span class="pill ${ugOk ? 'ok' : 'warn'}">${ugOk ? 'Configurato' : 'Obbligatorio'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              Senza il repository privato <code>${ugRepoName}</code> su GitHub del cliente, Antigravity Remote non può accedere a profilo, procedure e Vault cifrato.
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
+              <input id="ghUserOwner" type="text" placeholder="Username GitHub cliente (es. elisa-rossi)" value="${ugOwnerVal}" oninput="localStorage.setItem('bo_gh_owner', this.value)" style="flex:1;min-width:210px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+              <span class="path-chip">${ugRepoName}</span>
+            </div>
+            <div class="actions-bar" style="margin-top:8px;">
+              <button class="btn btn-sec btn-sm" onclick="openUserGithubNew()">1. Crea Repo Privato su GitHub</button>
+              <button class="btn btn-sec btn-sm" onclick="setupUserGithubSsh()">2. Genera &amp; Copia Deploy Key (RW)</button>
+              <button class="btn btn-sec btn-sm" onclick="openUserDeployKeys()">Apri Deploy Keys (spunta Allow write access)</button>
+              <button class="btn btn-sm" onclick="pushAndAutosyncUserRepo()">3. Verifica SSH, Primo Push &amp; Auto-Sync (3h)</button>
+              <button class="btn btn-sec btn-sm" onclick="copyRemoteSetupScript()">4. Copia Setup Script Antigravity Remote</button>
+            </div>
+            <div class="check-meta" style="margin-top:6px;">
+              Deploy Key RW: <strong>${ug.ssh_key_ok ? 'Pronta' : 'Da generare'}</strong> ·
+              Remote origin: <strong>${ug.remote_url ? 'Configurato' : 'Mancante'}</strong> ·
+              Auto-Sync 3h: <strong>${ug.autosync_task ? 'Attivo' : 'Da attivare'}</strong>
+            </div>
+            ${ug.ssh_pubkey ? `<div class="check-meta" style="margin-top:6px;word-break:break-all;font-family:Consolas,monospace;background:#fff;padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;">${ug.ssh_pubkey}</div>` : ''}
+          </div>
+        </div>
       `;
 
       document.getElementById('healthList').innerHTML =
@@ -1057,6 +1093,46 @@
       if (res && res.ok) {
         localStorage.setItem('bo_chk_tgbot', '1');
       }
+    }
+
+    async function openUserGithubNew() {
+      const ug = (lastState && lastState.user_github) || {};
+      await executeAsyncStep('open-user-github-new', { repo_name: ug.repo_name || '' });
+    }
+
+    async function setupUserGithubSsh() {
+      const ownerEl = document.getElementById('ghUserOwner');
+      const owner = (ownerEl ? ownerEl.value : '').trim();
+      if (!owner) {
+        alert('Inserisci prima lo username GitHub del cliente.');
+        return;
+      }
+      localStorage.setItem('bo_gh_owner', owner);
+      const ug = (lastState && lastState.user_github) || {};
+      await executeAsyncStep('setup-user-github-ssh', { owner, slug: ug.slug || '' });
+    }
+
+    async function openUserDeployKeys() {
+      const ownerEl = document.getElementById('ghUserOwner');
+      const owner = (ownerEl ? ownerEl.value : '').trim();
+      if (!owner) {
+        alert('Inserisci prima lo username GitHub del cliente.');
+        return;
+      }
+      localStorage.setItem('bo_gh_owner', owner);
+      const ug = (lastState && lastState.user_github) || {};
+      await executeAsyncStep('open-user-deploy-keys', { owner, repo_name: ug.repo_name || '' });
+    }
+
+    async function pushAndAutosyncUserRepo() {
+      const ownerEl = document.getElementById('ghUserOwner');
+      const owner = (ownerEl ? ownerEl.value : '').trim();
+      if (owner) localStorage.setItem('bo_gh_owner', owner);
+      await executeAsyncStep('push-and-autosync-user-repo', { owner });
+    }
+
+    async function copyRemoteSetupScript() {
+      await executeAsyncStep('copy-remote-setup-script', {});
     }
 
     async function copyOnboardingPrompt() {

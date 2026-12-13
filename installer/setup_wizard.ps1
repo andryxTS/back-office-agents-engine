@@ -668,6 +668,37 @@ function Get-InstallerState {
     } catch {
     }
 
+    $primaryUserRepo = if ($userRepos.Count -gt 0) { $userRepos[0] } else { '' }
+    $userSlug = ''
+    $userRepoName = ''
+    if ($primaryUserRepo) {
+        $userRepoName = [System.IO.Path]::GetFileName($primaryUserRepo)
+        if ($userRepoName -match '^back-office-utente-(.+)$') {
+            $userSlug = $Matches[1]
+        }
+    }
+    $userSshPub = if ($userSlug) { Join-Path $env:USERPROFILE ".ssh\backoffice_user_${userSlug}_ed25519.pub" } else { '' }
+    $userSshKeyOk = (-not [string]::IsNullOrWhiteSpace($userSshPub) -and (Test-Path -LiteralPath $userSshPub -PathType Leaf))
+    $userSshPubText = if ($userSshKeyOk) { (Get-Content -LiteralPath $userSshPub -Raw -Encoding UTF8 -ErrorAction SilentlyContinue).Trim() } else { '' }
+    $userRemoteUrl = ''
+    $userGithubOwner = ''
+    if ($gitExe -and $primaryUserRepo -and (Test-Path -LiteralPath (Join-Path $primaryUserRepo '.git'))) {
+        $rRem = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $primaryUserRepo, 'remote', 'get-url', 'origin') -TimeoutSec 6
+        if ($rRem.ok -and -not [string]::IsNullOrWhiteSpace($rRem.stdout)) {
+            $userRemoteUrl = $rRem.stdout.Trim()
+            if ($userRemoteUrl -match '[:/]([A-Za-z0-9_.-]+)/back-office-utente-[A-Za-z0-9_-]+(?:\.git)?$') {
+                $userGithubOwner = $Matches[1]
+            }
+        }
+    }
+    $userAutosyncTaskOk = $false
+    try {
+        $tu = Get-ScheduledTask -TaskName 'AntigravityUserGitAutoSync' -ErrorAction SilentlyContinue
+        if ($null -ne $tu) { $userAutosyncTaskOk = $true }
+    } catch {
+    }
+    $userSecretsKeyOk = (-not [string]::IsNullOrWhiteSpace($primaryUserRepo) -and (Test-Path -LiteralPath (Join-Path $primaryUserRepo 'config\secrets.key') -PathType Leaf))
+
     $pyDepsOk = $false
     if ($pyExe) {
         $chk = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', 'import importlib.util; mods=["cryptography","openpyxl","fitz","fastembed"]; print("OK" if all(importlib.util.find_spec(m) for m in mods) else "MISSING")') -TimeoutSec 10
@@ -726,6 +757,17 @@ function Get-InstallerState {
         }
         health      = [ordered]@{
             sidecar_3016_online = $sidecarOnline
+        }
+        user_github = [ordered]@{
+            slug                = $userSlug
+            repo_name           = $userRepoName
+            user_repo_path      = $primaryUserRepo
+            ssh_key_ok          = $userSshKeyOk
+            ssh_pubkey          = $userSshPubText
+            remote_url          = $userRemoteUrl
+            github_owner        = $userGithubOwner
+            autosync_task       = $userAutosyncTaskOk
+            secrets_key_present = $userSecretsKeyOk
         }
     }
 }
@@ -1385,9 +1427,9 @@ function Invoke-WizardStep {
                     if (-not $rKey.ok) {
                         $ok = $false; $exitCode = $rKey.exit_code
                     } else {
-                        [void]$logs.Add('> python tools/credentials_manager.py set --section env --name EMAIL_PASS_GMAIL_PRINCIPALE --value ****** --sync-cache')
+                        [void]$logs.Add('> python tools/credentials_manager.py set --section env --name EMAIL_PASS_GMAIL_PRINCIPALE --value ****** --sync-cache --portable')
                         $rCred = Invoke-ProcessCapture -FilePath $pyExe -Arguments @(
-                            $credScript, 'set', '--section', 'env', '--name', 'EMAIL_PASS_GMAIL_PRINCIPALE', '--value', $gPassClean, '--sync-cache'
+                            $credScript, 'set', '--section', 'env', '--name', 'EMAIL_PASS_GMAIL_PRINCIPALE', '--value', $gPassClean, '--sync-cache', '--portable'
                         ) -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
                         if (-not $rCred.ok) {
                             $ok = $false; $exitCode = $rCred.exit_code
@@ -1442,14 +1484,201 @@ function Invoke-WizardStep {
                 if (-not $rKey.ok) {
                     $ok = $false; $exitCode = $rKey.exit_code
                 } else {
-                    [void]$logs.Add('> python tools/credentials_manager.py set --section env --name TELEGRAM_BOT_TOKEN --value ****** --sync-cache')
+                    [void]$logs.Add('> python tools/credentials_manager.py set --section env --name TELEGRAM_BOT_TOKEN --value ****** --sync-cache --portable')
                     $rCred = Invoke-ProcessCapture -FilePath $pyExe -Arguments @(
-                        $credScript, 'set', '--section', 'env', '--name', 'TELEGRAM_BOT_TOKEN', '--value', $tgTok, '--sync-cache'
+                        $credScript, 'set', '--section', 'env', '--name', 'TELEGRAM_BOT_TOKEN', '--value', $tgTok, '--sync-cache', '--portable'
                     ) -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
                     if (-not $rCred.ok) {
                         $ok = $false; $exitCode = $rCred.exit_code
                     } else {
                         Add-JobLog -LogList $logs -Message 'Token Bot Telegram salvato nel Vault cifrato!'
+                    }
+                }
+            }
+        }
+        'open-user-github-new' {
+            $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
+            $rName = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['repo_name'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.repo_name)) {
+                ([string]$Params.repo_name).Trim()
+            } elseif ($stU.user_github.repo_name) {
+                [string]$stU.user_github.repo_name
+            } else {
+                'back-office-utente-azienda'
+            }
+            $ghNewUrl = "https://github.com/new?name=$([Uri]::EscapeDataString($rName))&visibility=private"
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata: $ghNewUrl"
+            } else {
+                Start-Process $ghNewUrl
+                Add-JobLog -LogList $logs -Message "Aperta pagina creazione repo privato GitHub: $ghNewUrl"
+            }
+        }
+        'setup-user-github-ssh' {
+            $owner = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['owner']) { ([string]$Params.owner).Trim() } else { '' }
+            $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
+            $uSlug = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['slug'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.slug)) {
+                ([string]$Params.slug).Trim().ToLowerInvariant()
+            } else {
+                [string]$stU.user_github.slug
+            }
+            if ([string]::IsNullOrWhiteSpace($owner) -or -not ($owner -match '^[A-Za-z0-9_.-]+$')) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Inserisci uno username GitHub valido (es. mario-rossi).'
+            } elseif ([string]::IsNullOrWhiteSpace($uSlug)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Repository utente non trovato: completa prima lo Step 2.'
+            } elseif (-not $pyExe -or -not (Test-Path -LiteralPath $setupScript -PathType Leaf)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Python o setup_backoffice_env.py non trovati.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Generazione simulata Deploy Key RW per $owner/back-office-utente-$uSlug."
+            } else {
+                $repoSsh = "$owner/back-office-utente-$uSlug"
+                [void]$logs.Add("> python tools/setup_backoffice_env.py setup-ssh-key --slug $uSlug --repo-ssh $repoSsh --json")
+                $rSsh = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($setupScript, 'setup-ssh-key', '--slug', $uSlug, '--repo-ssh', $repoSsh, '--json') -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
+                if (-not $rSsh.ok) {
+                    $ok = $false; $exitCode = $rSsh.exit_code
+                } else {
+                    $pubKeyPath = Join-Path $env:USERPROFILE ".ssh\backoffice_user_${uSlug}_ed25519.pub"
+                    if (Test-Path -LiteralPath $pubKeyPath -PathType Leaf) {
+                        $pubTxt = (Get-Content -LiteralPath $pubKeyPath -Raw -Encoding UTF8).Trim()
+                        try { Set-Clipboard -Value $pubTxt } catch {}
+                        Add-JobLog -LogList $logs -Message "Deploy Key RW generata e copiata negli appunti! Aggiungila su GitHub con 'Allow write access' spuntato."
+                    }
+                }
+            }
+        }
+        'open-user-deploy-keys' {
+            $owner = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['owner']) { ([string]$Params.owner).Trim() } else { '' }
+            $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
+            $rName = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['repo_name'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.repo_name)) {
+                ([string]$Params.repo_name).Trim()
+            } else {
+                [string]$stU.user_github.repo_name
+            }
+            if ([string]::IsNullOrWhiteSpace($owner) -or [string]::IsNullOrWhiteSpace($rName)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Inserisci lo username GitHub del cliente per aprire le Deploy Keys del repo.'
+            } else {
+                $dkUrl = "https://github.com/$owner/$rName/settings/keys"
+                if ($IsDryRun) {
+                    Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata: $dkUrl"
+                } else {
+                    Start-Process $dkUrl
+                    Add-JobLog -LogList $logs -Message "Aperta pagina Deploy Keys: $dkUrl (ricorda di spuntare 'Allow write access')."
+                }
+            }
+        }
+        'push-and-autosync-user-repo' {
+            $owner = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['owner']) { ([string]$Params.owner).Trim() } else { '' }
+            $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
+            $uDir = [string]$stU.user_github.user_repo_path
+            $uSlug = [string]$stU.user_github.slug
+            if ([string]::IsNullOrWhiteSpace($uDir) -or [string]::IsNullOrWhiteSpace($uSlug)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Repository utente non trovato: completa prima lo Step 2.'
+            } elseif (-not $gitExe -or -not $pyExe) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Git o Python non trovati.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Verifica SSH, push iniziale e installazione AntigravityUserGitAutoSync per $uSlug."
+            } else {
+                $sshExe = Resolve-ExePath -Names @('ssh.exe') -Candidates @(
+                    (Join-Path $env:WINDIR 'System32\OpenSSH\ssh.exe'),
+                    (Join-Path $env:ProgramFiles 'Git\usr\bin\ssh.exe')
+                )
+                $curRem = [string]$stU.user_github.remote_url
+                if ([string]::IsNullOrWhiteSpace($curRem) -and -not [string]::IsNullOrWhiteSpace($owner) -and ($owner -match '^[A-Za-z0-9_.-]+$')) {
+                    $rSsh = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($setupScript, 'setup-ssh-key', '--slug', $uSlug, '--repo-ssh', "$owner/back-office-utente-$uSlug", '--json') -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
+                    if (-not $rSsh.ok) { $ok = $false; $exitCode = $rSsh.exit_code }
+                }
+                if ($ok) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Verifica connessione SSH GitHub repo utente...'
+                    $sshHost = "github-backoffice-$uSlug"
+                    $rTest = Invoke-ProcessCapture -FilePath $sshExe -Arguments @('-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new', "git@$sshHost") -TimeoutSec 20 -LiveLogs $logs
+                    $comb = "$($rTest.stdout)`n$($rTest.stderr)"
+                    if (-not ($comb -match 'successfully authenticated')) {
+                        $ok = $false; $exitCode = 1
+                        Add-JobLog -LogList $logs -Message "ERRORE SSH: aggiungi la Deploy Key su GitHub con 'Allow write access' spuntato e riprova."
+                    }
+                }
+                if ($ok) {
+                    $encP = Join-Path $uDir 'config\secrets.enc'
+                    $keyP = Join-Path $uDir 'config\secrets.key'
+                    if ((Test-Path -LiteralPath $encP -PathType Leaf) -and (Test-Path -LiteralPath $keyP -PathType Leaf)) {
+                        $portCode = 'from pathlib import Path; from tools import credentials_manager as cm; vp = Path(r"' + $encP + '"); kp = Path(r"' + $keyP + '"); pp = kp.read_text(encoding="utf-8").strip(); cm.save_vault(vp, cm.load_vault(vp, pp), pp, portable=True); print("PORTABLE_OK")'
+                        $null = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $portCode) -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
+                    }
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Primo commit e push su GitHub privato...'
+                    $rSt = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $uDir, 'status', '--porcelain') -TimeoutSec 15
+                    if ($rSt.ok -and -not [string]::IsNullOrWhiteSpace($rSt.stdout)) {
+                        $null = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $uDir, 'add', '-A') -TimeoutSec 20 -LiveLogs $logs
+                        $null = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $uDir, '-c', 'user.name=Back-Office User', '-c', 'user.email=backoffice-user@local', 'commit', '-m', 'chore: initial back-office user backup') -TimeoutSec 20 -LiveLogs $logs
+                    }
+                    $null = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $uDir, 'branch', '-M', 'main') -TimeoutSec 10
+                    $rPush = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $uDir, 'push', '-u', 'origin', 'main') -ExtraEnv @{ GIT_TERMINAL_PROMPT = '0' } -TimeoutSec 45 -LiveLogs $logs
+                    if (-not $rPush.ok) {
+                        $ok = $false; $exitCode = $rPush.exit_code
+                        Add-JobLog -LogList $logs -Message 'ERRORE push: verifica che la Deploy Key abbia "Allow write access" spuntato su GitHub.'
+                    }
+                }
+                if ($ok) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Attivazione Auto-Sync 3h...'
+                    $rAu = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($setupScript, 'install-autosync', '--interval-hours', '3', '--login-delay-minutes', '2', '--json') -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
+                    if (-not $rAu.ok) {
+                        $ok = $false; $exitCode = $rAu.exit_code
+                    } else {
+                        $autosyncPy = Join-Path $effEngine 'tools\user_git_autosync.py'
+                        if (Test-Path -LiteralPath $autosyncPy -PathType Leaf) {
+                            $null = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($autosyncPy, '--dry-run', '--json') -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
+                        }
+                        Add-JobLog -LogList $logs -Message 'Repository privato sincronizzato su GitHub e Auto-Sync 3h attivato!'
+                    }
+                }
+            }
+        }
+        'copy-remote-setup-script' {
+            $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
+            $uDir = [string]$stU.user_github.user_repo_path
+            if ([string]::IsNullOrWhiteSpace($uDir)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Repository utente non trovato.'
+            } elseif (-not $pyExe) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Python non trovato.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message '[DRY-RUN] Generazione e copia negli appunti del Setup Script per Antigravity Remote.'
+            } else {
+                $initKeyCode = 'import secrets; from pathlib import Path; kp = Path(r"' + $uDir + '") / "config" / "secrets.key"; kp.parent.mkdir(parents=True, exist_ok=True); (not kp.exists()) and kp.write_text(secrets.token_hex(32), encoding="utf-8"); print("KEY_READY")'
+                $rKey = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $initKeyCode) -WorkingDirectory $effEngine -TimeoutSec 15
+                $keyPath = Join-Path $uDir 'config\secrets.key'
+                if (-not $rKey.ok -or -not (Test-Path -LiteralPath $keyPath -PathType Leaf)) {
+                    $ok = $false; $exitCode = 1
+                    Add-JobLog -LogList $logs -Message 'Impossibile leggere o inizializzare config/secrets.key.'
+                } else {
+                    $secVal = (Get-Content -LiteralPath $keyPath -Raw -Encoding UTF8).Trim()
+                    $setupBash = @(
+                        'LOG="/tmp/backoffice_setup.log"',
+                        'echo "ts=$(date -u +%FT%TZ) user=$(whoami) home=$HOME pwd=$PWD" > "$LOG"',
+                        'CM=$(find /home/antigravity "$PWD" -maxdepth 4 -path "*/tools/credentials_manager.py" 2>/dev/null | head -n 1)',
+                        'if [ -z "$CM" ]; then',
+                        '  USER_REPO=$(find /home/antigravity "$PWD" -maxdepth 4 -name ".backoffice-user.json" 2>/dev/null | head -n 1 | xargs -r dirname)',
+                        '  ENG_DIR="${USER_REPO:+$(dirname "$USER_REPO")/back-office-agents-engine}"',
+                        '  ENG_DIR="${ENG_DIR:-$HOME/back-office-agents-engine}"',
+                        '  git clone --depth 1 --branch release --single-branch https://github.com/andryxTS/back-office-agents-engine.git "$ENG_DIR" >> "$LOG" 2>&1 || true',
+                        '  CM="$ENG_DIR/tools/credentials_manager.py"',
+                        'fi',
+                        'if [ -f "$CM" ]; then',
+                        "  BACKOFFICE_SECRETS_KEY='$secVal' python3 `"`$CM`" unlock >> `"`$LOG`" 2>&1",
+                        'fi',
+                        'python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG" 2>&1 || true'
+                    ) -join "`n"
+                    try {
+                        Set-Clipboard -Value $setupBash
+                        Add-JobLog -LogList $logs -Message 'Setup Script copiato negli appunti! Incollalo in Antigravity Remote -> Project Settings -> Environment -> Setup script.'
+                    } catch {
+                        $ok = $false; $exitCode = 1
+                        Add-JobLog -LogList $logs -Message "Errore copia negli appunti: $($_.Exception.Message)"
                     }
                 }
             }

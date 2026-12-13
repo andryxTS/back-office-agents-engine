@@ -152,8 +152,9 @@ Se l'utente desidera leggere chat, trascrivere vocali o preparare bozze sicure s
 
 ---
 
-## Step 8 — Backup Cloud GitHub & Accesso Remoto/Mobile (Opzionale ma Consigliato)
-L'Installer GUI crea il repository utente `back-office-utente-<slug>` in locale (`git init`). Per attivare il backup automatico ogni 3 ore su GitHub privato:
+## Step 8 — Backup Cloud GitHub Privato & Auto-Sync [OBBLIGATORIO — Prerequisito Antigravity Remote / Telegram]
+0. **Controllo preliminare (già configurato allo Step 5k dell'Installer?)**: verifica prima `git -C "<USER_ROOT>" remote get-url origin` e la presenza dello Scheduled Task `AntigravityUserGitAutoSync`. Se entrambi risultano già attivi e configurati, **salta subito** lo Step 8 e procedi direttamente allo Step 6!
+L'Installer GUI crea il repository utente `back-office-utente-<slug>` in locale (`git init`). Se non è ancora stato collegato allo Step 5k dell'Installer:
 1. Crea (o fai creare all'utente) un repository **privato** su GitHub (es. `<utente>/back-office-utente-<slug>`).
 2. Genera la Deploy Key RW isolata e aggiorna il remote `origin`:
    ```powershell
