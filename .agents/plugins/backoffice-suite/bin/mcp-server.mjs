@@ -890,6 +890,12 @@ const TOOLS = [
     inputSchema: { type: 'object', additionalProperties: true, properties: {} },
     _meta: { ui: { visibility: ['app'] } },
   },
+  {
+    name: 'bo_app_cfg_save_send_policy',
+    description: 'Aggiorna la conferma prima dell\'invio per singolo canale (WhatsApp, Telegram, Email, PEC).',
+    inputSchema: { type: 'object', additionalProperties: true, properties: {} },
+    _meta: { ui: { visibility: ['app'] } },
+  },
 ];
 
 // -----------------------------------------------------------------------------
@@ -1658,6 +1664,7 @@ async function handleToolCall(name, rawArgs) {
     bo_app_cfg_manage_mailing_lists: ['manage_mailing_lists', 90000],
     bo_app_cfg_manage_antispam: ['manage_antispam', 30000],
     bo_app_cfg_save_computer_use: ['save_computer_use', 15000],
+    bo_app_cfg_save_send_policy: ['save_send_policy', 15000],
   };
 
   if (Object.prototype.hasOwnProperty.call(SETTINGS_APP_TOOL_MAP, name)) {

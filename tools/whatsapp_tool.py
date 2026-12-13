@@ -589,6 +589,100 @@ def cmd_draft(args: argparse.Namespace) -> int:
     return 0 if rc == 0 and res.get("ok") else 1
 
 
+def _check_whatsapp_send_policy() -> Dict[str, Any]:
+    try:
+        from tools import send_policy_manager as spm
+        return spm.get_channel_policy("whatsapp")
+    except Exception:
+        return {
+            "channel": "whatsapp",
+            "label": "WhatsApp",
+            "require_confirmation": True,
+            "auto_send_allowed": False,
+            "prompt_count": 0,
+            "max_prompts": 5,
+            "should_offer_auto_send": False,
+            "suggested_hint": None,
+        }
+
+
+def cmd_send(args: argparse.Namespace) -> int:
+    """Invia un messaggio WhatsApp Web in ChromeBackOffice (:9223) nel rispetto di send_policy.json."""
+    port = args.port
+    if not args.chat and not args.chat_id and not args.phone:
+        print_json({"ok": False, "sent": False, "error": "Specifica --chat, --chat-id oppure --phone."})
+        return 1
+
+    text_val = args.text or ""
+    if args.text_file:
+        try:
+            with open(args.text_file, "r", encoding="utf-8") as fh:
+                text_val = fh.read()
+        except OSError as exc:
+            print_json({"ok": False, "sent": False, "error": f"Impossibile leggere --text-file: {exc}"})
+            return 1
+    if not str(text_val).strip():
+        print_json({"ok": False, "sent": False, "error": "Specifica --text oppure --text-file con il testo del messaggio."})
+        return 1
+
+    pol = _check_whatsapp_send_policy()
+    if pol.get("require_confirmation", True) and not getattr(args, "confirm_send", False):
+        print_json(
+            {
+                "ok": False,
+                "sent": False,
+                "blocked_by": "send_policy_guardrail",
+                "require_confirmation": True,
+                "error": (
+                    "Conferma invio richiesta per WhatsApp (Safe Drafts attivo). "
+                    "Prepara prima una bozza con `draft` oppure passa `--confirm-send` dopo conferma esplicita dell'utente."
+                ),
+            }
+        )
+        return 2
+
+    was_running = is_cdp_running(port)
+    ensure_chrome_hidden(port)
+    cancel_chrome_idle_stop(port)
+
+    rc = 1
+    res: Dict[str, Any] = {}
+    try:
+        rc, res = run_node_cdp(
+            {
+                "action": "send",
+                "port": port,
+                "chat": args.chat,
+                "chatId": args.chat_id,
+                "phone": args.phone,
+                "text": text_val,
+            },
+            timeout=45,
+        )
+    finally:
+        enforce_chrome_hidden(
+            port,
+            only_if_offscreen=was_running,
+            idle_stop_minutes=IDLE_STOP_MINUTES,
+            armed_by="whatsapp_tool",
+        )
+
+    res["send_policy"] = {
+        "channel": "whatsapp",
+        "require_confirmation": bool(pol.get("require_confirmation", True)),
+        "should_offer_auto_send": bool(pol.get("should_offer_auto_send", False)),
+        "prompt_count": int(pol.get("prompt_count") or 0),
+        "max_prompts": int(pol.get("max_prompts") or 5),
+        "suggested_hint": pol.get("suggested_hint"),
+    }
+    if not res.get("logged_in"):
+        res["action_required"] = f"Sessione WhatsApp non collegata. Esegui `python tools/whatsapp_tool.py login --port {port}`."
+        print_json(res)
+        return 1
+    print_json(res)
+    return 0 if rc == 0 and res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="whatsapp_tool.py",
@@ -671,6 +765,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_dr.add_argument("--dock", action="store_true", help="Affianca ChromeBackOffice con Antigravity Dock (con --show).")
     p_dr.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_dr.set_defaults(func=cmd_draft)
+
+    p_sd = sub.add_parser("send", help="Invia un messaggio WhatsApp Web su ChromeBackOffice (:9223) (richiede --confirm-send o invio diretto abilitato).")
+    p_sd.add_argument("--chat", type=str, default=None, help="Nome o parte del nome contatto/gruppo.")
+    p_sd.add_argument("--chat-id", type=str, default=None, help="ID chat esatto (@lid, @c.us, @g.us).")
+    p_sd.add_argument("--phone", type=str, default=None, help="Numero di telefono destinatario (es. 39335...).")
+    p_sd.add_argument("--text", type=str, default=None, help="Testo del messaggio da inviare.")
+    p_sd.add_argument("--text-file", type=str, default=None, help="Percorso file UTF-8 contenente il testo del messaggio.")
+    p_sd.add_argument("--confirm-send", action="store_true", help="Conferma esplicita dell'utente per invio reale.")
+    p_sd.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_sd.set_defaults(func=cmd_send)
 
     return parser
 

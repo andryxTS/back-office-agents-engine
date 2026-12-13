@@ -165,7 +165,8 @@ async function main() {
       return;
     }
 
-    if (action === "draft") {
+    if (action === "draft" || action === "send") {
+      const isSendAction = action === "send";
       const draftText = String(cfg.text || "");
       const rawPhone = String(cfg.phone || "").replace(/\D+/g, "");
       const resolved = await page.evaluate(
@@ -367,15 +368,76 @@ async function main() {
         }
       }
 
-      // DIVIETO ASSOLUTO DI INVIO: mai cliccare Send né premere Enter!
+      if (!isSendAction) {
+        // DIVIETO ASSOLUTO DI INVIO: mai cliccare Send né premere Enter!
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              logged_in: true,
+              action: "draft",
+              draft_prepared: true,
+              sent: false,
+              chat: { id: resolved.chatId, title: resolved.title, phone: phoneDigits },
+              whatsapp_url: waUrl,
+              timings_ms: { total: Date.now() - t0 },
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+
+      // Invio esplicito autorizzato (policy invio diretto o --confirm-send verificato dal wrapper Python)
+      const composerSel = 'footer div[contenteditable="true"], div[contenteditable="true"][data-tab="10"]';
+      const sendBtnSelectors = [
+        'footer button[aria-label="Invia"]',
+        'footer button[aria-label="Send"]',
+        'button[data-testid="compose-btn-send"]',
+        'footer span[data-icon="wds-ic-send-filled"]',
+        'footer span[data-icon="send"]',
+      ];
+      let clickedSend = false;
+      for (const sel of sendBtnSelectors) {
+        try {
+          const loc = page.locator(sel).first();
+          if (await loc.isVisible({ timeout: 600 })) {
+            await loc.click({ timeout: 3000 });
+            clickedSend = true;
+            break;
+          }
+        } catch (_) {}
+      }
+      if (!clickedSend) {
+        try {
+          await page.click(composerSel, { timeout: 3000 });
+        } catch (_) {}
+        await page.keyboard.press("Enter");
+      }
+
+      // Attendi svuotamento composer (conferma invio)
+      const sendDeadline = Date.now() + 2500;
+      while (Date.now() < sendDeadline) {
+        try {
+          const remaining = await page.evaluate((sel) => {
+            const el = document.querySelector(sel);
+            return el ? String(el.innerText || el.textContent || "").trim() : "";
+          }, composerSel);
+          if (!remaining) break;
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await new Promise((r) => setTimeout(r, 300));
+
       console.log(
         JSON.stringify(
           {
             ok: true,
             logged_in: true,
-            action: "draft",
-            draft_prepared: true,
-            sent: false,
+            action: "send",
+            draft_prepared: false,
+            sent: true,
             chat: { id: resolved.chatId, title: resolved.title, phone: phoneDigits },
             whatsapp_url: waUrl,
             timings_ms: { total: Date.now() - t0 },

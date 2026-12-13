@@ -210,6 +210,9 @@ function renderGeneralSection(d) {
   const hasRemoteNotifs = Boolean(rb.has_notifications && rb.notifications_text);
   const curModel = String(w.interactive_model || "gemini-4-neon-low");
   const modelHasExact = CHAT_MODEL_OPTIONS.some((o) => o.id === curModel);
+  const sp = d.send_policy || {};
+  const spChannels = Array.isArray(sp.channels) ? sp.channels : [];
+  const anyAutoSend = Boolean(sp.any_auto_send);
 
   return `
     <div class="sec-block">
@@ -241,6 +244,48 @@ function renderGeneralSection(d) {
             </div>
           ` : ""}
         </div>
+      </div>
+    </div>
+
+    <div class="sec-block">
+      <div class="sec-head">Conferma prima di inviare messaggi</div>
+      <div class="settings-card">
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="setting-desc">Quando è attivo, l'assistente prepara sempre una bozza e ti chiede conferma prima di inviare. Puoi disattivarlo singolarmente per i canali su cui preferisci l'invio diretto.</div>
+          </div>
+        </div>
+        ${spChannels.map((ch) => {
+          const req = ch.require_confirmation !== false;
+          return `
+            <div class="s-row">
+              <div class="s-row-info">
+                <div class="inline-controls">
+                  <span class="setting-name">${esc(ch.label || ch.channel)}</span>
+                  <span class="pill ${req ? "is-ok" : "is-warn"}">${req ? "Conferma attiva" : "Invio diretto"}</span>
+                </div>
+                <div class="setting-desc">${esc(ch.description || "")}</div>
+              </div>
+              <button
+                type="button"
+                class="ios-switch ${req ? "on" : ""}"
+                data-action="send-policy-toggle"
+                data-channel="${esc(ch.channel)}"
+                data-val="${!req}"
+                role="switch"
+                aria-checked="${req}"
+              ><span class="ios-switch-knob"></span></button>
+            </div>
+          `;
+        }).join("")}
+        ${anyAutoSend ? `
+          <div class="s-row">
+            <div class="s-row-info">
+              <div class="setting-desc">Vuoi tornare alla protezione massima su tutti i canali?</div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="send-policy-reset">Ripristina conferme su tutti i canali</button>
+          </div>
+        ` : ""}
       </div>
     </div>
 
@@ -1984,6 +2029,20 @@ document.addEventListener("click", async (ev) => {
   }
   if (act === "cu-reset-positions") {
     const r = await callCfgTool("bo_app_cfg_save_computer_use", { op: "reset_positions" });
+    showToast(r.message || r.error || "Ripristinato.", r.ok ? "success" : "error");
+    await reloadAll(true);
+    return;
+  }
+  if (act === "send-policy-toggle") {
+    const ch = btn.getAttribute("data-channel") || "";
+    const val = btn.getAttribute("data-val") === "true";
+    const r = await callCfgTool("bo_app_cfg_save_send_policy", { op: "set_channel", channel: ch, require_confirmation: val });
+    showToast(r.message || r.error || "Aggiornato.", r.ok ? "success" : "error");
+    await reloadAll(true);
+    return;
+  }
+  if (act === "send-policy-reset") {
+    const r = await callCfgTool("bo_app_cfg_save_send_policy", { op: "reset_defaults" });
     showToast(r.message || r.error || "Ripristinato.", r.ok ? "success" : "error");
     await reloadAll(true);
     return;

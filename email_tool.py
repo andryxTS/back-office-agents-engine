@@ -3366,7 +3366,29 @@ def main() -> None:
                 print(f"  Data:    {res['date']}\n")
 
         elif args.command == "send":
-            if not args.confirm_send:
+            acc = _resolve_optional_account(args.account, args.account_opt)
+            send_channel = "email"
+            try:
+                acc_cfg_tmp = get_account_config(acc)
+                if acc_cfg_tmp.get("is_pec"):
+                    send_channel = "pec"
+            except Exception:
+                pass
+            pol_info: Dict[str, Any] = {
+                "channel": send_channel,
+                "require_confirmation": True,
+                "should_offer_auto_send": False,
+                "prompt_count": 0,
+                "max_prompts": 5,
+                "suggested_hint": None,
+            }
+            try:
+                from tools import send_policy_manager as _spm
+                pol_info = _spm.get_channel_policy(send_channel)
+            except Exception:
+                pass
+
+            if not args.confirm_send and pol_info.get("require_confirmation", True):
                 msg_block = (
                     "INVIO BLOCCATO (Safe Drafts by Default): l'invio reale richiede il flag esplicito "
                     "`--confirm-send` solo dopo autorizzazione esplicita dell'utente. "
@@ -3376,13 +3398,14 @@ def main() -> None:
                     print(json.dumps({
                         "error": msg_block,
                         "blocked_by": "safe_drafts_guardrail",
+                        "channel": send_channel,
+                        "require_confirmation": True,
                         "exit_code": 2,
                     }, indent=2, ensure_ascii=False))
                 else:
                     print(f"\n🔒 {msg_block}\n", file=sys.stderr)
                 sys.exit(2)
 
-            acc = _resolve_optional_account(args.account, args.account_opt)
             res = send_email(
                 account_name=acc,
                 to=args.to,
@@ -3399,6 +3422,14 @@ def main() -> None:
                 confirm_send=True,
                 transport_mode=effective_transport,
             )
+            res["send_policy"] = {
+                "channel": send_channel,
+                "require_confirmation": bool(pol_info.get("require_confirmation", True)),
+                "should_offer_auto_send": bool(pol_info.get("should_offer_auto_send", False)),
+                "prompt_count": int(pol_info.get("prompt_count") or 0),
+                "max_prompts": int(pol_info.get("max_prompts") or 5),
+                "suggested_hint": pol_info.get("suggested_hint"),
+            }
             if args.json:
                 print(json.dumps(res, indent=2, ensure_ascii=False))
             else:
@@ -3409,7 +3440,10 @@ def main() -> None:
                 print(f"  Msg ID:  {res.get('message_id')}")
                 if res.get("sent_saved"):
                     print(f"  Copia salvata in: {res.get('sent_folder')}")
-                print(f"  Data:    {res['date']}\n")
+                print(f"  Data:    {res['date']}")
+                if res["send_policy"].get("should_offer_auto_send") and res["send_policy"].get("suggested_hint"):
+                    print(f"  [SEND_POLICY_HINT] {res['send_policy']['suggested_hint']}")
+                print()
 
         elif args.command == "pec-inspect":
             if pec_engine is None:

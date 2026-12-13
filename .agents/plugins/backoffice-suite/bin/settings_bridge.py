@@ -84,6 +84,7 @@ from tools import workspace_paths  # noqa: E402
 from tools.watcher import rule_engine  # noqa: E402
 from tools import telegram_users_manager as tum  # noqa: E402
 from tools import credentials_manager as cm  # noqa: E402
+from tools import send_policy_manager as spm  # noqa: E402
 import agy_keepalive as ka  # noqa: E402
 
 
@@ -927,6 +928,7 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
         "mailing_lists": mailing_lists_block,
         "antispam": antispam_block,
         "computer_use": _build_computer_use_summary(user_root),
+        "send_policy": spm.build_settings_summary(user_root=user_root),
     }
 
 
@@ -2238,6 +2240,42 @@ def action_save_computer_use(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": False, "error": f"Operazione non supportata: {op}"}
 
 
+def action_save_send_policy(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    op = str(payload.get("op") or "").strip().lower()
+
+    if op == "set_channel":
+        ch = str(payload.get("channel") or "").strip()
+        if not ch:
+            return {"ok": False, "error": "Canale mancante."}
+        req = bool(payload.get("require_confirmation", True))
+        try:
+            res = spm.set_channel_confirmation(ch, req, user_root=user_root)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        label = res.get("label") or ch
+        msg = (
+            f"Conferma prima dell'invio attivata per {label}."
+            if req
+            else f"Invio diretto attivato per {label}."
+        )
+        return {
+            "ok": True,
+            "message": msg,
+            "send_policy": spm.build_settings_summary(user_root=user_root),
+        }
+
+    if op == "reset_defaults":
+        summary = spm.reset_all_confirmations(user_root=user_root)
+        return {
+            "ok": True,
+            "message": "Conferma prima dell'invio ripristinata su tutti i canali.",
+            "send_policy": summary,
+        }
+
+    return {"ok": False, "error": f"Operazione non supportata: {op}"}
+
+
 # ------------------------------------------------------------------------------
 # Dispatcher CLI
 # ------------------------------------------------------------------------------
@@ -2256,6 +2294,7 @@ ACTIONS = {
     "manage_mailing_lists": action_manage_mailing_lists,
     "manage_antispam": action_manage_antispam,
     "save_computer_use": action_save_computer_use,
+    "save_send_policy": action_save_send_policy,
 }
 
 
