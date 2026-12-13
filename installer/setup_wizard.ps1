@@ -1721,7 +1721,7 @@ function Invoke-WizardStep {
                     ) -join "`n"
                     try {
                         Set-Clipboard -Value $setupBash
-                        Add-JobLog -LogList $logs -Message 'Setup Script copiato negli appunti! Incollalo in Antigravity Remote -> Project Settings -> Environment -> Setup script.'
+                        Add-JobLog -LogList $logs -Message 'Setup Script copiato negli appunti! Incollalo su Antigravity Web in Back-Office Remoto -> Project Settings -> Environment -> Setup script -> Save.'
                     } catch {
                         $ok = $false; $exitCode = 1
                         Add-JobLog -LogList $logs -Message "Errore copia negli appunti: $($_.Exception.Message)"

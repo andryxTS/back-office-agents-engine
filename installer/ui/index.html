@@ -427,7 +427,7 @@
       <div class="card">
         <div class="callout">
           <strong>Perché serve questo passaggio (OBBLIGATORIO per Antigravity Remote e Bot Telegram):</strong><br/>
-          Il repository privato su GitHub del cliente salva profilo, procedure e Vault cifrato (<code>secrets.enc</code>) e permette ad Antigravity Remote di lavorarci in sicurezza. Segui i 5 passaggi nell'ordine: i pulsanti aprono automaticamente GitHub nel browser.
+          Il repository privato su GitHub del cliente salva profilo, procedure e Vault cifrato (<code>secrets.enc</code>) e permette ad Antigravity Remote di lavorarci in sicurezza. Segui i 6 passaggi nell'ordine: i pulsanti aprono automaticamente GitHub e Antigravity Web nel browser.
         </div>
         <div id="githubRemoteFlow">Caricamento stato GitHub...</div>
         <div class="step-nav-footer">
@@ -477,7 +477,7 @@
       3: ['3. Dipendenze & Build', 'Installa pacchetti Python, sidecar Node, Playwright JS e pre-scarica il modello ONNX.'],
       4: ['4. Integrazioni Windows', 'Regole globali, avvio automatico anteprima documenti, AHK Dock, Tray, Menu Contestuale e Auto-Update.'],
       5: ['5. Configura Antigravity', 'Checklist guidata: login, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, MCP browser, plugin Google, Gmail (facoltativo), WhatsApp/Telegram.'],
-      6: ['6. Backup GitHub & Remoto', 'Crea il repository privato su GitHub del cliente, collega la Deploy Key RW, esegui il primo push, attiva Auto-Sync 3h e copia il Setup Script per Antigravity Remote.'],
+      6: ['6. Backup GitHub & Remoto', 'Crea il repository privato su GitHub del cliente, collega la Deploy Key RW, esegui il primo push, attiva Auto-Sync 3h, crea il progetto Back-Office Remoto e configura il Setup Script.'],
       7: ['7. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, canali, Staffetta Remote e smoke test).']
     };
 
@@ -607,7 +607,7 @@
         w.chrome_devtools_mcp &&
         w.suite_plugins_enabled
       );
-      const step6Ok = !!(ug.ssh_key_ok && ug.remote_url && ug.first_push_ok && ug.autosync_task);
+      const step6Ok = !!(ug.ssh_key_ok && ug.remote_url && ug.first_push_ok && ug.autosync_task && chk('remote_project') && chk('remote_setup_copied'));
       const promptCopied = localStorage.getItem('bo_step7_prompt_copied') === '1' || localStorage.getItem('bo_step6_prompt_copied') === '1';
       const step7Ok = !!(
         lastStepBaseOk.s1 &&
@@ -773,7 +773,9 @@
       const ghCreatedOk = !!(ug.first_push_ok || localStorage.getItem('bo_chk_gh_created') === '1');
       const keyReadyOk = !!(ug.ssh_key_ok && ug.remote_url);
       const pushAndSyncOk = !!(ug.first_push_ok && ug.autosync_task);
+      const remoteProjectOk = localStorage.getItem('bo_chk_remote_project') === '1';
       const remoteCopiedOk = localStorage.getItem('bo_chk_remote_setup_copied') === '1';
+      const fullUserRepoLabel = ugOwnerVal ? `${ugOwnerVal}/${ugRepoName}` : ugRepoName;
 
       document.getElementById('agyChecklist').innerHTML = `
         <div class="guide-item">
@@ -985,7 +987,7 @@
         </div>
 
         <div class="guide-item">
-          <input type="checkbox" ${ghCreatedOk ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_gh_created', this.checked ? '1' : '0'); refreshState();" />
+          <input type="checkbox" ${ghCreatedOk ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_gh_created', this.checked ? '1' : '0'); if (lastState) renderState(lastState); else updateDynamicDots();" />
           <div style="flex:1;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <div class="check-title">6.2 Crea il Repository Privato Vuoto su GitHub</div>
@@ -1047,13 +1049,45 @@
         </div>
 
         <div class="guide-item">
+          <input type="checkbox" ${remoteProjectOk ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_remote_project', this.checked ? '1' : '0'); if (lastState) renderState(lastState); else updateDynamicDots();" />
           <div style="flex:1;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <div class="check-title">6.5 Setup Script per Antigravity Remote (1 Clic)</div>
-              <span class="pill ${remoteCopiedOk ? 'ok' : 'info'}">${remoteCopiedOk ? 'Copiato ✓' : 'Pronto'}</span>
+              <div class="check-title">6.5 Crea il Progetto Remoto su Antigravity Web (<code>Back-Office Remoto</code>)</div>
+              <span class="pill ${remoteProjectOk ? 'ok' : 'warn'}">${remoteProjectOk ? 'Creato ✓' : 'Da fare'}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
-              Copia negli appunti lo script di avvio automatico (include clone HTTPS dell'Engine pubblico e sblocco sicuro del Vault) e incollalo su <strong>Antigravity Web</strong> (<code>https://antigravity.google.com/</code>) → <em>Project Settings → Environment → Setup script</em>.
+              1. <strong>Accedi ad Antigravity Web</strong> (<code>https://antigravity.google.com/</code>) con l'<strong>account Google del cliente</strong> <em>(richiede Google AI Pro / Ultra)</em>.<br/>
+              2. <strong>Crea il nuovo progetto remoto</strong>: nella barra laterale sinistra clicca <strong><code>+</code></strong> accanto a <strong>Projects</strong> <em>(oppure dall'app desktop: <strong>New Project → Remote</strong>)</em>.<br/>
+              3. <strong>Collega GitHub &amp; aggiungi i Repository (<code>+ Add Resource → GitHub</code>)</strong>:<br/>
+              &nbsp;&nbsp;• Alla prima volta clicca <strong>Connect / Authorize GitHub</strong> accedendo con l'<strong>account GitHub del cliente</strong> (passo <code>6.1</code>).<br/>
+              &nbsp;&nbsp;• Seleziona il repository privato del cliente: <code>${fullUserRepoLabel}</code>.<br/>
+              &nbsp;&nbsp;• Se il selettore consente anche repo pubblici esterni, aggiungi <code>andryxTS/back-office-agents-engine</code> (branch <code>release</code>); se mostra solo i repo del cliente, lascia solo il repo privato del cliente (il Setup Script al passo <code>6.6</code> clona automaticamente l'Engine pubblico in 2 secondi).<br/>
+              &nbsp;&nbsp;• <em>(Opzionale)</em> Puoi collegare anche cartelle Google Drive (<strong>+ Add Resource → Google Drive</strong>) e verificare i plugin Google Workspace in <strong>Customizations → Marketplace</strong>.<br/>
+              4. <strong>Nome Progetto &amp; Creazione</strong>: clicca <strong>Next</strong>, assegna il nome <strong><code>Back-Office Remoto</code></strong> e clicca <strong>Create</strong>.<br/>
+              5. <strong>Verifica Permessi Remote</strong>: in <strong>Settings → Permissions</strong> (su Antigravity Web o voce <em>Remote</em> nell'app desktop) verifica che sia attivo <strong>Always proceed (Turbo)</strong>, poi spunta la casella a sinistra.
+            </div>
+            <div class="actions-bar" style="margin-top:8px;">
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-antigravity-web', {})">Apri Antigravity Web (antigravity.google.com)</button>
+                <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://antigravity.google.com/')">📋</button>
+              </span>
+              <button class="btn btn-sec btn-sm" onclick="copyText('Back-Office Remoto')">Copia nome Back-Office Remoto</button>
+              <button class="btn btn-sec btn-sm" onclick="copyText('andryxTS/back-office-agents-engine')">Copia andryxTS/back-office-agents-engine</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="guide-item">
+          <input type="checkbox" ${remoteCopiedOk ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_remote_setup_copied', this.checked ? '1' : '0'); if (lastState) renderState(lastState); else updateDynamicDots();" />
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">6.6 Configura il Setup Script del Progetto Remoto (1 Clic)</div>
+              <span class="pill ${remoteCopiedOk ? 'ok' : 'warn'}">${remoteCopiedOk ? 'Configurato ✓' : 'Da fare'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              1. Apri il progetto <strong><code>Back-Office Remoto</code></strong> appena creato → clicca <strong>Project Settings → Environment → Setup script</strong>.<br/>
+              2. Clicca <strong>Copia Setup Script negli Appunti</strong> qui sotto (include clone automatico HTTPS dell'Engine pubblico se assente, sblocco sicuro del Vault <code>secrets.enc</code> e pacchetti Python <code>pypdf</code>/<code>openpyxl</code>).<br/>
+              3. Incolla (<code>Ctrl+V</code>) nel campo <strong>Setup script</strong>, clicca <strong>Save</strong> e spunta la casella a sinistra.
             </div>
             <div class="actions-bar" style="margin-top:8px;">
               <button class="btn btn-sec btn-sm" onclick="copyRemoteSetupScript()">Copia Setup Script negli Appunti</button>
@@ -1315,7 +1349,7 @@
       const res = await executeAsyncStep('copy-remote-setup-script', {});
       if (res && res.ok) {
         localStorage.setItem('bo_chk_remote_setup_copied', '1');
-        refreshState();
+        if (lastState) renderState(lastState); else refreshState();
       }
     }
 

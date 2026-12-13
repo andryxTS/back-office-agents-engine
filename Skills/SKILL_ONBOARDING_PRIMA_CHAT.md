@@ -115,12 +115,16 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
 2. **Whitelist utente**: verifica se l'utente ha già premuto **Avvia** (`/start`) / inviato un messaggio al proprio bot e registralo in whitelist tramite `tools/telegram_users_manager.py add-user`.
 3. **Prerequisito Obbligatorio PRIMA del Remoto — Backup GitHub del repo utente (Step 8)**:
    - Completa **prima** lo **Step 8** (creazione repo privato GitHub `back-office-utente-<slug>`, Deploy Key RW e primo `git push` inclusi `config/secrets.enc` e `config/telegram_users.json`), e verifica Cloudflare KV. Senza il repo utente già su GitHub non è possibile creare il progetto remoto.
-4. **Connessione Remota & Progetto Remoto (scheda `Automations` di Antigravity Desktop)**:
-   - Apri la scheda **Automations** nell'app desktop di Antigravity e clicca **`Connect`** con l'account GitHub del cliente.
-   - Crea il **progetto sull'interfaccia remota** usando il mirror pubblico Open-Core dell'Engine (`https://github.com/andryxTS/back-office-agents-engine.git`, branch `release`):
+4. **Connessione Remota, Progetto `Back-Office Remoto` & Setup Script (`https://antigravity.google.com/`)**:
+   - Apri **`https://antigravity.google.com/`** con l'account Google del cliente *(richiede Google AI Pro / Ultra)* oppure usa l'app desktop (**New Project → Remote**).
+   - Nella barra laterale sinistra clicca **`+`** accanto a **Projects**, poi **`+ Add Resource → GitHub`**:
+     - Alla prima volta clicca **Connect / Authorize GitHub** accedendo con l'**account GitHub del cliente** (Step 8 / Step 6.1 dell'Installer).
      - **Opzione A (se il picker GitHub permette repo pubblici esterni)**: aggiungi entrambi i repository (`andryxTS/back-office-agents-engine` + `<utente>/back-office-utente-<slug>`).
      - **Opzione B (se il picker mostra solo i repo dell'account cliente)**: aggiungi **solo** `<utente>/back-office-utente-<slug>`; il `Setup script` qui sotto clona automaticamente il mirror pubblico HTTPS accanto al repo utente in 2–3 secondi (zero chiavi SSH Engine).
-   - In **Project Settings → Environment → Setup script** del progetto remoto, incolla lo script di boot automatico (clona l'Engine pubblico se assente e sblocca il Vault con `BACKOFFICE_SECRETS_KEY`):
+     - *(Opzionale)* Puoi collegare anche cartelle Google Drive (**+ Add Resource → Google Drive**) e verificare i plugin Google Workspace in **Customizations → Marketplace**.
+   - Clicca **Next**, assegna il nome **`Back-Office Remoto`** e clicca **Create**.
+   - Verifica in **Settings → Permissions** (voce *Remote*) che sia attivo **Always proceed (Turbo)**.
+   - Infine apri **Project Settings → Environment → Setup script** del progetto `Back-Office Remoto`, incolla lo script di boot automatico (clona l'Engine pubblico se assente, sblocca il Vault con `BACKOFFICE_SECRETS_KEY` e installa `pypdf`/`openpyxl`) e clicca **Save**:
      ```bash
      LOG="/tmp/backoffice_setup.log"
      echo "ts=$(date -u +%FT%TZ) user=$(whoami) home=$HOME pwd=$PWD" > "$LOG"
