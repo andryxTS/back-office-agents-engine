@@ -1524,11 +1524,6 @@ namespace Antigravity.ComputerUse.Overlay
                 dir = parent != null ? parent.FullName : null;
             }
 
-            string envUserDir = Environment.GetEnvironmentVariable("BACKOFFICE_USER_DIR");
-            if (!string.IsNullOrEmpty(envUserDir) && Directory.Exists(envUserDir))
-            {
-                return Path.Combine(envUserDir, "config", "overlay_pos.json");
-            }
             string envEngineDir = Environment.GetEnvironmentVariable("BACKOFFICE_ENGINE_DIR");
             if (!string.IsNullOrEmpty(envEngineDir) && Directory.Exists(envEngineDir))
             {
