@@ -117,12 +117,11 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
    - Completa **prima** lo **Step 8** (creazione repo privato GitHub `back-office-utente-<slug>`, Deploy Key RW e primo `git push` inclusi `config/secrets.enc` e `config/telegram_users.json`), e verifica Cloudflare KV. Senza il repo utente già su GitHub non è possibile creare il progetto remoto.
 4. **Connessione Remota, Progetto `Back-Office Remoto` & Setup Script (`https://antigravity.google.com/`)**:
    - Apri **`https://antigravity.google.com/`** con l'account Google del cliente *(richiede Google AI Pro / Ultra)* oppure usa l'app desktop (**New Project → Remote**).
-   - Nella barra laterale sinistra clicca **`+`** accanto a **Projects**, poi **`+ Add Resource → GitHub`**:
-     - Alla prima volta clicca **Connect / Authorize GitHub** accedendo con l'**account GitHub del cliente** (Step 8 / Step 6.1 dell'Installer).
-     - **Opzione A (se il picker GitHub permette repo pubblici esterni)**: aggiungi entrambi i repository (`andryxTS/back-office-agents-engine` + `<utente>/back-office-utente-<slug>`).
-     - **Opzione B (se il picker mostra solo i repo dell'account cliente)**: aggiungi **solo** `<utente>/back-office-utente-<slug>`; il `Setup script` qui sotto clona automaticamente il mirror pubblico HTTPS accanto al repo utente in 2–3 secondi (zero chiavi SSH Engine).
-     - *(Opzionale)* Puoi collegare anche cartelle Google Drive (**+ Add Resource → Google Drive**) e verificare i plugin Google Workspace in **Customizations → Marketplace**.
-   - Clicca **Next**, assegna il nome **`Back-Office Remoto`** e clicca **Create**.
+   - Nella barra laterale sinistra clicca **`+`** accanto a **Projects**, poi collega **2 risorse obbligatorie**:
+     - **`+ Add Resource → GitHub`**: alla prima volta clicca **Connect / Authorize GitHub** accedendo con l'**account GitHub del cliente** (Step 8 / Step 6.1 dell'Installer), poi seleziona **solo** `<utente>/back-office-utente-<slug>` *(il picker mostra solo i repo dell'account cliente; il `Setup script` qui sotto clona automaticamente l'Engine pubblico `andryxTS/back-office-agents-engine` in 2–3 secondi)*.
+     - **`+ Add Resource → Google Drive` (MOLTO IMPORTANTE)**: collega la **cartella di lavoro del cliente su Google Drive** (o *Il mio Drive*), così l'agente remoto può consultare i documenti aziendali anche dal cloud / Telegram.
+   - Clicca **Next**, assegna **obbligatoriamente e testualmente** il nome **`Back-Office Remoto`** *(rispetta maiuscole, trattino e spazio)* e clicca **Create**.
+   - In **Customizations → Installed / Marketplace** verifica che siano installati e connessi (*Signed in with Google*) i **5 plugin ufficiali Google Workspace** (**Gmail**, **Google Calendar**, **Google Drive**, **Google Docs**, **Google Sheets**): in remoto Gmail opera nativamente via plugin OAuth, mentre i plugin locali della suite (`backoffice-suite`, `computer-use`, ecc.) esistono solo su desktop Windows.
    - Verifica in **Settings → Permissions** (voce *Remote*) che sia attivo **Always proceed (Turbo)**.
    - Infine apri **Project Settings → Environment → Setup script** del progetto `Back-Office Remoto`, incolla lo script di boot automatico (clona l'Engine pubblico se assente, sblocca il Vault con `BACKOFFICE_SECRETS_KEY` e installa `pypdf`/`openpyxl`) e clicca **Save**:
      ```bash
