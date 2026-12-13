@@ -1,0 +1,11 @@
+{
+  "name": "cloudflare-mail-bridge",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers TCP/TLS Mail Bridge (IMAP/SMTP) per Back-Office Agents Suite",
+  "scripts": {
+    "test": "node test_worker_unit.mjs",
+    "deploy": "wrangler deploy"
+  }
+}

@@ -1,0 +1,183 @@
+---
+name: onboarding-prima-chat
+description: Guida operativa snella per la prima chat di onboarding in Antigravity 2.0 dopo l'esecuzione dell'Installer GUI Windows (Installa_BackOffice.cmd). Copre solo verifica rapida ambiente, profilo aziendale SYS-000, OAuth Google su ChromeBackOffice :9223, Email/PEC nel Vault cifrato, Bot Telegram, QR WhatsApp/Telegram Web e smoke test finale.
+---
+
+# Onboarding Prima Chat — Back-Office Agents (Post-Installer GUI)
+
+> [!IMPORTANT]
+> **Prerequisito**: questa guida presuppone che l'infrastruttura Windows (Git, Python, Node, AHK v2, repo Engine + Utente, dipendenze, Playwright JS, sidecar `:3016` e integrazioni Windows) sia già stata completata tramite **`Installa_BackOffice.cmd`** (`installer/setup_wizard.ps1`). Per dettagli infrastrutturali avanzati o troubleshooting profondo, consulta [`SKILL_INSTALLAZIONE_BACKOFFICE.md`](./SKILL_INSTALLAZIONE_BACKOFFICE.md).
+
+## Obiettivo della Prima Chat
+Accompagnare l'utente in modo conversazionale (tono chiaro, zero gergo tecnico) nella configurazione dei propri **account, identità aziendale e canali**, lasciando tutto pronto e verificato in pochi minuti.
+
+> [!IMPORTANT]
+> **REGOLA D'ORO SUL BROWSER DURANTE L'ONBOARDING (ZERO OPERAZIONI MANUALI & NO `computer-use`)**:
+> 1. **Agisci tu di default su `ChromeBackOffice :9223`**: NON chiedere mai all'utente di eseguire a mano click, navigazioni, consensi OAuth, selezioni account o apertura di portali/console web. L'utente interviene **SOLO** per inserire password/credenziali, approvare 2FA/Passkey sullo smartphone o scansionare QR Code.
+> 2. **Gerarchia tecnica obbligatoria su `ChromeBackOffice :9223`**:
+>    - Avvia il profilo dedicato con `python tools/chrome_backoffice.py start` (usa `show` solo quando serve login/2FA/QR dell'utente).
+>    - **Priorità 1 — MCP nativo `chrome-devtools-mcp`** (già configurato su `--browserUrl=http://127.0.0.1:9223` in `~/.gemini/config/mcp_config.json`): usa `list_pages`, `navigate_page`, `take_snapshot`, `click`, `fill`.
+>    - **Priorità 2 (Fallback se l'MCP non è ancora carico nella sessione) — Playwright CDP**: script Node rapido in `scratch/` con `chromium.connectOverCDP("http://127.0.0.1:9223")`.
+> 3. **VIETATO `computer-use` (`cu_*`)** per interagire con `ChromeBackOffice` (lento, invasivo, ruba focus) e **VIETATO** il browser harness `TypeName: "browser"`.
+> 4. **Checklist di Avanzamento Obbligatoria**: mantieni sempre visibile in 3-4 righe lo stato dei blocchi (`[x]`/`[ ]`: Ambiente, Profilo Aziendale, Cartelle/Drive, Google/Email, Extra, Verifica Finale) così da **non dimenticare mai** uno step iniziato a metà (es. `G:\` Google Drive Mirror).
+> 5. **Avvio Anteprima Documenti (`:3016`)**: se `:3016` risulta offline, usa **sempre** `Start-ScheduledTask -TaskName "AntigravityWordServer"` (fallback `wscript.exe //B //NoLogo "docx_preview_sidecar\launch_hidden.vbs"`), **MAI** `schtasks /run` (fallisce su alcuni Windows 10/11).
+
+---
+
+## Step 1 — Verifica Rapida & Auto-Riparazione Ambiente (`SYS-008`)
+Esegui prima l'audit completo di [`SYS-008`](../Procedure/_sistema/SYS-008-completamento-installazione-pc/PROCEDURA.md) (funziona anche se qualche step dell'Installer GUI non è andato a buon fine):
+```powershell
+python "Procedure/_sistema/SYS-008-completamento-installazione-pc/verify_and_complete_setup.py" audit --json
+```
+- Se `missing_steps` non è vuoto, completa automaticamente i pezzi mancanti con:
+  ```powershell
+  python "Procedure/_sistema/SYS-008-completamento-installazione-pc/verify_and_complete_setup.py" repair --json
+  ```
+  (aggiungendo `--slug <slug>` se manca il repo utente) e riesegui `audit --json`.
+- **Verifica MCP `chrome-devtools-mcp`**: controlla che `windows.chrome_devtools_mcp` sia `true`. Se è appena stato aggiunto da `repair --json`, ricorda all'utente di cliccare **Refresh** in `... → MCP Servers` (o riavviare Antigravity) per attivare i tool MCP; nella chat corrente usa intanto il fallback Playwright CDP `:9223` senza bloccarti.
+- Conferma all'utente in 1 riga che l'ambiente è pronto e chiedi da quale blocco vuole partire (o procedi in ordine).
+
+---
+
+## Step 2 — Profilo Aziendale (`SYS-000`)
+Leggi [`Procedure/_sistema/SYS-000-quickboot-azienda/PROCEDURA.md`](../Procedure/_sistema/SYS-000-quickboot-azienda/PROCEDURA.md) e raccogli i dati minimi in modo conversazionale (puoi anche importarli da una visura/fattura PDF allegata dall'utente):
+- Ragione sociale, forma giuridica, P.IVA, Codice Fiscale, Codice SDI, sede legale, rappresentante legale.
+- IBAN principale (opzionale) e cartelle di lavoro locali (`work://`, eventuali cartelle condivise).
+- Salva con `tools/quickboot_manager.py` (valida automaticamente P.IVA/CF/IBAN e genera `profilo_azienda.json` + `PROFILO_AZIENDA.md`).
+
+---
+
+## Step 3 — Google Drive Mirror & Cartelle di Lavoro (`SYS-007`) [OBBLIGATORIO]
+La sincronizzazione locale tramite **Google Drive for Desktop** è fondamentale per lavorare sui documenti aziendali a 0ms senza upload manuali:
+1. Verifica che l'utente abbia effettuato l'accesso a **Google Drive for Desktop** sul PC (installato nello Step 1 dell'Installer GUI).
+2. Leggi [`Procedure/_sistema/SYS-007-setup-drive-mirror/PROCEDURA.md`](../Procedure/_sistema/SYS-007-setup-drive-mirror/PROCEDURA.md) ed esegui la scoperta automatica:
+   ```powershell
+   python tools/drive_mirror_setup.py discover
+   ```
+3. Registra le cartelle di lavoro sincronizzate (`work_sources[]` in modalità `native_drive`) tramite `drive_mirror_setup.py add-source`. *(Se `G:\Il mio Drive` o un'altra cartella Drive è già presente nel workspace del progetto, segnalalo chiaramente all'utente spiegando che la vedi già nel progetto e va solo registrata nel profilo locale con `add-source`.)*
+
+---
+
+## Step 4 — Account Google (Strategia Zero-GCP)
+> **Regola Invariante**: per qualsiasi login/portale Google è **vietato** il browser interno harness (`TypeName: "browser"`) ed è **vietato `computer-use` (`cu_*`)** sul browser. Usa sempre **`ChromeBackOffice`** (`:9223`) tramite `tools/chrome_backoffice.py show` (fa auto-start se chiuso) controllandolo con **MCP `chrome-devtools-mcp` (Priorità 1)** o **Playwright CDP `:9223` (Priorità 2)**.
+
+Chiedi se l'utente usa Google Workspace / Gmail / Calendar / Docs / Sheets:
+- **Unico Percorso Standard (Plugin Ufficiali Antigravity — ZERO Google Cloud Console)**:
+  1. Verifica quali plugin ufficiali Google Workspace (`gmail`, `gcalendar`, `gdrive`, `gdocs`, `gsheets`) sono già installati/attivi. Per quelli mancanti, usa `search_marketplace` e mostra direttamente in chat le `<plugin-card>` (oppure guida l'utente nel *Plugins Manager* di Antigravity) così può installarli/attivarli con 1 clic e collegare il proprio account con *"Sign in with Google"* — **nessun progetto Google Cloud**, nessun `client_secret.json` e **nessuna scadenza a 7 giorni** (refresh gestito automaticamente da Antigravity).
+  2. **Come funzionano i token**: i plugin ufficiali di Antigravity 2.0 mantengono il token isolato dentro Antigravity (non scrivono `token.json` su disco). Di conseguenza:
+     - In chat funzionano subito al 100% (Calendar, Docs, Sheets, Drive, Gmail).
+     - I file `.docx` / `.xlsx` / `.pdf` sincronizzati tramite **Google Drive for Desktop (`G:\`, Step 3)** si aprono a 0ms nella Finestra di anteprima (`:3016`) senza alcun token Google.
+     - Eventuali Google Docs/Sheets nativi si consultano dal vivo in **`ChromeBackOffice`** affiancato in *Antigravity Dock* mentre l'agente li modifica via plugin `gdocs`/`gsheets`.
+  3. **Per l'Email Watcher a 0 token su `@gmail.com`**: prosegui subito allo **Step 5** (App Password IMAP, Zero-GCP e senza scadenza).
+- **Nota Opzionale Avanzata — Google Cloud Console (NON eseguire di default)**:
+  - Un progetto Google Cloud (`%APPDATA%\backoffice\oauth\client_secret.json` + aggiunta email in **Pubblico → Utenti di prova** su `https://console.cloud.google.com/auth/audience`) serve **solo** se il cliente richiede espressamente (a) l'anteprima Cloud `?gdoc=`/`?gsheet=` dentro `:3016` oppure (b) il sensore proattivo `calendar_sensor` nel Watcher (Meeting-Aware DND / Pre-Meeting Briefing). Avvisa sempre che in modalità *Testing* Google revoca il `refresh_token` ogni **7 giorni**.
+
+---
+
+## Step 5 — Email, PEC & Email Watcher a 0 Token (IMAP/SMTP nel Vault Cifrato)
+L'Email Watcher a 0 token (`tools/watcher/sensors/email_sensor.py`) monitora in sola lettura tutte le caselle censite via IMAP in `profilo_azienda.json` + Vault cifrato (`config/secrets.enc`, chiave `config/secrets.key` gitignored).
+
+### A) Caselle Aziendali & PEC (Netsons, Aruba, Register, cPanel, Microsoft 365, PEC)
+1. Raccogli indirizzo, server IMAP/SMTP, porte e password/app-password.
+2. Registra i metadati con `quickboot_manager.py add-email-account` e salva la password nel Vault con `tools/credentials_manager.py set --section env --name EMAIL_PASS_<ALIAS> --value "<pass>" --sync-cache` (vedi [`SKILL_EMAIL_COWORKING.md`](./SKILL_EMAIL_COWORKING.md)).
+3. Verifica la connessione in **sola lettura** con `python email_tool.py doctor <alias> --transport direct`.
+
+### B) Caselle `@gmail.com` per Email Watcher a 0 Token (App Password IMAP — Zero-GCP, Zero Scadenza)
+> **Nota importante**: la password normale dell'account Gmail **non funziona** per l'accesso IMAP/SMTP; serve obbligatoriamente una **Password per le app** a 16 caratteri (richiede la **Verifica in 2 passaggi** attiva sull'account Google).
+
+0. **Controllo preliminare (già fatta in Step 5h dell'Installer?)**: esegui prima `python email_tool.py doctor gmail_principale --transport direct`. Se risulta già configurata e connessa (salvata dall'utente nel form dello Step 5h dell'Installer GUI), **salta subito** il resto di questo blocco!
+1. **Tempismo anti-attrito**: se manca, esegui questo passaggio **subito dopo** il primo login Google del cliente su `ChromeBackOffice :9223` (entro 5–10 minuti, mentre il cliente è già davanti allo schermo col telefono per l'eventuale conferma 2FA).
+2. **Creazione App Password su `ChromeBackOffice :9223`** (via `chrome-devtools-mcp` o fallback Playwright CDP `connectOverCDP("http://127.0.0.1:9223")`):
+   - Apri direttamente `https://myaccount.google.com/apppasswords` (se ci sono più account Google nel browser, verifica dall'icona profilo in alto a destra di essere sull'account giusto — su `ChromeBackOffice` c'è solo quello di lavoro). Se Google chiede conferma password/2FA, fermati e lascia completare solo quella al cliente nella finestra visibile.
+   - **Solo se Google mostra *"L'impostazione che stai cercando non è disponibile per il tuo account"***: significa che la **Verifica in 2 passaggi (2FA)** non è ancora attiva. Apri `https://myaccount.google.com/signinoptions/two-step-verification`, guida il cliente ad attivarla in 1 minuto col telefono, poi torna su `https://myaccount.google.com/apppasswords`.
+   - Digita `BackOffice IMAP` nel campo nome app, clicca `Crea`/`Create`, leggi la password a 16 caratteri dal modale (rimuovendo gli spazi, **senza mai stamparla in chat**) e clicca `Fine`/`Done`.
+3. **Registrazione & Collaudo**:
+   ```powershell
+   python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py add-email-account `
+     --alias gmail_principale --email "<utente>@gmail.com" `
+     --imap-host imap.gmail.com --imap-port 993 --imap-ssl true `
+     --smtp-host smtp.gmail.com --smtp-port 465 --smtp-ssl true `
+     --tipo standard --provider gmail
+   python tools/credentials_manager.py set --section env --name EMAIL_PASS_GMAIL_PRINCIPALE --value "<16char>" --sync-cache
+   python email_tool.py doctor gmail_principale --transport direct
+   ```
+   *(Gmail espone i flag RFC `\Drafts` e `\Sent`, quindi `email_tool.py` rileva automaticamente `[Gmail]/Bozze` e `[Gmail]/Posta inviata`.)*
+4. **Fallback se il titolare non è presente o non ha 2FA attiva**: attiva intanto il **plugin ufficiale `gmail`** (Step 4) per lavorare in chat e rimanda la App Password del Watcher a quando ha 30 secondi col telefono in mano.
+
+---
+
+## Step 6 — Bot Telegram & Staffetta Remota (4 Automazioni) (Opzionale)
+> [!IMPORTANT]
+> **DIVIETO DI CHIUSURA PREMATURA**: NON marcare `[x] Bot Telegram` come completato dopo la sola verifica del token e l'aggiunta in whitelist! Senza il **listener remoto attivo tramite le 4 Automazioni della Staffetta** (e il backup GitHub / configurazione remota), il bot è solo registrato ma **non ascolterà né risponderà mai** ai messaggi. Segna `[x]` solo quando le 4 Automazioni sono state create (oppure se l'utente chiede esplicitamente di rimandarle, indicandolo come *"Bot collegato, Staffetta 4 Automazioni da attivare"*).
+
+Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/risposte a PC spento):
+1. **Controllo preliminare Vault**: esegui `python tools/telegram_inbox.py verify-bot --json` (legge automaticamente `TELEGRAM_BOT_TOKEN` anche dal Vault salvato allo Step 5j dell'Installer GUI). Se il bot risulta già verificato, **salta** la creazione su `@BotFather`.
+2. **Whitelist utente**: verifica se l'utente ha già premuto **Avvia** (`/start`) / inviato un messaggio al proprio bot e registralo in whitelist tramite `tools/telegram_users_manager.py add-user`.
+3. **Prerequisito Obbligatorio PRIMA del Remoto — Backup GitHub del repo utente (Step 8)**:
+   - Completa **prima** lo **Step 8** (creazione repo privato GitHub `back-office-utente-<slug>`, Deploy Key RW e primo `git push` inclusi `config/secrets.enc` e `config/telegram_users.json`), e verifica Cloudflare KV. Senza il repo utente già su GitHub non è possibile creare il progetto remoto.
+4. **Connessione Remota & Progetto Remoto (scheda `Automations` di Antigravity Desktop)**:
+   - Apri la scheda **Automations** nell'app desktop di Antigravity e clicca **`Connect`** con l'account GitHub del cliente.
+   - Crea il **progetto sull'interfaccia remota** usando il mirror pubblico Open-Core dell'Engine (`https://github.com/andryxTS/back-office-agents-engine.git`, branch `release`):
+     - **Opzione A (se il picker GitHub permette repo pubblici esterni)**: aggiungi entrambi i repository (`andryxTS/back-office-agents-engine` + `<utente>/back-office-utente-<slug>`).
+     - **Opzione B (se il picker mostra solo i repo dell'account cliente)**: aggiungi **solo** `<utente>/back-office-utente-<slug>`; il `Setup script` qui sotto clona automaticamente il mirror pubblico HTTPS accanto al repo utente in 2–3 secondi (zero chiavi SSH Engine).
+   - In **Project Settings → Environment → Setup script** del progetto remoto, incolla lo script di boot automatico (clona l'Engine pubblico se assente e sblocca il Vault con `BACKOFFICE_SECRETS_KEY`):
+     ```bash
+     LOG="/tmp/backoffice_setup.log"
+     echo "ts=$(date -u +%FT%TZ) user=$(whoami) home=$HOME pwd=$PWD" > "$LOG"
+     CM=$(find /home/antigravity "$PWD" -maxdepth 4 -path "*/tools/credentials_manager.py" 2>/dev/null | head -n 1)
+     if [ -z "$CM" ]; then
+       USER_REPO=$(find /home/antigravity "$PWD" -maxdepth 4 -name ".backoffice-user.json" 2>/dev/null | head -n 1 | xargs -r dirname)
+       ENG_DIR="${USER_REPO:+$(dirname "$USER_REPO")/back-office-agents-engine}"
+       ENG_DIR="${ENG_DIR:-$HOME/back-office-agents-engine}"
+       git clone --depth 1 --branch release --single-branch https://github.com/andryxTS/back-office-agents-engine.git "$ENG_DIR" >> "$LOG" 2>&1 || true
+       CM="$ENG_DIR/tools/credentials_manager.py"
+     fi
+     if [ -f "$CM" ]; then
+       BACKOFFICE_SECRETS_KEY='<PassphraseAltaEntropia20+Char>' python3 "$CM" unlock >> "$LOG" 2>&1
+     fi
+     python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG" 2>&1 || true
+     ```
+5. **Creazione delle 4 Automazioni della Staffetta del Listener Telegram (`08:00 / 12:00 / 16:00 / 20:00 → 22:58`, Opzione C — OBBLIGATORIO perché il bot risponda)**:
+   - **SPECIFICAZIONE IMPORTANTISSIMA**: tutte e 4 le automazioni vanno impostate su **`Remote`** (MAI in locale / *This Computer*), agganciate al **progetto remoto** appena creato (con i 2 repo) e con modello **`Flash`**.
+   - Crea le **4 automazioni giornaliere** alle **`08:00`**, **`12:00`**, **`16:00`** e **`20:00`** (fuso `Europe/Rome`).
+   - Leggi [`SKILL_TELEGRAM_BRIDGE.md`](./SKILL_TELEGRAM_BRIDGE.md) (Sez. 2.5) e **fornisci direttamente in chat il Template Prompt Ufficiale pronto da copiare** (in blocco da 4 backtick) da inserire nelle 4 automazioni (o per generarle tramite prompt in *Automations*).
+
+---
+
+## Step 7 — WhatsApp Web & Telegram Web (Opzionale)
+Se l'utente desidera leggere chat, trascrivere vocali o preparare bozze sicure su WhatsApp/Telegram:
+0. **Controllo preliminare (già configurati allo Step 5i?)**: prima di dire all'utente che WhatsApp Web o Telegram Web sono da configurare, verifica silenziosamente se le sessioni risultano già autenticate su **`ChromeBackOffice :9223`** (es. con `whatsapp_tool.py status` / `telegram_web_tool.py status` o ispezionando le tab su `:9223`). Se risultano già connessi, confermalo subito senza chiedere una nuova scansione QR!
+1. Solo se non sono ancora autenticati, apri la sessione isolata **`ChromeBackOffice`** (`python tools/chrome_backoffice.py show`) su WhatsApp Web / Telegram Web per la scansione QR (una tantum).
+2. Verifica il funzionamento in sola lettura secondo [`SKILL_WHATSAPP_COWORKING.md`](./SKILL_WHATSAPP_COWORKING.md) / [`SKILL_TELEGRAM_WEB_COWORKING.md`](./SKILL_TELEGRAM_WEB_COWORKING.md).
+
+---
+
+## Step 8 — Backup Cloud GitHub & Accesso Remoto/Mobile (Opzionale ma Consigliato)
+L'Installer GUI crea il repository utente `back-office-utente-<slug>` in locale (`git init`). Per attivare il backup automatico ogni 3 ore su GitHub privato:
+1. Crea (o fai creare all'utente) un repository **privato** su GitHub (es. `<utente>/back-office-utente-<slug>`).
+2. Genera la Deploy Key RW isolata e aggiorna il remote `origin`:
+   ```powershell
+   python tools/setup_backoffice_env.py setup-ssh-key --slug <slug> --repo-ssh <owner>/<repo> --json
+   ```
+   Aggiungi la chiave pubblica restituita in *Settings -> Deploy keys* del repo utente spuntando **Allow write access**.
+3. Attiva lo Scheduled Task silenzioso di backup ogni 3 ore:
+   ```powershell
+   python tools/setup_backoffice_env.py install-autosync --json
+   ```
+4. **Accesso Remoto / Mobile Antigravity (`SYS-002`)**: se l'utente desidera usare Antigravity anche da remoto/smartphone, attiva *Remote Control* nelle impostazioni di Antigravity e segui [`Procedure/_sistema/SYS-002-sincronizzazione-regole-globali/PROCEDURA.md`](../Procedure/_sistema/SYS-002-sincronizzazione-regole-globali/PROCEDURA.md) per sincronizzare le regole.
+
+---
+
+## Step 9 — Moduli Opzionali & Extra (Opzionale)
+- **Plugin Opzionali** (`disabled: true` di default): se utili all'utente, guidalo ad abilitare in *Plugins Manager* di Antigravity **`preventivi-auto`** (risposte automatiche a preventivi), **`scadenze-ordini`** (riconciliazione fatture/banca) o **`video-studio`**.
+- **Cloudflare Mail Bridge**: solo se l'utente vuole accedere alle email anche da remoto/VM, configura il Worker con `infra/cloudflare_mail_bridge/provision_worker.py`.
+
+---
+
+## Step 10 — Smoke Test Finale Live
+Prima di chiudere l'onboarding, esegui 3 verifiche rapide:
+1. **Anteprima Documenti**: apri un documento di prova (o il profilo aziendale) nella Finestra di anteprima in Antigravity (`sidecar://backoffice-suite/docx_preview/`).
+2. **Memoria Operativa**: testa `python tools/memory_manager.py recall --prompt "profilo azienda"`.
+3. **Bozza Email Sicura (Safe Drafts)**: se configurata la posta, crea una bozza di prova (senza mai inviarla) per mostrare il flusso di supervisione umana.
+
+Concludi con un riepilogo semplice dei canali attivi e suggerisci di aprire una **nuova chat (`+ New Conversation`)** per iniziare il lavoro quotidiano.

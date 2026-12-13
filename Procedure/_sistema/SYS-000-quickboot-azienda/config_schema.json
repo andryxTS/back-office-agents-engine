@@ -1,0 +1,367 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ProfiloAziendaSchemaV2",
+  "description": "JSON Schema Draft 7 (v2.0) per la validazione di <USER_ROOT>/config/profilo_azienda.json nell'harness Antigravity 2.0 Back-Office",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "meta",
+    "anagrafica",
+    "coordinate_bancarie",
+    "canali_comunicazione",
+    "ecosistema_software",
+    "archivi_e_integrazioni"
+  ],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "updated_at", "profile_slug", "onboarding_status"],
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "2.0",
+          "description": "Versione canonica dello schema del profilo aziendale"
+        },
+        "updated_at": {
+          "type": "string",
+          "description": "Timestamp ISO 8601 dell'ultimo aggiornamento"
+        },
+        "profile_slug": {
+          "type": "string",
+          "description": "Identificativo slug del profilo utente (es. sergon)"
+        },
+        "onboarding_status": {
+          "type": "string",
+          "enum": ["NON CONFIGURATO", "PARTIAL", "CONFIGURATO", "COMPLETO"],
+          "description": "Stato complessivo dell'onboarding aziendale"
+        }
+      }
+    },
+    "anagrafica": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ragione_sociale",
+        "forma_giuridica",
+        "partita_iva",
+        "codice_fiscale",
+        "codice_sdi",
+        "regime_fiscale",
+        "sede_legale",
+        "rappresentante_legale",
+        "codici_ateco"
+      ],
+      "properties": {
+        "ragione_sociale": { "type": "string" },
+        "forma_giuridica": { "type": "string" },
+        "partita_iva": { "type": "string" },
+        "codice_fiscale": { "type": "string" },
+        "codice_sdi": { "type": "string" },
+        "regime_fiscale": { "type": "string" },
+        "sede_legale": { "type": "string" },
+        "rappresentante_legale": { "type": "string" },
+        "codici_ateco": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["codice", "descrizione", "ruolo"],
+            "properties": {
+              "codice": { "type": "string", "minLength": 1 },
+              "descrizione": { "type": "string" },
+              "ruolo": { "type": "string", "enum": ["primario", "secondario"] }
+            }
+          }
+        }
+      }
+    },
+    "coordinate_bancarie": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["iban_principali", "altri_rapporti"],
+      "properties": {
+        "iban_principali": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["iban"],
+            "properties": {
+              "etichetta": { "type": "string" },
+              "banca": { "type": "string" },
+              "iban": { "type": "string", "minLength": 1 },
+              "bic": { "type": "string" },
+              "abi": { "type": "string" },
+              "cab": { "type": "string" },
+              "cin": { "type": "string" },
+              "numero_conto": { "type": "string" },
+              "principale": { "type": "boolean" }
+            }
+          }
+        },
+        "altri_rapporti": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tipo", "etichetta", "numero"],
+            "properties": {
+              "tipo": { "type": "string", "minLength": 1 },
+              "etichetta": { "type": "string" },
+              "numero": { "type": "string", "minLength": 1 },
+              "istituto": { "type": "string" },
+              "note": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "canali_comunicazione": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["email_ordinaria", "pec", "calendario_primario", "email_accounts", "telegram"],
+      "properties": {
+        "email_ordinaria": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tipo", "indirizzo_primario", "indirizzo_secondario", "stato"],
+          "properties": {
+            "tipo": { "type": "string" },
+            "indirizzo_primario": { "type": "string" },
+            "indirizzo_secondario": { "type": "string" },
+            "stato": { "type": "string" }
+          }
+        },
+        "pec": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["indirizzo", "provider", "account_key", "cartella_locale_eml", "stato"],
+          "properties": {
+            "indirizzo": { "type": "string" },
+            "provider": { "type": "string" },
+            "account_key": { "type": "string" },
+            "cartella_locale_eml": { "type": "string" },
+            "stato": { "type": "string" }
+          }
+        },
+        "calendario_primario": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tipo", "account", "stato"],
+          "properties": {
+            "tipo": { "type": "string" },
+            "account": { "type": "string" },
+            "stato": { "type": "string" }
+          }
+        },
+        "email_accounts": {
+          "type": "array",
+          "description": "Caselle email e PEC configurate (solo metadati non sensibili; password e token nel Vault)",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["alias", "email", "imap_host"],
+            "properties": {
+              "alias": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$",
+                "description": "Slug identificativo univoco dell'account"
+              },
+              "email": {
+                "type": "string",
+                "format": "email",
+                "description": "Indirizzo email o PEC completo"
+              },
+              "display_name": {
+                "type": "string",
+                "description": "Nome visualizzato mittente"
+              },
+              "tipo": {
+                "type": "string",
+                "enum": ["standard", "pec"],
+                "default": "standard"
+              },
+              "provider": {
+                "type": "string",
+                "description": "Provider email/PEC (es. netsons, aruba, aruba_pec, legalmail, cpanel)"
+              },
+              "imap_host": {
+                "type": "string",
+                "minLength": 1
+              },
+              "imap_port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "default": 993
+              },
+              "imap_ssl": {
+                "type": "boolean",
+                "default": true
+              },
+              "smtp_host": {
+                "type": "string"
+              },
+              "smtp_port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "default": 465
+              },
+              "smtp_ssl": {
+                "type": "boolean",
+                "default": true
+              },
+              "drafts_folder": {
+                "type": "string",
+                "description": "Cartella IMAP bozze (es. INBOX.Drafts)"
+              },
+              "sent_folder": {
+                "type": "string",
+                "description": "Cartella IMAP inviata (es. INBOX.Sent)"
+              },
+              "is_default": {
+                "type": "boolean",
+                "default": false
+              },
+              "transport": {
+                "type": "string",
+                "enum": ["auto", "direct", "worker"],
+                "default": "auto"
+              },
+              "stato": {
+                "type": "string",
+                "enum": ["CONFIGURATO", "DISABILITATO"],
+                "default": "CONFIGURATO"
+              }
+            }
+          }
+        },
+        "telegram": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bot_username",
+            "bot_token_env",
+            "users_file",
+            "percorso_inbox",
+            "finestra_raggruppamento_sec",
+            "strict_mode",
+            "stato"
+          ],
+          "properties": {
+            "bot_username": { "type": "string" },
+            "bot_token_env": { "type": "string" },
+            "users_file": { "type": "string" },
+            "percorso_inbox": { "type": "string" },
+            "finestra_raggruppamento_sec": { "type": "integer", "minimum": 0 },
+            "strict_mode": { "type": "boolean" },
+            "stato": { "type": "string" },
+            "allowed_senders": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "ecosistema_software": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gestionale", "crm", "home_banking", "formati_preferiti"],
+      "properties": {
+        "gestionale": { "type": "string" },
+        "crm": { "type": "string" },
+        "home_banking": { "type": "string" },
+        "formati_preferiti": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "archivi_e_integrazioni": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest_archivi",
+        "rubrica_contatti",
+        "database_sqlite_primario",
+        "bacheca_agenti"
+      ],
+      "properties": {
+        "manifest_archivi": { "type": "string" },
+        "rubrica_contatti": { "type": "string" },
+        "database_sqlite_primario": { "type": "string" },
+        "bacheca_agenti": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "backend",
+            "drive_folder_name",
+            "drive_folder_id",
+            "local_folder_path",
+            "stato"
+          ],
+          "properties": {
+            "backend": { "type": "string", "enum": ["gdrive", "local"] },
+            "drive_folder_name": { "type": "string" },
+            "drive_folder_id": { "type": "string" },
+            "local_folder_path": { "type": "string" },
+            "stato": { "type": "string" }
+          }
+        },
+        "work_sources": {
+          "type": "array",
+          "description": "Sorgenti documentali cloud/mirror configurate per l'azienda (metadati portabili, zero path locali Windows)",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
+              "description": { "type": "string" },
+              "remote_folder_name": { "type": "string" },
+              "remote_folder_id": { "type": "string" },
+              "max_file_mb": { "type": "number", "minimum": 1 },
+              "extensions_profile": { "type": "string", "enum": ["office", "all", "custom"] },
+              "allowed_extensions": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "include_sqlite": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "percorsi_locali": {
+      "type": "object",
+      "deprecated": true,
+      "description": "Opzionale/legacy: i percorsi assoluti di macchina sono migrati in config/local_machine.json (gitignored) tramite `quickboot_manager.py migrate-local-paths`.",
+      "additionalProperties": false,
+      "properties": {
+        "_fase2_note": { "type": "string" },
+        "cartella_documenti_lavoro": { "type": "string" },
+        "archivio_nas": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "percorso": { "type": "string" },
+            "indice_fts_attivo": { "type": "boolean" },
+            "stato": { "type": "string" }
+          }
+        },
+        "scansioni_inbox": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "percorso": { "type": "string" },
+            "stato": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

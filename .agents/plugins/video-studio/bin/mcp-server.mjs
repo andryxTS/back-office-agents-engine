@@ -1,0 +1,1784 @@
+#!/usr/bin/env node
+/**
+ * mcp-server.mjs
+ * --------------
+ * Server MCP (Model Context Protocol) zero-dipendenze su Node.js v20+ ESM
+ * per il plugin `video-studio` ("Video & Audio Studio", `ui://video-studio/studio.html`).
+ *
+ * Include un micro-server HTTP locale su 127.0.0.1:<porta_effimera> con:
+ *  - token casuale per sessione (32 byte hex)
+ *  - allow-list in memoria (mediaId -> percorso reale; zero path traversal)
+ *  - supporto completo HTTP 206 Partial Content (Range requests) + CORS
+ *    per streaming fluido di file video/audio di grandi dimensioni nell'iframe MCP App.
+ *
+ * Trasporto MCP: JSON-RPC 2.0 newline-delimited UTF-8 su stdin/stdout.
+ * Regola ferrea: MAI scrivere log su stdout (solo process.stderr).
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PLUGIN_ROOT = path.resolve(__dirname, '..');
+
+function resolveEngineRoot() {
+  const relMarker = path.join('tools', 'video', 'video_studio_engine.py');
+  const envDir = String(process.env.BACKOFFICE_ENGINE_DIR || '').trim();
+  if (envDir) {
+    const cand = path.resolve(envDir);
+    if (fs.existsSync(path.join(cand, relMarker))) return cand;
+  }
+
+  let cur = PLUGIN_ROOT;
+  for (let i = 0; i < 8; i++) {
+    if (fs.existsSync(path.join(cur, relMarker))) return cur;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+
+  const homeDefault = path.join(os.homedir(), 'BackOffice', 'back-office-agents-suite');
+  if (fs.existsSync(path.join(homeDefault, relMarker))) return homeDefault;
+
+  const cwd = process.cwd();
+  if (fs.existsSync(path.join(cwd, relMarker))) return cwd;
+
+  return path.resolve(PLUGIN_ROOT, '..', '..', '..');
+}
+
+const ENGINE_ROOT = resolveEngineRoot();
+const ENGINE_PY_PATH = path.join(ENGINE_ROOT, 'tools', 'video', 'video_studio_engine.py');
+const DEFAULT_STUDIO_HTML = path.join(PLUGIN_ROOT, 'dist', 'studio.html');
+
+const RESOURCE_URI = 'ui://video-studio/studio.html';
+const RESOURCE_MIME = 'text/html;profile=mcp-app';
+const SERVER_INFO = { name: 'video-studio', version: '1.0.0' };
+const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
+
+// Parse CLI --data-dir=...
+function parseDataDir() {
+  for (const arg of process.argv.slice(2)) {
+    if (arg.startsWith('--data-dir=')) {
+      const val = arg.slice('--data-dir='.length).trim();
+      if (val && !val.includes('${PLUGIN_DATA}')) {
+        return path.resolve(val);
+      }
+    }
+  }
+  const envData = String(process.env.ANTIGRAVITY_PLUGIN_DATA || process.env.PLUGIN_DATA || '').trim();
+  if (envData && !envData.includes('${PLUGIN_DATA}')) {
+    return path.resolve(envData);
+  }
+  return path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'video-studio');
+}
+
+const DATA_DIR = parseDataDir();
+const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
+const PROXIES_DIR = path.join(DATA_DIR, 'proxies');
+const EXPORTS_DIR = path.join(DATA_DIR, 'exports');
+const RECENT_PATH = path.join(DATA_DIR, 'recent.json');
+const OUTPUT_INDEX_PATH = path.join(DATA_DIR, 'output_index.json');
+const PREVIEW_WAVEFORM_CACHE = new Map(); // `${previewPath}|${mtimeMs}|${size}` -> { meta, waveform }
+
+fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+fs.mkdirSync(PROXIES_DIR, { recursive: true });
+fs.mkdirSync(EXPORTS_DIR, { recursive: true });
+
+function logErr(...parts) {
+  process.stderr.write(`[video-studio] ${parts.join(' ')}\n`);
+}
+
+function sendJsonRpc(message) {
+  process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+
+function sendResult(id, result) {
+  sendJsonRpc({ jsonrpc: '2.0', id, result });
+}
+
+function sendError(id, code, message, data) {
+  const err = { code, message };
+  if (data !== undefined) err.data = data;
+  sendJsonRpc({ jsonrpc: '2.0', id, error: err });
+}
+
+// -----------------------------------------------------------------------------
+// Embedded Localhost HTTP Range Media Server (127.0.0.1:0)
+// -----------------------------------------------------------------------------
+const SESSION_TOKEN = crypto.randomBytes(24).toString('hex');
+const MEDIA_REGISTRY = new Map(); // mediaId -> { filePath, mimeType }
+const PATH_TO_MEDIA_ID = new Map(); // filePath -> mediaId
+let mediaPort = 0;
+
+function mimeForExt(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  const map = {
+    '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.webm': 'video/webm',
+    '.mkv': 'video/x-matroska',
+    '.avi': 'video/x-msvideo',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.aac': 'audio/aac',
+    '.flac': 'audio/flac',
+    '.ogg': 'audio/ogg',
+    '.opus': 'audio/opus',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
+function registerMediaFile(filePath) {
+  const resolved = path.resolve(filePath);
+  if (PATH_TO_MEDIA_ID.has(resolved)) {
+    const existingId = PATH_TO_MEDIA_ID.get(resolved);
+    return `http://127.0.0.1:${mediaPort}/media/${existingId}?token=${SESSION_TOKEN}`;
+  }
+  const id = crypto.randomBytes(12).toString('hex');
+  MEDIA_REGISTRY.set(id, { filePath: resolved, mimeType: mimeForExt(resolved) });
+  PATH_TO_MEDIA_ID.set(resolved, id);
+  return `http://127.0.0.1:${mediaPort}/media/${id}?token=${SESSION_TOKEN}`;
+}
+
+function createMediaServer() {
+  return http.createServer((req, res) => {
+    const corsHeaders = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': 'Range, Content-Type',
+      'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+      'Cache-Control': 'no-store',
+    };
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, corsHeaders);
+      res.end('Method Not Allowed');
+      return;
+    }
+
+    let urlObj;
+    try {
+      urlObj = new URL(req.url || '/', `http://127.0.0.1:${mediaPort}`);
+    } catch {
+      res.writeHead(400, corsHeaders);
+      res.end('Bad Request');
+      return;
+    }
+
+    const token = urlObj.searchParams.get('token') || '';
+    if (!token || token !== SESSION_TOKEN) {
+      res.writeHead(403, corsHeaders);
+      res.end('Forbidden');
+      return;
+    }
+
+    const match = urlObj.pathname.match(/^\/media\/([a-f0-9]+)$/i);
+    if (!match) {
+      res.writeHead(404, corsHeaders);
+      res.end('Not Found');
+      return;
+    }
+
+    const entry = MEDIA_REGISTRY.get(match[1]);
+    if (!entry || !fs.existsSync(entry.filePath)) {
+      res.writeHead(404, corsHeaders);
+      res.end('Media Not Found');
+      return;
+    }
+
+    let stat;
+    try {
+      stat = fs.statSync(entry.filePath);
+    } catch {
+      res.writeHead(500, corsHeaders);
+      res.end('Stat Error');
+      return;
+    }
+
+    const fileSize = stat.size;
+    const rangeHeader = req.headers.range;
+
+    if (rangeHeader) {
+      const m = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader).trim());
+      if (!m) {
+        res.writeHead(416, { ...corsHeaders, 'Content-Range': `bytes */${fileSize}` });
+        res.end();
+        return;
+      }
+      let start = m[1] ? parseInt(m[1], 10) : 0;
+      let end = m[2] ? parseInt(m[2], 10) : Math.min(fileSize - 1, start + 2 * 1024 * 1024 - 1);
+      if (Number.isNaN(start) || Number.isNaN(end) || start >= fileSize || start > end) {
+        res.writeHead(416, { ...corsHeaders, 'Content-Range': `bytes */${fileSize}` });
+        res.end();
+        return;
+      }
+      end = Math.min(end, fileSize - 1);
+      const chunkSize = end - start + 1;
+      res.writeHead(206, {
+        ...corsHeaders,
+        'Content-Type': entry.mimeType,
+        'Accept-Ranges': 'bytes',
+        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Content-Length': String(chunkSize),
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const stream = fs.createReadStream(entry.filePath, { start, end });
+      stream.on('error', () => {
+        if (!res.headersSent) res.writeHead(500, corsHeaders);
+        res.end();
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    res.writeHead(200, {
+      ...corsHeaders,
+      'Content-Type': entry.mimeType,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(fileSize),
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(entry.filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500, corsHeaders);
+      res.end();
+    });
+    stream.pipe(res);
+  });
+}
+
+// -----------------------------------------------------------------------------
+// Project Persistence Helpers (v2 Directory Layout + Legacy Backward Compat)
+// -----------------------------------------------------------------------------
+function hashPath(filePath) {
+  return crypto.createHash('sha1').update(path.resolve(filePath).toLowerCase()).digest('hex').slice(0, 12);
+}
+
+function projectDirPath(filePath) {
+  return path.join(PROJECTS_DIR, hashPath(filePath));
+}
+
+function legacyProjectFilePath(filePath) {
+  return path.join(PROJECTS_DIR, `${hashPath(filePath)}.edl.json`);
+}
+
+function projectFilePath(filePath) {
+  return path.join(projectDirPath(filePath), 'project.edl.json');
+}
+
+function projectManifestPath(filePath) {
+  return path.join(projectDirPath(filePath), 'project_manifest.json');
+}
+
+function projectRecipePath(filePath) {
+  return path.join(projectDirPath(filePath), 'render_recipe.py');
+}
+
+function projectRecipePrevPath(filePath) {
+  return path.join(projectDirPath(filePath), 'render_recipe.prev.py');
+}
+
+function loadOutputIndex() {
+  if (!fs.existsSync(OUTPUT_INDEX_PATH)) {
+    return { byOutput: {}, bySource: {} };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(OUTPUT_INDEX_PATH, 'utf8'));
+    return {
+      byOutput: parsed && typeof parsed.byOutput === 'object' && parsed.byOutput ? parsed.byOutput : {},
+      bySource: parsed && typeof parsed.bySource === 'object' && parsed.bySource ? parsed.bySource : {},
+    };
+  } catch {
+    return { byOutput: {}, bySource: {} };
+  }
+}
+
+function saveOutputIndex(idx) {
+  fs.writeFileSync(OUTPUT_INDEX_PATH, JSON.stringify(idx, null, 2), 'utf8');
+}
+
+function indexProjectPaths(sourcePath, outputPaths = []) {
+  const resolvedSource = path.resolve(sourcePath);
+  const pHash = hashPath(resolvedSource);
+  const idx = loadOutputIndex();
+  idx.bySource[normalizePathForCompare(resolvedSource)] = pHash;
+  const indexed = [];
+  for (const outP of outputPaths || []) {
+    if (!outP || typeof outP !== 'string') continue;
+    const resolvedOut = path.resolve(outP);
+    if (normalizePathForCompare(resolvedOut) === normalizePathForCompare(resolvedSource)) continue;
+    idx.byOutput[normalizePathForCompare(resolvedOut)] = {
+      projectHash: pHash,
+      sourcePath: resolvedSource,
+      updatedAt: new Date().toISOString(),
+    };
+    indexed.push(resolvedOut);
+  }
+  saveOutputIndex(idx);
+  return indexed;
+}
+
+function resolveCanonicalSourcePath(inputPath) {
+  const clean = String(inputPath || '').trim();
+  if (!clean) {
+    return { sourcePath: '', resolvedFromOutput: false, requestedOutputPath: '', projectHash: '' };
+  }
+  const resolved = path.resolve(clean);
+  const idx = loadOutputIndex();
+  const entry = idx.byOutput[normalizePathForCompare(resolved)];
+  if (entry && entry.sourcePath && fs.existsSync(entry.sourcePath)) {
+    return {
+      sourcePath: path.resolve(entry.sourcePath),
+      resolvedFromOutput: true,
+      requestedOutputPath: resolved,
+      projectHash: entry.projectHash || hashPath(entry.sourcePath),
+    };
+  }
+  return {
+    sourcePath: resolved,
+    resolvedFromOutput: false,
+    requestedOutputPath: '',
+    projectHash: hashPath(resolved),
+  };
+}
+
+function loadSavedProject(filePath) {
+  const { sourcePath } = resolveCanonicalSourcePath(filePath);
+  const newPath = projectFilePath(sourcePath);
+  if (fs.existsSync(newPath)) {
+    try {
+      return JSON.parse(fs.readFileSync(newPath, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+  const legacyPath = legacyProjectFilePath(sourcePath);
+  if (fs.existsSync(legacyPath)) {
+    try {
+      return JSON.parse(fs.readFileSync(legacyPath, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function saveProjectData(filePath, edl, opts = {}) {
+  const { sourcePath } = resolveCanonicalSourcePath(filePath);
+  const resolved = path.resolve(sourcePath);
+  const dir = projectDirPath(resolved);
+  fs.mkdirSync(dir, { recursive: true });
+  const p = projectFilePath(resolved);
+  const existing = loadSavedProject(resolved);
+  let nextLastSent = existing?.lastSent || null;
+  if (opts.lastSent !== undefined) {
+    nextLastSent = opts.lastSent;
+  } else if (opts.updateLastSent) {
+    const prevVer = Number(existing?.lastSent?.version || 0);
+    nextLastSent = {
+      version: prevVer + 1,
+      sentAt: new Date().toISOString(),
+      edl: JSON.parse(JSON.stringify(edl || {})),
+    };
+  }
+  const record = {
+    sourcePath: resolved,
+    fileName: path.basename(resolved),
+    updatedAt: new Date().toISOString(),
+    edl: edl || {},
+    ...(nextLastSent ? { lastSent: nextLastSent } : {}),
+  };
+  fs.writeFileSync(p, JSON.stringify(record, null, 2), 'utf8');
+  indexProjectPaths(resolved, []);
+  touchRecent(resolved, edl);
+  return { projectFile: p, record };
+}
+
+function dedupePathList(existingList, addList) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of [...(Array.isArray(existingList) ? existingList : []), ...(Array.isArray(addList) ? addList : [])]) {
+    if (!raw || typeof raw !== 'string') continue;
+    const resolved = path.resolve(raw);
+    const key = normalizePathForCompare(resolved);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(resolved);
+    }
+  }
+  return out;
+}
+
+function loadProjectManifest(filePath) {
+  const { sourcePath } = resolveCanonicalSourcePath(filePath);
+  const mp = projectManifestPath(sourcePath);
+  if (!fs.existsSync(mp)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(mp, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function saveProjectManifest(filePath, patch = {}) {
+  const { sourcePath } = resolveCanonicalSourcePath(filePath);
+  const resolved = path.resolve(sourcePath);
+  const dir = projectDirPath(resolved);
+  fs.mkdirSync(dir, { recursive: true });
+  const existing = loadProjectManifest(resolved) || {
+    projectHash: hashPath(resolved),
+    sourcePath: resolved,
+    masterCleanPath: '',
+    outputPaths: [],
+    previewPath: '',
+    previewUpdatedAt: null,
+    previewVersion: 0,
+    previewHasCustomAudio: false,
+    timeMap: [],
+    alignmentValid: true,
+    alignmentReason: '',
+    coverPaths: [],
+    audioAssets: [],
+    brandId: '',
+    edlVersion: 1,
+    recipePath: fs.existsSync(projectRecipePath(resolved)) ? projectRecipePath(resolved) : '',
+    updatedAt: new Date().toISOString(),
+  };
+
+  const next = { ...existing, projectHash: hashPath(resolved), sourcePath: resolved };
+  if (typeof patch.masterCleanPath === 'string') next.masterCleanPath = patch.masterCleanPath ? path.resolve(patch.masterCleanPath) : '';
+  if (Array.isArray(patch.outputPaths)) next.outputPaths = dedupePathList(existing.outputPaths, patch.outputPaths);
+  if (Array.isArray(patch.coverPaths)) next.coverPaths = dedupePathList(existing.coverPaths, patch.coverPaths);
+  if (Array.isArray(patch.audioAssets)) next.audioAssets = dedupePathList(existing.audioAssets, patch.audioAssets);
+  if (typeof patch.brandId === 'string') next.brandId = patch.brandId;
+  if (typeof patch.edlVersion === 'number') next.edlVersion = patch.edlVersion;
+  if (typeof patch.previewHasCustomAudio === 'boolean') next.previewHasCustomAudio = patch.previewHasCustomAudio;
+  if (Array.isArray(patch.timeMap)) next.timeMap = patch.timeMap;
+  if (typeof patch.alignmentValid === 'boolean') next.alignmentValid = patch.alignmentValid;
+  if (typeof patch.alignmentReason === 'string') next.alignmentReason = patch.alignmentReason;
+
+  if (typeof patch.previewPath === 'string' && patch.previewPath.trim()) {
+    const resolvedPrev = path.resolve(patch.previewPath.trim());
+    next.previewPath = resolvedPrev;
+    next.previewUpdatedAt = patch.previewUpdatedAt || new Date().toISOString();
+    next.previewVersion =
+      typeof patch.previewVersion === 'number' && patch.previewVersion > 0
+        ? patch.previewVersion
+        : Number(existing.previewVersion || 0) + 1;
+    // Invalidate waveform cache for this preview path
+    for (const k of PREVIEW_WAVEFORM_CACHE.keys()) {
+      if (k.startsWith(`${resolvedPrev}|`)) PREVIEW_WAVEFORM_CACHE.delete(k);
+    }
+  }
+  const rPath = projectRecipePath(resolved);
+  next.recipePath = fs.existsSync(rPath) ? rPath : (patch.recipePath || existing.recipePath || '');
+  next.updatedAt = new Date().toISOString();
+
+  const mp = projectManifestPath(resolved);
+  fs.writeFileSync(mp, JSON.stringify(next, null, 2), 'utf8');
+  const toIndex = [...(next.outputPaths || [])];
+  if (next.previewPath) toIndex.push(next.previewPath);
+  const indexedOutputs = indexProjectPaths(resolved, toIndex);
+  return { manifestPath: mp, manifest: next, indexedOutputs };
+}
+
+async function buildPreviewPayload(sourcePath) {
+  const manifest = loadProjectManifest(sourcePath);
+  if (!manifest || !manifest.previewPath || !fs.existsSync(manifest.previewPath)) {
+    return null;
+  }
+  let stat;
+  try {
+    stat = fs.statSync(manifest.previewPath);
+  } catch {
+    return null;
+  }
+  const cacheKey = `${manifest.previewPath}|${stat.mtimeMs}|${stat.size}`;
+  let cached = PREVIEW_WAVEFORM_CACHE.get(cacheKey);
+  if (!cached) {
+    const probeRes = await runEngine(
+      'probe_and_waveform',
+      { path: manifest.previewPath, proxy_dir: PROXIES_DIR, max_peaks: 5000 },
+      30000
+    );
+    if (probeRes && probeRes.ok) {
+      cached = { meta: probeRes.meta, waveform: probeRes.waveform };
+      PREVIEW_WAVEFORM_CACHE.set(cacheKey, cached);
+    }
+  }
+  const baseUrl = registerMediaFile(manifest.previewPath);
+  const previewUrl = `${baseUrl}&v=${Math.round(stat.mtimeMs)}`;
+  return {
+    previewUrl,
+    previewPath: manifest.previewPath,
+    previewUpdatedAt: manifest.previewUpdatedAt || new Date(stat.mtimeMs).toISOString(),
+    previewVersion: Number(manifest.previewVersion || 1),
+    previewDuration: Number(cached?.meta?.duration || 0),
+    previewHasCustomAudio: Boolean(manifest.previewHasCustomAudio),
+    previewWaveform: cached?.waveform || null,
+    timeMap: Array.isArray(manifest.timeMap) ? manifest.timeMap : [],
+    alignmentValid: manifest.alignmentValid !== false,
+    alignmentReason: String(manifest.alignmentReason || ''),
+  };
+}
+
+function loadRecentList() {
+  if (!fs.existsSync(RECENT_PATH)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(RECENT_PATH, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function touchRecent(filePath, edl = null) {
+  const resolved = path.resolve(filePath);
+  const list = loadRecentList().filter((item) => item && item.path !== resolved);
+  list.unshift({
+    path: resolved,
+    name: path.basename(resolved),
+    updatedAt: new Date().toISOString(),
+    markersCount: Array.isArray(edl?.markers) ? edl.markers.length : 0,
+    annotationsCount: Array.isArray(edl?.annotations) ? edl.annotations.length : 0,
+    splitsCount: Array.isArray(edl?.splits) ? edl.splits.length : 0,
+  });
+  fs.writeFileSync(RECENT_PATH, JSON.stringify(list.slice(0, 20), null, 2), 'utf8');
+}
+
+// -----------------------------------------------------------------------------
+// Python Engine Runner
+// -----------------------------------------------------------------------------
+function resolvePythonCommand() {
+  const envPy = (process.env.VIDEO_STUDIO_PYTHON || process.env.BACKOFFICE_PYTHON || '').trim();
+  if (envPy) return { bin: envPy, prefix: [] };
+  return { bin: process.platform === 'win32' ? 'python' : 'python3', prefix: [] };
+}
+
+function runEngine(action, payload = {}, timeoutMs = 45000) {
+  return new Promise((resolve) => {
+    const { bin, prefix } = resolvePythonCommand();
+    const args = [...prefix, '-u', ENGINE_PY_PATH, action, '--stdin'];
+    const env = {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+    };
+
+    let settled = false;
+    const finish = (obj) => {
+      if (!settled) {
+        settled = true;
+        resolve(obj);
+      }
+    };
+
+    let child;
+    try {
+      child = spawn(bin, args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env,
+      });
+    } catch (err) {
+      return finish({ ok: false, error: `Impossibile avviare video_studio_engine.py: ${err.message}` });
+    }
+
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish({ ok: false, error: 'Operazione interrotta per superamento del tempo limite.' });
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      logErr(`Engine spawn error (${action}):`, err.message);
+      finish({ ok: false, error: 'Motore video locale non disponibile.' });
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (stderr.trim()) {
+        logErr(`Engine stderr (${action}):`, stderr.trim().slice(0, 400));
+      }
+      const trimmed = stdout.trim();
+      if (!trimmed) {
+        return finish({
+          ok: false,
+          error: code === 0 ? 'Risposta vuota dal motore video.' : 'Errore durante elaborazione media.',
+        });
+      }
+      try {
+        return finish(JSON.parse(trimmed));
+      } catch {
+        const lines = trimmed.split(/\r?\n/).filter(Boolean);
+        for (let i = lines.length - 1; i >= 0; i -= 1) {
+          try {
+            return finish(JSON.parse(lines[i]));
+          } catch {
+            // continue
+          }
+        }
+        return finish({ ok: false, error: 'Formato risposta non valido dal motore video.' });
+      }
+    });
+
+    try {
+      child.stdin.write(JSON.stringify(payload || {}));
+      child.stdin.end();
+    } catch {
+      // ignore
+    }
+  });
+}
+
+// -----------------------------------------------------------------------------
+// Antigravity ConversationService Helpers (Global View -> New Chat in Back-Office)
+// -----------------------------------------------------------------------------
+function normalizePathForCompare(p) {
+  let clean = String(p || '').trim();
+  if (/^file:\/\//i.test(clean)) {
+    clean = clean.replace(/^file:\/\//i, '');
+    if (/^\/[a-zA-Z]:/.test(clean) || /^\/[a-zA-Z]%3A/i.test(clean)) {
+      clean = clean.slice(1);
+    }
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {
+      // ignore malformed URI
+    }
+  }
+  clean = clean.replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? clean.toLowerCase() : clean;
+}
+
+function isExcludedServiceProject(id, name) {
+  const cleanId = String(id || '').trim().toLowerCase();
+  const cleanName = String(name || '').trim().toLowerCase();
+  if (!cleanId || cleanId === 'default-cli-project') return true;
+  if (cleanName.includes('centro notifiche')) return true;
+  if (cleanName.includes('/')) return true;
+  return false;
+}
+
+function resolveBackOfficeProject() {
+  const engineNorm = normalizePathForCompare(ENGINE_ROOT);
+  const projectsDir = path.join(os.homedir(), '.gemini', 'config', 'projects');
+  let best = null; // { score, projectId, projectName }
+  let envProjectMatch = null;
+  const envProjId = String(process.env.ANTIGRAVITY_PROJECT_ID || '').trim();
+
+  if (fs.existsSync(projectsDir)) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(projectsDir).filter((f) => f.endsWith('.json'));
+    } catch {
+      entries = [];
+    }
+    for (const file of entries) {
+      try {
+        const raw = fs.readFileSync(path.join(projectsDir, file), 'utf8');
+        const data = JSON.parse(raw);
+        if (!data || typeof data !== 'object') continue;
+        const projId = String(data.id || path.parse(file).name).trim();
+        const projName = String(data.name || '').trim();
+        if (isExcludedServiceProject(projId, projName)) continue;
+
+        const resources = Array.isArray(data?.projectResources?.resources)
+          ? data.projectResources.resources
+          : [];
+        const uris = resources
+          .map((r) => r?.gitFolder?.folderUri || r?.folderUri || '')
+          .filter(Boolean)
+          .map(normalizePathForCompare);
+
+        let score = 0;
+        if (uris.some((u) => u === engineNorm || u.endsWith('/back-office-agents-suite'))) {
+          score = 100;
+        } else if (projName.toLowerCase().includes('back-office')) {
+          score = 50;
+        }
+
+        if (envProjId && projId === envProjId) {
+          envProjectMatch = { projectId: projId, projectName: projName || 'Back-Office', score };
+        }
+
+        if (score > 0 && (!best || score > best.score)) {
+          best = { score, projectId: projId, projectName: projName || 'Back-Office' };
+        }
+      } catch {
+        // ignore invalid json
+      }
+    }
+  }
+
+  if (envProjectMatch && envProjectMatch.score >= 100) {
+    return { projectId: envProjectMatch.projectId, projectName: envProjectMatch.projectName };
+  }
+  if (best) {
+    return { projectId: best.projectId, projectName: best.projectName };
+  }
+  if (envProjectMatch) {
+    return { projectId: envProjectMatch.projectId, projectName: envProjectMatch.projectName };
+  }
+  if (envProjId && !isExcludedServiceProject(envProjId, '')) {
+    return { projectId: envProjId, projectName: 'Back-Office' };
+  }
+  return { projectId: '', projectName: 'Back-Office' };
+}
+
+function createAntigravityConversation({
+  title = 'Video & Audio Studio',
+  prompt = '',
+  model = 'flash',
+  tags = ['video-studio'],
+} = {}) {
+  return new Promise((resolve) => {
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      return resolve({ ok: false, error: 'Prompt vuoto.' });
+    }
+    const addr = String(process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+    const csrf = String(process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+    if (!addr || !csrf) {
+      return resolve({
+        ok: false,
+        code: 'NO_LS_ENV',
+        error: 'Runtime Antigravity non esposto al plugin (ANTIGRAVITY_LS_ADDRESS/CSRF assenti).',
+      });
+    }
+
+    const project = resolveBackOfficeProject();
+    const bodyObj = {
+      ...(project.projectId ? { projectId: project.projectId } : {}),
+      title: String(title || 'Video & Audio Studio').trim(),
+      model: String(model || 'flash').trim(),
+      tags: Array.isArray(tags) && tags.length > 0 ? tags : ['video-studio'],
+      prompt: [{ text: cleanPrompt }],
+    };
+    const payloadStr = JSON.stringify(bodyObj);
+
+    let urlObj;
+    try {
+      urlObj = new URL(`http://${addr}/product.v1.ConversationService/CreateConversation`);
+    } catch {
+      return resolve({ ok: false, error: `Indirizzo Language Server non valido: ${addr}` });
+    }
+
+    let settled = false;
+    const finish = (obj) => {
+      if (!settled) {
+        settled = true;
+        resolve(obj);
+      }
+    };
+
+    const req = http.request(
+      {
+        hostname: urlObj.hostname,
+        port: urlObj.port ? Number(urlObj.port) : 80,
+        path: urlObj.pathname,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payloadStr, 'utf8'),
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrf,
+        },
+        timeout: 10000,
+      },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode && res.statusCode >= 400) {
+            return finish({
+              ok: false,
+              error: `Errore HTTP ${res.statusCode}: ${raw.slice(0, 200)}`,
+            });
+          }
+          let parsed = {};
+          try {
+            parsed = raw ? JSON.parse(raw) : {};
+          } catch {
+            parsed = {};
+          }
+          const conversationId = String(
+            parsed?.conversation?.id || parsed?.conversationId || parsed?.id || ''
+          ).trim();
+          finish({
+            ok: true,
+            conversationId,
+            title: bodyObj.title,
+            projectId: project.projectId,
+            projectName: project.projectName || 'Back-Office',
+          });
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      try {
+        req.destroy();
+      } catch {
+        // ignore
+      }
+      finish({ ok: false, error: 'Timeout creazione conversazione su Antigravity (10s).' });
+    });
+
+    req.on('error', (err) => {
+      finish({ ok: false, error: `Errore connessione Antigravity: ${err.message}` });
+    });
+
+    req.write(payloadStr);
+    req.end();
+  });
+}
+
+// -----------------------------------------------------------------------------
+// MCP Tool Definitions (2 model+app + 7 app-only)
+// -----------------------------------------------------------------------------
+const TOOLS = [
+  {
+    name: 'vs_open_studio',
+    description:
+      'Apre Video & Audio Studio con timeline frame-accurate, forma d onda, trim In/Out, taglio e rimozione spezzoni con anteprima giunzione, crop visivo, marker testuali e annotazioni grafiche su fotogramma.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Percorso assoluto opzionale di un file video o audio da aprire subito.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['cut', 'annotate', 'crop'],
+          description: 'Modalita iniziale opzionale (default: cut).',
+        },
+      },
+    },
+    _meta: {
+      ui: {
+        resourceUri: RESOURCE_URI,
+        visibility: ['model', 'app'],
+      },
+      'ui/resourceUri': RESOURCE_URI,
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'Video & Audio Studio' },
+          { type: 'global', title: 'Video & Audio Studio' },
+        ],
+      },
+    },
+  },
+  {
+    name: 'vs_get_project',
+    description:
+      'Legge il progetto EDL corrente o piu recente di Video & Audio Studio (spezzoni mantenuti/eliminati al millisecondo, marker testuali, annotazioni grafiche con coordinate px/normalizzate, crop, linea specchio ed eventuali PNG annotati).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Percorso assoluto del file media (opzionale: se omesso restituisce il progetto modificato piu di recente).',
+        },
+      },
+    },
+  },
+  {
+    name: 'vs_save_project_artifacts',
+    description:
+      'Salva in modo atomico e persistente gli artefatti di progetto (render_recipe.py con backup .prev.py, project_manifest.json con previewPath/outputPaths/timeMap/alignmentValid, indice inverso output_index.json ed eventuale EDL + baseline lastSent).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['source_path'],
+      properties: {
+        source_path: {
+          type: 'string',
+          description: 'Percorso assoluto del file sorgente pulito.',
+        },
+        recipe_code: {
+          type: 'string',
+          description: 'Codice Python completo da salvare in render_recipe.py (backup automatico in render_recipe.prev.py).',
+        },
+        recipe_from_path: {
+          type: 'string',
+          description: 'Alternativa a recipe_code: copia uno script .py esistente in render_recipe.py.',
+        },
+        manifest_patch: {
+          type: 'object',
+          description: 'Campi da aggiornare in project_manifest.json (previewPath, outputPaths, timeMap, alignmentValid, alignmentReason, previewHasCustomAudio, coverPaths, audioAssets, brandId, masterCleanPath).',
+        },
+        edl: {
+          type: 'object',
+          description: 'EDL aggiornato opzionale da salvare in project.edl.json.',
+        },
+        edl_patch: {
+          type: 'object',
+          description:
+            'Patch incrementale veloce su project.edl.json (senza riscrivere tutto l EDL): { update_annotations?: [{ id, textToInsert?, agentNote?, label?, timeSec?, startSec?, endSec?, color? }], update_markers?: [{ id, text?, title?, category?, timeSec? }], notes?: string }. Aggiorna updatedAt e ricarica l editor in tempo reale.',
+        },
+        update_last_sent: {
+          type: 'boolean',
+          description: 'Se true aggiorna anche la baseline lastSent in project.edl.json.',
+        },
+      },
+    },
+  },
+  {
+    name: 'vs_app_get_edl',
+    description: 'Legge rapidamente l EDL salvato su disco per sincronizzare modifiche fatte dall Agente.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['path'],
+      properties: {
+        path: { type: 'string' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'vs_app_load_media',
+    description: 'Carica un file video/audio, estrae metadati e forma d onda e registra lo streaming locale.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['path'],
+      properties: {
+        path: { type: 'string' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'vs_app_list_recent',
+    description: 'Elenca progetti recenti e file video/audio disponibili in una cartella locale.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        dir: { type: 'string' },
+        query: { type: 'string' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'vs_app_save_project',
+    description: 'Salva lo stato EDL del progetto corrente su disco.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['path', 'edl'],
+      properties: {
+        path: { type: 'string' },
+        edl: { type: 'object' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'vs_app_extract_frame',
+    description: 'Estrae un istantanea PNG esatta al timestamp corrente (con opzionale copia annotata).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['path', 'time_sec'],
+      properties: {
+        path: { type: 'string' },
+        time_sec: { type: 'number' },
+        out_dir: { type: 'string' },
+        annotations: { type: 'array' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'vs_app_export_edl_for_agent',
+    description: 'Genera il bundle EDL JSON + eventuali fotogrammi PNG annotati pronti per l agente (supporta export selettivo PNG).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['path', 'edl'],
+      properties: {
+        path: { type: 'string' },
+        edl: { type: 'object' },
+        changed_annotation_ids: {
+          type: 'array',
+          items: { type: 'string' },
+        },
+        force_full: { type: 'boolean' },
+        diff: { type: 'object' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'vs_app_export_media',
+    description: 'Esporta direttamente il file tagliato/ricucito in modo non distruttivo tramite FFmpeg.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['path', 'edl'],
+      properties: {
+        path: { type: 'string' },
+        edl: { type: 'object' },
+        mode: { type: 'string', enum: ['accurate', 'lossless'] },
+        quality: { type: 'string', enum: ['standard', 'master'] },
+        audio_xfade_ms: { type: 'number' },
+        apply_crop: { type: 'boolean' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'vs_app_start_agent_chat',
+    description: 'Avvia una nuova conversazione nel progetto Back-Office con il prompt del progetto video/audio.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['prompt'],
+      properties: {
+        prompt: { type: 'string' },
+        title: { type: 'string' },
+        model: { type: 'string' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'vs_app_pick_path',
+    description: 'Apre la finestra nativa di sistema per selezionare un file media o una cartella locale.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        kind: { type: 'string', enum: ['file', 'folder'] },
+        initial_dir: { type: 'string' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+];
+
+// -----------------------------------------------------------------------------
+// Tool Handlers
+// -----------------------------------------------------------------------------
+async function loadMediaInternal(filePath) {
+  const resolvedInfo = resolveCanonicalSourcePath(filePath);
+  const canonicalPath = resolvedInfo.sourcePath || filePath;
+  const probeRes = await runEngine(
+    'probe_and_waveform',
+    { path: canonicalPath, proxy_dir: PROXIES_DIR, max_peaks: 5000 },
+    90000
+  );
+  if (!probeRes.ok) {
+    return probeRes;
+  }
+  const meta = probeRes.meta;
+  const mediaUrl = registerMediaFile(meta.playbackPath || meta.sourcePath);
+  const saved = loadSavedProject(meta.sourcePath);
+  const manifest = loadProjectManifest(meta.sourcePath);
+  const preview = await buildPreviewPayload(meta.sourcePath);
+  const rPath = projectRecipePath(meta.sourcePath);
+  touchRecent(meta.sourcePath, saved?.edl || null);
+  return {
+    ok: true,
+    meta,
+    waveform: probeRes.waveform,
+    mediaUrl,
+    edl: saved?.edl || null,
+    lastSent: saved?.lastSent || null,
+    edlUpdatedAt: saved?.updatedAt || null,
+    projectFile: projectFilePath(meta.sourcePath),
+    manifest,
+    preview,
+    recipePath: fs.existsSync(rPath) ? rPath : '',
+    resolvedFromOutput: resolvedInfo.resolvedFromOutput,
+    requestedOutputPath: resolvedInfo.requestedOutputPath,
+  };
+}
+
+async function handleToolCall(name, rawArgs) {
+  const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+
+  if (name === 'vs_open_studio') {
+    const reqPath = typeof args.path === 'string' ? args.path.trim() : '';
+    const initialMode = typeof args.mode === 'string' ? args.mode : 'cut';
+    if (reqPath) {
+      const loaded = await loadMediaInternal(reqPath);
+      if (!loaded.ok) {
+        const recent = loadRecentList();
+        const listed = await runEngine('list_media_files', {}, 15000);
+        const structured = {
+          viewMode: 'picker',
+          initialMode,
+          error: loaded.error || 'Impossibile caricare il file richiesto.',
+          recent,
+          files: listed.ok ? listed.files : [],
+          currentDir: listed.ok ? listed.currentDir : '',
+        };
+        return {
+          isError: false,
+          content: [{ type: 'text', text: `Video & Audio Studio aperto (errore caricamento: ${structured.error}).` }],
+          structuredContent: structured,
+        };
+      }
+      const structured = {
+        viewMode: 'studio',
+        initialMode,
+        ...loaded,
+      };
+      const resolvedNote = loaded.resolvedFromOutput
+        ? ` (risolto automaticamente al sorgente pulito dal file finale)`
+        : '';
+      return {
+        isError: false,
+        content: [
+          {
+            type: 'text',
+            text: `Video & Audio Studio aperto su "${loaded.meta.fileName}" (${loaded.meta.mediaType}, ${loaded.meta.duration}s)${resolvedNote}.`,
+          },
+        ],
+        structuredContent: structured,
+      };
+    }
+
+    const recent = loadRecentList();
+    const listed = await runEngine('list_media_files', {}, 15000);
+    const structured = {
+      viewMode: 'picker',
+      initialMode,
+      recent,
+      files: listed.ok ? listed.files : [],
+      currentDir: listed.ok ? listed.currentDir : '',
+    };
+    return {
+      isError: false,
+      content: [
+        {
+          type: 'text',
+          text: `Video & Audio Studio aperto: ${recent.length} progetti recenti, ${structured.files.length} file media trovati.`,
+        },
+      ],
+      structuredContent: structured,
+    };
+  }
+
+  if (name === 'vs_get_project') {
+    let targetPath = typeof args.path === 'string' ? args.path.trim() : '';
+    if (!targetPath) {
+      const recent = loadRecentList();
+      if (recent.length > 0) targetPath = recent[0].path;
+    }
+    if (!targetPath) {
+      return {
+        isError: false,
+        content: [{ type: 'text', text: 'Nessun progetto Video & Audio Studio salvato al momento.' }],
+        structuredContent: { ok: false, error: 'Nessun progetto salvato.' },
+      };
+    }
+    const resolvedInfo = resolveCanonicalSourcePath(targetPath);
+    const canonicalPath = resolvedInfo.sourcePath || targetPath;
+    const saved = loadSavedProject(canonicalPath);
+    const manifest = loadProjectManifest(canonicalPath);
+    const rPath = projectRecipePath(canonicalPath);
+    const recipePath = fs.existsSync(rPath) ? rPath : '';
+    if (!saved && !manifest) {
+      return {
+        isError: false,
+        content: [{ type: 'text', text: `Nessun progetto salvato trovato per: ${targetPath}` }],
+        structuredContent: { ok: false, error: 'Progetto non trovato.', path: targetPath },
+      };
+    }
+    const effectiveSource = saved?.sourcePath || manifest?.sourcePath || canonicalPath;
+    const exportDir = path.join(EXPORTS_DIR, hashPath(effectiveSource));
+    const edlBundlePath = path.join(exportDir, `${path.parse(effectiveSource).name}_edl.json`);
+    let exportedBundle = null;
+    if (fs.existsSync(edlBundlePath)) {
+      try {
+        exportedBundle = JSON.parse(fs.readFileSync(edlBundlePath, 'utf8'));
+      } catch {
+        exportedBundle = null;
+      }
+    }
+    const result = {
+      ok: true,
+      sourcePath: effectiveSource,
+      fileName: saved?.fileName || path.basename(effectiveSource),
+      updatedAt: saved?.updatedAt || manifest?.updatedAt || null,
+      resolvedFromOutput: resolvedInfo.resolvedFromOutput,
+      requestedOutputPath: resolvedInfo.requestedOutputPath,
+      edl: saved?.edl || null,
+      lastSent: saved?.lastSent || null,
+      manifest,
+      recipePath,
+      exportedBundlePath: exportedBundle ? edlBundlePath : '',
+      exportedBundle,
+    };
+    return {
+      isError: false,
+      content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+      structuredContent: result,
+    };
+  }
+
+  if (name === 'vs_save_project_artifacts') {
+    try {
+      const rawSrc = String(args.source_path || '').trim();
+      if (!rawSrc) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'source_path obbligatorio.' }],
+          structuredContent: { ok: false, error: 'source_path obbligatorio.' },
+        };
+      }
+      const { sourcePath } = resolveCanonicalSourcePath(rawSrc);
+      const dir = projectDirPath(sourcePath);
+      fs.mkdirSync(dir, { recursive: true });
+
+      let savedRecipePath = '';
+      const rPath = projectRecipePath(sourcePath);
+      const rPrevPath = projectRecipePrevPath(sourcePath);
+      if (typeof args.recipe_code === 'string' && args.recipe_code.length > 0) {
+        if (fs.existsSync(rPath)) {
+          fs.copyFileSync(rPath, rPrevPath);
+        }
+        fs.writeFileSync(rPath, args.recipe_code, 'utf8');
+        savedRecipePath = rPath;
+      } else if (typeof args.recipe_from_path === 'string' && args.recipe_from_path.trim()) {
+        const srcRecipe = path.resolve(args.recipe_from_path.trim());
+        if (!fs.existsSync(srcRecipe)) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `recipe_from_path non trovato: ${srcRecipe}` }],
+            structuredContent: { ok: false, error: `recipe_from_path non trovato: ${srcRecipe}` },
+          };
+        }
+        if (fs.existsSync(rPath) && normalizePathForCompare(srcRecipe) !== normalizePathForCompare(rPath)) {
+          fs.copyFileSync(rPath, rPrevPath);
+        }
+        if (normalizePathForCompare(srcRecipe) !== normalizePathForCompare(rPath)) {
+          fs.copyFileSync(srcRecipe, rPath);
+        }
+        savedRecipePath = rPath;
+      } else if (fs.existsSync(rPath)) {
+        savedRecipePath = rPath;
+      }
+
+      let patchedEdl = false;
+      if (args.edl && typeof args.edl === 'object') {
+        saveProjectData(sourcePath, args.edl, { updateLastSent: Boolean(args.update_last_sent) });
+      } else if (args.edl_patch && typeof args.edl_patch === 'object') {
+        const existing = loadSavedProject(sourcePath);
+        if (existing?.edl && typeof existing.edl === 'object') {
+          const nextEdl = JSON.parse(JSON.stringify(existing.edl));
+          const ep = args.edl_patch;
+          if (Array.isArray(ep.update_annotations) && Array.isArray(nextEdl.annotations)) {
+            for (const upd of ep.update_annotations) {
+              if (!upd || !upd.id) continue;
+              const ann = nextEdl.annotations.find((a) => a && a.id === upd.id);
+              if (!ann) continue;
+              const { id: _id, ...fields } = upd;
+              Object.assign(ann, fields);
+              const isTb = ann.kind === 'textbox' || ann.shape === 'textbox';
+              if (isTb && ('textToInsert' in fields || 'agentNote' in fields) && !('label' in fields)) {
+                const t = String(ann.textToInsert || '').trim();
+                const n = String(ann.agentNote || '').trim();
+                ann.label = t && n ? `Testo: "${t}" | Nota AI: ${n}` : t ? `Testo: "${t}"` : n ? `Nota AI: ${n}` : '';
+              }
+              patchedEdl = true;
+            }
+          }
+          if (Array.isArray(ep.update_markers) && Array.isArray(nextEdl.markers)) {
+            for (const upd of ep.update_markers) {
+              if (!upd || !upd.id) continue;
+              const mk = nextEdl.markers.find((m) => m && m.id === upd.id);
+              if (!mk) continue;
+              const { id: _id, ...fields } = upd;
+              Object.assign(mk, fields);
+              patchedEdl = true;
+            }
+          }
+          if (typeof ep.notes === 'string') {
+            nextEdl.notes = ep.notes;
+            patchedEdl = true;
+          }
+          if (patchedEdl || args.update_last_sent) {
+            saveProjectData(sourcePath, nextEdl, { updateLastSent: Boolean(args.update_last_sent) });
+          }
+        }
+      } else if (args.update_last_sent) {
+        const existing = loadSavedProject(sourcePath);
+        if (existing?.edl) {
+          saveProjectData(sourcePath, existing.edl, { updateLastSent: true });
+        }
+      }
+
+      const patch = args.manifest_patch && typeof args.manifest_patch === 'object' ? args.manifest_patch : {};
+      const { manifestPath, manifest, indexedOutputs } = saveProjectManifest(sourcePath, {
+        ...patch,
+        ...(savedRecipePath ? { recipePath: savedRecipePath } : {}),
+      });
+
+      const res = {
+        ok: true,
+        projectHash: manifest.projectHash,
+        projectDir: dir,
+        manifestPath,
+        recipePath: savedRecipePath,
+        ...(patchedEdl ? { patchedEdl: true } : {}),
+        manifest,
+        indexedOutputs,
+      };
+      return {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+        structuredContent: res,
+      };
+    } catch (err) {
+      const res = { ok: false, error: err?.message || String(err) };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify(res) }],
+        structuredContent: res,
+      };
+    }
+  }
+
+  if (name === 'vs_app_load_media') {
+    const res = await loadMediaInternal(String(args.path || '').trim());
+    return {
+      isError: !res.ok,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+      structuredContent: res,
+    };
+  }
+
+  if (name === 'vs_app_list_recent') {
+    const recent = loadRecentList();
+    const reqDir = typeof args.dir === 'string' ? args.dir.trim() : '';
+    const listed = await runEngine(
+      'list_media_files',
+      { dir: reqDir, query: args.query || '' },
+      15000
+    );
+    const res =
+      reqDir && !listed.ok
+        ? {
+            ok: false,
+            error: listed.error || `Cartella non trovata: ${reqDir}`,
+            recent,
+            files: [],
+            currentDir: reqDir,
+          }
+        : {
+            ok: true,
+            recent,
+            files: listed.ok ? listed.files : [],
+            currentDir: listed.ok ? listed.currentDir : reqDir,
+          };
+    return {
+      isError: false,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+      structuredContent: res,
+    };
+  }
+
+  if (name === 'vs_app_get_edl') {
+    try {
+      const target = String(args.path || '');
+      const saved = loadSavedProject(target);
+      const manifest = loadProjectManifest(target);
+      const preview = await buildPreviewPayload(target);
+      let effectiveUpdatedAt = saved?.updatedAt || null;
+      try {
+        const canonical = resolveCanonicalSourcePath(target).sourcePath;
+        const pFile = projectFilePath(canonical);
+        if (fs.existsSync(pFile)) {
+          const mtimeMs = fs.statSync(pFile).mtimeMs;
+          const savedMs = effectiveUpdatedAt ? Date.parse(effectiveUpdatedAt) : 0;
+          if (!Number.isFinite(savedMs) || mtimeMs - savedMs > 2000) {
+            effectiveUpdatedAt = new Date(mtimeMs).toISOString();
+          }
+        }
+      } catch {
+        // ignore stat errors
+      }
+      const res = {
+        ok: true,
+        updatedAt: effectiveUpdatedAt,
+        edl: saved?.edl || null,
+        lastSent: saved?.lastSent || null,
+        manifest,
+        preview,
+      };
+      return {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(res) }],
+        structuredContent: res,
+      };
+    } catch (err) {
+      const res = { ok: false, error: err.message };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify(res) }],
+        structuredContent: res,
+      };
+    }
+  }
+
+  if (name === 'vs_app_save_project') {
+    try {
+      const { projectFile, record } = saveProjectData(String(args.path || ''), args.edl || {});
+      const res = { ok: true, projectFile, savedAt: record.updatedAt };
+      return {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(res) }],
+        structuredContent: res,
+      };
+    } catch (err) {
+      const res = { ok: false, error: err.message };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify(res) }],
+        structuredContent: res,
+      };
+    }
+  }
+
+  if (name === 'vs_app_extract_frame') {
+    const srcPath = String(args.path || '').trim();
+    const timeSec = Number(args.time_sec || 0);
+    const outDir = typeof args.out_dir === 'string' && args.out_dir.trim() ? args.out_dir.trim() : path.dirname(srcPath);
+    const slug = `${String(Math.floor(timeSec / 60)).padStart(2, '0')}-${String(Math.floor(timeSec % 60)).padStart(2, '0')}-${String(Math.round((timeSec % 1) * 1000)).padStart(3, '0')}`;
+    const stem = path.parse(srcPath).name;
+    const outPath = path.join(outDir, `${stem}_frame_${slug}.png`);
+    const annotations = Array.isArray(args.annotations) ? args.annotations : [];
+    const annotatedOutPath = annotations.length > 0 ? path.join(outDir, `${stem}_frame_${slug}_annotated.png`) : '';
+
+    const res = await runEngine(
+      'extract_frame',
+      {
+        path: srcPath,
+        time_sec: timeSec,
+        out_path: outPath,
+        annotations,
+        annotated_out_path: annotatedOutPath,
+      },
+      30000
+    );
+    return {
+      isError: !res.ok,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+      structuredContent: res,
+    };
+  }
+
+  if (name === 'vs_app_export_edl_for_agent') {
+    const srcPath = String(args.path || '').trim();
+    const edl = args.edl || {};
+    const forceFull = Boolean(args.force_full);
+    const changedIds = Array.isArray(args.changed_annotation_ids) ? args.changed_annotation_ids : null;
+    const { record } = saveProjectData(srcPath, edl, { updateLastSent: true });
+    const exportDir = path.join(EXPORTS_DIR, hashPath(record.sourcePath));
+    const res = await runEngine(
+      'export_edl_bundle',
+      {
+        source_path: record.sourcePath,
+        edl,
+        out_dir: exportDir,
+        ...(changedIds !== null ? { changed_annotation_ids: changedIds } : {}),
+        force_full: forceFull,
+      },
+      60000
+    );
+    const rPath = projectRecipePath(record.sourcePath);
+    const enriched = {
+      ...res,
+      lastSent: record.lastSent || null,
+      recipePath: fs.existsSync(rPath) ? rPath : '',
+    };
+    return {
+      isError: !res.ok,
+      content: [{ type: 'text', text: JSON.stringify(enriched) }],
+      structuredContent: enriched,
+    };
+  }
+
+  if (name === 'vs_app_export_media') {
+    const srcPath = String(args.path || '').trim();
+    const edl = args.edl || {};
+    saveProjectData(srcPath, edl);
+    const res = await runEngine(
+      'export_cut',
+      {
+        source_path: srcPath,
+        edl,
+        mode: args.mode || 'accurate',
+        quality: args.quality || 'standard',
+        audio_xfade_ms: args.audio_xfade_ms ?? 15,
+        apply_crop: Boolean(args.apply_crop),
+      },
+      180000
+    );
+    return {
+      isError: !res.ok,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+      structuredContent: res,
+    };
+  }
+
+  if (name === 'vs_app_start_agent_chat') {
+    const res = await createAntigravityConversation({
+      title: typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Video & Audio Studio',
+      prompt: typeof args.prompt === 'string' ? args.prompt : '',
+      model: typeof args.model === 'string' && args.model.trim() ? args.model.trim() : 'flash',
+      tags: ['video-studio'],
+    });
+    return {
+      isError: !res.ok,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+      structuredContent: res,
+    };
+  }
+
+  if (name === 'vs_app_pick_path') {
+    const kind = args.kind === 'folder' ? 'folder' : 'file';
+    const initialDir = typeof args.initial_dir === 'string' ? args.initial_dir.trim() : '';
+    const res = await runEngine('pick_path', { kind, initial_dir: initialDir }, 180000);
+    return {
+      isError: !res.ok,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+      structuredContent: res,
+    };
+  }
+
+  return null;
+}
+
+// -----------------------------------------------------------------------------
+// JSON-RPC 2.0 Router
+// -----------------------------------------------------------------------------
+function getUiCsp() {
+  const origin = `http://127.0.0.1:${mediaPort}`;
+  return {
+    resourceDomains: [origin],
+    connectDomains: [origin],
+  };
+}
+
+function getStudioHtmlPath() {
+  const override = (process.env.VIDEO_STUDIO_APP_HTML || '').trim();
+  return override || DEFAULT_STUDIO_HTML;
+}
+
+async function handleMessage(msg) {
+  if (!msg || typeof msg !== 'object') return;
+  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
+  const { id, method, params } = msg;
+
+  if (!hasId || (typeof method === 'string' && method.startsWith('notifications/'))) {
+    return;
+  }
+  if (typeof method !== 'string') {
+    sendError(id, -32600, 'Invalid Request');
+    return;
+  }
+
+  try {
+    if (method === 'initialize') {
+      const clientVer =
+        params && typeof params.protocolVersion === 'string' && params.protocolVersion.trim()
+          ? params.protocolVersion.trim()
+          : DEFAULT_PROTOCOL_VERSION;
+      sendResult(id, {
+        protocolVersion: clientVer,
+        capabilities: {
+          tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+        },
+        serverInfo: SERVER_INFO,
+      });
+      return;
+    }
+
+    if (method === 'ping') {
+      sendResult(id, {});
+      return;
+    }
+
+    if (method === 'resources/list') {
+      sendResult(id, {
+        resources: [
+          {
+            uri: RESOURCE_URI,
+            name: 'Video & Audio Studio',
+            description: 'Timeline frame-accurate con forma d onda, trim, tagli, crop e annotazioni grafiche',
+            mimeType: RESOURCE_MIME,
+            _meta: {
+              ui: {
+                csp: getUiCsp(),
+                prefersBorder: false,
+              },
+            },
+          },
+        ],
+      });
+      return;
+    }
+
+    if (method === 'resources/read') {
+      const uri = params && typeof params.uri === 'string' ? params.uri.trim() : '';
+      if (uri !== RESOURCE_URI) {
+        sendError(id, -32602, `Risorsa non trovata: ${uri}`);
+        return;
+      }
+      const htmlPath = getStudioHtmlPath();
+      if (!fs.existsSync(htmlPath)) {
+        sendError(id, -32603, `Interfaccia Video & Audio Studio non trovata (${htmlPath} mancante).`);
+        return;
+      }
+      const html = fs.readFileSync(htmlPath, 'utf8');
+      sendResult(id, {
+        contents: [
+          {
+            uri: RESOURCE_URI,
+            mimeType: RESOURCE_MIME,
+            text: html,
+            _meta: {
+              ui: {
+                csp: getUiCsp(),
+                prefersBorder: false,
+              },
+            },
+          },
+        ],
+      });
+      return;
+    }
+
+    if (method === 'tools/list') {
+      sendResult(id, { tools: TOOLS });
+      return;
+    }
+
+    if (method === 'tools/call') {
+      const toolName = params && typeof params.name === 'string' ? params.name : '';
+      const toolArgs = params && params.arguments ? params.arguments : {};
+      const result = await handleToolCall(toolName, toolArgs);
+      if (!result) {
+        sendError(id, -32601, `Tool non trovato: ${toolName}`);
+        return;
+      }
+      sendResult(id, result);
+      return;
+    }
+
+    sendError(id, -32601, `Metodo non supportato: ${method}`);
+  } catch (err) {
+    logErr(`Unhandled error on ${method}:`, err?.stack || String(err));
+    sendError(id, -32603, err?.message || 'Errore interno del server MCP.');
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Startup: bind HTTP Range server first, then drain buffered stdin lines
+// -----------------------------------------------------------------------------
+const mediaServer = createMediaServer();
+let serverReady = false;
+const pendingLines = [];
+let stdinBuffer = '';
+
+function processLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    sendError(null, -32700, 'Parse error');
+    return;
+  }
+  handleMessage(parsed);
+}
+
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  stdinBuffer += chunk;
+  const lines = stdinBuffer.split(/\r?\n/);
+  stdinBuffer = lines.pop() ?? '';
+  for (const line of lines) {
+    if (serverReady) {
+      processLine(line);
+    } else {
+      pendingLines.push(line);
+    }
+  }
+});
+
+process.stdin.on('end', () => {
+  try {
+    mediaServer.close();
+  } catch {
+    // ignore
+  }
+});
+
+mediaServer.listen(0, '127.0.0.1', () => {
+  const addr = mediaServer.address();
+  mediaPort = typeof addr === 'object' && addr ? addr.port : 0;
+  serverReady = true;
+  const resolvedProj = resolveBackOfficeProject();
+  logErr(
+    `Media Range server listening on http://127.0.0.1:${mediaPort} | LS env:`,
+    Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN),
+    '| project:',
+    resolvedProj.projectId || 'none'
+  );
+  while (pendingLines.length > 0) {
+    processLine(pendingLines.shift());
+  }
+});

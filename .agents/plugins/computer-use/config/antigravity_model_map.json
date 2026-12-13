@@ -1,0 +1,108 @@
+{
+  "_comment": "Mappa tastiera per il cambio modello nella UI di Antigravity tramite scorciatoia Ctrl+/ + frecce (Down x<down> -> Right x<right> -> Down x<sub_down> -> Enter). Aggiorna i valori 'down', 'right' e 'sub_down' se cambia l'ordine delle voci nel menu.",
+  "notes": [
+    "Ispezione UIA passiva su Antigravity 2.0 Standalone (Chrome_WidgetWin_1, has_opaque_canvas=true): la webview Electron non espone il selettore modello nell'albero UIA. Quando --current viene omesso, switch_antigravity_model.py esegue l'auto-rilevamento zero-focus via OCR (cu_ocr_window tramite ComputerUseWorker) sulla barra inferiore della finestra.",
+    "In Antigravity 2.0 Standalone il titolo finestra mostra il nome della chat attiva (es. 'Verifica Disponibilità Or...'), mentre process_name è stabilmente 'Antigravity.exe'. Lo script cerca quindi prima per process_name e usa window_title_contains come fallback.",
+    "Nel sottomenu reasoning effort si entra con Right x1 (dove Low è già selezionato) e si scorre con Down x<sub_down> (Low=0, Medium=1, High=2, Extra=3).",
+    "Per cambiare scorciatoia su layout tastiera specifici sono supportati anche alias come 'Ctrl+Divide' (tastierino numerico) o 'Ctrl+Oem2' (VK_OEM_2 0xBF)."
+  ],
+  "window_title_contains": "Antigravity",
+  "process_name": "Antigravity",
+  "shortcut": "Ctrl+Oem2",
+  "delays_ms": {
+    "focus": 120,
+    "open_menu": 250,
+    "step": 65,
+    "before_enter": 80
+  },
+  "state_file": "utente/config/antigravity_model_state.json",
+  "uia_autodetect_supported": false,
+  "models": {
+    "Argon Low": {
+      "down": 1,
+      "right": 1,
+      "sub_down": 0,
+      "calibrated": true,
+      "aliases": [
+        "Gemini 4 Argon Low",
+        "Gemini 4 Argon (Low)",
+        "Argon (Low)"
+      ]
+    },
+    "Argon Medium": {
+      "down": 1,
+      "right": 1,
+      "sub_down": 1,
+      "calibrated": true,
+      "aliases": [
+        "Gemini 4 Argon Medium",
+        "Gemini 4 Argon (Medium)",
+        "Argon (Medium)"
+      ]
+    },
+    "Argon High": {
+      "down": 1,
+      "right": 1,
+      "sub_down": 2,
+      "calibrated": true,
+      "aliases": [
+        "Gemini 4 Argon High",
+        "Gemini 4 Argon (High)",
+        "Argon (High)"
+      ]
+    },
+    "Hydrogen Low": {
+      "down": 2,
+      "right": 1,
+      "sub_down": 0,
+      "calibrated": true,
+      "aliases": [
+        "Gemini 4 Hydrogen Low",
+        "Gemini 4 Hydrogen (Low)",
+        "Hydrogen (Low)"
+      ]
+    },
+    "Hydrogen Medium": {
+      "down": 2,
+      "right": 1,
+      "sub_down": 1,
+      "calibrated": true,
+      "aliases": [
+        "Gemini 4 Hydrogen Medium",
+        "Gemini 4 Hydrogen (Medium)",
+        "Hydrogen (Medium)"
+      ]
+    },
+    "Hydrogen High": {
+      "down": 2,
+      "right": 1,
+      "sub_down": 2,
+      "calibrated": true,
+      "aliases": [
+        "Gemini 4 Hydrogen High",
+        "Gemini 4 Hydrogen (High)",
+        "Hydrogen (High)"
+      ]
+    },
+    "Hydrogen Extra": {
+      "down": 2,
+      "right": 1,
+      "sub_down": 3,
+      "calibrated": true,
+      "aliases": [
+        "Gemini 4 Hydrogen Extra",
+        "Gemini 4 Hydrogen (XHigh)",
+        "Hydrogen (XHigh)",
+        "Hydrogen XHigh",
+        "Gemini 4 Hydrogen (Extra)"
+      ]
+    },
+    "Gemini Pro": {
+      "down": 3,
+      "right": 0,
+      "sub_down": 0,
+      "calibrated": false,
+      "notes": "Segnaposto da calibrare: verifica 'down', 'right' e 'sub_down' nel menu Ctrl+/ locale."
+    }
+  }
+}

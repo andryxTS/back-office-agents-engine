@@ -1,0 +1,14 @@
+{
+  "name": "video-studio",
+  "displayName": "Video & Audio Studio",
+  "version": "1.0.0",
+  "description": "Timeline interattiva frame-accurate con forma d'onda, trim In/Out, rimozione spezzoni con anteprima giunzione, crop visivo, marker testuali e annotazioni grafiche su fotogramma per video e audio.",
+  "author": "Back-Office Agents Suite",
+  "logo": "assets/logo.svg",
+  "disabled": true,
+  "suggestedPrompts": [
+    "Apri Video & Audio Studio per preparare i tagli di un video o brano",
+    "Leggi il progetto e le annotazioni correnti di Video & Audio Studio",
+    "Taglia un video o un audio al millisecondo usando la forma d'onda"
+  ]
+}

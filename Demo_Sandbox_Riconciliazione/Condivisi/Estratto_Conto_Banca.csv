@@ -1,0 +1,5 @@
+ID Movimento;Data Valuta;Controparte;Importo;Causale
+BNK-001;2026-11-02;Officine Meccaniche Friuli S.r.l.;1200.00;Bonifico SEPA - Acconto 30% ordine ORD-2026-036 FT-2026/099
+BNK-002;2026-11-16;Tecnoservice S.r.l.;850.00;Saldo fattura FT-2026/101 Tecnoservice
+BNK-003;2026-11-30;Gruppo Beta Impianti S.r.l.;1850.00;Bonifico Gruppo Beta Impianti - Saldo ns dare
+BNK-004;2026-12-01;Studio Arch. Veronesi;1464.00;Bonifico SEPA Studio Arch. Veronesi saldo FT-2026/108

@@ -1,0 +1,136 @@
+{
+  "counterparties": [
+    {
+      "id": "CLI-001",
+      "name": "Studio Arch. Veronesi",
+      "vat": "IT01122334455",
+      "class_tier": "VIP",
+      "email": "amministrazione@studioveronesi.it",
+      "pec": "studioveronesi@pec.it",
+      "whatsapp": "+393331112233",
+      "contact_name": "Arch. Giulia Veronesi",
+      "iban": "",
+      "bic": ""
+    },
+    {
+      "id": "CLI-002",
+      "name": "Albergo Dolomiti S.r.l.",
+      "vat": "IT02233445566",
+      "class_tier": "STANDARD",
+      "email": "contabilita@albergodolomiti.it",
+      "pec": "albergodolomiti@pec.it",
+      "whatsapp": "+393334445566",
+      "contact_name": "Sig. Matteo De Luca",
+      "iban": "",
+      "bic": ""
+    },
+    {
+      "id": "CLI-003",
+      "name": "Officine Meccaniche Friuli S.r.l.",
+      "vat": "IT03344556677",
+      "class_tier": "STANDARD",
+      "email": "ufficio.acquisti@officinefriuli.it",
+      "pec": "officinefriuli@pec.it",
+      "whatsapp": "",
+      "contact_name": "Dott. Paolo Ferri",
+      "iban": "",
+      "bic": ""
+    },
+    {
+      "id": "CLI-004",
+      "name": "Gruppo Beta Impianti S.r.l.",
+      "vat": "IT04455667799",
+      "class_tier": "STANDARD",
+      "email": "amministrazione@gruppobetaimpianti.it",
+      "pec": "gruppobetaimpianti@pec.it",
+      "whatsapp": "",
+      "contact_name": "Rag. Elena Conti",
+      "iban": "",
+      "bic": ""
+    },
+    {
+      "id": "CLI-005",
+      "name": "Consorzio Verde Nord",
+      "vat": "IT05566778800",
+      "class_tier": "STANDARD",
+      "email": "pagamenti@consorzioverdenord.it",
+      "pec": "consorzioverdenord@pec.it",
+      "whatsapp": "",
+      "contact_name": "Ing. Roberto Serra",
+      "iban": "",
+      "bic": ""
+    },
+    {
+      "id": "CLI-006",
+      "name": "Cantieri Nord-Est S.n.c.",
+      "vat": "IT06677889911",
+      "class_tier": "RISCHIO",
+      "email": "info@cantierinordest.it",
+      "pec": "cantierinordest@pec.it",
+      "whatsapp": "",
+      "contact_name": "Sig. Franco Riva",
+      "iban": "",
+      "bic": ""
+    },
+    {
+      "id": "CLI-007",
+      "name": "Tecnoservice S.r.l.",
+      "vat": "IT07788990022",
+      "class_tier": "STANDARD",
+      "email": "contabilita@tecnoservice.it",
+      "pec": "tecnoservice@pec.it",
+      "whatsapp": "",
+      "contact_name": "Ufficio Contabilità",
+      "iban": "",
+      "bic": ""
+    },
+    {
+      "id": "CLI-008",
+      "name": "Studio Gamma Ingegneria",
+      "vat": "IT08899001133",
+      "class_tier": "STANDARD",
+      "email": "amministrazione@studiogamma.it",
+      "pec": "studiogamma@pec.it",
+      "whatsapp": "",
+      "contact_name": "Ing. Sara Moretti",
+      "iban": "",
+      "bic": ""
+    },
+    {
+      "id": "FOR-001",
+      "name": "ElettroNord S.r.l.",
+      "vat": "IT01928374650",
+      "class_tier": "STANDARD",
+      "email": "vendite@elettronord.it",
+      "pec": "elettronord@pec.it",
+      "whatsapp": "",
+      "contact_name": "Ufficio Commerciale",
+      "iban": "IT63R0306912301100000012345",
+      "bic": "BCITITMMXXX"
+    },
+    {
+      "id": "FOR-002",
+      "name": "Logistica Alpe S.r.l.",
+      "vat": "IT02837465190",
+      "class_tier": "STANDARD",
+      "email": "amministrazione@logisticaalpe.it",
+      "pec": "logisticaalpe@pec.it",
+      "whatsapp": "",
+      "contact_name": "Amministrazione",
+      "iban": "IT18K0503412300000000098765",
+      "bic": "BAPPIT21XXX"
+    },
+    {
+      "id": "FOR-003",
+      "name": "Forniture Delta S.p.A.",
+      "vat": "IT04455667788",
+      "class_tier": "STANDARD",
+      "email": "ufficio.fatture@fornituredelta.it",
+      "pec": "fornituredelta@pec.it",
+      "whatsapp": "",
+      "contact_name": "Contabilità Fornitori",
+      "iban": "IT14T0200812310000109988776",
+      "bic": "UNCRITM1XXX"
+    }
+  ]
+}

@@ -1,0 +1,1347 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>EML & PEC Studio - Back-Office Document Suite</title>
+  <!-- Iniezione dati iniziali per rendering a 0ms dal server :3016 -->
+  <script>
+    /*__EML_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <style>
+    :root {
+      --eml-primary: #0078d4;
+      --eml-primary-dark: #106ebe;
+      --eml-primary-light: #eff6fc;
+      --eml-pec-green: #059669;
+      --eml-pec-bg: #ecfdf5;
+      --eml-draft-amber: #d97706;
+      --eml-draft-bg: #fffbeb;
+      --desk-bg: #f3f4f6;
+      --paper-bg: #ffffff;
+      --text-main: #1f2937;
+      --text-muted: #6b7280;
+      --border-color: #e5e7eb;
+      --border-dark: #cbd5e1;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--desk-bg);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      margin: 0;
+      font-size: 13px;
+    }
+
+    /* 1. TOP TITLEBAR (34px) */
+    .titlebar {
+      flex-shrink: 0;
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      color: #ffffff;
+      height: 34px;
+      min-height: 34px;
+      max-height: 34px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 100;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+
+    .app-logo {
+      background: linear-gradient(135deg, #0284c7 0%, #0078d4 100%);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 10px;
+      padding: 3px 6px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+
+    .app-brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+    }
+
+    .title-sep {
+      color: rgba(255, 255, 255, 0.3);
+    }
+
+    .doc-select-title {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      outline: none;
+      cursor: pointer;
+      max-width: 280px;
+    }
+    .doc-select-title option {
+      background: #1e293b;
+      color: #ffffff;
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .badge-status {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .badge-draft { background-color: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
+    .badge-pec { background-color: #d1fae5; color: #047857; border: 1px solid #a7f3d0; }
+    .badge-email { background-color: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+
+    .sse-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    .sse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: #ef4444;
+      transition: background-color 0.3s;
+    }
+    .sse-dot.connected { background-color: #22c55e; }
+
+    /* 2. RIBBON & TABS */
+    .ribbon {
+      background: #ffffff;
+      border-bottom: 1px solid var(--border-color);
+      padding: 6px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .ribbon-tabs {
+      display: flex;
+      gap: 6px;
+    }
+
+    .ribbon-tab {
+      background: none;
+      border: 1px solid transparent;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      border-radius: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+    .ribbon-tab:hover { background-color: #f3f4f6; color: var(--text-main); }
+    .ribbon-tab.active { background-color: var(--eml-primary-light); color: var(--eml-primary); border-color: #c7d2fe; }
+
+    .ribbon-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-action {
+      background: #ffffff;
+      border: 1px solid var(--border-dark);
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-main);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s;
+    }
+    .btn-action:hover { background-color: #f8fafc; }
+    .btn-primary { background: var(--eml-primary); color: #ffffff; border-color: var(--eml-primary-dark); }
+    .btn-primary:hover { background: var(--eml-primary-dark); }
+    body.embed-mode .nav-hide-embed { display: none !important; }
+
+    /* 3. MAIN CONTAINER & PANELS */
+    .content-area {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 16px 16px 72px 16px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+
+    .pane-view {
+      width: 100%;
+      max-width: 960px;
+      display: none;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .pane-view.active { display: flex; }
+
+    /* EMAIL READING CARD */
+    .email-card {
+      background: #ffffff;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.04);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* HEADER BLOCK */
+    .email-header {
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--border-color);
+      background: #fafafa;
+    }
+
+    .email-subject-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .email-subject {
+      font-size: 18px;
+      font-weight: 700;
+      color: #111827;
+      line-height: 1.3;
+      word-break: break-word;
+    }
+
+    .email-meta-grid {
+      display: flex;
+      gap: 16px;
+      align-items: flex-start;
+    }
+
+    .avatar-circle {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #0284c7 0%, #0078d4 100%);
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 2px 4px rgba(0, 120, 212, 0.25);
+    }
+
+    .meta-details {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .sender-line {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .sender-name { font-size: 14px; font-weight: 700; color: #111827; }
+    .sender-email { font-size: 12px; color: var(--text-muted); }
+
+    .recipients-line {
+      display: flex;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .recipient-chip {
+      background: #e2e8f0;
+      color: #334155;
+      padding: 1px 7px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .date-line {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+
+    /* ATTACHMENTS BAR */
+    .attachments-bar {
+      padding: 12px 24px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .attachments-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .attachments-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .attachment-card {
+      background: #ffffff;
+      border: 1px solid var(--border-dark);
+      border-radius: 6px;
+      padding: 6px 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      transition: all 0.15s ease;
+      color: var(--text-main);
+    }
+    .attachment-card:hover {
+      border-color: var(--eml-primary);
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.06);
+      background-color: var(--eml-primary-light);
+    }
+    .attachment-main {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      text-decoration: none;
+      color: inherit;
+    }
+    .attachment-dl-btn {
+      background: #f1f5f9;
+      border: 1px solid var(--border-dark);
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #334155;
+      text-decoration: none;
+      cursor: pointer;
+      margin-left: 2px;
+    }
+    .attachment-dl-btn:hover {
+      background: var(--eml-primary);
+      color: #ffffff;
+      border-color: var(--eml-primary);
+    }
+    .attachment-badge-inline {
+      font-size: 9px;
+      font-weight: 700;
+      text-transform: uppercase;
+      background: #e0f2fe;
+      color: #0369a1;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .attachment-icon {
+      font-size: 16px;
+    }
+    .attachment-name {
+      font-weight: 600;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .attachment-size {
+      color: var(--text-muted);
+      font-size: 11px;
+    }
+
+    /* EMAIL BODY */
+    .email-body-container {
+      padding: 24px;
+      background: #ffffff;
+      min-height: 250px;
+      line-height: 1.6;
+      font-size: 14px;
+    }
+
+    .email-iframe-body {
+      width: 100%;
+      min-height: 400px;
+      border: none;
+      display: block;
+    }
+
+    .plain-text-body {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: inherit;
+      color: #374151;
+    }
+
+    /* PEC CERTIFICATE CARD */
+    .pec-cert-card {
+      background: var(--eml-pec-bg);
+      border: 1px solid #a7f3d0;
+      border-radius: 8px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .pec-cert-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: #065f46;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pec-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+    }
+    .pec-field {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .pec-field-label { font-size: 11px; font-weight: 600; color: #047857; text-transform: uppercase; }
+    .pec-field-val { font-size: 12px; font-weight: 500; color: #064e3b; word-break: break-all; }
+
+    /* RAW HEADERS TABLE */
+    .headers-card {
+      background: #ffffff;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .headers-search-bar {
+      padding: 10px 16px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      gap: 10px;
+    }
+    .headers-search-input {
+      flex: 1;
+      padding: 6px 12px;
+      border: 1px solid var(--border-dark);
+      border-radius: 4px;
+      font-size: 12px;
+      outline: none;
+    }
+    .headers-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .headers-table th {
+      background: #f1f5f9;
+      padding: 8px 12px;
+      text-align: left;
+      font-weight: 700;
+      color: #475569;
+      border-bottom: 1px solid var(--border-color);
+    }
+    .headers-table td {
+      padding: 8px 12px;
+      border-bottom: 1px solid #f1f5f9;
+      vertical-align: top;
+    }
+    .header-key {
+      font-weight: 600;
+      color: #0f172a;
+      width: 220px;
+      word-break: break-all;
+      font-family: ui-monospace, monospace;
+    }
+    .header-val {
+      color: #334155;
+      word-break: break-all;
+      font-family: ui-monospace, monospace;
+    }
+
+    /* TOAST */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #1e293b;
+      color: #ffffff;
+      padding: 10px 18px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+      display: none;
+      z-index: 1000;
+      animation: fadeIn 0.2s ease-out;
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* MODAL ANTEPRIMA ALLEGATO */
+    .att-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 2000;
+      padding: 24px;
+    }
+    .att-modal-backdrop.open { display: flex; }
+    .att-modal {
+      background: #ffffff;
+      border-radius: 10px;
+      width: 100%;
+      max-width: 780px;
+      max-height: 85vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.25);
+      overflow: hidden;
+    }
+    .att-modal-header {
+      padding: 12px 16px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .att-modal-title { font-weight: 700; font-size: 13px; color: #0f172a; }
+    .att-modal-body {
+      padding: 16px;
+      overflow: auto;
+      flex: 1 1 auto;
+      background: #ffffff;
+    }
+    .att-modal-pre {
+      background: #f8fafc;
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #1e293b;
+    }
+
+    /* PRINT A4 */
+    @page {
+      size: A4;
+      margin: 14mm;
+    }
+    @media print {
+      body {
+        height: auto !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+      }
+      .titlebar, .ribbon, .toast, .headers-search-bar, .attachment-dl-btn, .att-modal-backdrop {
+        display: none !important;
+      }
+      .content-area {
+        overflow: visible !important;
+        padding: 0 !important;
+        display: block !important;
+      }
+      .pane-view {
+        max-width: 100% !important;
+      }
+      .email-card, .pec-cert-card, .headers-card {
+        box-shadow: none !important;
+        border: 1px solid #cbd5e1 !important;
+      }
+      .email-header {
+        background: #ffffff !important;
+      }
+      .email-iframe-body {
+        min-height: 0 !important;
+      }
+    }
+
+    /* Office-style Cursors */
+    button, a[href], select, [role="button"],
+    .ribbon-tab, .btn-action, .doc-select-title,
+    .attachment-main, .attachment-dl-btn, .att-modal-backdrop {
+      cursor: pointer;
+    }
+    .att-modal {
+      cursor: default;
+    }
+    button:disabled {
+      cursor: not-allowed;
+    }
+    input, textarea, .headers-search-input {
+      cursor: text;
+    }
+    .email-body-plain, .headers-table td, .email-header-row, .pec-cert-card {
+      cursor: text;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- TOP TITLEBAR -->
+  <div class="titlebar">
+    <div class="titlebar-left">
+      <div class="app-logo"><span>📧</span> EML STUDIO</div>
+      <div class="app-brand">Posta & PEC Suite</div>
+      <span class="title-sep">/</span>
+      <select id="doc-selector" class="doc-select-title" onchange="onFileChange(this.value)">
+        <option value="">Caricamento documenti...</option>
+      </select>
+    </div>
+    <div class="titlebar-right">
+      <span id="badge-type" class="badge-status badge-email">EMAIL ORDINARIA</span>
+      <span id="badge-draft" class="badge-status badge-draft" style="display:none;">📝 BOZZA (X-UNSENT: 1)</span>
+      <div class="sse-indicator">
+        <span id="sse-dot" class="sse-dot"></span>
+        <span style="font-size:10px;">LIVE</span>
+      </div>
+      <button type="button" class="btn-action nav-hide-embed" onclick="(window.AntigravitySidecarNav?.goHome ? window.AntigravitySidecarNav.goHome() : (window.location.href=getPageUrl('/?view=launcher')))" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
+      <button class="btn-action" onclick="fetchAndRenderEml(currentEmlFilename)" title="Ricarica">🔄</button>
+      <button class="btn-action" onclick="downloadCurrentEml()" title="Scarica file .eml">📥 Scarica</button>
+    </div>
+  </div>
+
+  <!-- RIBBON TABS -->
+  <div class="ribbon">
+    <div class="ribbon-tabs">
+      <button class="ribbon-tab active" data-tab="tab-message" onclick="switchTab('tab-message')">
+        <span>📨</span> Messaggio & Allegati
+      </button>
+      <button class="ribbon-tab" data-tab="tab-headers" onclick="switchTab('tab-headers')">
+        <span>📜</span> Intestazioni RFC 822
+      </button>
+      <button id="tab-btn-pec" class="ribbon-tab" data-tab="tab-pec" onclick="switchTab('tab-pec')" style="display:none;">
+        <span>🛡️</span> Dati Certificati PEC
+      </button>
+    </div>
+    <div class="ribbon-actions">
+      <button class="btn-action" onclick="copyEmailBody()">📋 Copia Testo</button>
+    </div>
+  </div>
+
+  <!-- CONTENT AREA -->
+  <div class="content-area">
+
+    <!-- 1. VISTA PRINCIPALE: MESSAGGIO -->
+    <div id="tab-message" class="pane-view active">
+      <div class="email-card">
+        <!-- HEADER -->
+        <div class="email-header">
+          <div class="email-subject-row">
+            <h1 id="email-subject" class="email-subject">Caricamento in corso...</h1>
+          </div>
+          <div class="email-meta-grid">
+            <div id="avatar" class="avatar-circle">M</div>
+            <div class="meta-details">
+              <div class="sender-line">
+                <span id="sender-name" class="sender-name">Mittente</span>
+                <span id="sender-email" class="sender-email">&lt;email@example.com&gt;</span>
+              </div>
+              <div class="recipients-line">
+                <span>A:</span>
+                <div id="recipients-to"></div>
+              </div>
+              <div id="recipients-cc-row" class="recipients-line" style="display:none;">
+                <span>Cc:</span>
+                <div id="recipients-cc"></div>
+              </div>
+              <div id="email-date" class="date-line">Data non disponibile</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ATTACHMENTS BAR -->
+        <div id="attachments-bar" class="attachments-bar" style="display:none;">
+          <div class="attachments-title">
+            <span>📎</span> Allegati (<span id="attachments-count">0</span>)
+          </div>
+          <div id="attachments-list" class="attachments-list"></div>
+        </div>
+
+        <!-- BODY -->
+        <div class="email-body-container">
+          <iframe id="email-html-frame" class="email-iframe-body" sandbox="allow-same-origin" style="display:none;"></iframe>
+          <div id="email-plain-body" class="plain-text-body"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. VISTA INTESTAZIONI RFC 822 -->
+    <div id="tab-headers" class="pane-view">
+      <div class="headers-card">
+        <div class="headers-search-bar">
+          <input type="text" id="headers-search" class="headers-search-input" placeholder="Filtra intestazioni (es. Content-Type, Message-ID, X-Unsent...)" oninput="filterHeaders(this.value)">
+          <button class="btn-action" onclick="copyAllHeaders()">📋 Copia Tutti</button>
+        </div>
+        <table class="headers-table">
+          <thead>
+            <tr>
+              <th style="width:240px;">Header RFC 822</th>
+              <th>Valore</th>
+            </tr>
+          </thead>
+          <tbody id="headers-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 3. VISTA DATI CERTIFICATI PEC -->
+    <div id="tab-pec" class="pane-view">
+      <div class="pec-cert-card">
+        <div class="pec-cert-title">
+          <span>🛡️</span> Certificazione di Trasporto Legale PEC (D.P.R. 68/2005)
+        </div>
+        <div class="pec-grid">
+          <div class="pec-field">
+            <span class="pec-field-label">Tipo Messaggio</span>
+            <span id="pec-type-desc" class="pec-field-val">-</span>
+          </div>
+          <div class="pec-field">
+            <span class="pec-field-label">Gestore Emittente</span>
+            <span id="pec-gestore" class="pec-field-val">-</span>
+          </div>
+          <div class="pec-field">
+            <span class="pec-field-label">Identificativo Univoco</span>
+            <span id="pec-identificativo" class="pec-field-val">-</span>
+          </div>
+          <div class="pec-field">
+            <span class="pec-field-label">Data Certificata</span>
+            <span id="pec-data" class="pec-field-val">-</span>
+          </div>
+          <div class="pec-field">
+            <span class="pec-field-label">Message-ID Originale</span>
+            <span id="pec-msgid" class="pec-field-val">-</span>
+          </div>
+          <div class="pec-field">
+            <span class="pec-field-label">Ricevuta di Trasporto</span>
+            <span id="pec-ricevuta" class="pec-field-val">-</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <!-- MODAL ISPEZIONE ALLEGATO -->
+  <div id="att-modal-backdrop" class="att-modal-backdrop" onclick="if(event.target===this) closeAttModal()">
+    <div class="att-modal">
+      <div class="att-modal-header">
+        <span id="att-modal-title" class="att-modal-title">Allegato</span>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <a id="att-modal-download" class="btn-action btn-primary" href="#" download="" style="text-decoration:none;">📥 Scarica</a>
+          <button class="btn-action" onclick="closeAttModal()">✕ Chiudi</button>
+        </div>
+      </div>
+      <div id="att-modal-body" class="att-modal-body"></div>
+    </div>
+  </div>
+
+  <script>
+    function _getSidecarBaseUrl() {
+      const origin = (window.location && window.location.origin) ? window.location.origin : '';
+      const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+      const gwMatch = pathname.match(/^(\/gateway\/v\d+\/sidecars\/[^\/]+)/i);
+      if (gwMatch) {
+        return origin + gwMatch[1] + '/';
+      }
+      let stripped = pathname.replace(/\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i, '/');
+      if (stripped === pathname && !stripped.endsWith('/')) {
+        const lastSlash = stripped.lastIndexOf('/');
+        const lastSeg = lastSlash >= 0 ? stripped.slice(lastSlash + 1) : stripped;
+        stripped = lastSeg.includes('.') ? stripped.slice(0, lastSlash + 1) : (stripped + '/');
+      }
+      if (!stripped.startsWith('/')) stripped = '/' + stripped;
+      if (!stripped.endsWith('/')) stripped += '/';
+      return origin + stripped;
+    }
+
+    function getApiUrl(p) {
+      const raw = String(p == null ? '' : p);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(raw);
+      }
+      return _getSidecarBaseUrl() + raw.replace(/^\/+/, '');
+    }
+
+    function getPageUrl(p) {
+      const raw = String(p == null ? '' : p);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+        return window.AntigravitySidecarNav.getPageUrl(raw);
+      }
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(raw);
+      }
+      return _getSidecarBaseUrl() + raw.replace(/^\/+/, '');
+    }
+
+    let currentEmlFilename = "";
+    let currentEmlData = null;
+    let allHeadersList = [];
+
+    // TOAST NOTIFICATIONS
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      if (!t) return;
+      t.textContent = msg;
+      t.style.display = "block";
+      setTimeout(() => { t.style.display = "none"; }, 2500);
+    }
+
+    // ISPEZIONE ALLEGATO BASE64
+    function decodeBase64Utf8(b64) {
+      try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+      } catch (_) {
+        return "";
+      }
+    }
+
+    function inspectAttachment(att) {
+      const backdrop = document.getElementById("att-modal-backdrop");
+      const titleEl = document.getElementById("att-modal-title");
+      const dlEl = document.getElementById("att-modal-download");
+      const bodyEl = document.getElementById("att-modal-body");
+      if (!backdrop || !att || !att.content_b64) return;
+
+      const mime = (att.mimeType || "application/octet-stream").toLowerCase();
+      const fn = att.filename || "allegato";
+      const dataUri = `data:${mime};base64,${att.content_b64}`;
+
+      titleEl.textContent = `${getAttachmentIcon(fn)} ${fn} (${formatBytes(att.size)})`;
+      dlEl.href = dataUri;
+      dlEl.download = fn;
+      bodyEl.innerHTML = "";
+
+      if (mime.startsWith("image/")) {
+        const img = document.createElement("img");
+        img.src = dataUri;
+        img.alt = fn;
+        img.style.maxWidth = "100%";
+        img.style.height = "auto";
+        img.style.display = "block";
+        img.style.margin = "0 auto";
+        bodyEl.appendChild(img);
+      } else if (mime === "application/pdf") {
+        const embed = document.createElement("iframe");
+        embed.src = dataUri;
+        embed.style.width = "100%";
+        embed.style.height = "65vh";
+        embed.style.border = "none";
+        bodyEl.appendChild(embed);
+      } else if (mime.startsWith("text/") || mime.includes("xml") || mime.includes("json") || /\.(txt|xml|csv|json|ics|vcf|log|md)$/i.test(fn)) {
+        const pre = document.createElement("pre");
+        pre.className = "att-modal-pre";
+        pre.textContent = decodeBase64Utf8(att.content_b64);
+        bodyEl.appendChild(pre);
+      } else {
+        bodyEl.innerHTML = `<p style="color:#475569;">Anteprima non disponibile per il formato <code>${mime}</code>. Usa il pulsante <strong>Scarica</strong> in alto a destra.</p>`;
+      }
+
+      backdrop.classList.add("open");
+    }
+
+    function closeAttModal() {
+      const backdrop = document.getElementById("att-modal-backdrop");
+      if (backdrop) backdrop.classList.remove("open");
+    }
+
+    // TAB SWITCHING
+    function switchTab(tabId) {
+      document.querySelectorAll(".pane-view").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll(".ribbon-tab").forEach(t => t.classList.remove("active"));
+      const targetPane = document.getElementById(tabId);
+      const targetTab = document.querySelector(`[data-tab="${tabId}"]`);
+      if (targetPane) targetPane.classList.add("active");
+      if (targetTab) targetTab.classList.add("active");
+    }
+
+    // FORMATTAZIONE DATA
+    function formatDateString(dateStr) {
+      if (!dateStr) return "Data non indicata";
+      try {
+        const d = new Date(dateStr);
+        if (!isNaN(d.getTime())) {
+          return d.toLocaleDateString("it-IT", {
+            weekday: 'long',
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit'
+          });
+        }
+      } catch (_) {}
+      return dateStr;
+    }
+
+    // FORMATTAZIONE DIMENSIONI ALLEGATO
+    function formatBytes(bytes) {
+      if (!bytes || bytes === 0) return "0 B";
+      const k = 1024;
+      const sizes = ['B', 'KB', 'MB', 'GB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+    }
+
+    // ICONA PER ALLEGATO
+    function getAttachmentIcon(filename) {
+      const ext = (filename || "").split('.').pop().toLowerCase();
+      if (ext === 'pdf') return '📑';
+      if (ext === 'docx' || ext === 'doc') return '📄';
+      if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') return '📊';
+      if (ext === 'xml' || ext === 'p7m') return '🧾';
+      if (ext === 'ics') return '📅';
+      if (ext === 'vcf') return '📇';
+      if (ext === 'zip' || ext === 'rar') return '📦';
+      if (ext === 'jpg' || ext === 'png' || ext === 'gif') return '🖼️';
+      return '📎';
+    }
+
+    // RENDERING PRINCIPALE DATI EML
+    function renderEml(data) {
+      if (!data) return;
+      currentEmlData = data;
+
+      const env = data.envelope_headers || {};
+      const orig = data.original_message || {};
+
+      const subject = orig.subject || env.subject || "(Nessun Oggetto)";
+      const fromStr = orig.from || env.from || "Mittente sconosciuto";
+      const toStr = orig.to || env.to || "";
+      const ccStr = orig.cc || env.cc || "";
+      const dateStr = orig.date || env.date || "";
+
+      document.getElementById("email-subject").textContent = subject;
+      document.title = `${subject} - EML Studio`;
+
+      // Mittente ed Iniziali Avatar
+      let senderName = fromStr;
+      let senderEmail = "";
+      const match = fromStr.match(/(.*?)\s*<(.+?)>/);
+      if (match) {
+        senderName = match[1].replace(/["']/g, '').trim() || match[2];
+        senderEmail = `<${match[2]}>`;
+      }
+      document.getElementById("sender-name").textContent = senderName;
+      document.getElementById("sender-email").textContent = senderEmail;
+
+      const initial = (senderName.trim()[0] || "M").toUpperCase();
+      document.getElementById("avatar").textContent = initial;
+
+      // Destinatari To
+      const toContainer = document.getElementById("recipients-to");
+      toContainer.innerHTML = "";
+      if (toStr) {
+        toStr.split(',').forEach(rcp => {
+          const chip = document.createElement("span");
+          chip.className = "recipient-chip";
+          chip.textContent = rcp.trim();
+          toContainer.appendChild(chip);
+        });
+      } else {
+        toContainer.innerHTML = "<span class='recipient-chip'>Nessun destinatario specificato</span>";
+      }
+
+      // Destinatari Cc
+      const ccRow = document.getElementById("recipients-cc-row");
+      const ccContainer = document.getElementById("recipients-cc");
+      ccContainer.innerHTML = "";
+      if (ccStr && ccStr.trim()) {
+        ccRow.style.display = "flex";
+        ccStr.split(',').forEach(rcp => {
+          const chip = document.createElement("span");
+          chip.className = "recipient-chip";
+          chip.textContent = rcp.trim();
+          ccContainer.appendChild(chip);
+        });
+      } else {
+        ccRow.style.display = "none";
+      }
+
+      // Data
+      document.getElementById("email-date").textContent = formatDateString(dateStr);
+
+      // Badge Tipologia (PEC vs Ordinaria)
+      const badgeType = document.getElementById("badge-type");
+      const tabPecBtn = document.getElementById("tab-btn-pec");
+      if (data.is_pec) {
+        badgeType.className = "badge-status badge-pec";
+        badgeType.textContent = "🛡️ " + (data.pec_type_desc || "POSTA CERTIFICATA (PEC)");
+        tabPecBtn.style.display = "flex";
+        renderPecDetails(data);
+      } else {
+        badgeType.className = "badge-status badge-email";
+        badgeType.textContent = "📨 EMAIL ORDINARIA";
+        tabPecBtn.style.display = "none";
+      }
+
+      // Badge Bozza
+      const badgeDraft = document.getElementById("badge-draft");
+      if (data.is_draft || env.x_unsent === "1") {
+        badgeDraft.style.display = "inline-flex";
+      } else {
+        badgeDraft.style.display = "none";
+      }
+
+      // Allegati (business + eventuale fallback envelope)
+      const origAtts = (orig.attachments && orig.attachments.length > 0) ? orig.attachments : (data.business_attachments || []);
+      const atts = origAtts;
+      const attBar = document.getElementById("attachments-bar");
+      const attList = document.getElementById("attachments-list");
+      const attCount = document.getElementById("attachments-count");
+      attList.innerHTML = "";
+
+      if (atts && atts.length > 0) {
+        attBar.style.display = "flex";
+        attCount.textContent = atts.length;
+        atts.forEach(att => {
+          const card = document.createElement("div");
+          card.className = "attachment-card";
+          const mime = att.mimeType || "application/octet-stream";
+          const hasB64 = Boolean(att.content_b64 && att.content_b64.length > 0);
+          const dataUri = hasB64 ? `data:${mime};base64,${att.content_b64}` : "";
+
+          const mainBtn = document.createElement("a");
+          mainBtn.className = "attachment-main";
+          mainBtn.href = dataUri || "#";
+          mainBtn.title = hasB64 ? `Ispeziona ${att.filename}` : `${att.filename} (${formatBytes(att.size)})`;
+          mainBtn.onclick = (e) => {
+            e.preventDefault();
+            if (hasB64) {
+              inspectAttachment(att);
+            } else {
+              showToast(`Allegato: ${att.filename} (${formatBytes(att.size)})`);
+            }
+          };
+
+          const inlineBadge = att.disposition === "inline" ? `<span class="attachment-badge-inline">inline</span>` : "";
+          mainBtn.innerHTML = `
+            <span class="attachment-icon">${getAttachmentIcon(att.filename)}</span>
+            <span class="attachment-name">${att.filename}</span>
+            ${inlineBadge}
+            <span class="attachment-size">${formatBytes(att.size)}</span>
+          `;
+          card.appendChild(mainBtn);
+
+          if (hasB64) {
+            const dlBtn = document.createElement("a");
+            dlBtn.className = "attachment-dl-btn";
+            dlBtn.href = dataUri;
+            dlBtn.download = att.filename || "allegato";
+            dlBtn.title = `Scarica ${att.filename}`;
+            dlBtn.textContent = "⬇";
+            card.appendChild(dlBtn);
+          }
+
+          attList.appendChild(card);
+        });
+      } else {
+        attBar.style.display = "none";
+      }
+
+      // Risoluzione immagini inline cid:<id> -> data:<mime>;base64,<b64>
+      const cidMap = {};
+      const allForCid = [...atts, ...(data.business_attachments || [])];
+      allForCid.forEach(att => {
+        if (att && att.content_id && att.content_b64) {
+          const cleanCid = String(att.content_id).replace(/^[<\s]+|[>\s]+$/g, "");
+          const mime = att.mimeType || "application/octet-stream";
+          const uri = `data:${mime};base64,${att.content_b64}`;
+          cidMap[cleanCid] = uri;
+          cidMap[cleanCid.toLowerCase()] = uri;
+        }
+      });
+
+      // Corpo Email
+      let htmlBody = orig.body_html || "";
+      if (htmlBody && Object.keys(cidMap).length > 0) {
+        htmlBody = htmlBody.replace(/cid:([^"'\s)>]+)/gi, (full, cidRef) => {
+          const cleanRef = cidRef.replace(/^[<\s]+|[>\s]+$/g, "");
+          return cidMap[cleanRef] || cidMap[cleanRef.toLowerCase()] || full;
+        });
+      }
+      const textBody = orig.body_text || orig.body_plain || "";
+      const frame = document.getElementById("email-html-frame");
+      const plainDiv = document.getElementById("email-plain-body");
+
+      if (htmlBody && htmlBody.trim().length > 0) {
+        frame.style.display = "block";
+        plainDiv.style.display = "none";
+        frame.srcdoc = `
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <meta charset="utf-8">
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #1f2937; margin: 12px; }
+              img { max-width: 100%; height: auto; }
+              a { color: #0078d4; }
+            </style>
+          </head>
+          <body>${htmlBody}</body>
+          </html>
+        `;
+        frame.onload = () => {
+          try {
+            frame.style.height = (frame.contentWindow.document.body.scrollHeight + 30) + 'px';
+          } catch (_) {}
+        };
+      } else {
+        frame.style.display = "none";
+        plainDiv.style.display = "block";
+        plainDiv.textContent = textBody || "(Nessun contenuto di testo presente)";
+      }
+
+      // Intestazioni RFC 822
+      allHeadersList = data.raw_headers || [];
+      renderHeaders(allHeadersList);
+    }
+
+    // RENDERING DETTAGLI PEC
+    function renderPecDetails(data) {
+      const dc = data.daticert || {};
+      const env = data.envelope_headers || {};
+      document.getElementById("pec-type-desc").textContent = data.pec_type_desc || "-";
+      document.getElementById("pec-gestore").textContent = dc.gestore_emittente || "-";
+      document.getElementById("pec-identificativo").textContent = dc.identificativo || "-";
+      document.getElementById("pec-data").textContent = dc.data ? `${dc.data} (${dc.data_zona || ''})` : "-";
+      document.getElementById("pec-msgid").textContent = dc.msgid || env.x_riferimento_msgid || "-";
+      document.getElementById("pec-ricevuta").textContent = env.x_ricevuta || dc.tipo_ricevuta || "-";
+    }
+
+    // RENDERING TABELLA HEADERS
+    function renderHeaders(headers) {
+      const tbody = document.getElementById("headers-tbody");
+      tbody.innerHTML = "";
+      if (!headers || headers.length === 0) {
+        tbody.innerHTML = "<tr><td colspan='2' style='color:#94a3b8; text-align:center; padding:16px;'>Nessuna intestazione disponibile</td></tr>";
+        return;
+      }
+      headers.forEach(h => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td class="header-key">${h.name}</td>
+          <td class="header-val">${h.value}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function filterHeaders(query) {
+      if (!query) {
+        renderHeaders(allHeadersList);
+        return;
+      }
+      const q = query.toLowerCase();
+      const filtered = allHeadersList.filter(h => h.name.toLowerCase().includes(q) || h.value.toLowerCase().includes(q));
+      renderHeaders(filtered);
+    }
+
+    function copyAllHeaders() {
+      const text = allHeadersList.map(h => `${h.name}: ${h.value}`).join('\n');
+      navigator.clipboard.writeText(text);
+      showToast("Intestazioni RFC 822 copiate negli appunti!");
+    }
+
+    function copyEmailBody() {
+      if (!currentEmlData) return;
+      const orig = currentEmlData.original_message || {};
+      const text = orig.body_text || orig.body_plain || "";
+      navigator.clipboard.writeText(text);
+      showToast("Testo del messaggio copiato!");
+    }
+
+    function downloadCurrentEml() {
+      if (!currentEmlFilename) return;
+      window.location.href = getApiUrl(`/api/download?file=${encodeURIComponent(currentEmlFilename)}`);
+    }
+
+    // CARICAMENTO VIA API
+    async function fetchAndRenderEml(filename) {
+      if (!filename) return;
+      currentEmlFilename = filename;
+      try {
+        const res = await fetch(getApiUrl(`/api/eml-data?file=${encodeURIComponent(filename)}`));
+        if (res.ok) {
+          const data = await res.json();
+          renderEml(data);
+        } else {
+          showToast("Errore caricamento dati EML");
+        }
+      } catch (err) {
+        console.error("Fetch EML fallito:", err);
+      }
+    }
+
+    function onFileChange(filename) {
+      if (!filename) return;
+      const params = new URLSearchParams(window.location.search);
+      params.set("file", filename);
+      window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+      fetchAndRenderEml(filename);
+    }
+
+    // POPOLAZIONE SELETTORE DOCUMENTI
+    async function loadWorkspaceDocs(preselect) {
+      try {
+        const res = await fetch(getApiUrl('/api/list-docs'));
+        if (res.ok) {
+          const docs = await res.json();
+          const emlDocs = docs.filter(f => f.toLowerCase().endsWith('.eml'));
+          const sel = document.getElementById("doc-selector");
+          sel.innerHTML = "";
+          if (emlDocs.length === 0) {
+            sel.innerHTML = "<option value=''>Nessun file .eml trovato</option>";
+            return;
+          }
+          emlDocs.forEach(d => {
+            const opt = document.createElement("option");
+            opt.value = d;
+            opt.textContent = d.split('/').pop();
+            if (d === preselect || d.endsWith(preselect)) opt.selected = true;
+            sel.appendChild(opt);
+          });
+        }
+      } catch (err) {
+        console.warn("Impossibile elencare documenti:", err);
+      }
+    }
+
+    // LIVE HOT-RELOAD SSE (condiviso con shared_nav.js)
+    function setupSSE() {
+      try {
+        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+          ? window.AntigravitySidecarNav.getSse()
+          : new EventSource(getApiUrl('/api/events'));
+        const dot = document.getElementById("sse-dot");
+        if (sse.readyState === EventSource.OPEN && dot) dot.classList.add("connected");
+        sse.addEventListener('open', () => { if (dot) dot.classList.add("connected"); });
+        sse.addEventListener('error', () => { if (dot) dot.classList.remove("connected"); });
+        sse.addEventListener('message', (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            const curBase = String(currentEmlFilename || '').replace(/\\/g, '/').split('/').pop();
+            const evBase = String(data.file || '').replace(/\\/g, '/').split('/').pop();
+            if (data.event === "file_changed" && (data.file === currentEmlFilename || (curBase && curBase === evBase))) {
+              showToast("File modificato sul disco: ricarico...");
+              fetchAndRenderEml(currentEmlFilename);
+            }
+          } catch (_) {}
+        });
+      } catch (_) {}
+    }
+
+    // INIZIALIZZAZIONE
+    window.addEventListener("DOMContentLoaded", async () => {
+      setupSSE();
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("embed") === "1") document.body.classList.add("embed-mode");
+      const requestedFile = params.get("file") || params.get("eml") || window.INITIAL_EML_FILENAME || "";
+
+      if (window.INITIAL_EML_DATA) {
+        currentEmlFilename = requestedFile || window.INITIAL_EML_FILENAME || "messaggio.eml";
+        renderEml(window.INITIAL_EML_DATA);
+        await loadWorkspaceDocs(currentEmlFilename);
+      } else if (requestedFile) {
+        await loadWorkspaceDocs(requestedFile);
+        await fetchAndRenderEml(requestedFile);
+      } else {
+        await loadWorkspaceDocs("");
+        const sel = document.getElementById("doc-selector");
+        if (sel.value) fetchAndRenderEml(sel.value);
+      }
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initZoom === 'function') {
+        window.AntigravitySidecarNav.initZoom({
+          mount: '.ribbon .ribbon-actions',
+          prepend: true,
+          target: '.content-area',
+          theme: 'light',
+          min: 0.5,
+          max: 2.0,
+          step: 0.1
+        });
+      }
+    });
+  </script>
+</body>
+</html>

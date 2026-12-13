@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>MSG-SEPA-20261118211634</MsgId>
+      <CreDtTm>2026-11-18T21:16:34Z</CreDtTm>
+      <NbOfTxs>2</NbOfTxs>
+      <CtrlSum>1790.00</CtrlSum>
+      <InitgPty>
+        <Nm>Termoidraulica Rossi S.r.l.</Nm>
+        <Id>
+          <OrgId>
+            <Othr>
+              <Id>IT01234567890</Id>
+            </Othr>
+          </OrgId>
+        </Id>
+      </InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>PMT-ROSSI-20261118-01</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <NbOfTxs>2</NbOfTxs>
+      <CtrlSum>1790.00</CtrlSum>
+      <PmtTpInf>
+        <SvcLvl>
+          <Cd>SEPA</Cd>
+        </SvcLvl>
+      </PmtTpInf>
+      <ReqdExctnDt>2026-11-18</ReqdExctnDt>
+      <Dbtr>
+        <Nm>Termoidraulica Rossi S.r.l.</Nm>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>IT60X0542811101000000123456</IBAN>
+        </Id>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BIC>BAPPIT21XXX</BIC>
+        </FinInstnId>
+      </DbtrAgt>
+      <CdtTrfTxInf>
+        <PmtId>
+          <EndToEndId>FATT-2026-88</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">640.00</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BIC>UNCRITM1XXX</BIC>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>ElettroCablaggi Srl</Nm>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>IT60X0542811101000000123456</IBAN>
+          </Id>
+        </CdtrAcct>
+        <RmtInf>
+          <Ustrd>Saldo Fattura Fornitore n. 2026/88 - Termoidraulica Rossi Srl</Ustrd>
+        </RmtInf>
+      </CdtTrfTxInf>
+      <CdtTrfTxInf>
+        <PmtId>
+          <EndToEndId>FATT-2026-512</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">1150.00</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BIC>ISPITMM1XXX</BIC>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>Tubi &amp; Raccordi SpA</Nm>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>IT60X0542811101000000123456</IBAN>
+          </Id>
+        </CdtrAcct>
+        <RmtInf>
+          <Ustrd>Saldo Fattura Fornitore n. 2026/512 - Termoidraulica Rossi Srl</Ustrd>
+        </RmtInf>
+      </CdtTrfTxInf>
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>

@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>vCard Studio - Rubrica & Contatti PMI</title>
+  <!-- Iniezione dati iniziali per rendering a 0ms dal server :3016 -->
+  <script>
+    /*__VCF_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <style>
+    :root {
+      --vcf-primary: #059669;
+      --vcf-primary-dark: #047857;
+      --vcf-primary-light: #ecfdf5;
+      --desk-bg: #f8fafc;
+      --paper-bg: #ffffff;
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --border-color: #e2e8f0;
+      --border-dark: #cbd5e1;
+      --pec-badge: #10b981;
+      --pec-bg: #d1fae5;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--desk-bg);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      margin: 0;
+      font-size: 13px;
+    }
+
+    /* 1. TOP TITLEBAR (34px) */
+    .titlebar {
+      flex-shrink: 0;
+      background: linear-gradient(135deg, #064e3b 0%, #065f46 100%);
+      color: #ffffff;
+      height: 34px;
+      min-height: 34px;
+      max-height: 34px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 100;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+
+    .app-logo {
+      background: linear-gradient(135deg, #34d399 0%, #059669 100%);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 10px;
+      padding: 3px 6px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+
+    .app-brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+    }
+
+    .title-sep {
+      color: rgba(255, 255, 255, 0.3);
+    }
+
+    .doc-select-title {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      outline: none;
+      cursor: pointer;
+      max-width: 280px;
+    }
+    .doc-select-title option {
+      background: #064e3b;
+      color: #ffffff;
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .badge-count {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.2);
+      color: #ffffff;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .sse-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: #a7f3d0;
+    }
+    .sse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: #ef4444;
+      transition: background-color 0.3s;
+    }
+    .sse-dot.connected { background-color: #22c55e; }
+
+    /* 2. RIBBON, SEARCH & FILTERS */
+    .ribbon {
+      background: #ffffff;
+      border-bottom: 1px solid var(--border-color);
+      padding: 8px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .ribbon-search {
+      flex: 1 1 280px;
+      max-width: 400px;
+      position: relative;
+    }
+    .search-input {
+      width: 100%;
+      padding: 6px 12px 6px 32px;
+      border: 1px solid var(--border-dark);
+      border-radius: 6px;
+      font-size: 12px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .search-input:focus { border-color: var(--vcf-primary); box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.15); }
+    .search-icon {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 12px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .filter-pills {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .pill-btn {
+      background: #f1f5f9;
+      border: 1px solid transparent;
+      padding: 4px 10px;
+      border-radius: 14px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .pill-btn:hover { background: #e2e8f0; color: var(--text-main); }
+    .pill-btn.active { background: var(--vcf-primary-light); color: var(--vcf-primary); border-color: #a7f3d0; font-weight: 700; }
+
+    .view-toggle {
+      display: flex;
+      border: 1px solid var(--border-dark);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .toggle-btn {
+      background: #ffffff;
+      border: none;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .toggle-btn.active { background: var(--vcf-primary); color: #ffffff; }
+
+    .btn-action {
+      background: #ffffff;
+      border: 1px solid var(--border-dark);
+      padding: 5px 10px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-main);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s;
+    }
+    .btn-action:hover { background-color: #f8fafc; }
+
+    /* 3. MAIN CONTENT CONTAINER */
+    .content-area {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 20px 20px 72px 20px;
+    }
+
+    /* CARDS GRID VIEW */
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+      gap: 16px;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+
+    .contact-card {
+      background: #ffffff;
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.04);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .contact-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 12px rgba(0, 0, 0, 0.08);
+      border-color: #a7f3d0;
+    }
+
+    .card-header {
+      padding: 16px;
+      background: linear-gradient(135deg, #f8fafc 0%, #ffffff 100%);
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .contact-avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #059669 0%, #047857 100%);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      overflow: hidden;
+      box-shadow: 0 2px 4px rgba(5, 150, 105, 0.25);
+    }
+    .contact-avatar.has-photo {
+      background: #ffffff;
+      border: 1px solid var(--border-color);
+    }
+    .contact-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .card-title-group {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .contact-name {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .contact-org {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--vcf-primary-dark);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .contact-role {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card-body {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1 1 auto;
+    }
+
+    .info-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: #334155;
+    }
+    .info-icon {
+      font-size: 14px;
+      color: var(--text-muted);
+      width: 16px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+    .info-link {
+      color: #0284c7;
+      text-decoration: none;
+      word-break: break-all;
+    }
+    .info-link:hover { text-decoration: underline; }
+
+    .pec-badge-card {
+      background: #d1fae5;
+      color: #065f46;
+      border: 1px solid #a7f3d0;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      word-break: break-all;
+    }
+
+    .fiscal-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .fiscal-chip {
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #334155;
+      font-family: ui-monospace, monospace;
+    }
+
+    .card-notes {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 11px;
+      line-height: 1.5;
+      color: #475569;
+      margin-top: 4px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .card-footer {
+      padding: 8px 16px;
+      background: #fafafa;
+      border-top: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* TABLE VIEW */
+    .table-container {
+      background: #ffffff;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      overflow: hidden;
+      display: none;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+    .vcf-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .vcf-table th {
+      background: #f8fafc;
+      padding: 10px 12px;
+      text-align: left;
+      font-weight: 700;
+      color: #475569;
+      border-bottom: 1px solid var(--border-color);
+    }
+    .vcf-table td {
+      padding: 10px 12px;
+      border-bottom: 1px solid #f1f5f9;
+      vertical-align: middle;
+    }
+    .vcf-table tr:hover { background-color: #f8fafc; }
+
+    /* EMPTY STATE */
+    .empty-state {
+      padding: 60px 20px;
+      text-align: center;
+      color: var(--text-muted);
+      grid-column: 1 / -1;
+    }
+    .empty-icon { font-size: 40px; margin-bottom: 12px; }
+
+    /* TOAST */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #1e293b;
+      color: #ffffff;
+      padding: 10px 18px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+      display: none;
+      z-index: 1000;
+    }
+
+    /* Office-style Cursors */
+    button, a[href], select, [role="button"],
+    .pill-btn, .toggle-btn, .btn-action, .doc-select-title, .info-link {
+      cursor: pointer;
+    }
+    button:disabled {
+      cursor: not-allowed;
+    }
+    input, textarea, .search-input {
+      cursor: text;
+    }
+    .contact-name, .contact-org, .info-value, .vcf-table td {
+      cursor: text;
+    }
+    body.embed-mode .nav-hide-embed { display: none !important; }
+  </style>
+</head>
+<body>
+
+  <!-- TOP TITLEBAR -->
+  <div class="titlebar">
+    <div class="titlebar-left">
+      <div class="app-logo"><span>📇</span> VCF STUDIO</div>
+      <div class="app-brand">Rubrica & Contatti PMI</div>
+      <span class="title-sep">/</span>
+      <select id="doc-selector" class="doc-select-title" onchange="onFileChange(this.value)">
+        <option value="">Caricamento rubriche...</option>
+      </select>
+    </div>
+    <div class="titlebar-right">
+      <span id="badge-count" class="badge-count">0 CONTATTI</span>
+      <div class="sse-indicator">
+        <span id="sse-dot" class="sse-dot"></span>
+        <span style="font-size:10px;">LIVE</span>
+      </div>
+      <button type="button" class="btn-action nav-hide-embed" onclick="(window.AntigravitySidecarNav?.goHome ? window.AntigravitySidecarNav.goHome() : (window.location.href=getPageUrl('/?view=launcher')))" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
+      <button class="btn-action" onclick="fetchAndRenderVcf(currentVcfFilename)" title="Ricarica">🔄</button>
+      <button class="btn-action" onclick="downloadCurrentVcf()" title="Scarica file .vcf">📥 Scarica</button>
+    </div>
+  </div>
+
+  <!-- RIBBON SEARCH & FILTERS -->
+  <div class="ribbon">
+    <div class="ribbon-search">
+      <span class="search-icon">🔍</span>
+      <input type="text" id="search-input" class="search-input" placeholder="Cerca contatti per nome, azienda, email, telefono, P.IVA..." oninput="filterContacts()">
+    </div>
+
+    <div class="filter-pills">
+      <button class="pill-btn active" data-filter="all" onclick="setFilter('all')">Tutti</button>
+      <button class="pill-btn" data-filter="pec" onclick="setFilter('pec')">Con PEC 🛡️</button>
+      <button class="pill-btn" data-filter="fiscal" onclick="setFilter('fiscal')">Con P.IVA / CF 🏢</button>
+      <button class="pill-btn" data-filter="phone" onclick="setFilter('phone')">Con Telefono 📞</button>
+    </div>
+
+    <div style="display:flex; gap:8px; align-items:center;">
+      <div class="view-toggle">
+        <button id="toggle-cards" class="toggle-btn active" onclick="setViewMode('cards')">
+          <span>🗂️</span> Schede
+        </button>
+        <button id="toggle-table" class="toggle-btn" onclick="setViewMode('table')">
+          <span>📊</span> Tabella
+        </button>
+      </div>
+      <button class="btn-action" onclick="exportCsv()">📥 Esporta CSV</button>
+    </div>
+  </div>
+
+  <!-- MAIN CONTENT AREA -->
+  <div class="content-area">
+
+    <!-- 1. VISTA CARDS -->
+    <div id="cards-container" class="cards-grid"></div>
+
+    <!-- 2. VISTA TABELLA -->
+    <div id="table-container" class="table-container">
+      <table class="vcf-table">
+        <thead>
+          <tr>
+            <th>Nome & Titolo</th>
+            <th>Azienda</th>
+            <th>Email Principale</th>
+            <th>PEC</th>
+            <th>Telefono</th>
+            <th>P.IVA / CF</th>
+            <th>Indirizzo</th>
+          </tr>
+        </thead>
+        <tbody id="table-tbody"></tbody>
+      </table>
+    </div>
+
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    function _getSidecarBaseUrl() {
+      const origin = (window.location && window.location.origin) ? window.location.origin : '';
+      const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+      const gwMatch = pathname.match(/^(\/gateway\/v\d+\/sidecars\/[^\/]+)/i);
+      if (gwMatch) {
+        return origin + gwMatch[1] + '/';
+      }
+      let stripped = pathname.replace(/\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i, '/');
+      if (stripped === pathname && !stripped.endsWith('/')) {
+        const lastSlash = stripped.lastIndexOf('/');
+        const lastSeg = lastSlash >= 0 ? stripped.slice(lastSlash + 1) : stripped;
+        stripped = lastSeg.includes('.') ? stripped.slice(0, lastSlash + 1) : (stripped + '/');
+      }
+      if (!stripped.startsWith('/')) stripped = '/' + stripped;
+      if (!stripped.endsWith('/')) stripped += '/';
+      return origin + stripped;
+    }
+
+    function getApiUrl(p) {
+      const raw = String(p == null ? '' : p);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(raw);
+      }
+      return _getSidecarBaseUrl() + raw.replace(/^\/+/, '');
+    }
+
+    function getPageUrl(p) {
+      const raw = String(p == null ? '' : p);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+        return window.AntigravitySidecarNav.getPageUrl(raw);
+      }
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(raw);
+      }
+      return _getSidecarBaseUrl() + raw.replace(/^\/+/, '');
+    }
+
+    let currentVcfFilename = "";
+    let allContacts = [];
+    let currentFilter = "all";
+    let viewMode = "cards";
+
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      if (!t) return;
+      t.textContent = msg;
+      t.style.display = "block";
+      setTimeout(() => { t.style.display = "none"; }, 2500);
+    }
+
+    function setFilter(filt) {
+      currentFilter = filt;
+      document.querySelectorAll(".pill-btn").forEach(p => p.classList.remove("active"));
+      const target = document.querySelector(`[data-filter="${filt}"]`);
+      if (target) target.classList.add("active");
+      filterContacts();
+    }
+
+    function setViewMode(mode) {
+      viewMode = mode;
+      const cardsCont = document.getElementById("cards-container");
+      const tableCont = document.getElementById("table-container");
+      const btnCards = document.getElementById("toggle-cards");
+      const btnTable = document.getElementById("toggle-table");
+
+      if (mode === 'cards') {
+        cardsCont.style.display = "grid";
+        tableCont.style.display = "none";
+        btnCards.classList.add("active");
+        btnTable.classList.remove("active");
+      } else {
+        cardsCont.style.display = "none";
+        tableCont.style.display = "block";
+        btnCards.classList.remove("active");
+        btnTable.classList.add("active");
+      }
+    }
+
+    function renderContacts(contacts) {
+      allContacts = contacts || [];
+      document.getElementById("badge-count").textContent = `${allContacts.length} CONTATT${allContacts.length === 1 ? 'O' : 'I'}`;
+      filterContacts();
+    }
+
+    function filterContacts() {
+      const query = (document.getElementById("search-input").value || "").toLowerCase().trim();
+
+      const filtered = allContacts.filter(c => {
+        // Filtro rapido
+        if (currentFilter === "pec" && !c.pec) return false;
+        if (currentFilter === "fiscal" && !c.piva && !c.cf) return false;
+        if (currentFilter === "phone" && !c.primary_phone) return false;
+
+        // Ricerca testuale
+        if (!query) return true;
+        const fn = (c.fn || "").toLowerCase();
+        const org = (c.org || "").toLowerCase();
+        const title = (c.title || "").toLowerCase();
+        const email = (c.primary_email || "").toLowerCase();
+        const pec = (c.pec || "").toLowerCase();
+        const phone = (c.primary_phone || "").toLowerCase();
+        const piva = (c.piva || "").toLowerCase();
+        const cf = (c.cf || "").toLowerCase();
+        const note = (c.note || "").toLowerCase();
+        const addr = (c.address || "").toLowerCase();
+
+        return fn.includes(query) || org.includes(query) || title.includes(query) ||
+               email.includes(query) || pec.includes(query) || phone.includes(query) ||
+               piva.includes(query) || cf.includes(query) || note.includes(query) || addr.includes(query);
+      });
+
+      renderCardsGrid(filtered);
+      renderTableRows(filtered);
+    }
+
+    function getContactInitials(name) {
+      const cleaned = String(name || "")
+        .replace(/^(?:Ing|Dott\.ssa|Dott|Avv|Arch|Sig\.ra|Sig\.na|Sig|Prof\.ssa|Prof|Geom|Rag|Dr)\.?\s+/i, "")
+        .trim();
+      const words = cleaned.split(/\s+/).filter(Boolean);
+      if (words.length >= 2) {
+        return (words[0][0] + words[1][0]).toUpperCase();
+      }
+      if (words.length === 1) {
+        return words[0][0].toUpperCase();
+      }
+      return "C";
+    }
+
+    function cleanNoteDuplicates(note, piva, cf) {
+      if (!note) return "";
+      let out = String(note);
+      if (piva) {
+        out = out.replace(/(?:P\.?\s*IVA|PARTITA\s+IVA)[:\s]*[0-9A-Z]+/gi, "");
+        const escapedPiva = String(piva).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        out = out.replace(new RegExp(`(?:C\\.?\\s*F\\.?|CODICE\\s+FISCALE)[:\\s]*${escapedPiva}\\b`, "gi"), "");
+      }
+      if (cf) {
+        out = out.replace(/(?:C\.?\s*F\.?|CODICE\s+FISCALE)[:\s]*[0-9A-Z]+/gi, "");
+      }
+      // Pulizia separatori residui (|, •, -, ;, ,) prima collassando i doppi e poi trimmando gli estremi
+      out = out
+        .split("\n")
+        .map(line => {
+          let l = line.replace(/(?:\s*[|\u2022\-;,]\s*){2,}/g, " | ");
+          l = l.replace(/^[\s|\u2022\-;,]+|[\s|\u2022\-;,]+$/g, "");
+          return l.trim();
+        })
+        .filter(Boolean)
+        .join("\n")
+        .trim();
+      return out;
+    }
+
+    function renderCardsGrid(contacts) {
+      const cont = document.getElementById("cards-container");
+      cont.innerHTML = "";
+
+      if (contacts.length === 0) {
+        cont.innerHTML = `
+          <div class="empty-state">
+            <div class="empty-icon">📇</div>
+            <h3>Nessun contatto trovato</h3>
+            <p style="margin-top:6px; font-size:12px;">Nessun record corrisponde ai criteri di ricerca impostati.</p>
+          </div>
+        `;
+        return;
+      }
+
+      contacts.forEach(c => {
+        const card = document.createElement("div");
+        card.className = "contact-card";
+
+        const name = c.fn || `${c.given_name || ''} ${c.family_name || ''}`.trim() || "Contatto Senza Nome";
+        const initial = getContactInitials(name);
+        const photo = c.photo || "";
+        const org = c.org || "";
+        const role = c.title || "";
+        const email = c.primary_email || "";
+        const pec = c.pec || "";
+        const phone = c.primary_phone || "";
+        const piva = c.piva || "";
+        const cf = c.cf || "";
+        const addr = c.address || "";
+        const note = cleanNoteDuplicates(c.note || "", piva, cf);
+        const ver = c.version || "3.0";
+
+        const avatarHtml = photo
+          ? `<div class="contact-avatar has-photo"><img src="${photo}" alt="${name}" onerror="this.parentElement.classList.remove('has-photo'); this.parentElement.textContent='${initial}';"></div>`
+          : `<div class="contact-avatar">${initial}</div>`;
+
+        let html = `
+          <div class="card-header">
+            ${avatarHtml}
+            <div class="card-title-group">
+              <div class="contact-name" title="${name}">${name}</div>
+              ${org ? `<div class="contact-org" title="${org}">${org}</div>` : ''}
+              ${role ? `<div class="contact-role" title="${role}">${role}</div>` : ''}
+            </div>
+          </div>
+          <div class="card-body">
+        `;
+
+        if (email) {
+          html += `
+            <div class="info-row">
+              <span class="info-icon">✉️</span>
+              <a class="info-link" href="mailto:${email}">${email}</a>
+            </div>
+          `;
+        }
+
+        if (pec) {
+          html += `
+            <div class="pec-badge-card" title="Posta Elettronica Certificata">
+              <span>🛡️</span>
+              <span style="font-weight:700;">PEC:</span>
+              <a href="mailto:${pec}" style="color:inherit; text-decoration:none;">${pec}</a>
+            </div>
+          `;
+        }
+
+        if (phone) {
+          html += `
+            <div class="info-row">
+              <span class="info-icon">📞</span>
+              <a class="info-link" href="tel:${phone}">${phone}</a>
+            </div>
+          `;
+        }
+
+        if (piva || cf) {
+          html += `<div class="fiscal-row">`;
+          if (piva) html += `<span class="fiscal-chip" title="Partita IVA">P.IVA: ${piva}</span>`;
+          if (cf) html += `<span class="fiscal-chip" title="Codice Fiscale">C.F.: ${cf}</span>`;
+          html += `</div>`;
+        }
+
+        if (addr) {
+          html += `
+            <div class="info-row">
+              <span class="info-icon">📍</span>
+              <span style="word-break:break-word;">${addr}</span>
+            </div>
+          `;
+        }
+
+        if (note) {
+          html += `<div class="card-notes">${note}</div>`;
+        }
+
+        html += `
+          </div>
+          <div class="card-footer">
+            <span>vCard ${ver}</span>
+            <button class="btn-action" onclick="copyContactSummary('${encodeURIComponent(JSON.stringify(c))}')">📋 Copia Scheda</button>
+          </div>
+        `;
+
+        card.innerHTML = html;
+        cont.appendChild(card);
+      });
+    }
+
+    function renderTableRows(contacts) {
+      const tbody = document.getElementById("table-tbody");
+      tbody.innerHTML = "";
+
+      contacts.forEach(c => {
+        const tr = document.createElement("tr");
+        const name = c.fn || "N/D";
+        const title = c.title ? `<div style="font-size:11px; color:#64748b;">${c.title}</div>` : "";
+        const email = c.primary_email ? `<a class="info-link" href="mailto:${c.primary_email}">${c.primary_email}</a>` : "-";
+        const pec = c.pec ? `<span style="color:#059669; font-weight:600;">${c.pec}</span>` : "-";
+        const phone = c.primary_phone ? `<a class="info-link" href="tel:${c.primary_phone}">${c.primary_phone}</a>` : "-";
+        const fiscal = [c.piva ? `P.IVA: ${c.piva}` : '', c.cf ? `CF: ${c.cf}` : ''].filter(Boolean).join('<br>') || "-";
+
+        tr.innerHTML = `
+          <td><strong>${name}</strong>${title}</td>
+          <td>${c.org || '-'}</td>
+          <td>${email}</td>
+          <td>${pec}</td>
+          <td>${phone}</td>
+          <td>${fiscal}</td>
+          <td>${c.address || '-'}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function copyContactSummary(encodedJson) {
+      try {
+        const c = JSON.parse(decodeURIComponent(encodedJson));
+        const text = `CONTATTO: ${c.fn || ''}\nAZIENDA: ${c.org || 'N/D'}\nRUOLO: ${c.title || 'N/D'}\nEMAIL: ${c.primary_email || 'N/D'}\nPEC: ${c.pec || 'N/D'}\nTEL: ${c.primary_phone || 'N/D'}\nP.IVA: ${c.piva || 'N/D'}\nC.F.: ${c.cf || 'N/D'}\nINDIRIZZO: ${c.address || 'N/D'}\nNOTE: ${c.note || 'N/D'}`;
+        navigator.clipboard.writeText(text);
+        showToast(`Scheda di ${c.fn || 'contatto'} copiata negli appunti!`);
+      } catch (_) {}
+    }
+
+    function exportCsv() {
+      if (!allContacts || allContacts.length === 0) return;
+      const headers = ["Nome", "Azienda", "Ruolo", "Email", "PEC", "Telefono", "Partita IVA", "Codice Fiscale", "Indirizzo", "Note"];
+      const rows = allContacts.map(c => [
+        `"${(c.fn || '').replace(/"/g, '""')}"`,
+        `"${(c.org || '').replace(/"/g, '""')}"`,
+        `"${(c.title || '').replace(/"/g, '""')}"`,
+        `"${(c.primary_email || '').replace(/"/g, '""')}"`,
+        `"${(c.pec || '').replace(/"/g, '""')}"`,
+        `"${(c.primary_phone || '').replace(/"/g, '""')}"`,
+        `"${(c.piva || '').replace(/"/g, '""')}"`,
+        `"${(c.cf || '').replace(/"/g, '""')}"`,
+        `"${(c.address || '').replace(/"/g, '""')}"`,
+        `"${(c.note || '').replace(/"/g, '""')}"`
+      ]);
+
+      const csvContent = "\uFEFF" + [headers.join(","), ...rows.map(r => r.join(","))].join("\r\n");
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.setAttribute("href", url);
+      link.setAttribute("download", `${(currentVcfFilename || "rubrica").replace(/\.vcf$/i, '')}_export.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      showToast("Rubrica esportata in CSV!");
+    }
+
+    function downloadCurrentVcf() {
+      if (!currentVcfFilename) return;
+      window.location.href = getApiUrl(`/api/download?file=${encodeURIComponent(currentVcfFilename)}`);
+    }
+
+    async function fetchAndRenderVcf(filename) {
+      if (!filename) return;
+      currentVcfFilename = filename;
+      try {
+        const res = await fetch(getApiUrl(`/api/vcf-data?file=${encodeURIComponent(filename)}`));
+        if (res.ok) {
+          const contacts = await res.json();
+          renderContacts(contacts);
+        } else {
+          showToast("Errore caricamento contatti vCard");
+        }
+      } catch (e) {
+        console.error("Fetch VCF fallito:", e);
+      }
+    }
+
+    function onFileChange(filename) {
+      if (!filename) return;
+      const params = new URLSearchParams(window.location.search);
+      params.set("file", filename);
+      window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+      fetchAndRenderVcf(filename);
+    }
+
+    async function loadWorkspaceDocs(preselect) {
+      try {
+        const res = await fetch(getApiUrl('/api/list-docs'));
+        if (res.ok) {
+          const docs = await res.json();
+          const vcfDocs = docs.filter(f => f.toLowerCase().endsWith('.vcf'));
+          const sel = document.getElementById("doc-selector");
+          sel.innerHTML = "";
+          if (vcfDocs.length === 0) {
+            sel.innerHTML = "<option value=''>Nessun file .vcf trovato</option>";
+            return;
+          }
+          vcfDocs.forEach(d => {
+            const opt = document.createElement("option");
+            opt.value = d;
+            opt.textContent = d.split('/').pop();
+            if (d === preselect || d.endsWith(preselect)) opt.selected = true;
+            sel.appendChild(opt);
+          });
+        }
+      } catch (err) {
+        console.warn("Impossibile elencare documenti:", err);
+      }
+    }
+
+    function setupSSE() {
+      try {
+        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+          ? window.AntigravitySidecarNav.getSse()
+          : new EventSource(getApiUrl('/api/events'));
+        const dot = document.getElementById("sse-dot");
+        if (sse.readyState === EventSource.OPEN && dot) dot.classList.add("connected");
+        sse.addEventListener('open', () => { if (dot) dot.classList.add("connected"); });
+        sse.addEventListener('error', () => { if (dot) dot.classList.remove("connected"); });
+        sse.addEventListener('message', (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            const curBase = String(currentVcfFilename || '').replace(/\\/g, '/').split('/').pop();
+            const evBase = String(data.file || '').replace(/\\/g, '/').split('/').pop();
+            if (data.event === "file_changed" && (data.file === currentVcfFilename || (curBase && curBase === evBase))) {
+              showToast("File modificato sul disco: ricarico...");
+              fetchAndRenderVcf(currentVcfFilename);
+            }
+          } catch (_) {}
+        });
+      } catch (_) {}
+    }
+
+    window.addEventListener("DOMContentLoaded", async () => {
+      setupSSE();
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("embed") === "1") document.body.classList.add("embed-mode");
+      const requestedFile = params.get("file") || params.get("vcf") || window.INITIAL_VCF_FILENAME || "";
+
+      if (window.INITIAL_VCF_DATA) {
+        currentVcfFilename = requestedFile || window.INITIAL_VCF_FILENAME || "rubrica.vcf";
+        renderContacts(window.INITIAL_VCF_DATA);
+        await loadWorkspaceDocs(currentVcfFilename);
+      } else if (requestedFile) {
+        await loadWorkspaceDocs(requestedFile);
+        await fetchAndRenderVcf(requestedFile);
+      } else {
+        await loadWorkspaceDocs("");
+        const sel = document.getElementById("doc-selector");
+        if (sel.value) fetchAndRenderVcf(sel.value);
+      }
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initZoom === 'function') {
+        window.AntigravitySidecarNav.initZoom({
+          mount: '.titlebar .titlebar-right',
+          insertBefore: '.sse-indicator',
+          target: '.content-area',
+          theme: 'dark',
+          min: 0.5,
+          max: 2.0,
+          step: 0.1
+        });
+      }
+    });
+  </script>
+</body>
+</html>

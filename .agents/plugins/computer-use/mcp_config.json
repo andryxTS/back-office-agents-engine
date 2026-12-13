@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "computer-use": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/mcp-server.mjs"
+      ],
+      "env": {
+        "COMPUTER_USE_LOG_LEVEL": "info"
+      }
+    }
+  }
+}

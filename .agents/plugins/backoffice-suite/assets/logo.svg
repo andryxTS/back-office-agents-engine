@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Scrivania Back-Office">
+  <defs>
+    <linearGradient id="bo-bg" x1="8" y1="8" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <!-- Vibrant royal-blue squircle -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#bo-bg)" stroke="#BFDBFE" stroke-opacity="0.45" stroke-width="2"/>
+  <!-- Top sheet / draft card resting in desk tray -->
+  <rect x="34" y="25" width="60" height="44" rx="10" fill="#E0F2FE"/>
+  <rect x="46" y="37" width="36" height="6" rx="3" fill="#2563EB"/>
+  <rect x="46" y="49" width="24" height="6" rx="3" fill="#60A5FA"/>
+  <!-- Crisp white desk inbox tray in foreground -->
+  <path d="M22 64 H45 L52 75 H76 L83 64 H106 V89 Q106 101 94 101 H34 Q22 101 22 89 Z" fill="#FFFFFF"/>
+</svg>

@@ -1,0 +1,128 @@
+{
+  "schema_version": "2.0",
+  "updated_at": "2026-11-24",
+  "architecture": "dual-repo-fratelli-with-legacy-fallback",
+  "engine_resolver": "tools/workspace_paths.py",
+  "user_root_paths": {
+    "env_var": "BACKOFFICE_USER_DIR",
+    "sibling_repo_prefix": "back-office-utente",
+    "marker_file": ".backoffice-user.json",
+    "fallback_relative_dir": "utente",
+    "procedures_subpath": "procedure",
+    "procedure_dir_pattern": "PROC-xxx-<slug>",
+    "index_subpath": "procedure/INDICE_UTENTE.md",
+    "agents_subpath": "AGENTS.md",
+    "config_subpath": "config",
+    "config_tracked_files": [
+      "config/profilo_azienda.json",
+      "config/PROFILO_AZIENDA.md",
+      "config/MEMO.md",
+      "config/telegram_users.json",
+      "config/secrets.enc"
+    ],
+    "secrets_vault_subpath": "config/secrets.enc",
+    "secrets_key_subpath": "config/secrets.key",
+    "archivi_subpath": "archivi",
+    "archivi_manifest_subpath": "archivi/manifest.json",
+    "archivi_default_files": [
+      "archivi/manifest.json",
+      "archivi/rubrica_contatti.json"
+    ],
+    "archivi_optional_templates": [
+      "archivi/catalogo_prestazioni.json",
+      "archivi/scadenze_ricorrenti.json",
+      "archivi/modelli_testi.json",
+      "archivi/asset_e_utenze.json"
+    ],
+    "notifiche_subpath": "notifiche",
+    "notifiche_files": [
+      "notifiche/notifica_bacheca_agente_locale.md",
+      "notifiche/notifica_bacheca_agente_remoto.md"
+    ],
+    "data_subpath": "data",
+    "indices_subpath": "data/indices",
+    "nas_search_index_subpath": "data/indices/nas_search_index.sqlite",
+    "runtime_subpath": "runtime",
+    "runtime_dirs": [
+      "runtime/bozze_email",
+      "runtime/inbox_telegram"
+    ],
+    "local_machine_config_subpath": "config/local_machine.json",
+    "local_only_gitignored": [
+      "config/local_machine.json",
+      "config/secrets.key",
+      "runtime/",
+      "runtime/bozze_email",
+      "runtime/inbox_telegram",
+      "data/indices/",
+      "data/indices/nas_search_index.sqlite"
+    ],
+    "manutentore_subpath": "manutentore",
+    "backups_subpath": "backups"
+  },
+  "required_files": [
+    "PROCEDURA.md",
+    "test_procedura.py"
+  ],
+  "required_dirs": [
+    "sotto-procedure"
+  ],
+  "require_json_config": true,
+  "require_python_engine": true,
+  "procedura_md_rules": {
+    "required_header_badge": "> 📐 **Blueprint Standard**: v2.0",
+    "max_size_bytes": 6144,
+    "required_sections": [
+      "Trigger",
+      "Promemoria",
+      "Comandi|CLI|Esecuzione"
+    ]
+  },
+  "python_engine_rules": {
+    "require_utf8_reconfigure": true,
+    "require_json_flag": true
+  },
+  "changelog": [
+    {
+      "version": "2.0",
+      "date": "2026-11-14",
+      "changes": [
+        "Separazione strutturale ENGINE (Procedure/_sistema/ & Procedure/_blueprint/) vs Ambiente Utente (utente/procedure/).",
+        "Obbligo badge intestazione '> 📐 **Blueprint Standard**: v2.0' e percorso aggiornato in PROCEDURA.md.",
+        "Obbligo cartella sotto-procedure/, configurazione .json esterna, engine Python con sys.stdout.reconfigure(encoding='utf-8') e --json, e test_procedura.py."
+      ]
+    },
+    {
+      "version": "2.0-dual-repo",
+      "date": "2026-11-16",
+      "changes": [
+        "Supporto architettura Dual-Repo Fratelli (back-office-agents-suite/ + back-office-utente-<nome>/procedure/PROC-xxx-*) con fallback locale utente/procedure/PROC-xxx-*.",
+        "Aggiunta sezione user_root_paths e riferimento al resolver canonico tools/workspace_paths.py preservando piena retrocompatibilità."
+      ]
+    },
+    {
+      "version": "2.0-archivi-notifiche",
+      "date": "2026-11-24",
+      "changes": [
+        "Aggiunta convenzione canonica <USER_ROOT>/archivi/ (manifest.json, rubrica_contatti.json e template opzionali catalogo_prestazioni.json, scadenze_ricorrenti.json, modelli_testi.json, asset_e_utenze.json).",
+        "Aggiunta convenzione canonica <USER_ROOT>/notifiche/ (notifica_bacheca_agente_locale.md, notifica_bacheca_agente_remoto.md) e inclusione di archivi/ e notifiche/ nei backup/rollback SYS-005."
+      ]
+    },
+    {
+      "version": "2.0-fase2-portabilita",
+      "date": "2026-11-24",
+      "changes": [
+        "Introduzione config/local_machine.json (gitignored) per percorsi macchina-specifici (work:// e opzionale nas:// = null) e URI portabili user://, runtime://, work://, nas:// in tools/workspace_paths.py.",
+        "Introduzione cartelle volatili gitignored <USER_ROOT>/runtime/ (runtime/bozze_email, runtime/inbox_telegram) e indice FTS5 canonico in <USER_ROOT>/data/indices/nas_search_index.sqlite.",
+        "Hardening blocklist anti-segreti in tools/nas_search.py e introduzione tools/drive_mirror.py safe-by-default per sync Locale <-> Remoto."
+      ]
+    },
+    {
+      "version": "2.0-vault-git-native",
+      "date": "2026-11-24",
+      "changes": [
+        "Standard definitivo Git-Native Vault: config/secrets.enc registrato in config_tracked_files (tracciato nel repo Git privato utente) e config/secrets.key esplicitamente in local_only_gitignored."
+      ]
+    }
+  ]
+}

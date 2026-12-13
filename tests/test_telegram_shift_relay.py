@@ -1,0 +1,640 @@
+#!/usr/bin/env python3
+"""Unit tests for standalone `tools/telegram_shift_relay.py`."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_TOOLS_DIR = _REPO_ROOT / "tools"
+for _p in (str(_TOOLS_DIR), str(_REPO_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import telegram_bridge as tb  # noqa: E402
+import telegram_shift_relay as tsr  # noqa: E402
+
+
+class TestTelegramShiftRelay(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self._tmp.name) / "state"
+        self.data_dir = tb.get_data_dir(self.state_dir)
+        self._p_start_w = mock.patch.object(
+            tsr, "_start_remote_watcher", return_value={"ok": True, "started": True, "pid": 99999}
+        )
+        self._p_stop_w = mock.patch.object(
+            tsr, "_stop_remote_watcher", return_value={"ok": True, "stopped": True, "pid": 99999}
+        )
+        self._p_start_w.start()
+        self._p_stop_w.start()
+
+    def tearDown(self) -> None:
+        self._p_stop_w.stop()
+        self._p_start_w.stop()
+        self._tmp.cleanup()
+
+    # ------------------------------------------------------------------
+    # 1. Slot hours & duration computation
+    # ------------------------------------------------------------------
+    def test_compute_shift_ends_at_duration_minutes(self) -> None:
+        base = 1796713200.0
+        ends = tsr.compute_shift_ends_at(now_ts=base, duration_minutes=5.0)
+        self.assertAlmostEqual(ends, base + 300.0, places=2)
+
+    def test_compute_shift_ends_at_slot_hours_with_jitter_and_rollover(self) -> None:
+        tz = tsr._resolve_timezone("Europe/Rome")
+        # 2026-12-08 08:03:00 CET -> next slot 12:00:00 CET - 120s = 11:58:00 CET
+        now_morning = datetime(2026, 12, 8, 8, 3, 0, tzinfo=tz).timestamp()
+        ends_morning = tsr.compute_shift_ends_at(
+            now_ts=now_morning,
+            slot_hours="8,12,16,20",
+            tz_name="Europe/Rome",
+            margin_seconds=120,
+        )
+        expected_morning = datetime(2026, 12, 8, 11, 58, 0, tzinfo=tz).timestamp()
+        self.assertAlmostEqual(ends_morning, expected_morning, places=1)
+
+        # 2026-12-08 20:05:00 CET -> next slot 08:00:00 CET next day - 120s = 07:58:00 CET
+        now_evening = datetime(2026, 12, 8, 20, 5, 0, tzinfo=tz).timestamp()
+        ends_evening = tsr.compute_shift_ends_at(
+            now_ts=now_evening,
+            slot_hours="8,12,16,20",
+            tz_name="Europe/Rome",
+            margin_seconds=120,
+        )
+        expected_evening = datetime(2026, 12, 9, 7, 58, 0, tzinfo=tz).timestamp()
+        self.assertAlmostEqual(ends_evening, expected_evening, places=1)
+
+    # ------------------------------------------------------------------
+    # 2. acquire: KV free + offset seeding
+    # ------------------------------------------------------------------
+    def test_acquire_kv_free_seeds_offset_and_starts_poller(self) -> None:
+        with (
+            mock.patch.object(
+                tsr,
+                "_cf_presence_status",
+                return_value={
+                    "ok": True,
+                    "kv_configured": True,
+                    "active": False,
+                    "last_meta": {"offset": 735994200, "offset_mgr": 99001},
+                },
+            ),
+            mock.patch.object(
+                tsr,
+                "_cf_presence_release",
+                return_value={"ok": True, "kv_configured": True, "released": True},
+            ) as mock_rel,
+            mock.patch.object(
+                tsr,
+                "_cf_presence_heartbeat",
+                return_value={"ok": True, "kv_configured": True},
+            ) as mock_hb,
+            mock.patch.object(
+                tsr,
+                "_run_bridge_subcommand",
+                return_value={"ok": True, "returncode": 0, "result": {"ok": True}},
+            ) as mock_sub,
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=10.0,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["acquired"])
+        self.assertEqual(payload["cf_mode"], "active")
+        self.assertFalse(payload["handoff_requested"])
+        self.assertEqual(payload["local_offset"], 735994200)
+        self.assertTrue(payload["seeded_offset"]["offset_seeded"])
+        self.assertTrue(payload["seeded_offset"]["offset_mgr_seeded"])
+        mock_rel.assert_called_once_with(owner=tsr.DEFAULT_HANDOFF_OWNER)
+        mock_hb.assert_called_once()
+        mock_sub.assert_called_once_with("start-poller", state_dir=self.state_dir, data_dir=self.data_dir)
+
+        # Verify local offset respected if already higher
+        tb._atomic_write_json(self.data_dir / ".offset.json", {"offset": 735999999, "ts": time.time()})
+        seeded = tsr.seed_local_offsets(self.data_dir, remote_offset=735994200)
+        self.assertFalse(seeded["offset_seeded"])
+        self.assertEqual(tsr.read_local_offsets(self.data_dir)[0], 735999999)
+
+    # ------------------------------------------------------------------
+    # 3. acquire: previous shift active -> handoff -> release -> acquire
+    # ------------------------------------------------------------------
+    def test_acquire_negotiates_handoff_when_previous_active(self) -> None:
+        status_seq = [
+            {"ok": True, "kv_configured": True, "active": True, "meta": {"shift_id": "shift_old", "offset": 100}},
+            {"ok": True, "kv_configured": True, "active": False, "last_meta": {"shift_id": "shift_old", "offset": 155}},
+        ]
+        with (
+            mock.patch.object(tsr, "_cf_presence_status", side_effect=status_seq),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}) as mock_hb,
+            mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+            mock.patch.object(tsr, "_run_bridge_subcommand", return_value={"ok": True, "returncode": 0}),
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=10.0,
+                acquire_timeout=5.0,
+                poll_interval=0.2,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["handoff_requested"])
+        self.assertEqual(payload["local_offset"], 155)
+        # First heartbeat: handoff request; second heartbeat: acquire primary lease
+        self.assertEqual(mock_hb.call_count, 2)
+        self.assertEqual(mock_hb.call_args_list[0].kwargs["owner"], tsr.DEFAULT_HANDOFF_OWNER)
+        self.assertEqual(mock_hb.call_args_list[1].kwargs["owner"], tsr.DEFAULT_OWNER)
+
+    def test_acquire_timeout_returns_exit_code_3(self) -> None:
+        with (
+            mock.patch.object(
+                tsr,
+                "_cf_presence_status",
+                return_value={"ok": True, "kv_configured": True, "active": True, "meta": {"shift_id": "shift_stuck"}},
+            ),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=10.0,
+                acquire_timeout=0.3,
+                poll_interval=0.2,
+                no_start_poller=True,
+            )
+
+        self.assertEqual(rc, 3)
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["acquired"])
+        self.assertEqual(payload["reason"], "previous_shift_still_active")
+
+    # ------------------------------------------------------------------
+    # 4. acquire: fallback gracefully when Cloudflare KV is unavailable
+    # ------------------------------------------------------------------
+    def test_acquire_fallback_when_cf_unavailable(self) -> None:
+        with mock.patch.object(
+            tsr,
+            "_cf_presence_status",
+            return_value={"ok": False, "kv_configured": False, "active": False, "error": "bridge_not_configured"},
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=10.0,
+                no_start_poller=True,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["cf_mode"], "fallback_timer_only")
+        self.assertIn("bridge_not_configured", payload["cf_warning"])
+
+    # ------------------------------------------------------------------
+    # 5. wait: duration_reached, handoff_requested, telegram_message, idle
+    # ------------------------------------------------------------------
+    def _write_active_shift(self, *, ends_at: float, cf_enabled: bool = True, shift_id: str = "shift_test_1") -> None:
+        tb._atomic_write_json(
+            tsr._shift_state_path(self.state_dir),
+            {
+                "shift_id": shift_id,
+                "owner": tsr.DEFAULT_OWNER,
+                "handoff_owner": tsr.DEFAULT_HANDOFF_OWNER,
+                "started_at": time.time() - 60,
+                "ends_at": ends_at,
+                "ttl_sec": 420,
+                "heartbeat_sec": 300.0,
+                "cf_enabled": cf_enabled,
+                "released": False,
+            },
+        )
+
+    def test_wait_returns_shift_end_on_duration_reached(self) -> None:
+        self._write_active_shift(ends_at=time.time() - 1.0, cf_enabled=False)
+        rc, payload = tsr.run_wait(
+            state_dir=self.state_dir,
+            data_dir=self.data_dir,
+            max_wait=5.0,
+            skip_poller_check=True,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(payload["event"], "shift_end")
+        self.assertEqual(payload["reason"], "duration_reached")
+
+    def test_wait_returns_shift_end_on_handoff_requested(self) -> None:
+        self._write_active_shift(ends_at=time.time() + 3600.0, cf_enabled=True, shift_id="shift_A")
+        with mock.patch.object(
+            tsr,
+            "_cf_presence_status",
+            return_value={
+                "ok": True,
+                "kv_configured": True,
+                "active": True,
+                "meta": {"requester_shift_id": "shift_B"},
+            },
+        ):
+            rc, payload = tsr.run_wait(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                max_wait=5.0,
+                poll_interval=0.1,
+                handoff_check_interval=1.0,
+                skip_poller_check=True,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(payload["event"], "shift_end")
+        self.assertEqual(payload["reason"], "handoff_requested")
+        self.assertEqual(payload["requester_shift_id"], "shift_B")
+
+    def test_wait_drains_telegram_message(self) -> None:
+        self._write_active_shift(ends_at=time.time() + 3600.0, cf_enabled=False)
+        ev = {
+            "event_id": "tg_999_1",
+            "event": "telegram_message",
+            "bot_role": "assistant",
+            "update_id": 999,
+            "chat_id": "12345",
+            "user_id": "12345",
+            "text": "ciao test",
+            "media": [],
+            "ts": time.time(),
+        }
+        tb._atomic_write_json(self.data_dir / "events_pending" / "tg_999_1.json", ev)
+        rc, payload = tsr.run_wait(
+            state_dir=self.state_dir,
+            data_dir=self.data_dir,
+            max_wait=5.0,
+            coalesce_ms=0,
+            skip_poller_check=True,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(payload["event"], "telegram_message")
+        self.assertEqual(payload["text"], "ciao test")
+
+    def test_wait_returns_idle_with_remaining_shift_seconds(self) -> None:
+        self._write_active_shift(ends_at=time.time() + 1800.0, cf_enabled=False)
+        rc, payload = tsr.run_wait(
+            state_dir=self.state_dir,
+            data_dir=self.data_dir,
+            max_wait=0.15,
+            poll_interval=0.05,
+            skip_poller_check=True,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(payload["event"], "idle")
+        self.assertGreater(payload["remaining_shift_seconds"], 1700.0)
+
+    # ------------------------------------------------------------------
+    # 6. release: stop poller + Telegram server-side ACK + KV release
+    # ------------------------------------------------------------------
+    def test_release_stops_poller_acks_telegram_and_releases_kv(self) -> None:
+        self._write_active_shift(ends_at=time.time() + 60.0, cf_enabled=True, shift_id="shift_Z")
+        tb._atomic_write_json(self.data_dir / ".offset.json", {"offset": 555123, "ts": time.time()})
+
+        with (
+            mock.patch.object(
+                tsr,
+                "_run_bridge_subcommand",
+                return_value={"ok": True, "returncode": 0, "result": {"ok": True}},
+            ) as mock_stop,
+            mock.patch.object(
+                tb,
+                "resolve_active_bot_configs",
+                return_value=[{"bot_role": "assistant", "token": "123:ABC"}],
+            ),
+            mock.patch.object(
+                tb,
+                "telegram_api_call",
+                return_value={"ok": True, "result": []},
+            ) as mock_tg,
+            mock.patch.object(
+                tsr,
+                "_cf_presence_release",
+                return_value={"ok": True, "kv_configured": True, "released": True},
+            ) as mock_cf_rel,
+        ):
+            rc, payload = tsr.run_release(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                reason="duration_reached",
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["released"])
+        self.assertEqual(payload["local_offset"], 555123)
+        mock_stop.assert_called_once_with("stop-poller", state_dir=self.state_dir, data_dir=self.data_dir)
+        mock_tg.assert_called_once_with(
+            "123:ABC",
+            "getUpdates",
+            {"offset": 555123, "timeout": 0, "limit": 1},
+            timeout=5,
+        )
+        mock_cf_rel.assert_called_once()
+        rel_meta = mock_cf_rel.call_args.kwargs["meta"]
+        self.assertEqual(rel_meta["shift_id"], "shift_Z")
+        self.assertEqual(rel_meta["offset"], 555123)
+        self.assertEqual(rel_meta["state"], "released")
+
+        # Verify local state marked released
+        saved = tb._read_json(tsr._shift_state_path(self.state_dir), default={})
+        self.assertTrue(saved["released"])
+
+    # ------------------------------------------------------------------
+    # 7. CLI arg order for telegram_bridge.py & rollback on poller_start failure
+    # ------------------------------------------------------------------
+    def test_run_bridge_subcommand_arg_order_valid_for_telegram_bridge_parser(self) -> None:
+        captured_cmds: list[list[str]] = []
+
+        def _fake_run(cmd: list[str], **_kwargs: object) -> mock.Mock:
+            captured_cmds.append(cmd)
+            m = mock.Mock()
+            m.returncode = 0
+            m.stdout = '{"ok": true}'
+            m.stderr = ""
+            return m
+
+        with mock.patch("subprocess.run", side_effect=_fake_run):
+            for sub in ("start-poller", "stop-poller"):
+                res = tsr._run_bridge_subcommand(sub, state_dir=self.state_dir, data_dir=self.data_dir)
+                self.assertTrue(res["ok"])
+
+        parser = tb.build_parser()
+        self.assertEqual(len(captured_cmds), 2)
+        for cmd, expected_sub in zip(captured_cmds, ("start-poller", "stop-poller")):
+            cli_args = cmd[2:]  # strip python executable & script path
+            parsed = parser.parse_args(cli_args)
+            self.assertEqual(parsed.command, expected_sub)
+            self.assertEqual(parsed.state_dir, str(self.state_dir))
+            self.assertEqual(parsed.data_dir, str(self.data_dir))
+
+    def test_acquire_rolls_back_when_poller_start_fails(self) -> None:
+        with (
+            mock.patch.object(
+                tsr,
+                "_cf_presence_status",
+                return_value={"ok": True, "kv_configured": True, "active": False, "last_meta": {}},
+            ),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+            mock.patch.object(
+                tsr,
+                "_cf_presence_release",
+                return_value={"ok": True, "kv_configured": True, "released": True},
+            ) as mock_rel,
+            mock.patch.object(
+                tsr,
+                "_run_bridge_subcommand",
+                return_value={"ok": False, "returncode": 2, "stderr": "unrecognized arguments"},
+            ),
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=5.0,
+            )
+
+        self.assertEqual(rc, 2)
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["acquired"])
+        self.assertEqual(payload["reason"], "poller_start_failed")
+        # Called twice: once to clear handoff_owner, once to rollback primary owner
+        self.assertEqual(mock_rel.call_count, 2)
+        self.assertEqual(mock_rel.call_args_list[1].kwargs["owner"], tsr.DEFAULT_OWNER)
+        saved = tb._read_json(tsr._shift_state_path(self.state_dir), default={})
+        self.assertTrue(saved["released"])
+        self.assertEqual(saved["release_reason"], "poller_start_failed")
+
+    def test_acquire_computes_shift_duration_after_handoff_wait(self) -> None:
+        status_seq = [
+            {"ok": True, "kv_configured": True, "active": True, "meta": {"shift_id": "shift_prev"}},
+            {"ok": True, "kv_configured": True, "active": False, "last_meta": {}},
+        ]
+        t_before = time.time()
+        with (
+            mock.patch.object(tsr, "_cf_presence_status", side_effect=status_seq),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+            mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=5.0,
+                acquire_timeout=5.0,
+                poll_interval=0.25,
+                no_start_poller=True,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["handoff_requested"])
+        self.assertGreaterEqual(payload["waited_seconds"], 0.2)
+        # started_at must be post-wait, so full 300s duration remains
+        self.assertGreaterEqual(payload["started_at"] - t_before, 0.2)
+        self.assertAlmostEqual(payload["ends_at"] - payload["started_at"], 300.0, places=1)
+        self.assertGreaterEqual(payload["remaining_seconds"], 298.0)
+
+    def test_append_session_handover_skips_ack_and_enforces_caps(self) -> None:
+        # Ack placeholder must be skipped
+        st0 = tb.append_session_handover(
+            self.data_dir,
+            direction="out",
+            chat_id="743500749",
+            text="⏳ Ricevuto, ci sto lavorando...",
+        )
+        self.assertEqual(st0["messages"], [])
+
+        # Append 25 messages with media -> capped to 20 messages, 12 media, <= 16KB
+        for idx in range(25):
+            tb.append_session_handover(
+                self.data_dir,
+                direction="in" if idx % 2 == 0 else "out",
+                chat_id="743500749",
+                sender="Andrea" if idx % 2 == 0 else "",
+                text=f"Messaggio numero {idx} " + ("x" * 100),
+                media=[{"type": "document", "file_id": f"FID_{idx}", "filename": f"doc_{idx}.pdf"}],
+                ts=1700000000.0 + idx,
+            )
+
+        loaded = tb.load_session_handover(self.data_dir)
+        self.assertLessEqual(len(loaded["messages"]), tb.HANDOVER_MAX_MESSAGES)
+        self.assertEqual(len(loaded["recent_media"]), tb.HANDOVER_MAX_MEDIA)
+        self.assertEqual(loaded["recent_media"][-1]["file_id"], "FID_24")
+        raw_bytes = len(json.dumps(loaded, ensure_ascii=False).encode("utf-8"))
+        self.assertLessEqual(raw_bytes, tb.HANDOVER_MAX_JSON_BYTES)
+        self.assertGreater(loaded["updated_at"], loaded["last_synced_at"])
+
+    def test_acquire_loads_recent_context_from_kv_and_marks_clean(self) -> None:
+        remote_ctx = {
+            "messages": [{"ts": 1700000010.0, "dir": "in", "chat_id": "743500749", "text": "Referto sloveno"}],
+            "recent_media": [{"ts": 1700000011.0, "dir": "out", "chat_id": "743500749", "type": "document", "file_id": "BQAC_REF", "filename": "Referto.pdf"}],
+            "updated_at": 1700000011.0,
+        }
+        with (
+            mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "last_meta": {}}),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+            mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+            mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": True, "value": remote_ctx}),
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=10.0,
+                no_start_poller=True,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["recent_context"]["loaded"])
+        self.assertEqual(payload["recent_context"]["source"], "cloudflare_kv")
+        self.assertEqual(payload["recent_context"]["recent_media"][0]["file_id"], "BQAC_REF")
+
+        # Sync check should be clean (skipped) right after acquire
+        with mock.patch.object(tsr, "_cf_kv_put") as mock_put:
+            sync_res = tsr._sync_handover_to_cf(self.data_dir, force=False)
+            self.assertTrue(sync_res.get("skipped"))
+            mock_put.assert_not_called()
+
+    def test_wait_records_incoming_message_and_release_flushes_kv(self) -> None:
+        with (
+            mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "last_meta": {}}),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+            mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+            mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
+        ):
+            rc, _ = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=10.0,
+                no_start_poller=True,
+            )
+            self.assertEqual(rc, 0)
+
+        # Write a pending telegram_message with media file_id
+        pending_evt = {
+            "event": "telegram_message",
+            "event_id": "evt_101",
+            "chat_id": "743500749",
+            "sender": "Andrea",
+            "text": "Ecco la foto",
+            "auth": {"status": "authorized"},
+            "media": [{"type": "photo", "path": "/tmp/photo_1.jpg", "file_id": "AgAC_PHOTO_1", "filename": "photo_1.jpg"}],
+            "ts": time.time(),
+        }
+        tb._atomic_write_json(self.data_dir / "events_pending" / "evt_101.json", pending_evt)
+
+        rc_w, ev = tsr.run_wait(
+            state_dir=self.state_dir,
+            data_dir=self.data_dir,
+            max_wait=5.0,
+            coalesce_ms=0,
+            skip_poller_check=True,
+        )
+        self.assertEqual(rc_w, 0)
+        self.assertEqual(ev["event"], "telegram_message")
+
+        handover = tb.load_session_handover(self.data_dir)
+        self.assertEqual(len(handover["messages"]), 1)
+        self.assertEqual(handover["recent_media"][0]["file_id"], "AgAC_PHOTO_1")
+
+        # Release must flush dirty handover to KV
+        kv_puts: list[dict] = []
+
+        def fake_kv_put(key, value, ttl_sec=172800, timeout=5):
+            kv_puts.append({"key": key, "value": value, "ttl_sec": ttl_sec})
+            return {"ok": True, "kv_configured": True, "key": key}
+
+        with (
+            mock.patch.object(tsr, "_cf_kv_put", side_effect=fake_kv_put),
+            mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+        ):
+            rc_r, rel = tsr.run_release(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                reason="duration_reached",
+                no_stop_poller=True,
+                skip_telegram_ack=True,
+            )
+
+        self.assertEqual(rc_r, 0)
+        self.assertEqual(len(kv_puts), 1)
+        self.assertEqual(kv_puts[0]["key"], tsr.DEFAULT_CONTEXT_KEY)
+        self.assertEqual(kv_puts[0]["value"]["recent_media"][0]["file_id"], "AgAC_PHOTO_1")
+        self.assertTrue(rel["cf_context_sync"]["ok"])
+
+    def test_fetch_file_resolves_filename_from_handover_and_downloads(self) -> None:
+        tb.append_session_handover(
+            self.data_dir,
+            direction="out",
+            chat_id="743500749",
+            text="Referto tradotto",
+            media=[{"type": "document", "file_id": "BQAC_REF_99", "filename": "Referto_Artroscopia.pdf"}],
+        )
+
+        def fake_download(token, file_id, dest):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"%PDF-1.4 mock")
+            return dest
+
+        with (
+            mock.patch.object(tb, "resolve_bot_token", return_value="123:FAKE_TOKEN"),
+            mock.patch.object(tb, "download_telegram_file", side_effect=fake_download),
+        ):
+            rc, res = tsr.run_fetch_file(data_dir=self.data_dir, file_id="BQAC_REF_99")
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["filename"], "Referto_Artroscopia.pdf")
+        self.assertEqual(res["size"], 13)
+        self.assertTrue(Path(res["local_path"]).is_file())
+
+    def test_cmd_send_and_send_document_log_to_session_handover(self) -> None:
+        args_ack = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "send", "--chat-id", "743500749", "--text", "⏳ Ricevuto, ci sto lavorando...",
+        ])
+        args_msg = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "send", "--chat-id", "743500749", "--text", "Risposta reale operativa",
+        ])
+        sample_pdf = self.data_dir / "Referto_Test.pdf"
+        sample_pdf.write_bytes(b"%PDF-1.4 test")
+        args_doc = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "send-document", "--chat-id", "743500749", "--file", str(sample_pdf), "--caption", "Ecco il PDF",
+        ])
+
+        with (
+            mock.patch.object(tb, "resolve_bot_token", return_value="123:FAKE_TOKEN"),
+            mock.patch.object(tb, "telegram_api_call", return_value={"ok": True, "result": {"message_id": 10}}),
+            mock.patch.object(
+                tb,
+                "telegram_api_upload",
+                return_value={"ok": True, "result": {"document": {"file_id": "BQAC_DOC_77", "file_name": "Referto_Test.pdf"}}},
+            ),
+        ):
+            self.assertEqual(tb.cmd_send(args_ack), 0)
+            self.assertEqual(tb.cmd_send(args_msg), 0)
+            self.assertEqual(tb.cmd_send_document(args_doc), 0)
+
+        handover = tb.load_session_handover(self.data_dir)
+        self.assertEqual(len(handover["messages"]), 2)
+        self.assertEqual(handover["messages"][0]["text"], "Risposta reale operativa")
+        self.assertEqual(handover["recent_media"][0]["file_id"], "BQAC_DOC_77")
+        self.assertEqual(handover["recent_media"][0]["filename"], "Referto_Test.pdf")
+
+
+if __name__ == "__main__":
+    unittest.main()

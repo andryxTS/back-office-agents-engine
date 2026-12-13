@@ -1,0 +1,17 @@
+{
+  "package_id": "PKG_20261111_091500_Marco_Cantiere",
+  "sender_name": "Marco (Capocantiere)",
+  "sender_id": "3389911223",
+  "window_start": "2026-11-11T09:15:00",
+  "window_end": "2026-11-11T09:15:45",
+  "status": "DA_SMISTARE",
+  "messages_count": 2,
+  "combined_text": "Consegna materiale cantiere Villa Bianchi. [Trascrizione Vocale]: Ciao Andrea, in cantiere Villa Bianchi hanno consegnato la caldaia condensazione 35kW e 8 termovalvole invece di 10 ordinate nel DDT 882. Mancano 2 termovalvole Smart. Aggiorna il magazzino e scrivi al fornitore IdroMarket per contestare la consegna parziale.",
+  "files": [
+    {
+      "filename": "DDT_882_IdroMarket_Scansione.pdf",
+      "type": "document",
+      "path": "DDT_882_IdroMarket_Scansione.pdf"
+    }
+  ]
+}

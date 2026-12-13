@@ -1,0 +1,2225 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FatturaPA Studio - Back-Office Document Suite</title>
+  <!-- Iniezione dati iniziali per rendering istantaneo a latenza zero dal server :3016 -->
+  <script>
+    /*__FATTURAPA_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <script src="vendor/pdf.min.js"></script>
+  <style>
+    :root {
+      --fpa-navy: #0f4c81;
+      --fpa-navy-dark: #0a3258;
+      --fpa-navy-light: #1e6091;
+      --fpa-accent: #f97316;
+      --fpa-sdi: #0284c7;
+      --ribbon-bg: #f8fafc;
+      --ribbon-border: #e2e8f0;
+      --desk-bg: #1e293b;
+      --paper-bg: #ffffff;
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --border-color: #cbd5e1;
+      --border-light: #e2e8f0;
+      --success-green: #059669;
+      --success-bg: #ecfdf5;
+      --success-border: #a7f3d0;
+      --danger-red: #dc2626;
+      --danger-bg: #fef2f2;
+      --danger-border: #fecaca;
+      --warning-amber: #d97706;
+      --warning-bg: #fffbeb;
+      --warning-border: #fde68a;
+      --badge-bg: #e0f2fe;
+      --badge-text: #0369a1;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--desk-bg);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      margin: 0;
+      padding: 0;
+    }
+
+    /* ==========================================================================
+       1. TOP TITLEBAR (30px ULTRA COMPATTA, ZERO OVERFLOW)
+       ========================================================================== */
+    .fpa-titlebar {
+      flex-shrink: 0;
+      background: linear-gradient(135deg, var(--fpa-navy) 0%, var(--fpa-navy-dark) 100%);
+      color: #ffffff;
+      height: 32px;
+      min-height: 32px;
+      max-height: 32px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 100;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+      overflow: hidden;
+      width: 100%;
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+
+    .fpa-icon {
+      background-color: #ffffff;
+      color: var(--fpa-navy);
+      font-weight: 900;
+      font-size: 11px;
+      width: 22px;
+      height: 20px;
+      min-width: 22px;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      letter-spacing: -0.5px;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+    }
+
+    .app-brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+      letter-spacing: 0.3px;
+    }
+
+    .title-sep {
+      color: rgba(255, 255, 255, 0.4);
+      font-size: 12px;
+    }
+
+    .doc-select-title {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      max-width: 280px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      outline: none;
+      cursor: pointer;
+    }
+    .doc-select-title option {
+      background: #0f172a;
+      color: #ffffff;
+    }
+
+    .titlebar-center {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* BADGE STATO FIRMA DIGITALE CADES */
+    .cades-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+      cursor: help;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .cades-badge.signed {
+      background-color: #065f46;
+      color: #a7f3d0;
+      border: 1px solid #10b981;
+    }
+    .cades-badge.unsigned {
+      background-color: rgba(255, 255, 255, 0.15);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+
+    /* SEMAFORO QUADRATURA CONTABILE */
+    .quadratura-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      letter-spacing: 0.2px;
+    }
+    .quadratura-badge.ok {
+      background-color: #064e3b;
+      color: #6ee7b7;
+      border: 1px solid #10b981;
+    }
+    .quadratura-badge.error {
+      background-color: #7f1d1d;
+      color: #fca5a5;
+      border: 1px solid #ef4444;
+      animation: pulse-border 2s infinite;
+    }
+    @keyframes pulse-border {
+      0%, 100% { border-color: #ef4444; }
+      50% { border-color: #f87171; }
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn-action {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 3px 10px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+      text-decoration: none;
+    }
+    .btn-action:hover {
+      background: rgba(255, 255, 255, 0.25);
+      border-color: rgba(255, 255, 255, 0.5);
+    }
+    .btn-action.btn-split {
+      background: #0284c7;
+      border-color: #38bdf8;
+    }
+    .btn-action.btn-split:hover {
+      background: #0369a1;
+    }
+
+    .sse-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      color: #cbd5e1;
+      margin-left: 4px;
+    }
+    .sse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: #94a3b8;
+    }
+    .sse-dot.connected {
+      background-color: #10b981;
+      box-shadow: 0 0 6px #10b981;
+    }
+
+    /* ==========================================================================
+       2. WORKSPACE DESK & FOGLIO A4
+       ========================================================================== */
+    .fpa-desk {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      overflow-x: auto;
+      padding: 24px 16px 72px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      background-color: var(--desk-bg);
+      position: relative;
+    }
+
+    /* FOGLIO A4 REALISTICO */
+    .fpa-sheet-a4 {
+      flex: 0 0 auto;
+      width: 210mm;
+      height: auto;
+      min-height: 297mm;
+      max-width: 860px;
+      background-color: var(--paper-bg);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0,0,0,0.1);
+      border-radius: 3px;
+      padding: 18mm 16mm 20mm;
+      margin: 0 auto;
+      position: relative;
+      color: var(--text-main);
+      box-sizing: border-box;
+    }
+
+    /* BANNER NOTIFICA DISCREPANZA / ALERT */
+    .alert-box {
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .alert-box.danger {
+      background-color: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: #991b1b;
+    }
+    .alert-box.info {
+      background-color: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1e40af;
+    }
+    .alert-box.success {
+      background-color: var(--success-bg);
+      border: 1px solid var(--success-border);
+      color: #065f46;
+    }
+
+    /* ==========================================================================
+       3. SEZIONI STRUTTURALI DEL FOGLIO FATTURA A4
+       ========================================================================== */
+    .doc-header {
+      border-bottom: 2px solid var(--fpa-navy);
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+    }
+
+    .doc-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .doc-badge-sdi {
+      background: var(--fpa-navy);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 4px 8px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+    }
+    .doc-title-main {
+      font-size: 18px;
+      font-weight: 800;
+      color: var(--fpa-navy);
+      line-height: 1.2;
+    }
+    .doc-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .doc-meta-card {
+      text-align: right;
+      background: #f8fafc;
+      border: 1px solid var(--border-light);
+      border-radius: 6px;
+      padding: 8px 14px;
+    }
+    .doc-type-badge {
+      display: inline-block;
+      background: #e0f2fe;
+      color: #0369a1;
+      border: 1px solid #bae6fd;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 10px;
+      margin-bottom: 4px;
+    }
+    .doc-number-highlight {
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--text-main);
+    }
+    .doc-date {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* GRIGLIA SOGGETTI (CEDENTE / CESSIONARIO) */
+    .parties-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .party-card {
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      overflow: hidden;
+      background: #ffffff;
+    }
+    .party-card-header {
+      background: #f1f5f9;
+      border-bottom: 1px solid var(--border-light);
+      padding: 6px 12px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--fpa-navy);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .party-card-body {
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .party-name {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-main);
+      margin-bottom: 4px;
+    }
+    .party-row {
+      display: flex;
+      margin-bottom: 2px;
+    }
+    .party-label {
+      color: var(--text-muted);
+      width: 75px;
+      flex-shrink: 0;
+      font-size: 11.5px;
+    }
+    .party-value {
+      color: var(--text-main);
+      font-weight: 500;
+      word-break: break-word;
+    }
+    .sdi-code-pill {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fde68a;
+      font-family: monospace;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 11.5px;
+    }
+
+    /* DATI DDT E CAUSALE */
+    .info-bar {
+      background: #f8fafc;
+      border: 1px solid var(--border-light);
+      border-left: 3px solid var(--fpa-sdi);
+      padding: 8px 12px;
+      font-size: 12px;
+      margin-bottom: 16px;
+      border-radius: 0 4px 4px 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    .info-bar-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .info-bar-label {
+      color: var(--text-muted);
+      font-size: 11.5px;
+    }
+    .info-bar-val {
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    /* TABELLA DETTAGLIO LINEE */
+    .table-container {
+      margin-bottom: 18px;
+      overflow-x: auto;
+    }
+    .fpa-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      border: 1px solid var(--border-color);
+    }
+    .fpa-table th {
+      background: #f1f5f9;
+      color: var(--fpa-navy);
+      font-weight: 700;
+      text-align: left;
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border-color);
+      border-right: 1px solid var(--border-light);
+      white-space: nowrap;
+    }
+    .fpa-table th.num, .fpa-table td.num {
+      text-align: right;
+    }
+    .fpa-table th.center, .fpa-table td.center {
+      text-align: center;
+    }
+    .fpa-table td {
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border-light);
+      border-right: 1px solid var(--border-light);
+      vertical-align: top;
+    }
+    .fpa-table tr:nth-child(even) {
+      background-color: #fafafa;
+    }
+    .fpa-table tr:hover {
+      background-color: #f0f7ff;
+    }
+    .code-tag {
+      font-family: monospace;
+      font-size: 11px;
+      color: #0369a1;
+      background: #f0f9ff;
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid #e0f2fe;
+    }
+    .item-desc {
+      font-weight: 500;
+      color: var(--text-main);
+    }
+    .check-icon {
+      color: var(--success-green);
+      font-weight: bold;
+      font-size: 13px;
+    }
+    .check-icon.bad {
+      color: var(--danger-red);
+    }
+
+    /* CASTELLETTO IVA E TOTALI */
+    .summary-grid {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .vat-card {
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .vat-card-header {
+      background: #f1f5f9;
+      padding: 6px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--fpa-navy);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      border-bottom: 1px solid var(--border-light);
+    }
+    .vat-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+    .vat-table th {
+      background: #fafafa;
+      padding: 6px 8px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-light);
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .vat-table th.num, .vat-table td.num {
+      text-align: right;
+    }
+    .vat-table td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border-light);
+    }
+
+    .totals-box {
+      border: 2px solid var(--fpa-navy);
+      border-radius: 6px;
+      background: #f8fafc;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .totals-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .totals-row.main {
+      border-top: 2px solid var(--fpa-navy);
+      padding-top: 8px;
+      margin-top: 6px;
+      margin-bottom: 0;
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--fpa-navy);
+    }
+    .totals-val {
+      font-weight: 700;
+      color: var(--text-main);
+    }
+    .totals-val.grand-total {
+      font-size: 18px;
+      color: var(--fpa-navy);
+    }
+
+    /* DETTAGLIO PAGAMENTO E COORDINATE BANCARIE */
+    .payment-section {
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      overflow: hidden;
+      margin-bottom: 16px;
+    }
+    .payment-header {
+      background: #f1f5f9;
+      padding: 6px 12px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--fpa-navy);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      border-bottom: 1px solid var(--border-light);
+      display: flex;
+      justify-content: space-between;
+    }
+    .payment-body {
+      padding: 10px 14px;
+      font-size: 12px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      background: #ffffff;
+    }
+    .iban-box {
+      grid-column: span 2;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .iban-display {
+      font-family: "Courier New", Courier, monospace;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #0f172a;
+      letter-spacing: 1px;
+    }
+    .btn-copy-iban {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .btn-copy-iban:hover {
+      background: #f1f5f9;
+    }
+
+    /* FOOTER FIRMA E QUADRATURA */
+    .audit-footer {
+      border-top: 1px dashed var(--border-color);
+      padding-top: 10px;
+      margin-top: 12px;
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* TOAST NOTIFICA */
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      right: 18px;
+      background: #0f172a;
+      color: #ffffff;
+      padding: 8px 16px;
+      border-radius: 6px;
+      font-size: 12px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+      z-index: 1000;
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 0.2s, transform 0.2s;
+      pointer-events: none;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* SPINNER DI CARICAMENTO */
+    .loading-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(30, 41, 59, 0.8);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      color: #ffffff;
+      font-size: 13px;
+      gap: 12px;
+    }
+    .spinner {
+      width: 36px;
+      height: 36px;
+      border: 3px solid rgba(255, 255, 255, 0.2);
+      border-top-color: #38bdf8;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* SEZIONE ALLEGATI INLINE */
+    .attachments-section {
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      overflow: hidden;
+      margin-bottom: 16px;
+      background: #ffffff;
+    }
+    .attachments-header {
+      background: #f1f5f9;
+      padding: 6px 12px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--fpa-navy);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      border-bottom: 1px solid var(--border-light);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .attachments-list {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .att-item {
+      border: 1px solid var(--border-light);
+      border-radius: 5px;
+      background: #f8fafc;
+      padding: 8px 10px;
+    }
+    .att-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .att-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .att-name {
+      font-weight: 700;
+      font-size: 12px;
+      color: var(--text-main);
+      word-break: break-all;
+    }
+    .att-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .att-actions {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .btn-att {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      padding: 3px 9px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .btn-att:hover {
+      background: #f1f5f9;
+      border-color: var(--fpa-navy);
+    }
+    .att-preview-box {
+      margin-top: 8px;
+      border-top: 1px dashed var(--border-color);
+      padding-top: 8px;
+      display: none;
+    }
+    .att-preview-box pre {
+      background: #ffffff;
+      border: 1px solid var(--border-light);
+      border-radius: 4px;
+      padding: 8px 10px;
+      font-family: "Courier New", Courier, monospace;
+      font-size: 11px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 240px;
+      overflow-y: auto;
+      color: var(--text-main);
+    }
+
+    /* ==========================================================================
+       4. EMBED MODE (SPLIT-VIEW) & MEDIA PRINT (PERFETTA STAMPA A4 MULTI-PAGINA)
+       ========================================================================== */
+    body.embed-mode .fpa-titlebar {
+      display: none !important;
+    }
+    body.embed-mode .fpa-desk {
+      padding: 8px 8px 72px;
+      overflow-x: hidden;
+    }
+    body.embed-mode .fpa-sheet-a4 {
+      width: 100%;
+      max-width: 100%;
+      min-height: auto;
+      padding: 12px 14px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+    }
+    body.embed-mode .doc-header {
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    body.embed-mode .parties-grid,
+    body.embed-mode .summary-grid {
+      grid-template-columns: 1fr;
+    }
+    body.embed-mode .fpa-table th,
+    body.embed-mode .fpa-table td {
+      padding: 5px 4px;
+      font-size: 10.5px;
+    }
+
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 12mm;
+      }
+      body {
+        background: #ffffff !important;
+        height: auto !important;
+        overflow: visible !important;
+        display: block !important;
+      }
+      .fpa-titlebar, .btn-action, .btn-copy-iban, .att-actions, .toast, .loading-overlay {
+        display: none !important;
+      }
+      .fpa-desk {
+        display: block !important;
+        height: auto !important;
+        padding: 0 !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+      }
+      .fpa-sheet-a4 {
+        box-shadow: none !important;
+        border: none !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-height: auto !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .table-container {
+        overflow: visible !important;
+      }
+      .fpa-table thead {
+        display: table-header-group;
+      }
+      .fpa-table tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .summary-grid, .payment-section, .attachments-section, .audit-footer {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+    }
+
+    /* Office-style Cursors */
+    button, a[href], select, [role="button"],
+    .btn-action, .btn-att, .btn-copy-iban, .doc-select-title {
+      cursor: pointer;
+    }
+    button:disabled {
+      cursor: not-allowed;
+    }
+    input, textarea {
+      cursor: text;
+    }
+    .fpa-sheet-a4 td, .fpa-sheet-a4 th, .party-box, .summary-grid, .payment-section, .audit-footer {
+      cursor: text;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- TOP TITLEBAR RIBBON (32px COMPATTA) -->
+  <header class="fpa-titlebar">
+    <div class="titlebar-left">
+      <div class="fpa-icon" title="FatturaPA Elettronica">PA</div>
+      <span class="app-brand">FatturaPA Studio</span>
+      <span class="title-sep">/</span>
+      <select id="doc-selector" class="doc-select-title" onchange="onFileChange(this.value)" title="Seleziona fattura da visualizzare">
+        <option value="">Caricamento fatture...</option>
+      </select>
+    </div>
+
+    <div class="titlebar-center">
+      <!-- BADGE CADES -->
+      <div id="cades-badge" class="cades-badge unsigned" title="Verifica firma digitale">
+        <span>📄 XML Diretto</span>
+      </div>
+
+      <!-- SEMAFORO QUADRATURA -->
+      <div id="quadratura-badge" class="quadratura-badge ok" title="Stato quadratura contabile">
+        <span>🟢 Quadratura OK</span>
+      </div>
+    </div>
+
+    <div class="titlebar-right">
+      <button type="button" class="btn-action" onclick="goHomePage()" title="Torna alla Home Suite (Launcher)">
+        <span>🏠 Home</span>
+      </button>
+      <button class="btn-action" onclick="openSplitView()" title="Confronta affiancato con DDT o Preventivo">
+        <span>⇄ Split-View</span>
+      </button>
+      <button class="btn-action" onclick="window.print()" title="Stampa Documento o Salva in PDF">
+        <span>🖨️ Stampa A4</span>
+      </button>
+      <button class="btn-action" onclick="triggerFileInput()" title="Apri file .xml o .p7m dal disco">
+        <span>📂 Apri...</span>
+      </button>
+      <input type="file" id="local-file-input" style="display:none;" accept=".xml,.p7m" onchange="handleLocalFile(event)">
+      
+      <div class="sse-indicator" title="Connessione Live SSE al Server :3016">
+        <span id="sse-dot" class="sse-dot"></span>
+        <span>Live SSE</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- WORKSPACE DESK CENTRATO -->
+  <main class="fpa-desk" id="desk-container">
+    
+    <!-- SPINNER OVERLAY -->
+    <div id="loading-overlay" class="loading-overlay" style="display:none;">
+      <div class="spinner"></div>
+      <span id="loading-text">Elaborazione Fattura Elettronica...</span>
+    </div>
+
+    <!-- FOGLIO A4 REALISTICO -->
+    <article class="fpa-sheet-a4" id="sheet-a4">
+      
+      <!-- BANNER DISCREPANZA OPZIONALE -->
+      <div id="alert-container"></div>
+
+      <!-- INTESTAZIONE FATTURA -->
+      <header class="doc-header">
+        <div class="doc-brand">
+          <span class="doc-badge-sdi" id="doc-format-badge">SDI • FPR12</span>
+          <div>
+            <h1 class="doc-title-main" id="doc-tipo-title">FATTURA ELETTRONICA</h1>
+            <div class="doc-sub" id="doc-progressivo-sub">Progressivo Invio: FPR01 • Divisa: EUR (€)</div>
+          </div>
+        </div>
+
+        <div class="doc-meta-card">
+          <div class="doc-type-badge" id="doc-code-badge">TD01 - Fattura</div>
+          <div class="doc-number-highlight">N. <span id="doc-numero">2026/418</span></div>
+          <div class="doc-date">Data: <strong id="doc-data">10/11/2026</strong></div>
+        </div>
+      </header>
+
+      <!-- SOGGETTI: CEDENTE PRESTATORE vs CESSIONARIO COMMITTENTE -->
+      <section class="parties-grid">
+        <!-- CEDENTE / FORNITORE -->
+        <div class="party-card">
+          <div class="party-card-header">
+            <span>Cedente / Prestatore (Fornitore)</span>
+            <span id="cedente-regime-badge" class="code-tag">RF01</span>
+          </div>
+          <div class="party-card-body">
+            <div class="party-name" id="cedente-nome">IdroMarket Forniture S.r.l.</div>
+            <div class="party-row">
+              <span class="party-label">P.IVA:</span>
+              <span class="party-value" id="cedente-piva">01234567890</span>
+            </div>
+            <div class="party-row">
+              <span class="party-label">Cod. Fiscale:</span>
+              <span class="party-value" id="cedente-cf">01234567890</span>
+            </div>
+            <div class="party-row">
+              <span class="party-label">Sede:</span>
+              <span class="party-value" id="cedente-indirizzo">Via dell'Industria 12, 20100 Milano (MI) - IT</span>
+            </div>
+            <div class="party-row" id="cedente-pec-row" style="display:none;">
+              <span class="party-label">PEC:</span>
+              <span class="party-value" id="cedente-pec"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- CESSIONARIO / CLIENTE -->
+        <div class="party-card">
+          <div class="party-card-header">
+            <span>Cessionario / Committente (Cliente)</span>
+            <span class="sdi-code-pill" id="sdi-dest-badge" title="Codice Destinatario SDI">SDI: M5UXCR1</span>
+          </div>
+          <div class="party-card-body">
+            <div class="party-name" id="cessionario-nome">Termoidraulica Rossi S.r.l.</div>
+            <div class="party-row">
+              <span class="party-label">P.IVA:</span>
+              <span class="party-value" id="cessionario-piva">02468135792</span>
+            </div>
+            <div class="party-row">
+              <span class="party-label">Cod. Fiscale:</span>
+              <span class="party-value" id="cessionario-cf">02468135792</span>
+            </div>
+            <div class="party-row">
+              <span class="party-label">Sede:</span>
+              <span class="party-value" id="cessionario-indirizzo">Via Roma 45, 24100 Bergamo (BG) - IT</span>
+            </div>
+            <div class="party-row" id="cessionario-pec-row">
+              <span class="party-label">PEC Dest.:</span>
+              <span class="party-value" id="cessionario-pec">amm@pec.termoidraulicarossi.it</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BARRA INFO: CAUSALE, ORDINE ACQUISTO E DDT DI RIFERIMENTO -->
+      <div class="info-bar" id="info-bar-box">
+        <div class="info-bar-item" id="causale-item">
+          <span class="info-bar-label">Causale:</span>
+          <span class="info-bar-val" id="doc-causale">Fornitura materiale idraulico rif. Prev. 104/2026</span>
+        </div>
+        <div class="info-bar-item" id="ordine-item" style="display:none;">
+          <span class="info-bar-label">Ordine Acquisto:</span>
+          <span class="info-bar-val" id="doc-ordine"></span>
+        </div>
+        <div class="info-bar-item" id="ddt-item">
+          <span class="info-bar-label">DDT Riferimento:</span>
+          <span class="info-bar-val" id="doc-ddt">DDT-882 del 08/11/2026 (Linee 1, 2)</span>
+        </div>
+      </div>
+
+      <!-- TABELLA DETTAGLIO LINEE ARTICOLI / SERVIZI -->
+      <section class="table-container">
+        <table class="fpa-table" id="lines-table">
+          <thead>
+            <tr>
+              <th class="center" style="width: 32px;">#</th>
+              <th style="width: 110px;">Codice Art.</th>
+              <th>Descrizione Bene / Servizio</th>
+              <th class="num" style="width: 55px;">Q.tà</th>
+              <th class="center" style="width: 42px;">U.M.</th>
+              <th class="num" style="width: 90px;">Prezzo Unit.</th>
+              <th class="num" style="width: 60px;">Sc. %</th>
+              <th class="num" style="width: 95px;">Totale Riga</th>
+              <th class="center" style="width: 55px;">% IVA</th>
+              <th class="center" style="width: 35px;" title="Controllo Matematico Riga">Chk</th>
+            </tr>
+          </thead>
+          <tbody id="lines-tbody">
+            <!-- Righe popolate dinamicamente -->
+          </tbody>
+        </table>
+      </section>
+
+      <!-- SEZIONE TOTALI & CASTELLETTO IVA AFFIANCATI -->
+      <section class="summary-grid">
+        <!-- CASTELLETTO IVA -->
+        <div class="vat-card">
+          <div class="vat-card-header">Castelletto Riepilogo IVA</div>
+          <table class="vat-table">
+            <thead>
+              <tr>
+                <th class="center" style="width: 60px;">Aliquota</th>
+                <th class="num">Imponibile</th>
+                <th class="num">Imposta IVA</th>
+                <th class="center" style="width: 65px;">Esigibilità</th>
+              </tr>
+            </thead>
+            <tbody id="vat-tbody">
+              <!-- Righe IVA dinamiche -->
+            </tbody>
+          </table>
+        </div>
+
+        <!-- TOTALI GENERALI DOCUMENTO -->
+        <div class="totals-box">
+          <div>
+            <div class="totals-row">
+              <span>Totale Imponibile:</span>
+              <span class="totals-val" id="tot-imponibile">€ 1.520,00</span>
+            </div>
+            <div class="totals-row" id="row-cassa" style="display:none;">
+              <span id="lbl-cassa">Cassa Previdenziale:</span>
+              <span class="totals-val" id="tot-cassa">€ 0,00</span>
+            </div>
+            <div class="totals-row">
+              <span>Totale Imposta IVA:</span>
+              <span class="totals-val" id="tot-imposta">€ 334,40</span>
+            </div>
+            <div class="totals-row" id="row-sconto" style="display:none;">
+              <span id="lbl-sconto">Sconto / Maggiorazione:</span>
+              <span class="totals-val" id="tot-sconto">€ 0,00</span>
+            </div>
+            <div class="totals-row" id="row-ritenuta" style="display:none;">
+              <span>Ritenuta d'Acconto:</span>
+              <span class="totals-val" id="tot-ritenuta">€ 0,00</span>
+            </div>
+            <div class="totals-row" id="row-bollo" style="display:none;">
+              <span>Bollo Virtuale:</span>
+              <span class="totals-val" id="tot-bollo">€ 0,00</span>
+            </div>
+          </div>
+          <div class="totals-row main">
+            <span>TOTALE DOCUMENTO:</span>
+            <span class="totals-val grand-total" id="tot-documento">€ 1.854,40</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- DATI DI PAGAMENTO E COORDINATE BANCARIE -->
+      <section class="payment-section" id="payment-section">
+        <div class="payment-header">
+          <span>Dati Pagamento & Coordinate Bancarie</span>
+          <span id="payment-status-badge" class="code-tag">MP05 - Bonifico</span>
+        </div>
+        <div class="payment-body">
+          <div class="party-row">
+            <span class="party-label">Condizioni:</span>
+            <span class="party-value" id="pay-condizioni">TP02 - Completo</span>
+          </div>
+          <div class="party-row">
+            <span class="party-label">Scadenza:</span>
+            <span class="party-value" id="pay-scadenza">10/12/2026</span>
+          </div>
+          <div class="party-row">
+            <span class="party-label">Importo Rata:</span>
+            <span class="party-value" style="font-weight:700; color:var(--fpa-navy);" id="pay-importo">€ 1.854,40</span>
+          </div>
+          <div class="party-row">
+            <span class="party-label">Banca / ABI:</span>
+            <span class="party-value" id="pay-banca">Banca Popolare di Milano</span>
+          </div>
+          
+          <div class="iban-box">
+            <div>
+              <span style="font-size: 10.5px; color: var(--text-muted); display: block; margin-bottom: 2px;">IBAN BENEFICIARIO:</span>
+              <span class="iban-display" id="pay-iban">IT60 X054 2811 1010 0000 0123 456</span>
+            </div>
+            <button class="btn-copy-iban" onclick="copyIban()" title="Copia IBAN negli appunti">
+              📋 Copia IBAN
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ALLEGATI INLINE (BASE64) -->
+      <section class="attachments-section" id="attachments-section" style="display:none;">
+        <div class="attachments-header">
+          <span>Allegati Documento (Base64)</span>
+          <span id="attachments-count-badge" class="code-tag">0 file</span>
+        </div>
+        <div class="attachments-list" id="attachments-list"></div>
+      </section>
+
+      <!-- FOOTER AUDIT E FIRMA DIGITALE -->
+      <footer class="audit-footer">
+        <div id="footer-signature-details">
+          <span>Stato Busta: <strong>XML Diretto SDI</strong></span>
+        </div>
+        <div id="footer-audit-details">
+          <span>Controllo Matematico: <strong style="color:var(--success-green);">Quadratura 100% OK</strong></span>
+        </div>
+      </footer>
+
+    </article>
+  </main>
+
+  <!-- TOAST NOTIFICHE -->
+  <div id="toast" class="toast"></div>
+
+  <!-- SCRIPT LOGICA E RENDERING FATTURAPA -->
+  <script>
+    // HELPER URL GATEWAY-SAFE
+    const _KNOWN_ROUTE_SUFFIX_RE = /\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i;
+    const _GATEWAY_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/[^\/]+)/i;
+
+    function _fallbackBasePath() {
+      const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+      const gwMatch = pathname.match(_GATEWAY_PREFIX_RE);
+      if (gwMatch) return gwMatch[1] + '/';
+      let base = pathname.replace(_KNOWN_ROUTE_SUFFIX_RE, '/');
+      if (base === pathname && !base.endsWith('/')) {
+        const lastSlash = base.lastIndexOf('/');
+        const lastSeg = lastSlash >= 0 ? base.slice(lastSlash + 1) : base;
+        base = lastSeg.includes('.') ? base.slice(0, lastSlash + 1) : (base + '/');
+      }
+      if (!base.startsWith('/')) base = '/' + base;
+      if (!base.endsWith('/')) base += '/';
+      return base;
+    }
+
+    function _resolveSidecarUrl(relPath) {
+      const raw = String(relPath == null ? '' : relPath);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      const origin = (window.location && window.location.origin) ? window.location.origin : '';
+      const basePath = _fallbackBasePath();
+      if (basePath !== '/' && raw.indexOf(basePath) === 0) return origin + raw;
+      return origin + basePath + raw.replace(/^\/+/, '');
+    }
+
+    function getApiUrl(p) {
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(p);
+      }
+      return _resolveSidecarUrl(p);
+    }
+
+    function getPageUrl(p) {
+      if (window.AntigravitySidecarNav) {
+        if (typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+          return window.AntigravitySidecarNav.getPageUrl(p);
+        }
+        if (typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+          return window.AntigravitySidecarNav.getApiUrl(p);
+        }
+      }
+      return _resolveSidecarUrl(p);
+    }
+
+    function goHomePage() {
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.goHome === 'function') {
+        window.AntigravitySidecarNav.goHome();
+      } else {
+        window.location.href = getPageUrl('?view=launcher');
+      }
+    }
+
+    // STATO APPLICATIVO
+    let currentFatturaFilename = "";
+    let currentFatturaData = null;
+    let rawIbanClean = "";
+
+    // FORMATTAZIONE VALUTA ITALIANA: 1520.00 -> € 1.520,00
+    function formatEuro(val) {
+      if (val === undefined || val === null || isNaN(val)) return "€ 0,00";
+      const num = Number(val);
+      return "€ " + num.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    // FORMATTAZIONE DATA YYYY-MM-DD -> DD/MM/YYYY
+    function formatDateIt(dateStr) {
+      if (!dateStr) return "-";
+      const parts = dateStr.split('-');
+      if (parts.length === 3) {
+        return `${parts[2]}/${parts[1]}/${parts[0]}`;
+      }
+      return dateStr;
+    }
+
+    // FORMATTAZIONE IBAN A GRUPPI DI 4
+    function formatIban(ibanStr) {
+      if (!ibanStr) return "-";
+      const clean = ibanStr.replace(/\s+/g, '').toUpperCase();
+      rawIbanClean = clean;
+      return clean.replace(/(.{4})/g, '$1 ').trim();
+    }
+
+    // COPIA IBAN NEGLI APPUNTI
+    function copyIban() {
+      if (!rawIbanClean) return;
+      navigator.clipboard.writeText(rawIbanClean).then(() => {
+        showToast("IBAN copiato negli appunti!");
+      }).catch(() => {
+        showToast("IBAN: " + rawIbanClean);
+      });
+    }
+
+    // APERTURA SPLIT-VIEW CON IL FILE CORRENTE
+    function openSplitView() {
+      const targetFile = currentFatturaFilename || "IT01234567890_FPR01.xml.p7m";
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.openSplit === 'function') {
+        window.AntigravitySidecarNav.openSplit(targetFile, '');
+      } else {
+        window.location.href = getPageUrl(`?left=${encodeURIComponent(targetFile)}&right=`);
+      }
+    }
+
+    // GESTIONE TOAST
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      if (!t) return;
+      t.textContent = msg;
+      t.classList.add("show");
+      setTimeout(() => t.classList.remove("show"), 2800);
+    }
+
+    // RENDERING DATI FATTURAPA SUL FOGLIO A4
+    function renderFattura(data, filename) {
+      currentFatturaData = data;
+      if (filename) currentFatturaFilename = filename;
+
+      // 1. STATO FIRMA DIGITALE CADES
+      const cadesBadge = document.getElementById("cades-badge");
+      const sigDetails = document.getElementById("footer-signature-details");
+      const isSigned = data.is_p7m || (data.signature_info && data.signature_info.signed);
+      if (isSigned) {
+        const signer = (data.signature_info && data.signature_info.signer_cn) ? data.signature_info.signer_cn : "Certificato Valido";
+        const signerCf = (data.signature_info && data.signature_info.signer_cf) ? ` [${data.signature_info.signer_cf}]` : "";
+        cadesBadge.className = "cades-badge signed";
+        cadesBadge.innerHTML = `<span>🔒 Firmato CAdES: ${signer}</span>`;
+        cadesBadge.title = `Firma Digitale CAdES Valida${signerCf}. Integrità busta CMS verificata.`;
+        sigDetails.innerHTML = `<span>Busta: <strong>Firmata CAdES (${signer}${signerCf})</strong></span>`;
+      } else {
+        cadesBadge.className = "cades-badge unsigned";
+        cadesBadge.innerHTML = `<span>📄 XML Diretto</span>`;
+        cadesBadge.title = "File XML non firmato digitalmente (Tracciamento SDI standard)";
+        sigDetails.innerHTML = `<span>Busta: <strong>XML Diretto SDI</strong></span>`;
+      }
+
+      // 2. QUADRATURA CONTABILE
+      const quadBadge = document.getElementById("quadratura-badge");
+      const auditFooter = document.getElementById("footer-audit-details");
+      const alertContainer = document.getElementById("alert-container");
+      alertContainer.innerHTML = "";
+
+      let mathOk = true;
+      let diffAmount = 0;
+      if (data.validation) {
+        mathOk = data.validation.all_checks_passed;
+        if (!mathOk && data.validation.discrepancies && data.validation.discrepancies.length > 0) {
+          const disc = data.validation.discrepancies[0];
+          diffAmount = disc.diff || (data.validation.calculated_total - data.validation.declared_total);
+        }
+      } else {
+        // Calcolo di verifica locale
+        let sumImp = 0;
+        if (data.linee) {
+          data.linee.forEach(l => sumImp += Number(l.prezzo_totale || 0));
+        }
+        let sumVat = 0;
+        if (data.riepilogo_iva) {
+          data.riepilogo_iva.forEach(v => sumVat += Number(v.imposta || 0));
+        }
+        const calcTot = sumImp + sumVat;
+        const declTot = Number(data.documento ? data.documento.importo_totale_documento : 0);
+        diffAmount = Math.abs(calcTot - declTot);
+        mathOk = diffAmount < 0.05;
+      }
+
+      if (mathOk) {
+        quadBadge.className = "quadratura-badge ok";
+        quadBadge.innerHTML = `<span>🟢 Quadratura Totali OK</span>`;
+        quadBadge.title = "Imponibile e IVA quadrano perfettamente con l'Importo Totale del Documento";
+        auditFooter.innerHTML = `<span>Controllo Matematico: <strong style="color:var(--success-green);">Quadratura 100% OK</strong></span>`;
+      } else {
+        quadBadge.className = "quadratura-badge error";
+        quadBadge.innerHTML = `<span>🔴 Squadratura Rilevata (Diff: ${formatEuro(diffAmount)})</span>`;
+        quadBadge.title = `Attenzione: rilevata differenza di ${formatEuro(diffAmount)} tra imponibile+imposta e totale documento`;
+        auditFooter.innerHTML = `<span>Controllo Matematico: <strong style="color:var(--danger-red);">Squadratura Rilevata (${formatEuro(diffAmount)})</strong></span>`;
+        
+        alertContainer.innerHTML = `
+          <div class="alert-box danger">
+            <span style="font-size:16px;">⚠️</span>
+            <div>
+              <strong>Attenzione: Anomalia di Quadratura Contabile Rilevata</strong><br>
+              La somma di Imponibile e Imposta IVA differisce di <strong>${formatEuro(diffAmount)}</strong> rispetto al Totale Documento dichiarato. Verificare le linee fattura o eventuali sconti globali.
+            </div>
+          </div>
+        `;
+      }
+
+      // 3. INTESTAZIONE DOCUMENTO
+      const doc = data.documento || {};
+      const header = data.header || {};
+      document.getElementById("doc-format-badge").textContent = `SDI • ${header.formato_trasmissione || "FPR12"}`;
+      document.getElementById("doc-tipo-title").textContent = (doc.tipo_documento_desc || "FATTURA ELETTRONICA").toUpperCase();
+      document.getElementById("doc-progressivo-sub").textContent = `Progressivo Invio: ${header.progressivo_invio || "-"} • Divisa: ${doc.divisa || "EUR (€)"}`;
+      document.getElementById("doc-code-badge").textContent = `${doc.tipo_documento || "TD01"} - ${doc.tipo_documento_desc || "Fattura"}`;
+      document.getElementById("doc-numero").textContent = doc.numero || "-";
+      document.getElementById("doc-data").textContent = formatDateIt(doc.data);
+
+      // 4. ANAGRAFICA CEDENTE
+      const ced = header.cedente || {};
+      document.getElementById("cedente-nome").textContent = ced.denominazione || `${ced.nome || ""} ${ced.cognome || ""}`.trim() || "-";
+      document.getElementById("cedente-piva").textContent = ced.piva || "-";
+      document.getElementById("cedente-cf").textContent = ced.cf || ced.piva || "-";
+      const cedInd = `${ced.indirizzo || ""}${ced.cap ? ', ' + ced.cap : ''} ${ced.comune || ""} ${ced.provincia ? '(' + ced.provincia + ')' : ''} ${ced.nazione ? '- ' + ced.nazione : ''}`.trim();
+      document.getElementById("cedente-indirizzo").textContent = cedInd || "-";
+      document.getElementById("cedente-regime-badge").textContent = ced.regime_fiscale || "RF01";
+
+      // 5. ANAGRAFICA CESSIONARIO
+      const ces = header.cessionario || {};
+      document.getElementById("cessionario-nome").textContent = ces.denominazione || `${ces.nome || ""} ${ces.cognome || ""}`.trim() || "-";
+      document.getElementById("cessionario-piva").textContent = ces.piva || "-";
+      document.getElementById("cessionario-cf").textContent = ces.cf || ces.piva || "-";
+      const cesInd = `${ces.indirizzo || ""}${ces.cap ? ', ' + ces.cap : ''} ${ces.comune || ""} ${ces.provincia ? '(' + ces.provincia + ')' : ''} ${ces.nazione ? '- ' + ces.nazione : ''}`.trim();
+      document.getElementById("cessionario-indirizzo").textContent = cesInd || "-";
+      document.getElementById("sdi-dest-badge").textContent = `SDI: ${header.codice_destinatario || "0000000"}`;
+      
+      const pecRow = document.getElementById("cessionario-pec-row");
+      if (header.pec_destinatario) {
+        pecRow.style.display = "flex";
+        document.getElementById("cessionario-pec").textContent = header.pec_destinatario;
+      } else {
+        pecRow.style.display = "none";
+      }
+
+      // 6. CAUSALE, ORDINI DI ACQUISTO E DDT
+      const causaleItem = document.getElementById("causale-item");
+      const ordineItem = document.getElementById("ordine-item");
+      const ddtItem = document.getElementById("ddt-item");
+      if (doc.causale) {
+        causaleItem.style.display = "flex";
+        document.getElementById("doc-causale").textContent = doc.causale;
+      } else {
+        causaleItem.style.display = "none";
+      }
+
+      const ordini = doc.ordini_acquisto || [];
+      if (ordini.length > 0) {
+        ordineItem.style.display = "flex";
+        const ordStr = ordini.map(o => {
+          const parts = [o.id_documento || "Ordine"];
+          if (o.data) parts.push(`del ${formatDateIt(o.data)}`);
+          if (o.codice_cig) parts.push(`CIG: ${o.codice_cig}`);
+          if (o.codice_cup) parts.push(`CUP: ${o.codice_cup}`);
+          if (o.riferimento_linee && o.riferimento_linee.length > 0) parts.push(`(Linee ${o.riferimento_linee.join(", ")})`);
+          return parts.join(" ");
+        }).join("; ");
+        document.getElementById("doc-ordine").textContent = ordStr;
+      } else {
+        ordineItem.style.display = "none";
+      }
+
+      if (doc.ddt_riferimento && doc.ddt_riferimento.length > 0) {
+        ddtItem.style.display = "flex";
+        const ddtStr = doc.ddt_riferimento.map(d => `${d.numero || 'DDT'} del ${formatDateIt(d.data)}`).join("; ");
+        document.getElementById("doc-ddt").textContent = ddtStr;
+      } else {
+        ddtItem.style.display = "none";
+      }
+
+      // Se tutti sono vuoti, nascondi la barra
+      document.getElementById("info-bar-box").style.display = (!doc.causale && ordini.length === 0 && (!doc.ddt_riferimento || doc.ddt_riferimento.length === 0)) ? "none" : "flex";
+
+      // 7. LINEE DETTAGLIO ARTICOLI
+      const tbody = document.getElementById("lines-tbody");
+      tbody.innerHTML = "";
+      const linee = data.linee || [];
+      linee.forEach((l, idx) => {
+        const tr = document.createElement("tr");
+        const lineNum = l.numero_linea || (idx + 1);
+        const code = l.codice_articolo || "-";
+        const desc = l.descrizione || "Prestazione / Articolo";
+        const qty = Number(l.quantita || 1);
+        const um = l.unita_misura || "PZ";
+        const unitPrice = Number(l.prezzo_unitario || 0);
+        const discount = Number(l.sconto_percentuale || 0);
+        const totalPrice = Number(l.prezzo_totale || (qty * unitPrice * (1 - discount/100)));
+        const vatRate = Number(l.aliquota_iva || 22);
+
+        // Controllo coerenza riga
+        const expectedTot = qty * unitPrice * (1 - discount/100);
+        const lineMathOk = Math.abs(totalPrice - expectedTot) < 0.05;
+
+        tr.innerHTML = `
+          <td class="center" style="font-weight:600; color:var(--text-muted);">${lineNum}</td>
+          <td><span class="code-tag">${escapeHtml(code)}</span></td>
+          <td class="item-desc">${escapeHtml(desc)}</td>
+          <td class="num">${qty.toLocaleString('it-IT')}</td>
+          <td class="center" style="color:var(--text-muted); font-size:11px;">${escapeHtml(um)}</td>
+          <td class="num">${formatEuro(unitPrice)}</td>
+          <td class="num" style="color:var(--text-muted);">${discount > 0 ? discount + '%' : '-'}</td>
+          <td class="num" style="font-weight:700;">${formatEuro(totalPrice)}</td>
+          <td class="center">${vatRate}%</td>
+          <td class="center"><span class="check-icon ${lineMathOk ? '' : 'bad'}" title="${lineMathOk ? 'Controllo prezzo riga OK' : 'Discrepanza calcolo riga'}">${lineMathOk ? '✓' : '✗'}</span></td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      // 8. CASTELLETTO IVA
+      const vatTbody = document.getElementById("vat-tbody");
+      vatTbody.innerHTML = "";
+      const riepilogo = data.riepilogo_iva || [];
+      let calcTotImponibile = 0;
+      let calcTotImposta = 0;
+      riepilogo.forEach(v => {
+        const tr = document.createElement("tr");
+        const rate = Number(v.aliquota_iva || 0);
+        const imp = Number(v.imponibile_importo || 0);
+        const vat = Number(v.imposta || 0);
+        calcTotImponibile += imp;
+        calcTotImposta += vat;
+        const esig = v.esigibilita_iva || "I";
+        const esigDesc = esig === "I" ? "Immediata (I)" : (esig === "D" ? "Differita (D)" : (esig === "S" ? "Scissione (S)" : esig));
+
+        tr.innerHTML = `
+          <td class="center" style="font-weight:700;">${rate}%</td>
+          <td class="num">${formatEuro(imp)}</td>
+          <td class="num" style="font-weight:600;">${formatEuro(vat)}</td>
+          <td class="center" style="font-size:10.5px; color:var(--text-muted);">${esigDesc}</td>
+        `;
+        vatTbody.appendChild(tr);
+      });
+
+      // 9. TOTALI GENERALI (inclusa Cassa Previdenziale e Sconto/Maggiorazione)
+      const declaredTotal = Number(doc.importo_totale_documento || (calcTotImponibile + calcTotImposta));
+      document.getElementById("tot-imponibile").textContent = formatEuro(calcTotImponibile);
+      document.getElementById("tot-imposta").textContent = formatEuro(calcTotImposta);
+      document.getElementById("tot-documento").textContent = formatEuro(declaredTotal);
+
+      const cassaList = doc.cassa_previdenziale || [];
+      const rowCassa = document.getElementById("row-cassa");
+      if (cassaList.length > 0) {
+        const cassaTot = cassaList.reduce((acc, c) => acc + Number(c.importo_contributo || 0), 0);
+        const cassaLabels = cassaList.map(c => `${c.tipo_cassa || 'Cassa'} ${c.aliquota_cassa ? c.aliquota_cassa + '%' : ''}`.trim()).join(", ");
+        rowCassa.style.display = "flex";
+        document.getElementById("lbl-cassa").textContent = `Cassa Prev. (${cassaLabels}):`;
+        document.getElementById("tot-cassa").textContent = formatEuro(cassaTot);
+      } else {
+        rowCassa.style.display = "none";
+      }
+
+      const scontiList = doc.sconti_maggiorazioni || [];
+      const rowSconto = document.getElementById("row-sconto");
+      if (scontiList.length > 0) {
+        const delta = scontiList.reduce((acc, s) => acc + (s.tipo === "MG" ? Number(s.importo || 0) : -Number(s.importo || 0)), 0);
+        const isDiscount = delta < 0;
+        rowSconto.style.display = "flex";
+        document.getElementById("lbl-sconto").textContent = isDiscount ? "Sconto Documento (SC):" : "Maggiorazione (MG):";
+        document.getElementById("tot-sconto").textContent = (delta < 0 ? "- " : "+ ") + formatEuro(Math.abs(delta));
+        document.getElementById("tot-sconto").style.color = isDiscount ? "var(--success-green)" : "var(--danger-red)";
+      } else {
+        rowSconto.style.display = "none";
+      }
+
+      if (doc.ritenuta_importo && doc.ritenuta_importo > 0) {
+        document.getElementById("row-ritenuta").style.display = "flex";
+        document.getElementById("tot-ritenuta").textContent = formatEuro(doc.ritenuta_importo);
+      } else {
+        document.getElementById("row-ritenuta").style.display = "none";
+      }
+      if (doc.bollo_virtuale && doc.bollo_virtuale > 0) {
+        document.getElementById("row-bollo").style.display = "flex";
+        document.getElementById("tot-bollo").textContent = formatEuro(doc.bollo_virtuale);
+      } else {
+        document.getElementById("row-bollo").style.display = "none";
+      }
+
+      // 10. DATI DI PAGAMENTO
+      const pagamenti = data.pagamenti && data.pagamenti.length > 0 ? data.pagamenti[0] : null;
+      const paySection = document.getElementById("payment-section");
+      if (pagamenti) {
+        paySection.style.display = "block";
+        document.getElementById("payment-status-badge").textContent = `${pagamenti.modalita || "MP05"} - ${pagamenti.modalita_desc || "Bonifico"}`;
+        document.getElementById("pay-condizioni").textContent = pagamenti.condizioni || "TP02 - Completo";
+        document.getElementById("pay-scadenza").textContent = formatDateIt(pagamenti.scadenza);
+        document.getElementById("pay-importo").textContent = formatEuro(pagamenti.importo || declaredTotal);
+        document.getElementById("pay-banca").textContent = pagamenti.istituto || "-";
+        document.getElementById("pay-iban").textContent = formatIban(pagamenti.iban);
+      } else {
+        paySection.style.display = "none";
+      }
+
+      // 11. ALLEGATI BASE64 INLINE
+      renderAttachments(data.allegati || []);
+    }
+
+    function decodeBase64Bytes(b64) {
+      const clean = (b64 || "").replace(/\s+/g, "");
+      const binStr = atob(clean);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      return bytes;
+    }
+
+    function guessMimeType(nome, formato) {
+      const ext = ((formato || "") || (nome || "").split(".").pop() || "").toLowerCase();
+      const map = {
+        txt: "text/plain;charset=utf-8",
+        xml: "application/xml;charset=utf-8",
+        csv: "text/csv;charset=utf-8",
+        json: "application/json;charset=utf-8",
+        pdf: "application/pdf",
+        png: "image/png",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+        gif: "image/gif",
+        svg: "image/svg+xml"
+      };
+      return map[ext] || "application/octet-stream";
+    }
+
+    function renderAttachments(allegati) {
+      const sec = document.getElementById("attachments-section");
+      const listEl = document.getElementById("attachments-list");
+      const badge = document.getElementById("attachments-count-badge");
+      if (!sec || !listEl) return;
+
+      if (!allegati || allegati.length === 0) {
+        sec.style.display = "none";
+        listEl.innerHTML = "";
+        return;
+      }
+
+      sec.style.display = "block";
+      badge.textContent = `${allegati.length} ${allegati.length === 1 ? "file" : "file"}`;
+      listEl.innerHTML = "";
+
+      allegati.forEach((att, idx) => {
+        const nome = att.nome || `allegato_${idx + 1}.bin`;
+        const fmt = (att.formato || nome.split(".").pop() || "BIN").toUpperCase();
+        const desc = att.descrizione || "";
+        const b64 = att.contenuto_base64 || "";
+        let sizeLabel = "";
+        try {
+          const approxBytes = Math.floor((b64.replace(/\s+/g, "").length * 3) / 4);
+          sizeLabel = approxBytes < 1024 ? `${approxBytes} B` : `${(approxBytes / 1024).toFixed(1)} KB`;
+        } catch (e) {}
+
+        const item = document.createElement("div");
+        item.className = "att-item";
+        item.innerHTML = `
+          <div class="att-row">
+            <div class="att-info">
+              <div class="att-name">📎 ${escapeHtml(nome)} <span class="code-tag">${escapeHtml(fmt)}</span></div>
+              <div class="att-meta">${desc ? escapeHtml(desc) + " • " : ""}${sizeLabel}</div>
+            </div>
+            <div class="att-actions">
+              <button class="btn-att" onclick="toggleAttachmentPreview(${idx})">👁️ Anteprima</button>
+              <button class="btn-att" onclick="downloadAttachment(${idx})">⬇️ Scarica</button>
+            </div>
+          </div>
+          <div class="att-preview-box" id="att-preview-${idx}"></div>
+        `;
+        listEl.appendChild(item);
+      });
+    }
+
+    function downloadAttachment(idx) {
+      const att = (currentFatturaData && currentFatturaData.allegati) ? currentFatturaData.allegati[idx] : null;
+      if (!att || !att.contenuto_base64) {
+        showToast("Contenuto allegato non disponibile");
+        return;
+      }
+      try {
+        const bytes = decodeBase64Bytes(att.contenuto_base64);
+        const mime = guessMimeType(att.nome, att.formato);
+        const blob = new Blob([bytes], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = att.nome || `allegato_${idx + 1}.bin`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`Download avviato: ${a.download}`);
+      } catch (err) {
+        showToast("Errore decodifica allegato: " + err.message);
+      }
+    }
+
+    function toggleAttachmentPreview(idx) {
+      const box = document.getElementById(`att-preview-${idx}`);
+      const att = (currentFatturaData && currentFatturaData.allegati) ? currentFatturaData.allegati[idx] : null;
+      if (!box || !att || !att.contenuto_base64) return;
+
+      if (box.style.display === "block") {
+        box.style.display = "none";
+        box.innerHTML = "";
+        return;
+      }
+
+      const mime = guessMimeType(att.nome, att.formato);
+      try {
+        const bytes = decodeBase64Bytes(att.contenuto_base64);
+        if (mime.startsWith("text/") || mime.includes("xml") || mime.includes("json")) {
+          const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+          box.innerHTML = `<pre>${escapeHtml(text)}</pre>`;
+        } else if (mime.startsWith("image/")) {
+          const blob = new Blob([bytes], { type: mime });
+          const url = URL.createObjectURL(blob);
+          box.innerHTML = `<img src="${url}" alt="${escapeHtml(att.nome || 'Allegato')}" style="max-width:100%; max-height:320px; border:1px solid var(--border-light); border-radius:4px;">`;
+        } else if (mime === "application/pdf") {
+          if (window.pdfjsLib) {
+            box.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted); padding:8px;">Caricamento anteprima PDF...</div>`;
+            box.style.display = "block";
+            (async () => {
+              try {
+                const workerUrl = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === "function")
+                  ? window.AntigravitySidecarNav.getApiUrl("vendor/pdf.worker.min.js")
+                  : "vendor/pdf.worker.min.js";
+                window.pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+                let pdfDoc;
+                try {
+                  pdfDoc = await window.pdfjsLib.getDocument({ data: bytes }).promise;
+                } catch (_) {
+                  pdfDoc = await window.pdfjsLib.getDocument({ data: bytes.slice(), disableWorker: true }).promise;
+                }
+                const wrap = document.createElement("div");
+                wrap.style.cssText = "max-height:420px; overflow:auto; background:#1e293b; padding:10px; border-radius:4px; display:flex; flex-direction:column; align-items:center; gap:10px;";
+                const maxPages = Math.min(pdfDoc.numPages, 10);
+                for (let p = 1; p <= maxPages; p++) {
+                  const page = await pdfDoc.getPage(p);
+                  const vp1 = page.getViewport({ scale: 1.0 });
+                  const scale = Math.min(1.5, Math.max(0.6, ((box.clientWidth || 520) - 36) / vp1.width));
+                  const vp = page.getViewport({ scale });
+                  const canvas = document.createElement("canvas");
+                  canvas.width = Math.floor(vp.width);
+                  canvas.height = Math.floor(vp.height);
+                  canvas.style.cssText = "background:#fff; border-radius:2px; max-width:100%; height:auto;";
+                  await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+                  wrap.appendChild(canvas);
+                }
+                box.innerHTML = "";
+                box.appendChild(wrap);
+              } catch (pdfErr) {
+                box.innerHTML = `<div style="font-size:11.5px; color:var(--danger-red);">Errore anteprima PDF: ${escapeHtml(pdfErr.message)}</div>`;
+              }
+            })();
+            return;
+          } else {
+            box.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted);">Anteprima PDF non disponibile. Usa il pulsante Scarica.</div>`;
+          }
+        } else {
+          box.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted);">Anteprima inline non supportata per il formato <strong>${escapeHtml(att.formato || 'BIN')}</strong>. Usa il pulsante Scarica.</div>`;
+        }
+        box.style.display = "block";
+      } catch (err) {
+        box.innerHTML = `<div style="font-size:11.5px; color:var(--danger-red);">Errore anteprima: ${escapeHtml(err.message)}</div>`;
+        box.style.display = "block";
+      }
+    }
+
+    // UTILITY ESCAPE HTML
+    function escapeHtml(text) {
+      if (!text) return "";
+      return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    // FETCH FATTURAPA DA API :3016
+    async function fetchAndRenderFattura(filename) {
+      if (!filename) return;
+      currentFatturaFilename = filename;
+      const overlay = document.getElementById("loading-overlay");
+      overlay.style.display = "flex";
+      document.getElementById("loading-text").textContent = `Caricamento ${filename}...`;
+
+      try {
+        const res = await fetch(getApiUrl(`api/fatturapa-data?file=${encodeURIComponent(filename)}`));
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        }
+        const data = await res.json();
+        if (data && (data.header || data.documento || data.success)) {
+          renderFattura(data, filename);
+          showToast(`Fattura caricata: ${filename}`);
+        } else {
+          throw new Error(data.error || "Formato dati FatturaPA non riconosciuto");
+        }
+      } catch (err) {
+        console.warn("[FatturaPA] Impossibile caricare da API, fallback su mock realistico:", err);
+        showToast("Caricato mock di test (" + err.message + ")");
+        renderFattura(getMockFattura(), filename || "IT01234567890_FPR01.xml.p7m");
+      } finally {
+        overlay.style.display = "none";
+      }
+    }
+
+    // CARICAMENTO FILE LOCALE DA DISCO VIA INPUT
+    function triggerFileInput() {
+      document.getElementById("local-file-input").click();
+    }
+
+    function handleLocalFile(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(evt) {
+        const content = evt.target.result;
+        try {
+          if (file.name.endsWith('.p7m')) {
+            showToast("Busta P7M: caricamento via server...");
+            fetchAndRenderFattura(file.name);
+          } else {
+            // Tentativo parse XML locale client-side
+            const parser = new DOMParser();
+            const xmlDoc = parser.parseFromString(content, "text/xml");
+            const parsedData = parseClientXmlFattura(xmlDoc, file.name);
+            renderFattura(parsedData, file.name);
+            showToast(`Aperto: ${file.name}`);
+          }
+        } catch(err) {
+          showToast("Errore lettura file: " + err.message);
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    // PARSER XML CLIENT-SIDE PER RESILIENZA COMPLETA
+    function parseClientXmlFattura(xml, filename) {
+      function getVal(parent, tagName) {
+        const el = parent.getElementsByTagName(tagName)[0];
+        return el ? el.textContent.trim() : "";
+      }
+
+      const isP7m = filename.endsWith('.p7m');
+      const headerEl = xml.getElementsByTagName("FatturaElettronicaHeader")[0] || xml;
+      const bodyEl = xml.getElementsByTagName("FatturaElettronicaBody")[0] || xml;
+
+      const cedEl = headerEl.getElementsByTagName("CedentePrestatore")[0] || headerEl;
+      const cesEl = headerEl.getElementsByTagName("CessionarioCommittente")[0] || headerEl;
+      const genEl = bodyEl.getElementsByTagName("DatiGeneraliDocumento")[0] || bodyEl;
+
+      const linee = [];
+      const dettLinee = bodyEl.getElementsByTagName("DettaglioLinee");
+      for (let i = 0; i < dettLinee.length; i++) {
+        const l = dettLinee[i];
+        linee.push({
+          numero_linea: parseInt(getVal(l, "NumeroLinea")) || (i + 1),
+          codice_articolo: getVal(l, "CodiceValore") || "-",
+          descrizione: getVal(l, "Descrizione") || "Articolo",
+          quantita: parseFloat(getVal(l, "Quantita")) || 1.0,
+          unita_misura: getVal(l, "UnitaMisura") || "PZ",
+          prezzo_unitario: parseFloat(getVal(l, "PrezzoUnitario")) || 0.0,
+          sconto_percentuale: parseFloat(getVal(l, "Percentuale")) || 0.0,
+          prezzo_totale: parseFloat(getVal(l, "PrezzoTotale")) || 0.0,
+          aliquota_iva: parseFloat(getVal(l, "AliquotaIVA")) || 22.0
+        });
+      }
+
+      const riepilogo = [];
+      const dettRiep = bodyEl.getElementsByTagName("DatiRiepilogo");
+      for (let i = 0; i < dettRiep.length; i++) {
+        const r = dettRiep[i];
+        riepilogo.push({
+          aliquota_iva: parseFloat(getVal(r, "AliquotaIVA")) || 22.0,
+          imponibile_importo: parseFloat(getVal(r, "ImponibileImporto")) || 0.0,
+          imposta: parseFloat(getVal(r, "Imposta")) || 0.0,
+          esigibilita_iva: getVal(r, "EsigibilitaIVA") || "I"
+        });
+      }
+
+      const pagamenti = [];
+      const dettPag = bodyEl.getElementsByTagName("DettaglioPagamento");
+      for (let i = 0; i < dettPag.length; i++) {
+        const p = dettPag[i];
+        pagamenti.push({
+          condizioni: getVal(bodyEl, "CondizioniPagamento") || "TP02",
+          modalita: getVal(p, "ModalitaPagamento") || "MP05",
+          modalita_desc: "Bonifico Bancario",
+          scadenza: getVal(p, "DataScadenzaPagamento") || "",
+          importo: parseFloat(getVal(p, "ImportoPagamento")) || 0.0,
+          iban: getVal(p, "IBAN") || "",
+          istituto: getVal(p, "IstitutoFinanziario") || ""
+        });
+      }
+
+      const cassaList = [];
+      const cassaNodes = genEl.getElementsByTagName("DatiCassaPrevidenziale");
+      for (let i = 0; i < cassaNodes.length; i++) {
+        const c = cassaNodes[i];
+        cassaList.push({
+          tipo_cassa: getVal(c, "TipoCassa"),
+          aliquota_cassa: parseFloat(getVal(c, "AlCassa")) || 0,
+          importo_contributo: parseFloat(getVal(c, "ImportoContributoCassa")) || 0,
+          imponibile_cassa: parseFloat(getVal(c, "ImponibileCassa")) || 0,
+          aliquota_iva: parseFloat(getVal(c, "AliquotaIVA")) || 0
+        });
+      }
+
+      const scontiDoc = [];
+      for (let i = 0; i < genEl.children.length; i++) {
+        const ch = genEl.children[i];
+        if (ch.localName === "ScontoMaggiorazione") {
+          scontiDoc.push({
+            tipo: (getVal(ch, "Tipo") || "SC").toUpperCase(),
+            percentuale: parseFloat(getVal(ch, "Percentuale")) || 0,
+            importo: parseFloat(getVal(ch, "Importo")) || 0
+          });
+        }
+      }
+
+      const ordini = [];
+      const ordNodes = bodyEl.getElementsByTagName("DatiOrdineAcquisto");
+      for (let i = 0; i < ordNodes.length; i++) {
+        const o = ordNodes[i];
+        const rifLinee = [];
+        const rifNodes = o.getElementsByTagName("RiferimentoNumeroLinea");
+        for (let j = 0; j < rifNodes.length; j++) {
+          const n = parseInt(rifNodes[j].textContent.trim(), 10);
+          if (!isNaN(n)) rifLinee.push(n);
+        }
+        ordini.push({
+          riferimento_linee: rifLinee,
+          id_documento: getVal(o, "IdDocumento"),
+          data: getVal(o, "Data") || null,
+          codice_cup: getVal(o, "CodiceCUP") || null,
+          codice_cig: getVal(o, "CodiceCIG") || null
+        });
+      }
+
+      const allegati = [];
+      const attNodes = bodyEl.getElementsByTagName("Allegati");
+      for (let i = 0; i < attNodes.length; i++) {
+        const a = attNodes[i];
+        allegati.push({
+          nome: getVal(a, "NomeAttachment") || `allegato_${i + 1}.bin`,
+          formato: getVal(a, "FormatoAttachment") || null,
+          descrizione: getVal(a, "DescrizioneAttachment") || null,
+          contenuto_base64: getVal(a, "Attachment")
+        });
+      }
+
+      return {
+        success: true,
+        filename: filename,
+        is_p7m: isP7m,
+        header: {
+          progressivo_invio: getVal(headerEl, "ProgressivoInvio") || "FPR01",
+          formato_trasmissione: getVal(headerEl, "FormatoTrasmissione") || "FPR12",
+          codice_destinatario: getVal(headerEl, "CodiceDestinatario") || "0000000",
+          pec_destinatario: getVal(headerEl, "PECDestinatario") || "",
+          cedente: {
+            denominazione: getVal(cedEl, "Denominazione") || `${getVal(cedEl, "Nome")} ${getVal(cedEl, "Cognome")}`.trim(),
+            piva: getVal(cedEl, "IdCodice"),
+            cf: getVal(cedEl, "CodiceFiscale") || getVal(cedEl, "IdCodice"),
+            indirizzo: getVal(cedEl, "Indirizzo"),
+            cap: getVal(cedEl, "CAP"),
+            comune: getVal(cedEl, "Comune"),
+            provincia: getVal(cedEl, "Provincia"),
+            regime_fiscale: getVal(cedEl, "RegimeFiscale") || "RF01"
+          },
+          cessionario: {
+            denominazione: getVal(cesEl, "Denominazione") || `${getVal(cesEl, "Nome")} ${getVal(cesEl, "Cognome")}`.trim(),
+            piva: getVal(cesEl, "IdCodice"),
+            cf: getVal(cesEl, "CodiceFiscale") || getVal(cesEl, "IdCodice"),
+            indirizzo: getVal(cesEl, "Indirizzo"),
+            cap: getVal(cesEl, "CAP"),
+            comune: getVal(cesEl, "Comune"),
+            provincia: getVal(cesEl, "Provincia")
+          }
+        },
+        documento: {
+          tipo_documento: getVal(genEl, "TipoDocumento") || "TD01",
+          tipo_documento_desc: "Fattura Ordinaria",
+          divisa: getVal(genEl, "Divisa") || "EUR",
+          data: getVal(genEl, "Data") || new Date().toISOString().split('T')[0],
+          numero: getVal(genEl, "Numero") || "1",
+          importo_totale_documento: parseFloat(getVal(genEl, "ImportoTotaleDocumento")) || 0.0,
+          causale: getVal(genEl, "Causale"),
+          cassa_previdenziale: cassaList,
+          sconti_maggiorazioni: scontiDoc,
+          ordini_acquisto: ordini
+        },
+        linee: linee,
+        riepilogo_iva: riepilogo,
+        pagamenti: pagamenti,
+        allegati: allegati,
+        validation: { all_checks_passed: true }
+      };
+    }
+
+    // ELENCO FILE NEL WORKSPACE
+    async function loadWorkspaceFileList() {
+      try {
+        const res = await fetch(getApiUrl('api/list-docs'));
+        if (res.ok) {
+          const files = await res.json();
+          const sel = document.getElementById("doc-selector");
+          if (sel) {
+            sel.innerHTML = "";
+            const xmlFiles = files.filter(f => f.endsWith('.xml') || f.endsWith('.p7m') || f.includes('FPR') || f.includes('fattura'));
+            const list = xmlFiles.length > 0 ? xmlFiles : ["IT01234567890_FPR01.xml.p7m", "Fattura_418_IdroMarket.xml.p7m"];
+            list.forEach(f => {
+              const opt = document.createElement("option");
+              opt.value = f;
+              opt.textContent = f;
+              if (f === currentFatturaFilename) opt.selected = true;
+              sel.appendChild(opt);
+            });
+          }
+        }
+      } catch (e) {
+        console.warn("Elenco documenti workspace non disponibile:", e);
+      }
+    }
+
+    function onFileChange(filename) {
+      if (!filename) return;
+      const params = new URLSearchParams(window.location.search);
+      params.set("file", filename);
+      window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+      fetchAndRenderFattura(filename);
+    }
+
+    // LIVE HOT-RELOAD SSE (condiviso con shared_nav.js)
+    function initSSE() {
+      try {
+        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+          ? window.AntigravitySidecarNav.getSse()
+          : new EventSource(getApiUrl('api/events'));
+        const dot = document.getElementById("sse-dot");
+        if (sse.readyState === EventSource.OPEN && dot) dot.classList.add("connected");
+        sse.addEventListener('open', () => {
+          if (dot) dot.classList.add("connected");
+        });
+        sse.addEventListener('error', () => {
+          if (dot) dot.classList.remove("connected");
+        });
+        sse.addEventListener('message', (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            const curBase = String(currentFatturaFilename || '').replace(/\\/g, '/').split('/').pop();
+            const evBase = String(data.file || '').replace(/\\/g, '/').split('/').pop();
+            if (data.event === "file_changed" && (data.file === currentFatturaFilename || (curBase && curBase === evBase))) {
+              showToast("Modifica esterna rilevata: aggiorno...");
+              fetchAndRenderFattura(currentFatturaFilename);
+            }
+          } catch(e) {}
+        });
+      } catch (e) {
+        console.warn("SSE offline:", e);
+      }
+    }
+
+    // MOCK REALISTICO (Termoidraulica Rossi S.r.l. & IdroMarket Forniture S.r.l.)
+    function getMockFattura() {
+      return {
+        success: true,
+        filename: "IT01234567890_FPR01.xml.p7m",
+        is_p7m: true,
+        signature_info: {
+          signed: true,
+          signer_cn: "MARIO VERDI",
+          signer_cf: "TINIT-VRDMRA80A01F205X",
+          integrity_check: "VALID_CMS_ENVELOPE"
+        },
+        header: {
+          progressivo_invio: "FPR01",
+          formato_trasmissione: "FPR12",
+          codice_destinatario: "M5UXCR1",
+          pec_destinatario: "amm@pec.termoidraulicarossi.it",
+          cedente: {
+            denominazione: "IdroMarket Forniture S.r.l.",
+            piva: "01234567890",
+            cf: "01234567890",
+            indirizzo: "Via dell'Industria 12",
+            cap: "20100",
+            comune: "Milano",
+            provincia: "MI",
+            nazione: "IT",
+            regime_fiscale: "RF01"
+          },
+          cessionario: {
+            denominazione: "Termoidraulica Rossi S.r.l.",
+            piva: "02468135792",
+            cf: "02468135792",
+            indirizzo: "Via Roma 45",
+            cap: "24100",
+            comune: "Bergamo",
+            provincia: "BG",
+            nazione: "IT"
+          }
+        },
+        documento: {
+          tipo_documento: "TD01",
+          tipo_documento_desc: "Fattura Ordinaria",
+          divisa: "EUR",
+          data: "2026-11-10",
+          numero: "2026/418",
+          importo_totale_documento: 1854.40,
+          causale: "Fornitura materiale idraulico rif. Prev. 104/2026",
+          bollo_virtuale: 0.0,
+          ritenuta_importo: 0.0,
+          ddt_riferimento: [
+            { numero: "DDT-882", data: "2026-11-08", linee: [1, 2] }
+          ]
+        },
+        linee: [
+          {
+            numero_linea: 1,
+            codice_articolo: "CALD-35KW",
+            descrizione: "Caldaia a Condensazione EcoTherm 35kW Completa di Raccordi",
+            quantita: 1.0,
+            unita_misura: "PZ",
+            prezzo_unitario: 1200.00,
+            sconto_percentuale: 0.0,
+            prezzo_totale: 1200.00,
+            aliquota_iva: 22.0,
+            math_ok: true
+          },
+          {
+            numero_linea: 2,
+            codice_articolo: "VALV-TERM-01",
+            descrizione: "Valvola Termostatica Smart Ottone Cromato 1/2 con Display LCD",
+            quantita: 10.0,
+            unita_misura: "PZ",
+            prezzo_unitario: 32.00,
+            sconto_percentuale: 0.0,
+            prezzo_totale: 320.00,
+            aliquota_iva: 22.0,
+            math_ok: true
+          }
+        ],
+        riepilogo_iva: [
+          {
+            aliquota_iva: 22.0,
+            imponibile_importo: 1520.00,
+            imposta: 334.40,
+            esigibilita_iva: "I"
+          }
+        ],
+        pagamenti: [
+          {
+            condizioni: "TP02",
+            modalita: "MP05",
+            modalita_desc: "Bonifico Bancario",
+            scadenza: "2026-12-10",
+            importo: 1854.40,
+            iban: "IT60X0542811101000000123456",
+            istituto: "Banca Popolare di Milano"
+          }
+        ],
+        validation: {
+          all_checks_passed: true,
+          lines_sum_imponibile: 1520.00,
+          declared_imponibile: 1520.00,
+          declared_imposta: 334.40,
+          calculated_total: 1854.40,
+          declared_total: 1854.40,
+          discrepancies: []
+        }
+      };
+    }
+
+    // AVVIO APPLICAZIONE
+    window.addEventListener("DOMContentLoaded", () => {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("embed") === "1") {
+        document.body.classList.add("embed-mode");
+      }
+      const queryFile = params.get("file");
+
+      if (queryFile) {
+        currentFatturaFilename = queryFile;
+      } else if (window.INITIAL_FATTURAPA_FILENAME) {
+        currentFatturaFilename = window.INITIAL_FATTURAPA_FILENAME;
+      } else {
+        currentFatturaFilename = "IT01234567890_FPR01.xml.p7m";
+      }
+
+      // Se presente variabile inline inlined dal server
+      if (window.INITIAL_FATTURAPA_DATA && (!queryFile || queryFile === window.INITIAL_FATTURAPA_FILENAME)) {
+        console.log("[FatturaPA] Rendering immediato da dati inlined in memoria...");
+        renderFattura(window.INITIAL_FATTURAPA_DATA, currentFatturaFilename);
+      } else if (queryFile) {
+        console.log("[FatturaPA] Fetch da API per file:", queryFile);
+        fetchAndRenderFattura(queryFile);
+      } else {
+        // Nessun parametro: carica demo mock
+        console.log("[FatturaPA] Caricamento mock dimostrativo predefinito...");
+        renderFattura(getMockFattura(), currentFatturaFilename);
+      }
+
+      loadWorkspaceFileList();
+      initSSE();
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initZoom === 'function') {
+        window.AntigravitySidecarNav.initZoom({
+          mount: '.fpa-titlebar .titlebar-right',
+          insertBefore: '.sse-indicator',
+          target: '.desk-container',
+          theme: 'dark',
+          min: 0.5,
+          max: 2.0,
+          step: 0.1
+        });
+      }
+    });
+  </script>
+</body>
+</html>

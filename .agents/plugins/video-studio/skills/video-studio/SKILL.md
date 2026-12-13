@@ -1,0 +1,47 @@
+---
+name: video-studio
+description: Apri e leggi progetti di Video & Audio Studio (timeline frame-accurate con forma d'onda, trim In/Out, rimozione spezzoni X, crop visivo, marker testuali e annotazioni grafiche su fotogramma) per eseguire montaggi precisi al millisecondo e collegarli alle Sotto-Skill video.
+---
+
+# Video & Audio Studio (`video-studio`)
+
+## 1. Quando Usare Questo Plugin
+- Quando l'utente vuole selezionare visivamente e con precisione al millisecondo (su **forma d'onda** e **singolo fotogramma**) tagli, spezzoni da eliminare (`✕`), crop/canvas, marker testuali (`M1..Mn`) o annotazioni grafiche (`A1..An` — rettangoli, ellissi, frecce, disegno libero) su un file **video** o **solo audio**.
+- Quando l'utente invia un progetto da Video & Audio Studio o chiede di leggere i marker/annotazioni appena preparati.
+
+## 2. Tool MCP Disponibili (`video-studio_video-studio`)
+- **`vs_open_studio({ path?, mode? })`**: apre Video & Audio Studio nel **pannello laterale (`aux_pane`)** a tutta altezza (o dalla sidebar `global`). Passa `path` se il file è già noto; omettilo per aprire il selettore file/progetti recenti. **Risoluzione inversa automatica**: se `path` punta a un video finale già esportato presente in `output_index.json`, apre automaticamente il **sorgente pulito originale** con tutti i marker/annotazioni (mai ri-editing sopra testi bruciati!).
+- **`vs_get_project({ path? })`**: legge il progetto EDL salvato (o il più recente se `path` è omesso) risolvendo automaticamente eventuali file finali al sorgente pulito e restituendo anche `manifest`, `recipePath` (`render_recipe.py`) e `lastSent`.
+- **`vs_save_project_artifacts({ source_path, recipe_code?, recipe_from_path?, manifest_patch?, edl?, edl_patch?, update_last_sent? })`**: salva atomicamente in `<PLUGIN_DATA>/projects/<hash>/` la ricetta Python `render_recipe.py` (con backup automatico `render_recipe.prev.py`), `project_manifest.json` (`previewPath`, `outputPaths`, `timeMap`, `alignmentValid`, `alignmentReason`, `previewHasCustomAudio`, `coverPaths`, `audioAssets`, `brandId`) e aggiorna l'indice inverso `output_index.json`. Per modificare 1+ marker/annotazioni senza riscrivere l'intero EDL, usa **sempre** `edl_patch` (es. `{ update_annotations: [{ id: "A20", textToInsert: "..." }] }` — aggiorna l'editor in tempo reale; **mai** editare `project.edl.json` a mano). **Regola di tempistica**: aggiorna l'EDL dopo modifiche chieste in chat solo se veloce e **sempre dopo** aver presentato l'anteprima all'utente.
+
+## 2.1 Workflow "Bozza Modificabile in Timeline" (Pre-popolamento EDL)
+Quando l'utente chiede una **bozza di elementi grafici, testi o tempi da rifinire** in Video & Audio Studio (e **non** ancora il video finale renderizzato):
+1. **NON renderizzare subito un `.mp4` finale**: lavora sul **video sorgente originale pulito**.
+2. **Pre-popola l'EDL (Unico Punto in Timeline — Zero Duplicati)** tramite **`vs_save_project_artifacts`** (salvato nel layout v2 `<PLUGIN_DATA>/projects/<hash>/project.edl.json`, con retrocompatibilità automatica in lettura sui vecchi `<hash>.edl.json`):
+   - **Obbligo Unico Punto (e `textbox` per le scritte)**: per ogni scritta o elemento grafico visivo crea **SOLO un'Annotazione (`A1..An`)** (per le scritte usa sempre `kind: "textbox"` / `shape: "textbox"` con `textToInsert` e `agentNote`, più `[startSec, endSec]`), **MAI** aggiungere anche un Marker duplicato per lo stesso elemento (altrimenti l'utente dovrebbe trascinare due pin).
+   - **Marker (`M1..Mn`)**: usali **solo** per eventi temporali puntuali senza area grafica sul fotogramma (es. `Fade-In` / `Fade-Out` audio, `Copertina HQ`).
+   - **Etichette naturali (Zero-Tech)**: scrivi sempre etichette in italiano chiaro (es. `Titolo: ...`, `Numero 1`, `Chiusura: ...`); **vietati** prefissi tecnici in inglese come `[CALLOUT]`, `[TITLE]`, `[LT]` nei testi visibili all'utente nell'editor.
+3. Chiama **`vs_open_studio({ path: <video_originale>, mode: "annotate" })`** così il pannello laterale si apre direttamente con tutti i marker (`M1..Mn`) e le annotazioni (`A1..An`) pronti da spostare con **Click & Drag** sulla timeline (annullabile con **`ESC`** mentre il tasto mouse è premuto).
+4. In chat guida l'utente in 2 righe chiare indicando sempre **dove guardare fisicamente**: *"Guarda nel **pannello laterale destro** (o clicca l'icona **Video & Audio Studio** nella barra a sinistra se il pannello è chiuso): trovi già caricati marker e aree grafiche sul video originale, pronti da trascinare con Click & Drag (`ESC` per annullare) prima di premere **Invia all'Agente**."*
+
+## 2.2 Diff Incrementale, Anteprima `[ Originale | Anteprima vN ]` & Bailout Sicuro
+- **Diff incrementale (v2+)**: dopo il 1° invio all'agente, Video & Audio Studio traccia le modifiche rispetto a `lastSent`, evidenzia i pin/card (`Modificato` / `Nuovo` / `Eliminati`), esporta solo i PNG degli elementi realmente variati (`0–N`) e invia un prompt compatto con `render_recipe.py`: applica **solo** il delta alla ricetta esistente senza riscriverla da zero.
+- **Toggle `[ Originale | Anteprima vN ]` (tasto `V`)**: non appena salvi `previewPath` (con `timeMap` e `alignmentValid`) via `vs_save_project_artifacts`, Studio abilita lo switch in header con il nuovo audio renderizzato e la forma d'onda della preview. Se `alignmentValid === false`, Studio attiva automaticamente il **bailout sicuro** (preview in sola lettura con invito a modificare i punti sulla traccia Originale).
+
+## 3. Interpretazione dell'EDL & Chaining con `Skills/video/`
+Quando leggi l'EDL (da `vs_get_project` o dal file `*_edl.json` inviato dalla UI):
+1. **Spezzoni (`keptSegments`, `deletedSegments`)**:
+   - Per eseguire direttamente tagli + ricucitura precisa al millisecondo (con micro-fade anti-click su video o crossfade su audio) usa `python -u tools/video/video_studio_engine.py export_cut --stdin` (non distruttivo).
+2. **Crop & Linea Specchio (`crop.px`, `mirrorLineY.px`)**:
+   - Passa direttamente `crop.px.x` e `crop.px.w` alla **Sotto-Skill 02** (`video_vertical_outpaint.py`) al posto di `detect-red-lines`.
+   - Passa `mirrorLineY.px` come `--mirror-bottom-y` alla **Sotto-Skill 03** (`video_dynamic_reframe.py`).
+3. **Marker Testuali (`markers[]`)**:
+   - `Fade-In` / `Fade-Out` ➔ usa i `timeSec` esatti in `video_vertical_outpaint.py --fade-in / --fade-out`.
+   - `Copertina HQ` / `Istantanea` ➔ estrai il frame esatto (`extract_frame`) e applica il workflow upscale HQ della **Sotto-Skill 04**.
+   - `Testo da inserire` / `Nota` ➔ leggi **obbligatoriamente** la **Sotto-Skill 05** (`Skills/video/05_TESTI_GRAFICA_SOTTOTITOLI.md`) e posiziona testi, titoli o effetti al timestamp `timeSec` indicato applicando gli standard estetici professionali (Visual-First Design Loop + anteprime Full-Res).
+4. **Annotazioni Grafiche (`annotations[]` + `annotatedFrames[]`)**:
+   - **Ispeziona SEMPRE** ogni `annotatedFrames[].annotatedPath` (e `rawPath`) con `read_file` multimodale per vedere esattamente dove l'utente ha disegnato rettangoli, ellissi, frecce o forme libere e analizzare lo sfondo reale.
+   - **Leggi SEMPRE** `Skills/video/05_TESTI_GRAFICA_SOTTOTITOLI.md` prima di generare testi/grafiche: vieta box/pillole da sottotitolo su sfondi uniformi, impone tipografia editoriale e richiede anteprime Full-Res verificate con `read_file` prima del render finale.
+   - Usa le coordinate reali in pixel (`annotations[].px` o `annotations[].shapes[].px`) e l'intervallo `[startSec, endSec]` insieme al campo `label` per posizionare con precisione testi, frecce, callout o maschere nel video finale.
+   - **Casella di testo Smart (`shape: "textbox"` / `kind: "textbox"`)**: il riquadro tratteggiato sul fotogramma è una guida d'area non-WYSIWYG; leggi sempre i due campi strutturati distinti: `textToInsert` (testo esatto da inserire nel video) e `agentNote` (istruzioni operative/stilistiche per l'Agente AI).
+5. **Iterazione Rapida a 4 Mani (Anteprima Veloce + Master Speculativo)**: quando esegui un render da EDL (specialmente dopo una modifica mirata su un singolo testo/effetto/porzione della timeline), applica sempre [`Skills/SKILL_VIDEO_COWORKING.md` Sez. 2.1](../../../../Skills/SKILL_VIDEO_COWORKING.md): sforna prima un'anteprima veloce (`--preview`, o solo dello spezzone modificato con `--start`/`--end`), poi avvia subito in background il render completo definitivo (pronto su OK, oppure killato subito su nuova iterazione).

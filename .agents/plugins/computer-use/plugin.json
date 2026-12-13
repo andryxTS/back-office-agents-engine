@@ -1,0 +1,20 @@
+{
+  "name": "computer-use",
+  "version": "2.7.0",
+  "displayName": "Computer Use",
+  "description": "Unified Zero-Focus Windows desktop automation and OS Vision MCP plugin for Antigravity 2.0 Standalone. Exposes 6 eager-friendly tools (cu_observe, cu_inspect, cu_run, cu_screenshot, cu_script, cu_watch) backed by a modular C# 5 worker (AutoSetFocus=0, diff-first UIA2, DSL ops v2 with expect/wait_el, Level 0C Office/Adobe COM & safe-draft deeplinks, WinRT OCR, DPI-Aware V2 capture, and 3-level Panic/Stop + Tier 2 StopOverlay guardrail).",
+  "author": "Back-Office Agents Suite",
+  "logo": "assets/logo.svg",
+  "platform": "win32",
+  "mcpConfig": "mcp_config.json",
+  "entry": "bin/mcp-server.mjs",
+  "requirements": {
+    "os": "Windows 10/11 x64",
+    "compiler": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe"
+  },
+  "suggestedPrompts": [
+    "Run cu_observe to inspect active windows, Explorer folders, Office documents, browser URLs, and Suite :3016 context",
+    "Run cu_observe with include_status: true to verify IUIAutomation2::AutoSetFocus is 0 and DPI Awareness is Per-Monitor V2",
+    "Call cu_script with mode: com_discover to inspect open Office/Adobe/COM apps before falling back to UIA"
+  ]
+}

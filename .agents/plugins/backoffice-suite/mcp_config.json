@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "backoffice-suite": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/mcp-server.mjs"
+      ],
+      "env": {
+        "BACKOFFICE_SUITE_LOG_LEVEL": "info"
+      }
+    }
+  }
+}

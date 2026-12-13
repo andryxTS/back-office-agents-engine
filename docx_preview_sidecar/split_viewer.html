@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Split-View Comparativa - Unified Back-Office Suite</title>
+  <script>
+    /* Iniezione parametri iniziali da server se presenti */
+    /*__SPLIT_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <style>
+    :root {
+      --split-bg-dark: #0f172a;
+      --split-ribbon-bg: #1e293b;
+      --split-border: #334155;
+      --split-text: #f8fafc;
+      --split-text-muted: #94a3b8;
+      --split-accent: #6366f1;
+      --split-accent-hover: #4f46e5;
+      --split-accent-light: #e0e7ff;
+      --splitter-width: 6px;
+      --splitter-bg: #334155;
+      --splitter-hover: #6366f1;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--split-bg-dark);
+      color: var(--split-text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      margin: 0;
+      user-select: none;
+    }
+
+    /* ==========================================================================
+       1. TOP RIBBON / CONTROL BAR (36px)
+       ========================================================================== */
+    .split-ribbon {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      border-bottom: 1px solid var(--split-border);
+      height: 36px;
+      min-height: 36px;
+      max-height: 36px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 1000;
+      flex-shrink: 0;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+    }
+
+    /* Sezione Selettore Sinistro */
+    .pane-control {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1 1 320px;
+      min-width: 140px;
+      max-width: 420px;
+    }
+
+    .pane-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .badge-left {
+      background-color: #0284c7;
+      color: #ffffff;
+    }
+    .badge-right {
+      background-color: #8b5cf6;
+      color: #ffffff;
+    }
+
+    .doc-select {
+      background-color: #0f172a;
+      color: #f8fafc;
+      border: 1px solid var(--split-border);
+      border-radius: 4px;
+      padding: 2px 8px;
+      font-size: 11.5px;
+      font-weight: 500;
+      height: 26px;
+      outline: none;
+      cursor: pointer;
+      flex: 1 1 auto;
+      min-width: 0;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+
+    .doc-select:hover, .doc-select:focus {
+      border-color: var(--split-accent);
+      background-color: #1e293b;
+    }
+
+    .doc-select option {
+      background-color: #0f172a;
+      color: #ffffff;
+    }
+
+    .btn-pane-action {
+      background: none;
+      border: 1px solid var(--split-border);
+      color: var(--split-text-muted);
+      border-radius: 4px;
+      width: 24px;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.15s;
+      flex-shrink: 0;
+    }
+    .btn-pane-action:hover {
+      color: #ffffff;
+      border-color: #64748b;
+      background-color: rgba(255, 255, 255, 0.08);
+    }
+
+    /* Sezione Centrale di Controllo & Layout Presets */
+    .center-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn-swap {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: linear-gradient(135deg, var(--split-accent) 0%, #4338ca 100%);
+      color: #ffffff;
+      border: none;
+      border-radius: 4px;
+      height: 25px;
+      padding: 0 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      outline: none;
+      transition: all 0.15s;
+      box-shadow: 0 1px 3px rgba(99, 102, 241, 0.3);
+    }
+    .btn-swap:hover {
+      background: linear-gradient(135deg, #4f46e5 0%, #3730a3 100%);
+      box-shadow: 0 2px 6px rgba(99, 102, 241, 0.5);
+    }
+
+    .preset-group {
+      display: flex;
+      align-items: center;
+      background-color: #0f172a;
+      border: 1px solid var(--split-border);
+      border-radius: 4px;
+      padding: 1px;
+      gap: 1px;
+    }
+
+    .btn-preset {
+      background: none;
+      border: none;
+      color: var(--split-text-muted);
+      padding: 2px 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+      border-radius: 3px;
+      cursor: pointer;
+      transition: all 0.15s;
+      height: 22px;
+    }
+    .btn-preset:hover {
+      color: #ffffff;
+      background-color: rgba(255, 255, 255, 0.08);
+    }
+    .btn-preset.active {
+      background-color: var(--split-accent);
+      color: #ffffff;
+    }
+
+    /* SSE & Extra */
+    .sse-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--split-text-muted);
+      border: 1px solid var(--split-border);
+      flex-shrink: 0;
+    }
+    .sse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background-color: #94a3b8;
+      transition: background-color 0.3s;
+    }
+    .sse-dot.online {
+      background-color: #22c55e;
+      box-shadow: 0 0 6px rgba(34, 197, 94, 0.8);
+    }
+
+    /* ==========================================================================
+       2. DUAL VIEWPORT & SPLITTER CONTAINER
+       ========================================================================== */
+    .split-viewport {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: row;
+      overflow: hidden;
+      position: relative;
+      background-color: #0f172a;
+      height: calc(100vh - 36px);
+    }
+
+    /* Pannelli Sinistro e Destro */
+    .split-pane {
+      position: relative;
+      height: 100%;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      background-color: #ffffff;
+    }
+
+    #leftPane {
+      width: 50%;
+      min-width: 15%;
+      max-width: 85%;
+    }
+
+    #rightPane {
+      flex: 1 1 auto;
+      min-width: 15%;
+      max-width: 85%;
+    }
+
+    /* Iframe a tutto schermo dentro ciascun pannello */
+    .split-iframe {
+      width: 100%;
+      height: 100%;
+      border: none;
+      flex: 1 1 auto;
+      background-color: #ffffff;
+    }
+
+    /* Divisore Centrale Trascinabile */
+    .splitter {
+      width: var(--splitter-width);
+      min-width: var(--splitter-width);
+      max-width: var(--splitter-width);
+      background-color: var(--splitter-bg);
+      cursor: col-resize;
+      position: relative;
+      z-index: 500;
+      transition: background-color 0.2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+
+    .splitter:hover, .splitter.dragging {
+      background-color: var(--splitter-hover);
+      box-shadow: 0 0 8px rgba(99, 102, 241, 0.6);
+    }
+
+    .splitter-grip {
+      width: 2px;
+      height: 28px;
+      background-color: rgba(255, 255, 255, 0.4);
+      border-radius: 1px;
+      pointer-events: none;
+    }
+
+    .splitter.dragging .splitter-grip {
+      background-color: #ffffff;
+    }
+
+    /* Shield trasparente a tutto schermo durante il drag */
+    .drag-shield {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      display: none;
+      cursor: col-resize;
+      background: transparent;
+      user-select: none;
+    }
+
+    /* Empty state per pannello non configurato */
+    .pane-empty {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      color: #64748b;
+      background-color: #f8fafc;
+      text-align: center;
+      overflow-y: auto;
+      padding: 20px 20px 72px;
+    }
+    .pane-empty-icon {
+      font-size: 32px;
+      margin-bottom: 8px;
+      opacity: 0.6;
+    }
+
+    /* ==========================================================================
+       3. TOAST NOTIFICATIONS
+       ========================================================================== */
+    .toast-container {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 100000;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .toast {
+      padding: 7px 12px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: #ffffff;
+      background-color: #1e293b;
+      border: 1px solid var(--split-border);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+      pointer-events: auto;
+      animation: fadeIn 0.2s ease-out;
+    }
+    @keyframes fadeIn {
+      from { transform: translateY(10px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+
+    /* Office-style Cursors */
+    button, a[href], select, [role="button"],
+    .doc-select, .btn-pane-action, .btn-swap, .btn-preset {
+      cursor: pointer;
+    }
+    button:disabled {
+      cursor: not-allowed;
+    }
+    input, textarea {
+      cursor: text;
+    }
+    #splitter, .splitter, .split-divider, .drag-shield {
+      cursor: col-resize;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 1. TOP RIBBON / CONTROL BAR -->
+  <header class="split-ribbon">
+    <button type="button" id="btnHome" class="btn-pane-action" style="width:auto;padding:0 8px;gap:4px;font-size:11px;font-weight:600;color:#f8fafc;white-space:nowrap;" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
+    <!-- Selettore File Sinistro -->
+    <div class="pane-control">
+      <span class="pane-badge badge-left">SX</span>
+      <select id="selectLeft" class="doc-select" title="Seleziona documento per il pannello sinistro">
+        <option value="">Caricamento documenti...</option>
+      </select>
+      <button id="btnReloadLeft" class="btn-pane-action" title="Ricarica pannello sinistro">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="23 4 23 10 17 10"></polyline>
+          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+        </svg>
+      </button>
+      <button id="btnPopoutLeft" class="btn-pane-action" title="Apri documento sinistro a tutto schermo">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+          <polyline points="15 3 21 3 21 9"></polyline>
+          <line x1="10" y1="14" x2="21" y2="3"></line>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Controlli Centrali: Scambia & Presets Layout -->
+    <div class="center-controls">
+      <button id="btnSwap" class="btn-swap" title="Scambia i due pannelli (Alt+S)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <polyline points="16 3 21 3 21 8"></polyline>
+          <line x1="4" y1="20" x2="21" y2="3"></line>
+          <polyline points="8 21 3 21 3 16"></polyline>
+          <line x1="20" y1="4" x2="3" y2="21"></line>
+        </svg>
+        <span>Scambia</span>
+      </button>
+
+      <div class="preset-group" title="Preset di proporzione layout">
+        <button class="btn-preset active" data-ratio="50" title="Proporzione 50% / 50% (Alt+1)">50/50</button>
+        <button class="btn-preset" data-ratio="60" title="Proporzione 60% / 40% (Alt+2)">60/40</button>
+        <button class="btn-preset" data-ratio="40" title="Proporzione 40% / 60% (Alt+3)">40/60</button>
+        <button class="btn-preset" data-ratio="100" title="Massimizza Sinistro">100/0</button>
+        <button class="btn-preset" data-ratio="0" title="Massimizza Destro">0/100</button>
+      </div>
+    </div>
+
+    <!-- Selettore File Destro -->
+    <div class="pane-control" style="justify-content: flex-end;">
+      <span class="pane-badge badge-right">DX</span>
+      <select id="selectRight" class="doc-select" title="Seleziona documento per il pannello destro">
+        <option value="">Caricamento documenti...</option>
+      </select>
+      <button id="btnReloadRight" class="btn-pane-action" title="Ricarica pannello destro">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="23 4 23 10 17 10"></polyline>
+          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+        </svg>
+      </button>
+      <button id="btnPopoutRight" class="btn-pane-action" title="Apri documento destro a tutto schermo">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+          <polyline points="15 3 21 3 21 9"></polyline>
+          <line x1="10" y1="14" x2="21" y2="3"></line>
+        </svg>
+      </button>
+
+      <div class="sse-badge">
+        <span id="sseDot" class="sse-dot"></span>
+        <span id="sseLabel">Live</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- 2. DUAL VIEWPORT WITH DRAGGABLE SPLITTER -->
+  <main class="split-viewport" id="splitViewport">
+    <!-- Pannello Sinistro -->
+    <section class="split-pane" id="leftPane">
+      <iframe id="leftFrame" class="split-iframe" src="about:blank"></iframe>
+      <div id="leftEmpty" class="pane-empty" style="display: none;">
+        <div class="pane-empty-icon">📄</div>
+        <div>Nessun documento selezionato a sinistra.</div>
+      </div>
+    </section>
+
+    <!-- Divisore Centrale Trascinabile -->
+    <div class="splitter" id="splitter" title="Trascina per ridimensionare i pannelli">
+      <div class="splitter-grip"></div>
+    </div>
+
+    <!-- Pannello Destro -->
+    <section class="split-pane" id="rightPane">
+      <iframe id="rightFrame" class="split-iframe" src="about:blank"></iframe>
+      <div id="rightEmpty" class="pane-empty" style="display: none;">
+        <div class="pane-empty-icon">📑</div>
+        <div>Nessun documento selezionato a destra.</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 3. DRAG SHIELD PER EVITARE BLOCCHI MOUSE SUGLI IFRAME -->
+  <div id="dragShield" class="drag-shield"></div>
+
+  <!-- 4. TOAST CONTAINER -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- ==========================================================================
+       5. LOGICA APPLICATIVA REATTIVA (VANILLA JS)
+       ========================================================================== -->
+  <script>
+    (function () {
+      'use strict';
+
+      function _getSidecarBaseUrl() {
+        const origin = (window.location && window.location.origin) ? window.location.origin : '';
+        const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+        const gwMatch = pathname.match(/^(\/gateway\/v\d+\/sidecars\/[^\/]+)/i);
+        if (gwMatch) {
+          return origin + gwMatch[1] + '/';
+        }
+        let stripped = pathname.replace(/\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i, '/');
+        if (stripped === pathname && !stripped.endsWith('/')) {
+          const lastSlash = stripped.lastIndexOf('/');
+          const lastSeg = lastSlash >= 0 ? stripped.slice(lastSlash + 1) : stripped;
+          stripped = lastSeg.includes('.') ? stripped.slice(0, lastSlash + 1) : (stripped + '/');
+        }
+        if (!stripped.startsWith('/')) stripped = '/' + stripped;
+        if (!stripped.endsWith('/')) stripped += '/';
+        return origin + stripped;
+      }
+
+      function getApiUrl(p) {
+        const raw = String(p == null ? '' : p);
+        if (/^https?:\/\//i.test(raw)) return raw;
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+          return window.AntigravitySidecarNav.getApiUrl(raw);
+        }
+        return _getSidecarBaseUrl() + raw.replace(/^\/+/, '');
+      }
+
+      function getPageUrl(p) {
+        const raw = String(p == null ? '' : p);
+        if (/^https?:\/\//i.test(raw)) return raw;
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+          return window.AntigravitySidecarNav.getPageUrl(raw);
+        }
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+          return window.AntigravitySidecarNav.getApiUrl(raw);
+        }
+        return _getSidecarBaseUrl() + raw.replace(/^\/+/, '');
+      }
+
+      // --- STATO ---
+      const state = {
+        leftFile: '',
+        rightFile: '',
+        find: '',
+        leftFind: '',
+        rightFind: '',
+        sheet: '',
+        leftSheet: '',
+        rightSheet: '',
+        allFiles: [],
+        splitRatio: 50, // percentuale pannello sinistro
+        isDragging: false
+      };
+
+      // Elementi DOM
+      const dom = {
+        selectLeft: document.getElementById('selectLeft'),
+        selectRight: document.getElementById('selectRight'),
+        btnReloadLeft: document.getElementById('btnReloadLeft'),
+        btnPopoutLeft: document.getElementById('btnPopoutLeft'),
+        btnReloadRight: document.getElementById('btnReloadRight'),
+        btnPopoutRight: document.getElementById('btnPopoutRight'),
+        btnSwap: document.getElementById('btnSwap'),
+        presetButtons: document.querySelectorAll('.btn-preset'),
+        leftPane: document.getElementById('leftPane'),
+        rightPane: document.getElementById('rightPane'),
+        leftFrame: document.getElementById('leftFrame'),
+        rightFrame: document.getElementById('rightFrame'),
+        leftEmpty: document.getElementById('leftEmpty'),
+        rightEmpty: document.getElementById('rightEmpty'),
+        splitter: document.getElementById('splitter'),
+        splitViewport: document.getElementById('splitViewport'),
+        dragShield: document.getElementById('dragShield'),
+        sseDot: document.getElementById('sseDot'),
+        sseLabel: document.getElementById('sseLabel'),
+        toastContainer: document.getElementById('toastContainer')
+      };
+
+      // --- TOAST NOTIFICATIONS ---
+      function showToast(msg, duration = 2500) {
+        const toast = document.createElement('div');
+        toast.className = 'toast';
+        toast.textContent = msg;
+        dom.toastContainer.appendChild(toast);
+        setTimeout(() => {
+          toast.style.opacity = '0';
+          setTimeout(() => {
+            if (toast.parentNode) toast.parentNode.removeChild(toast);
+          }, 200);
+        }, duration);
+      }
+
+      // --- INIZIALIZZAZIONE ---
+      async function init() {
+        bindEvents();
+        setupSplitterDrag();
+        setupSSE();
+
+        // 1. Ripristina percentuale salvata o preset
+        const savedRatio = localStorage.getItem('split_ratio');
+        if (savedRatio) {
+          setSplitRatio(parseFloat(savedRatio));
+        } else {
+          setSplitRatio(50);
+        }
+
+        // 2. Legge parametri URL o inline data
+        const urlParams = new URLSearchParams(window.location.search);
+        let leftParam = urlParams.get('left') || window.INITIAL_LEFT_FILE || '';
+        let rightParam = urlParams.get('right') || window.INITIAL_RIGHT_FILE || '';
+        state.find = urlParams.get('find') || '';
+        state.leftFind = urlParams.get('leftFind') || '';
+        state.rightFind = urlParams.get('rightFind') || '';
+        state.sheet = urlParams.get('sheet') || '';
+        state.leftSheet = urlParams.get('leftSheet') || '';
+        state.rightSheet = urlParams.get('rightSheet') || '';
+
+        // 3. Carica la lista documenti da /api/list-docs
+        await loadDocsList(leftParam, rightParam);
+      }
+
+      // Caricamento elenco file disponibili dal workspace
+      async function loadDocsList(preferredLeft, preferredRight) {
+        try {
+          const res = await fetch(getApiUrl('/api/list-docs'));
+          if (res.ok) {
+            state.allFiles = await res.json();
+          } else {
+            state.allFiles = [];
+          }
+        } catch (e) {
+          console.warn('[SPLIT VIEW] Impossibile recuperare lista documenti:', e);
+          state.allFiles = [];
+        }
+
+        // Fallback default se lista vuota
+        if (state.allFiles.length === 0) {
+          state.allFiles = [
+            'Contratto_Consulenza_2026.pdf',
+            'Meeting_Prep_Lez_Anthony_2026-11-04.docx',
+            'Preventivo_e_Budget_2026.xlsx',
+            'archivio_backoffice.sqlite'
+          ];
+        }
+
+        // Popola i dropdown
+        populateSelect(dom.selectLeft, state.allFiles);
+        populateSelect(dom.selectRight, state.allFiles);
+
+        // Seleziona il file sinistro
+        if (preferredLeft && fileExistsOrSimilar(preferredLeft)) {
+          state.leftFile = resolveFileName(preferredLeft);
+        } else {
+          state.leftFile = state.allFiles[0] || '';
+        }
+        dom.selectLeft.value = state.leftFile;
+
+        // Seleziona il file destro (preferibilmente diverso dal sinistro)
+        if (preferredRight && fileExistsOrSimilar(preferredRight)) {
+          state.rightFile = resolveFileName(preferredRight);
+        } else {
+          const diffFile = state.allFiles.find(f => f !== state.leftFile);
+          state.rightFile = diffFile || state.allFiles[1] || state.allFiles[0] || '';
+        }
+        dom.selectRight.value = state.rightFile;
+
+        // Carica i due iframe
+        updatePaneFrames();
+        updateUrlParams();
+      }
+
+      function fileExistsOrSimilar(name) {
+        return state.allFiles.some(f => f.toLowerCase() === name.toLowerCase() || f.endsWith(name) || name.endsWith(f));
+      }
+
+      function resolveFileName(name) {
+        const found = state.allFiles.find(f => f.toLowerCase() === name.toLowerCase() || f.endsWith(name) || name.endsWith(f));
+        return found || name;
+      }
+
+      function populateSelect(selectEl, files) {
+        selectEl.innerHTML = '';
+
+        // Raggruppamento per estensione
+        const groups = {
+          'PDF': files.filter(f => f.toLowerCase().endsWith('.pdf')),
+          'Word': files.filter(f => f.toLowerCase().endsWith('.docx')),
+          'Excel / CSV': files.filter(f => f.toLowerCase().endsWith('.xlsx') || f.toLowerCase().endsWith('.csv')),
+          'FatturaPA / SEPA': files.filter(f => f.toLowerCase().endsWith('.xml') || f.toLowerCase().endsWith('.p7m')),
+          'SQLite': files.filter(f => f.toLowerCase().endsWith('.sqlite') || f.toLowerCase().endsWith('.db')),
+          'Altri': files.filter(f => !['.pdf', '.docx', '.xlsx', '.csv', '.xml', '.p7m', '.sqlite', '.db'].some(ext => f.toLowerCase().endsWith(ext)))
+        };
+
+        Object.keys(groups).forEach(grpName => {
+          const list = groups[grpName];
+          if (list.length > 0) {
+            const optGroup = document.createElement('optgroup');
+            optGroup.label = grpName;
+            list.forEach(f => {
+              const opt = document.createElement('option');
+              opt.value = f;
+              opt.textContent = f;
+              optGroup.appendChild(opt);
+            });
+            selectEl.appendChild(optGroup);
+          }
+        });
+      }
+
+      // Costruzione URL iframe con &embed=1 e propagazione deep-link (&sheet=, &find=)
+      function buildIframeUrl(filename, side, includeEmbed = true) {
+        if (!filename) return 'about:blank';
+        let qs = '/?file=' + encodeURIComponent(filename);
+        if (includeEmbed) qs += '&embed=1';
+        const targetSheet = side === 'left'
+          ? (state.leftSheet || state.sheet)
+          : (side === 'right' ? (state.rightSheet || state.sheet) : state.sheet);
+        const targetFind = side === 'left'
+          ? (state.leftFind || state.find)
+          : (side === 'right' ? (state.rightFind || state.find) : state.find);
+        if (targetSheet) qs += '&sheet=' + encodeURIComponent(targetSheet);
+        if (targetFind) qs += '&find=' + encodeURIComponent(targetFind);
+        return getPageUrl(qs);
+      }
+
+      // Aggiornamento Iframe
+      function updatePaneFrames() {
+        if (state.leftFile) {
+          dom.leftEmpty.style.display = 'none';
+          dom.leftFrame.style.display = 'block';
+          const targetUrl = buildIframeUrl(state.leftFile, 'left', true);
+          if (dom.leftFrame.src !== targetUrl && !dom.leftFrame.src.endsWith(targetUrl)) {
+            dom.leftFrame.src = targetUrl;
+          }
+        } else {
+          dom.leftFrame.style.display = 'none';
+          dom.leftEmpty.style.display = 'flex';
+        }
+
+        if (state.rightFile) {
+          dom.rightEmpty.style.display = 'none';
+          dom.rightFrame.style.display = 'block';
+          const targetUrl = buildIframeUrl(state.rightFile, 'right', true);
+          if (dom.rightFrame.src !== targetUrl && !dom.rightFrame.src.endsWith(targetUrl)) {
+            dom.rightFrame.src = targetUrl;
+          }
+        } else {
+          dom.rightFrame.style.display = 'none';
+          dom.rightEmpty.style.display = 'flex';
+        }
+      }
+
+      // Aggiorna la URL tramite history.replaceState
+      function updateUrlParams() {
+        const url = new URL(window.location);
+        const pairs = [
+          ['left', state.leftFile],
+          ['right', state.rightFile],
+          ['find', state.find],
+          ['leftFind', state.leftFind],
+          ['rightFind', state.rightFind],
+          ['sheet', state.sheet],
+          ['leftSheet', state.leftSheet],
+          ['rightSheet', state.rightSheet]
+        ];
+        pairs.forEach(([key, val]) => {
+          if (val) url.searchParams.set(key, val);
+          else url.searchParams.delete(key);
+        });
+
+        window.history.replaceState({}, '', url);
+      }
+
+      // Scambia Pannelli
+      function swapPanes() {
+        const temp = state.leftFile;
+        state.leftFile = state.rightFile;
+        state.rightFile = temp;
+
+        const tempFind = state.leftFind;
+        state.leftFind = state.rightFind;
+        state.rightFind = tempFind;
+
+        const tempSheet = state.leftSheet;
+        state.leftSheet = state.rightSheet;
+        state.rightSheet = tempSheet;
+
+        dom.selectLeft.value = state.leftFile;
+        dom.selectRight.value = state.rightFile;
+
+        updatePaneFrames();
+        updateUrlParams();
+        showToast('Pannelli scambiati');
+      }
+
+      // Impostazione Proporzione Split
+      function setSplitRatio(pct) {
+        pct = Math.max(0, Math.min(100, pct));
+        state.splitRatio = pct;
+
+        if (pct === 0) {
+          dom.leftPane.style.display = 'none';
+          dom.splitter.style.display = 'none';
+          dom.rightPane.style.display = 'flex';
+          dom.rightPane.style.width = '100%';
+        } else if (pct === 100) {
+          dom.leftPane.style.display = 'flex';
+          dom.leftPane.style.width = '100%';
+          dom.splitter.style.display = 'none';
+          dom.rightPane.style.display = 'none';
+        } else {
+          dom.leftPane.style.display = 'flex';
+          dom.leftPane.style.width = `${pct}%`;
+          dom.splitter.style.display = 'flex';
+          dom.rightPane.style.display = 'flex';
+          dom.rightPane.style.width = `calc(${100 - pct}% - var(--splitter-width))`;
+        }
+
+        // Aggiorna pulsanti preset attivi
+        dom.presetButtons.forEach(btn => {
+          const r = parseFloat(btn.dataset.ratio);
+          btn.classList.toggle('active', Math.abs(r - pct) < 1);
+        });
+
+        localStorage.setItem('split_ratio', String(pct));
+        notifyPaneResize();
+      }
+
+      function notifyPaneResize() {
+        [dom.leftFrame, dom.rightFrame].forEach(frame => {
+          try {
+            if (frame && frame.contentWindow) {
+              frame.contentWindow.postMessage({ type: 'split-pane-resized' }, '*');
+            }
+          } catch (_) {}
+        });
+      }
+
+      // --- TRASCINAMENTO FLUIDO DELLO SPLITTER CON SHIELD ---
+      function setupSplitterDrag() {
+        const splitter = dom.splitter;
+        const shield = dom.dragShield;
+        const viewport = dom.splitViewport;
+
+        function onMouseDown(e) {
+          e.preventDefault();
+          state.isDragging = true;
+          splitter.classList.add('dragging');
+          shield.style.display = 'block';
+
+          document.addEventListener('mousemove', onMouseMove);
+          document.addEventListener('mouseup', onMouseUp);
+        }
+
+        function onMouseMove(e) {
+          if (!state.isDragging) return;
+          const rect = viewport.getBoundingClientRect();
+          const offsetX = e.clientX - rect.left;
+          const totalWidth = rect.width;
+          const ratio = (offsetX / totalWidth) * 100;
+          setSplitRatio(Math.round(ratio));
+        }
+
+        function onMouseUp() {
+          if (!state.isDragging) return;
+          state.isDragging = false;
+          splitter.classList.remove('dragging');
+          shield.style.display = 'none';
+
+          document.removeEventListener('mousemove', onMouseMove);
+          document.removeEventListener('mouseup', onMouseUp);
+        }
+
+        // Supporto Touch per tablet / schermi touch
+        function onTouchStart(e) {
+          if (e.touches.length !== 1) return;
+          state.isDragging = true;
+          splitter.classList.add('dragging');
+          shield.style.display = 'block';
+
+          document.addEventListener('touchmove', onTouchMove);
+          document.addEventListener('touchend', onTouchEnd);
+        }
+
+        function onTouchMove(e) {
+          if (!state.isDragging || e.touches.length !== 1) return;
+          const rect = viewport.getBoundingClientRect();
+          const offsetX = e.touches[0].clientX - rect.left;
+          const totalWidth = rect.width;
+          const ratio = (offsetX / totalWidth) * 100;
+          setSplitRatio(Math.round(ratio));
+        }
+
+        function onTouchEnd() {
+          if (!state.isDragging) return;
+          state.isDragging = false;
+          splitter.classList.remove('dragging');
+          shield.style.display = 'none';
+
+          document.removeEventListener('touchmove', onTouchMove);
+          document.removeEventListener('touchend', onTouchEnd);
+        }
+
+        splitter.addEventListener('mousedown', onMouseDown);
+        splitter.addEventListener('touchstart', onTouchStart, { passive: true });
+      }
+
+      // --- LIVE HOT-RELOAD SSE (condiviso con shared_nav.js) ---
+      function setupSSE() {
+        try {
+          const evtSource = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+            ? window.AntigravitySidecarNav.getSse()
+            : new EventSource(getApiUrl('/api/events'));
+
+          if (evtSource.readyState === EventSource.OPEN) {
+            dom.sseDot.classList.add('online');
+            dom.sseLabel.textContent = 'Live SSE';
+          }
+
+          evtSource.addEventListener('open', () => {
+            dom.sseDot.classList.add('online');
+            dom.sseLabel.textContent = 'Live SSE';
+          });
+
+          evtSource.addEventListener('error', () => {
+            dom.sseDot.classList.remove('online');
+            dom.sseLabel.textContent = 'Offline';
+          });
+
+          evtSource.addEventListener('message', (e) => {
+            try {
+              const data = JSON.parse(e.data);
+              if (data.event === 'file_changed' && data.file) {
+                const changedFile = data.file;
+                console.log('[SPLIT SSE] Modifica rilevata su:', changedFile);
+
+                // Se corrisponde al file sinistro, ricarica il sinistro
+                if (state.leftFile && (state.leftFile === changedFile || changedFile.endsWith(state.leftFile) || state.leftFile.endsWith(changedFile))) {
+                  showToast(`Aggiornato pannello sinistro (${changedFile})`);
+                  reloadFrame(dom.leftFrame);
+                }
+
+                // Se corrisponde al file destro, ricarica il destro
+                if (state.rightFile && (state.rightFile === changedFile || changedFile.endsWith(state.rightFile) || state.rightFile.endsWith(changedFile))) {
+                  showToast(`Aggiornato pannello destro (${changedFile})`);
+                  reloadFrame(dom.rightFrame);
+                }
+              }
+            } catch (err) {
+              console.warn('[SPLIT SSE] Errore evento:', err);
+            }
+          });
+        } catch (e) {
+          console.warn('[SPLIT SSE] EventSource non supportato:', e);
+        }
+      }
+
+      function reloadFrame(iframe) {
+        try {
+          if (iframe.contentWindow) {
+            iframe.contentWindow.location.reload();
+            return;
+          }
+        } catch (_) {}
+        const currentSrc = iframe.src;
+        iframe.src = 'about:blank';
+        setTimeout(() => { iframe.src = currentSrc; }, 30);
+      }
+
+      // --- BINDING EVENTI ---
+      function bindEvents() {
+        document.getElementById('btnHome')?.addEventListener('click', () => {
+          if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.goHome === 'function') {
+            window.AntigravitySidecarNav.goHome();
+          } else {
+            window.location.href = getPageUrl('/?view=launcher');
+          }
+        });
+
+        // Dropdown selezione file
+        dom.selectLeft.addEventListener('change', () => {
+          state.leftFile = dom.selectLeft.value;
+          updatePaneFrames();
+          updateUrlParams();
+        });
+
+        dom.selectRight.addEventListener('change', () => {
+          state.rightFile = dom.selectRight.value;
+          updatePaneFrames();
+          updateUrlParams();
+        });
+
+        // Pulsanti Ricarica singoli pannelli
+        dom.btnReloadLeft.addEventListener('click', () => {
+          reloadFrame(dom.leftFrame);
+          showToast('Pannello sinistro ricaricato');
+        });
+
+        dom.btnReloadRight.addEventListener('click', () => {
+          reloadFrame(dom.rightFrame);
+          showToast('Pannello destro ricaricato');
+        });
+
+        // Pulsanti Pop-out (apertura singola a tutto schermo)
+        dom.btnPopoutLeft.addEventListener('click', () => {
+          if (state.leftFile) {
+            window.open(buildIframeUrl(state.leftFile, 'left', false), '_blank');
+          }
+        });
+
+        dom.btnPopoutRight.addEventListener('click', () => {
+          if (state.rightFile) {
+            window.open(buildIframeUrl(state.rightFile, 'right', false), '_blank');
+          }
+        });
+
+        // Pulsante Scambia
+        dom.btnSwap.addEventListener('click', swapPanes);
+
+        // Pulsanti Preset Layout
+        dom.presetButtons.forEach(btn => {
+          btn.addEventListener('click', () => {
+            const ratio = parseFloat(btn.dataset.ratio);
+            setSplitRatio(ratio);
+          });
+        });
+
+        window.addEventListener('resize', notifyPaneResize);
+
+        // Scorciatoie da tastiera
+        window.addEventListener('keydown', (e) => {
+          if (e.altKey && e.key.toLowerCase() === 's') {
+            e.preventDefault();
+            swapPanes();
+          } else if (e.altKey && e.key === '1') {
+            e.preventDefault();
+            setSplitRatio(50);
+          } else if (e.altKey && e.key === '2') {
+            e.preventDefault();
+            setSplitRatio(60);
+          } else if (e.altKey && e.key === '3') {
+            e.preventDefault();
+            setSplitRatio(40);
+          }
+        });
+      }
+
+      // Esecuzione al caricamento
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+
+    })();
+  </script>
+</body>
+</html>

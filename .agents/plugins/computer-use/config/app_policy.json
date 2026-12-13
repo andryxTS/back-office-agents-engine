@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "confirm_timeout_sec": 45,
+  "tier0_deny_processes": [
+    "keepass",
+    "keepassxc",
+    "1password",
+    "bitwarden",
+    "dashlane",
+    "lastpass",
+    "enpass",
+    "roboform",
+    "nordpass",
+    "credentialuibroker",
+    "consent"
+  ],
+  "tier2_guarded_processes": [
+    "whatsapp",
+    "whatsapp.root",
+    "telegram",
+    "thunderbird",
+    "olk",
+    "outlook"
+  ],
+  "tier2_browser_processes": [
+    "chrome",
+    "msedge",
+    "firefox",
+    "brave"
+  ],
+  "tier2_browser_title_keywords": [
+    "whatsapp",
+    "telegram",
+    "webmail",
+    "pec",
+    "aruba",
+    "legalmail",
+    "gmail",
+    "outlook",
+    "banca",
+    "banking",
+    "unicredit",
+    "intesa",
+    "fineco",
+    "bonifico",
+    "f24",
+    "agenzia delle entrate",
+    "poste italiane"
+  ],
+  "tier2_action_keywords": [
+    "invia",
+    "send",
+    "paga",
+    "pay",
+    "bonifico",
+    "autorizza",
+    "conferma pagamento",
+    "trasmetti",
+    "invia sdi",
+    "elimina definitivamente",
+    "svuota cestino",
+    "delete permanently"
+  ],
+  "tier2_dangerous_hotkeys": [
+    "shift+delete",
+    "shift+del",
+    "ctrl+enter"
+  ],
+  "tier1_never_block_keywords": [
+    "salva",
+    "save",
+    "salva con nome",
+    "ok",
+    "applica",
+    "annulla",
+    "cancel",
+    "chiudi",
+    "close"
+  ]
+}

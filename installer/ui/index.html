@@ -1,0 +1,1083 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Back-Office Agents — Installer &amp; Diagnostica</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --ok: #16a34a;
+      --ok-bg: #dcfce7;
+      --warn: #d97706;
+      --warn-bg: #fef3c7;
+      --err: #dc2626;
+      --err-bg: #fee2e2;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      min-height: 100vh;
+    }
+    aside {
+      width: 270px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .brand {
+      font-size: 17px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .badge-dry {
+      display: none;
+      background: var(--warn-bg);
+      color: var(--warn);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 8px;
+      border-radius: 999px;
+      text-align: center;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      font-size: 14px;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      width: 100%;
+    }
+    .nav-item:hover { background: #f1f5f9; }
+    .nav-item.active {
+      background: #eff6ff;
+      border-color: #bfdbfe;
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #cbd5e1;
+      flex-shrink: 0;
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+    main {
+      flex: 1;
+      padding: 24px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      max-width: 900px;
+    }
+    .header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    h1 { margin: 0; font-size: 22px; }
+    .subtitle { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .check-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 0;
+      border-bottom: 1px solid #f1f5f9;
+      gap: 12px;
+    }
+    .check-row:last-child { border-bottom: none; }
+    .check-title { font-weight: 600; font-size: 14px; }
+    .check-meta { font-size: 12px; color: var(--muted); }
+    .pill {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .pill.ok { background: var(--ok-bg); color: var(--ok); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn); }
+    .pill.err { background: var(--err-bg); color: var(--err); }
+    .pill.info { background: #e0f2fe; color: #0369a1; }
+    .callout {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 13px;
+      color: #1e3a8a;
+      margin-bottom: 12px;
+    }
+    .callout.warn {
+      background: var(--warn-bg);
+      border-color: #fde68a;
+      color: #92400e;
+    }
+    .guide-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 0;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .guide-item:last-child { border-bottom: none; }
+    .guide-item input[type="checkbox"] { margin-top: 3px; width: 16px; height: 16px; cursor: pointer; }
+    .path-chip {
+      display: inline-block;
+      background: #f1f5f9;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 7px;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      margin-top: 4px;
+    }
+    .step-nav-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid #f1f5f9;
+    }
+    .spinner {
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border: 2px solid #f59e0b;
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      vertical-align: -2px;
+      margin-right: 6px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-sec {
+      background: #f1f5f9;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-sec:hover { background: #e2e8f0; }
+    .btn-sm { padding: 5px 11px; font-size: 12px; }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+    input[type="text"] {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    .actions-bar {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    .log-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      max-height: 220px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .step-panel { display: none; }
+    .step-panel.active { display: block; }
+    .sidebar-footer {
+      margin-top: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">Back-Office Agents</div>
+    <div id="dryBadge" class="badge-dry">MODALITA' DRY-RUN / DIAGNOSTICA</div>
+    <button class="nav-item active" onclick="showStep(1)">
+      <span>1. Prerequisiti &amp; Antigravity</span><span id="dot1" class="dot"></span>
+    </button>
+    <button class="nav-item" onclick="showStep(2)">
+      <span>2. Repository &amp; Profilo</span><span id="dot2" class="dot"></span>
+    </button>
+    <button class="nav-item" onclick="showStep(3)">
+      <span>3. Dipendenze &amp; Build</span><span id="dot3" class="dot"></span>
+    </button>
+    <button class="nav-item" onclick="showStep(4)">
+      <span>4. Integrazioni Windows</span><span id="dot4" class="dot"></span>
+    </button>
+    <button class="nav-item" onclick="showStep(5)">
+      <span>5. Configura Antigravity</span><span id="dot5" class="dot"></span>
+    </button>
+    <button class="nav-item" onclick="showStep(6)">
+      <span>6. Prima Chat &amp; Onboarding</span><span id="dot6" class="dot"></span>
+    </button>
+    <div class="sidebar-footer">
+      <button class="btn btn-sec" onclick="refreshState()">Aggiorna Stato</button>
+      <button class="btn btn-sec" onclick="shutdownWizard()">Chiudi Installer</button>
+    </div>
+  </aside>
+
+  <main>
+    <div class="header-row">
+      <div>
+        <h1 id="stepTitle">1. Prerequisiti Windows</h1>
+        <p id="stepSub" class="subtitle">Verifica automatica dei componenti di base necessari su Windows 10/11.</p>
+      </div>
+    </div>
+
+    <section id="step1" class="step-panel active">
+      <div id="agyCallout" class="callout warn" style="display:none;">
+        <strong>Passaggio guidato — Antigravity 2.0:</strong> Antigravity non risulta ancora installato su questo PC.
+        Clicca <strong>Installa / Scarica Antigravity</strong> nella riga qui sotto, completa l'installazione e poi clicca <strong>Aggiorna Stato</strong>.
+      </div>
+      <div class="card">
+        <div id="prereqsList">Caricamento stato...</div>
+        <div class="callout" style="margin-top:12px;margin-bottom:0;">
+          <strong>Google Drive for Desktop:</strong> se il cliente usa Google Drive, avvialo ora e fai login con il suo account Google (altrimenti puoi lasciarlo in sospeso e configurarlo più avanti).
+        </div>
+        <div class="actions-bar">
+          <button id="btnInstallAllPrereqs" class="btn" onclick="runStep('install-all-prereqs', {})">Installa Tutti i Prerequisiti Mancanti</button>
+          <button class="btn btn-sec" onclick="runStep('open-gdrive', {})">Apri Google Drive</button>
+        </div>
+        <div class="step-nav-footer">
+          <button class="btn btn-sec" onclick="showStep(2)">Prossimo Step: Repository &amp; Profilo →</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="step2" class="step-panel">
+      <div class="card" style="margin-bottom:14px;">
+        <div class="callout" style="margin-bottom:10px;">
+          <strong>Repository Engine Pubblico (HTTPS — nessuna chiave SSH richiesta):</strong> il motore Back-Office viene clonato e aggiornato automaticamente via HTTPS dal mirror pubblico <code>andryxTS/back-office-agents-engine</code> (branch <code>release</code>).
+        </div>
+        <details>
+          <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--muted);">Opzioni avanzate — solo per repository Engine privato SSH</summary>
+          <div style="margin-top:10px;">
+            <div id="sshKeyStatus">Caricamento stato chiave SSH...</div>
+            <div id="sshPubBox" class="check-meta" style="margin-top:8px;word-break:break-all;font-family:Consolas,monospace;display:none;"></div>
+            <div class="actions-bar">
+              <button class="btn btn-sec" onclick="generateEngineSshKey()">Genera &amp; Copia Chiave SSH Engine (RO)</button>
+              <button class="btn btn-sec" onclick="runStep('open-deploy-keys-url', {})">Apri GitHub Deploy Keys</button>
+              <button class="btn btn-sec" onclick="runStep('test-engine-ssh', {})">Testa Connessione SSH</button>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="card">
+        <div class="form-grid">
+          <div>
+            <label for="slugInput">Slug Azienda / Utente (es. rossi, studio-bianchi)</label>
+            <input id="slugInput" type="text" value="azienda" placeholder="es. rossi" onblur="this.value = sanitizeSlug(this.value)" />
+          </div>
+          <div>
+            <label for="baseDirInput">Cartella Base Back-Office</label>
+            <input id="baseDirInput" type="text" value="" />
+          </div>
+          <div>
+            <label for="repoUrlInput">URL Repo Engine (usato solo se PC vergine)</label>
+            <input id="repoUrlInput" type="text" value="https://github.com/andryxTS/back-office-agents-engine.git" />
+          </div>
+          <div>
+            <label for="branchInput">Branch Engine</label>
+            <input id="branchInput" type="text" value="release" />
+          </div>
+        </div>
+        <div id="reposStatus" class="check-meta"></div>
+        <div class="actions-bar">
+          <button class="btn" onclick="runSetupRepos()">Clona Engine / Crea Repo Utente &amp; Percorsi</button>
+        </div>
+        <div class="step-nav-footer">
+          <button class="btn btn-sec" onclick="showStep(3)">Prossimo Step: Dipendenze &amp; Build →</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="step3" class="step-panel">
+      <div class="card">
+        <div id="depsList">Caricamento stato...</div>
+        <div class="actions-bar">
+          <button class="btn" onclick="runStep('install-deps', {})">Installa Dipendenze, Playwright &amp; Modello Memoria</button>
+        </div>
+        <div class="step-nav-footer">
+          <button class="btn btn-sec" onclick="showStep(4)">Prossimo Step: Integrazioni Windows →</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="step4" class="step-panel">
+      <div class="card">
+        <div id="winList">Caricamento stato...</div>
+        <div class="actions-bar">
+          <button class="btn" onclick="runStep('install-windows', {})">Configura Integrazioni Windows</button>
+          <button id="btnAutoUpdate" class="btn btn-sec" onclick="runStep('install-engine-autoupdate', {})">Attiva Auto-Update Engine (Solo PC Cliente)</button>
+        </div>
+        <div class="step-nav-footer">
+          <button class="btn btn-sec" onclick="showStep(5)">Prossimo Step: Configura Antigravity →</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="step5" class="step-panel">
+      <div class="card">
+        <div class="callout">
+          <strong>Guida passo-passo in Antigravity:</strong> segui questa checklist nell'ordine indicato prima di aprire la prima chat con l'agente.
+        </div>
+        <div id="agyChecklist"></div>
+        <div class="actions-bar">
+          <button class="btn" onclick="runStep('open-antigravity', {})">Apri Antigravity</button>
+          <button class="btn btn-sec" onclick="runStep('open-gdrive', {})">Apri Google Drive</button>
+          <button class="btn btn-sec" onclick="runStep('health-check', {})">Esegui Health Check Completo</button>
+          <button class="btn btn-sec" onclick="refreshState()">Ricontrolla Impostazioni</button>
+        </div>
+        <div class="step-nav-footer">
+          <button class="btn" onclick="showStep(6)">Prossimo Step: Prima Chat &amp; Onboarding →</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="step6" class="step-panel">
+      <div class="card">
+        <div id="healthList">Caricamento stato...</div>
+        <div class="callout" style="margin-top:12px;">
+          <strong>Ultimo passo (Onboarding Automatico):</strong><br/>
+          1. Clicca <strong>Copia Prompt Onboarding Prima Chat</strong> qui sotto.<br/>
+          2. In Antigravity apri una <strong>nuova chat</strong> e incolla il prompt.<br/>
+          3. L'agente verificherà tutto (<code>SYS-008</code>, incluso <code>chrome-devtools-mcp</code> su <code>:9223</code>), ti guiderà nell'attivazione dei <strong>plugin ufficiali Google Workspace</strong>, nell'eventuale <strong>Password per le app Gmail</strong> (IMAP/Email Watcher su <strong>ChromeBackOffice</strong>) e nel completamento dell'onboarding!
+        </div>
+        <div class="actions-bar">
+          <button class="btn" onclick="copyOnboardingPrompt()">Copia Prompt Onboarding Prima Chat</button>
+          <button class="btn btn-sec" onclick="runStep('open-antigravity', {})">Apri Antigravity</button>
+        </div>
+        <p id="copyMsg" class="check-meta" style="margin-top:10px;"></p>
+      </div>
+    </section>
+
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <div>
+          <span class="check-title">Log Operazioni Live</span>
+          <span id="logFilePath" class="check-meta" style="margin-left:8px;"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span id="jobStatusPill" class="pill warn" style="display:none;"><span class="spinner"></span><span id="jobStatusText">Operazione in corso...</span></span>
+          <button id="btnOpenTerminal" class="btn btn-sec btn-sm" onclick="openLiveTerminal()">Apri Terminale Live</button>
+          <button id="btnCancelJob" class="btn btn-sec btn-sm" style="display:none;" onclick="cancelActiveJob()">Annulla</button>
+        </div>
+      </div>
+      <div id="logBox" class="log-box">Pronto.</div>
+    </div>
+  </main>
+
+  <script>
+    const STEP_META = {
+      1: ['1. Prerequisiti & Antigravity', 'Installa Git, Python, Node.js, AutoHotkey v2, Chrome, Google Drive e Antigravity 2.0 (usa pacchetti offline se presenti).'],
+      2: ['2. Repository & Profilo', 'Clona il repository Engine pubblico (HTTPS, branch release) e crea il repository utente.'],
+      3: ['3. Dipendenze & Build', 'Installa pacchetti Python, sidecar Node, Playwright JS e pre-scarica il modello ONNX.'],
+      4: ['4. Integrazioni Windows', 'Regole globali, avvio automatico anteprima documenti, AHK Dock, Tray, Menu Contestuale e Auto-Update.'],
+      5: ['5. Configura Antigravity', 'Checklist guidata: login, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, MCP browser, plugin Google e App Password Gmail.'],
+      6: ['6. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, App Password Gmail, canali e smoke test).']
+    };
+
+    const ONBOARDING_PROMPT =
+      'Ciao! Ho appena completato l\'installazione Windows di Back-Office Agents tramite l\'Installer GUI. ' +
+      'Segui la procedura SYS-008 (Procedure/_sistema/SYS-008-completamento-installazione-pc/PROCEDURA.md): ' +
+      '1) verifica e completa/ripara automaticamente eventuali passaggi mancanti dell\'installazione (incluso chrome-devtools-mcp :9223); ' +
+      '2) poi guidami nell\'onboarding (Skills/SKILL_ONBOARDING_PRIMA_CHAT.md): profilo aziendale SYS-000, Google Drive Mirror SYS-007, ' +
+      'attivazione plugin ufficiali Google Workspace (Zero-GCP), eventuale Password per le app Gmail (2FA + myaccount.google.com/apppasswords su ChromeBackOffice :9223 per Email Watcher IMAP), ' +
+      'email aziendale/PEC, Telegram, backup GitHub automatico, accesso remoto/mobile (SYS-002) e verifica finale. ' +
+      'REGOLA IMPORTANTE SUL BROWSER: per tutte le operazioni web agisci di default tu in autonomia sul profilo ChromeBackOffice (:9223) ' +
+      'usando il tool MCP nativo chrome-devtools-mcp (o Playwright CDP :9223 come fallback), MAI computer-use sul browser; ' +
+      'chiedimi di intervenire a mano solo per login/password, 2FA/Passkey o QR Code.';
+
+    let lastState = null;
+    let lastStepBaseOk = { s1: false, s2: false, s3: false, s4: false };
+    let activeJobId = null;
+    let activeTaskLabel = '';
+    let activeStartedAt = 0;
+    let timerInterval = null;
+
+    function fmtElapsed(sec) {
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${m}:${s}`;
+    }
+
+    function updateJobBanner() {
+      const txt = document.getElementById('jobStatusText');
+      if (!txt || !activeJobId) return;
+      const sec = Math.max(0, Math.floor((Date.now() - activeStartedAt) / 1000));
+      txt.textContent = `${activeTaskLabel || 'Operazione in corso...'} (${fmtElapsed(sec)})`;
+    }
+
+    function setBusy(isBusy, label) {
+      document.querySelectorAll('main .btn').forEach(b => {
+        if (b.id === 'btnCancelJob' || b.id === 'btnOpenTerminal') return;
+        b.disabled = !!isBusy;
+      });
+      const pill = document.getElementById('jobStatusPill');
+      const btnCancel = document.getElementById('btnCancelJob');
+      if (isBusy) {
+        activeTaskLabel = label || 'Operazione in corso...';
+        activeStartedAt = Date.now();
+        if (pill) pill.style.display = 'inline-block';
+        if (btnCancel) btnCancel.style.display = 'inline-block';
+        updateJobBanner();
+        if (timerInterval) clearInterval(timerInterval);
+        timerInterval = setInterval(updateJobBanner, 1000);
+      } else {
+        if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+        if (pill) pill.style.display = 'none';
+        if (btnCancel) btnCancel.style.display = 'none';
+      }
+    }
+
+    async function openLiveTerminal() {
+      try {
+        await fetch('/api/open-terminal', { method: 'POST' });
+      } catch (e) {
+        appendLog('Errore apertura terminale live: ' + e.message);
+      }
+    }
+
+    function val(id) { return (document.getElementById(id).value || '').trim(); }
+
+    function sanitizeSlug(raw) {
+      const clean = String(raw || '').trim().toLowerCase()
+        .replace(/\s+/g, '-')
+        .replace(/[^a-z0-9_-]/g, '')
+        .replace(/^-+|-+$/g, '');
+      return clean.length >= 2 ? clean.slice(0, 40) : 'azienda';
+    }
+
+    async function runSetupRepos() {
+      const slugEl = document.getElementById('slugInput');
+      const cleanSlug = sanitizeSlug(slugEl ? slugEl.value : '');
+      if (slugEl) slugEl.value = cleanSlug;
+      await runStep('setup-repos', {
+        slug: cleanSlug,
+        base_dir: val('baseDirInput'),
+        repo_url: val('repoUrlInput'),
+        branch: val('branchInput')
+      });
+    }
+
+    function appendLog(lines) {
+      const box = document.getElementById('logBox');
+      const text = Array.isArray(lines) ? lines.join('\n') : String(lines || '');
+      box.textContent = (box.textContent === 'Pronto.' ? '' : box.textContent + '\n') + text;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function showStep(n) {
+      document.querySelectorAll('.step-panel').forEach((el, idx) => {
+        el.classList.toggle('active', idx + 1 === n);
+      });
+      document.querySelectorAll('.nav-item').forEach((el, idx) => {
+        el.classList.toggle('active', idx + 1 === n);
+      });
+      document.getElementById('stepTitle').textContent = STEP_META[n][0];
+      document.getElementById('stepSub').textContent = STEP_META[n][1];
+    }
+
+    function setDot(id, status) {
+      const el = document.getElementById(id);
+      el.className = 'dot ' + status;
+    }
+
+    function updateDynamicDots() {
+      const st = lastState || {};
+      const w = st.windows || {};
+      const h = st.health || {};
+      const chk = (k) => localStorage.getItem('bo_chk_' + k) === '1';
+      const step5Ok = !!(
+        chk('login') &&
+        chk('proj') &&
+        chk('userdir') &&
+        w.antigravity_run_in_bg &&
+        w.antigravity_keep_awake &&
+        chk('telemetry') &&
+        chk('interrupt') &&
+        chk('turbo') &&
+        chk('projfilter') &&
+        chk('models') &&
+        w.chrome_devtools_mcp &&
+        w.suite_plugins_enabled
+      );
+      const step6Ok = !!(
+        lastStepBaseOk.s1 &&
+        lastStepBaseOk.s2 &&
+        lastStepBaseOk.s3 &&
+        lastStepBaseOk.s4 &&
+        step5Ok &&
+        h.sidecar_3016_online &&
+        localStorage.getItem('bo_step6_prompt_copied') === '1'
+      );
+      setDot('dot5', step5Ok ? 'ok' : 'warn');
+      setDot('dot6', step6Ok ? 'ok' : 'warn');
+    }
+
+    function onGuideCheck(key, checked) {
+      localStorage.setItem('bo_chk_' + key, checked ? '1' : '0');
+      updateDynamicDots();
+    }
+
+    function rowHtml(title, meta, ok, actionHtml) {
+      const pill = ok ? '<span class="pill ok">OK</span>' : '<span class="pill warn">Da configurare</span>';
+      return `<div class="check-row">
+        <div><div class="check-title">${title}</div><div class="check-meta">${meta || ''}</div></div>
+        <div style="display:flex;align-items:center;gap:8px;">${pill}${actionHtml || ''}</div>
+      </div>`;
+    }
+
+    function renderState(st) {
+      lastState = st;
+      if (st.dry_run) {
+        document.getElementById('dryBadge').style.display = 'block';
+      }
+      if (st.log_file) {
+        const lf = document.getElementById('logFilePath');
+        if (lf) lf.textContent = `(${st.log_file})`;
+      }
+      if (!val('baseDirInput') && st.base_dir) {
+        document.getElementById('baseDirInput').value = st.base_dir;
+      }
+
+      const p = st.prereqs || {};
+      const pItems = [
+        ['Git', p.git],
+        ['Python 3.10+', p.python],
+        ['Node.js LTS', p.node],
+        ['AutoHotkey v2', p.ahk],
+        ['Google Chrome', p.chrome],
+        ['Google Drive for Desktop (Sync Cartelle)', p.gdrive],
+        ['Antigravity 2.0', p.antigravity]
+      ];
+      let pHtml = '';
+      let pAllOk = true;
+      let missingAutoCount = 0;
+      for (const [label, info] of pItems) {
+        const isOk = !!(info && info.ok);
+        if (!isOk) pAllOk = false;
+        const hasLocal = !!(info && info.local_installer);
+        const hasWinget = !!(info && info.winget_id);
+        if (!isOk && (hasLocal || hasWinget)) missingAutoCount++;
+        const localBadge = hasLocal ? `<span class="pill info">Offline pronto</span>` : '';
+        let btn = '';
+        if (!isOk) {
+          if (info && info.key === 'antigravity' && !hasLocal) {
+            btn = `<button class="btn btn-sm" onclick="runStep('open-antigravity-download', {})">Scarica Antigravity</button>`;
+          } else if (hasLocal || hasWinget) {
+            const pKey = (info && info.key) || '';
+            const wId = (info && info.winget_id) || '';
+            const btnLabel = hasLocal ? 'Installa (Offline)' : 'Installa';
+            btn = `<button class="btn btn-sm" onclick="runStep('install-prereq', { key: '${pKey}', winget_id: '${wId}' })">${btnLabel}</button>`;
+          }
+        }
+        pHtml += rowHtml(label, (info && (info.version || info.path)) || 'Non rilevato', isOk, localBadge + btn);
+      }
+      document.getElementById('prereqsList').innerHTML = pHtml;
+      const agyCallout = document.getElementById('agyCallout');
+      if (agyCallout) {
+        agyCallout.style.display = (p.antigravity && p.antigravity.ok) ? 'none' : 'block';
+      }
+      const btnAllP = document.getElementById('btnInstallAllPrereqs');
+      if (btnAllP) {
+        btnAllP.disabled = !!activeJobId || (missingAutoCount === 0);
+        btnAllP.textContent = (missingAutoCount === 0)
+          ? 'Tutti i prerequisiti automatici sono gia\' installati'
+          : `Installa Tutti i Prerequisiti Mancanti (${missingAutoCount})`;
+      }
+      setDot('dot1', pAllOk ? 'ok' : 'warn');
+
+      const repos = st.user_repos || [];
+      document.getElementById('sshKeyStatus').innerHTML = rowHtml(
+        'Accesso Repo Engine Privato (Deploy Key SSH Read-Only)',
+        st.engine_ssh_key ? 'Chiave ~/.ssh/backoffice_engine_readonly_ed25519 presente' : 'Genera la chiave e incollala su GitHub -> Deploy Keys (sola lettura)',
+        !!st.engine_ssh_key
+      );
+      const sshPubBox = document.getElementById('sshPubBox');
+      if (st.engine_ssh_pubkey) {
+        sshPubBox.style.display = 'block';
+        sshPubBox.textContent = st.engine_ssh_pubkey;
+      } else {
+        sshPubBox.style.display = 'none';
+      }
+      document.getElementById('reposStatus').innerHTML =
+        `Engine: <strong>${st.engine_root || '-'}</strong> (${st.engine_present ? 'Presente, branch: <code>' + (st.engine_branch || '-') + '</code>' : 'Da clonare'})<br/>` +
+        `Repository utente rilevati: <strong>${repos.length > 0 ? repos.join(', ') : 'Nessuno'}</strong>`;
+      const step2Ok = !!(st.engine_present && repos.length > 0);
+      setDot('dot2', step2Ok ? 'ok' : 'warn');
+
+      const d = st.deps || {};
+      document.getElementById('depsList').innerHTML =
+        rowHtml('Librerie Python (requirements.txt + fastembed)', 'Motore documenti, contabilita\' e memoria', !!d.python_packages) +
+        rowHtml('Motore Anteprima Documenti & Plugin Core', 'docx_preview_sidecar/server.mjs + backoffice-suite/dist (zero dipendenze npm)', !!d.sidecar_ready) +
+        rowHtml('Playwright JS (CDP ChromeBackOffice)', '~/.antigravity-tools/node_modules/playwright', !!d.playwright_js) +
+        rowHtml('Binari Plugin Computer Use', 'ComputerUseWorker.exe (bin/prebuilt o bin/cache)', !!d.computer_use_ready);
+      const step3Ok = !!(d.python_packages && d.sidecar_ready && d.playwright_js && d.computer_use_ready);
+      setDot('dot3', step3Ok ? 'ok' : 'warn');
+
+      const w = st.windows || {};
+      const ctxMeta = w.win11_context_menu
+        ? 'Menu Contestuale Win11 attivo'
+        : (w.sendto_shortcut ? 'Collegamento "Invia a -> Aprilo in Antigravity" attivo' : 'Non ancora configurato');
+      const isMaintainerMain = (st.engine_branch === 'main');
+      const btnAu = document.getElementById('btnAutoUpdate');
+      if (btnAu) {
+        btnAu.disabled = !!activeJobId || isMaintainerMain;
+        btnAu.title = isMaintainerMain ? 'Disattivato sul PC Manutentore (branch main)' : 'Attiva pull giornaliero automatico su branch release';
+      }
+      document.getElementById('winList').innerHTML =
+        rowHtml('Pin Workspace (.backoffice_workspace.json)', 'Collegamento Engine <-> Repo Utente', !!w.workspace_pin) +
+        rowHtml('Regole Globali (~/.gemini/config/AGENTS.md)', 'Template regole di sistema', !!w.global_agents) +
+        rowHtml('MCP Browser ChromeBackOffice (chrome-devtools-mcp :9223)', '~/.gemini/config/mcp_config.json (browser nativo senza computer-use)', !!w.chrome_devtools_mcp) +
+        rowHtml('Plugin Suite in Antigravity (Sidebar, Centro Notifiche, Computer Use)', '~/.gemini/config/plugins/{backoffice-suite, computer-use, ...}', !!w.suite_plugins_synced) +
+        rowHtml('Servizio Anteprima Documenti (AntigravityWordServer)', 'Avvio automatico al login Windows', !!w.word_server_task) +
+        rowHtml('Auto-Update Engine (AntigravityEngineAutoUpdate)', isMaintainerMain ? 'Disattivato su PC Manutentore (branch main)' : (w.engine_autoupdate_task ? 'Attivo (branch release)' : 'Opzionale — attiva sui PC clienti'), isMaintainerMain || !!w.engine_autoupdate_task) +
+        rowHtml('AutoHotkey Dock & Demone Startup', 'BackOfficeSuiteAHK.lnk + AntigravityDockAHK.lnk', !!w.ahk_startup) +
+        rowHtml('Avvio Automatico Tray Antigravity', 'AntigravityTrayAutostart.lnk', !!w.antigravity_tray) +
+        rowHtml('Antigravity "Run in background"', w.antigravity_run_in_bg ? 'Attivo in app_storage.json' : 'Attiva in Antigravity -> Settings -> App Settings', !!w.antigravity_run_in_bg) +
+        rowHtml('Menu Contestuale / Invia a Antigravity', ctxMeta, !!w.context_menu_ok);
+      const step4Ok = !!(
+        w.workspace_pin &&
+        w.global_agents &&
+        w.chrome_devtools_mcp &&
+        w.suite_plugins_synced &&
+        w.word_server_task &&
+        w.ahk_startup &&
+        w.antigravity_tray &&
+        w.context_menu_ok
+      );
+      setDot('dot4', step4Ok ? 'ok' : 'warn');
+      lastStepBaseOk = { s1: pAllOk, s2: step2Ok, s3: step3Ok, s4: step4Ok };
+
+      const h = st.health || {};
+      const v = st.vault || {};
+      const userRepoPath = (repos.length > 0) ? repos[0] : ((st.base_dir || 'C:\\Users\\<utente>\\BackOffice') + '\\back-office-utente-<slug>');
+      const engPath = st.engine_root || 'C:\\Users\\<utente>\\BackOffice\\back-office-agents-suite';
+      const chkState = (k) => localStorage.getItem('bo_chk_' + k) === '1' ? 'checked' : '';
+      const gmailSaved = !!v.gmail_app_password_saved;
+      const tgSaved = !!v.telegram_bot_token_saved;
+      const gmailAddrVal = (localStorage.getItem('bo_gmail_addr') || v.gmail_email || '').replace(/"/g, '&quot;');
+
+      document.getElementById('agyChecklist').innerHTML = `
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('login')} onchange="onGuideCheck('login', this.checked)" />
+          <div>
+            <div class="check-title">1. Accedi ad Antigravity 2.0</div>
+            <div class="check-meta">Apri Antigravity e fai login con l'account del cliente.</div>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('proj')} onchange="onGuideCheck('proj', this.checked)" />
+          <div>
+            <div class="check-title">2. Crea un Progetto puntando alla cartella Suite</div>
+            <div class="check-meta">Seleziona la cartella Engine principale:</div>
+            <span class="path-chip">${engPath}</span>
+            <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyText('${engPath.replace(/\\/g, '\\\\')}')">Copia</button>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('userdir')} onchange="onGuideCheck('userdir', this.checked)" />
+          <div>
+            <div class="check-title">3. Aggiungi la cartella Utente (Project Settings → Folders)</div>
+            <div class="check-meta">Aggiungi come seconda cartella del workspace:</div>
+            <span class="path-chip">${userRepoPath}</span>
+            <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyText('${userRepoPath.replace(/\\/g, '\\\\')}')">Copia</button>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('gdrive')} onchange="localStorage.setItem('bo_chk_gdrive', this.checked ? '1' : '0')" />
+          <div>
+            <div class="check-title">4. Aggiungi la cartella sincronizzata su Google Drive (opzionale / anche dopo)</div>
+            <div class="check-meta">Se Google Drive for Desktop è già configurato, aggiungi la cartella lavoro in Project Settings → Folders; altrimenti lascia questo punto in sospeso per dopo.</div>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${w.antigravity_run_in_bg ? 'checked' : ''} disabled />
+          <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div class="check-title">5a. Settings → App Settings: Attivo in background (Run in background)</div>
+              <div class="check-meta">Necessario per Tray Icon e Centro Notifiche automatici.</div>
+            </div>
+            <span class="pill ${w.antigravity_run_in_bg ? 'ok' : 'warn'}">${w.antigravity_run_in_bg ? 'Attivo' : 'Da attivare'}</span>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${w.antigravity_keep_awake ? 'checked' : ''} disabled />
+          <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div class="check-title">5b. Settings → App Settings: Evita sleep (Keep computer awake)</div>
+              <div class="check-meta">Evita che il PC vada in sospensione durante i lavori dell'agente.</div>
+            </div>
+            <span class="pill ${w.antigravity_keep_awake ? 'ok' : 'warn'}">${w.antigravity_keep_awake ? 'Attivo' : 'Da attivare'}</span>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('telemetry')} onchange="onGuideCheck('telemetry', this.checked)" />
+          <div>
+            <div class="check-title">5c. Settings → Privacy / App Settings: Disattiva telemetria</div>
+            <div class="check-meta">Disabilita l'invio di dati di telemetria / raccolta dati per la privacy del cliente.</div>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('interrupt')} onchange="onGuideCheck('interrupt', this.checked)" />
+          <div>
+            <div class="check-title">5d. Settings → Agent / Chat: Invia messaggi subito durante il lavoro (non in coda)</div>
+            <div class="check-meta">Imposta l'invio immediato dei messaggi mentre l'agente sta lavorando, così puoi correggerlo o interromperlo al volo senza accodare i messaggi.</div>
+          </div>
+        </div>
+        <div class="guide-item" style="border-color:#93c5fd;background:#eff6ff;">
+          <input type="checkbox" ${chkState('turbo')} onchange="onGuideCheck('turbo', this.checked)" />
+          <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div class="check-title">5e. Settings → Permissions: Attiva modalità Turbo su ENTRAMBI (This Computer / Locale e Remote / Remoto)</div>
+              <div class="check-meta"><strong>IMPORTANTISSIMO:</strong> imposta il Permission Preset su <strong>Turbo</strong> sia in <strong>This Computer (Locale)</strong> sia in <strong>Remote (Remoto)</strong> — non basta impostarlo solo in Remoto! Su <em>This Computer</em> la modalità <strong>Turbo</strong> è anche ciò che disattiva la <strong>Terminal Sandbox</strong> (altrimenti la sandbox Windows blocca <code>G:\Il mio Drive</code> in streaming, <code>%APPDATA%</code> e <code>git</code>).</div>
+            </div>
+            <span class="pill info">Importante</span>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('projfilter')} onchange="onGuideCheck('projfilter', this.checked)" />
+          <div>
+            <div class="check-title">5e-bis. Barra laterale sinistra → Projects: Pin su Back-Office Agents Suite &amp; Filtri</div>
+            <div class="check-meta">Nella barra laterale sinistra, sotto <strong>Projects</strong>: 1) fissa con <strong>Pin</strong> il progetto <strong>Back-Office Agents Suite</strong> così resta sempre in cima sopra a tutto il resto; 2) clicca il pulsantino dei <strong>filtri</strong> e imposta <strong>Group by → Project</strong> e in <strong>Advanced → Filter → This computer</strong> (così nasconde le chat del listener Telegram remoto).</div>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('models')} onchange="onGuideCheck('models', this.checked)" />
+          <div>
+            <div class="check-title">5e-ter. Impostazioni Modelli Antigravity: Orchestratore Neon Low &amp; Esecutore Hydrogen Low</div>
+            <div class="check-meta">Imposta i modelli consigliati di Antigravity: <strong>Orchestratore → Neon Low</strong> ed <strong>Esecutore → Hydrogen Low</strong> (miglior equilibrio tra qualità, velocità e consumo).</div>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${w.chrome_devtools_mcp ? 'checked' : ''} disabled />
+          <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div class="check-title">5f. MCP Browser nativo (chrome-devtools-mcp su ChromeBackOffice :9223)</div>
+              <div class="check-meta">Configurato automaticamente allo Step 4 (o tramite <code>SYS-008 repair</code>). Verifica che risulti attivo in <code>... → MCP Servers</code> (clicca <strong>Refresh</strong> o riavvia Antigravity se era già aperto).</div>
+            </div>
+            <span class="pill ${w.chrome_devtools_mcp ? 'ok' : 'warn'}">${w.chrome_devtools_mcp ? 'Pronto' : 'Esegui Step 4'}</span>
+          </div>
+        </div>
+        <div class="guide-item" style="border-color:#93c5fd;background:#eff6ff;">
+          <input type="checkbox" ${w.suite_plugins_enabled ? 'checked' : ''} disabled />
+          <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div class="check-title">5g. Attiva il Plugin Back-Office Suite in Antigravity (Sidebar &amp; Centro Notifiche)</div>
+              <div class="check-meta">I plugin locali copiati allo Step 4 partono <strong>disattivati di default</strong> in Antigravity: apri <strong>Plugins Manager / Customizations</strong> e attiva <strong>Back-Office Suite</strong> (attiva <em>Impostazioni Back-Office</em>, <em>Esplora Documenti</em>, <em>Anteprima Documenti</em> e <em>Centro Notifiche</em>). Gli altri plugin (<em>Computer Use</em>, <em>Preventivi Automatici</em>, <em>Scadenze Ordini</em>, <em>Video Studio</em>) sono facoltativi e si possono attivare solo quando servono. Poi clicca <strong>Ricontrolla Impostazioni</strong>.</div>
+            </div>
+            <span class="pill ${w.suite_plugins_enabled ? 'ok' : 'warn'}">${w.suite_plugins_enabled ? 'Attivo' : 'Da attivare'}</span>
+          </div>
+        </div>
+        <div class="guide-item" style="border-color:#93c5fd;background:#eff6ff;">
+          <input type="checkbox" ${chkState('gplugins')} onchange="localStorage.setItem('bo_chk_gplugins', this.checked ? '1' : '0')" />
+          <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div class="check-title">5g-bis. Attiva i Plugin Ufficiali Google Workspace (Zero Google Cloud)</div>
+              <div class="check-meta">Se il cliente usa Google: in Antigravity apri <strong>Plugins Manager / Marketplace</strong>, installa e attiva <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong> e <strong>Google Sheets</strong>, poi clicca <em>"Sign in with Google"</em> (nessun progetto GCP e nessuna scadenza a 7 giorni).</div>
+            </div>
+            <span class="pill info">Google</span>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${gmailSaved || localStorage.getItem('bo_chk_gapppass') === '1' ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_gapppass', this.checked ? '1' : '0')" />
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">5h. (Solo se usa @gmail.com) Password per le app Gmail (notifiche email)</div>
+              <span class="pill ${gmailSaved ? 'ok' : 'info'}">${gmailSaved ? 'Salvata nel Vault' : 'Opz. Gmail'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              1. Apri direttamente <code>myaccount.google.com/apppasswords</code> <em>(controlla in alto a destra di essere sull'account Gmail giusto; solo se Google dice che l'impostazione non è disponibile, attiva prima la Verifica in 2 passaggi su <code>myaccount.google.com/security</code>)</em>.<br/>
+              2. Scrivi come nome app <strong>BackOffice</strong> e clicca <strong>Crea</strong>: copia la <strong>password da 16 caratteri</strong>.<br/>
+              3. Incollala qui sotto: verrà cifrata nel Vault locale e usata automaticamente da Email Watcher e Antigravity (senza mai doverla incollare in chat).
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
+              <input id="gmailAppEmail" type="email" placeholder="nome@gmail.com" value="${gmailAddrVal}" oninput="localStorage.setItem('bo_gmail_addr', this.value)" style="flex:1;min-width:190px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+              <input id="gmailAppPass" type="password" placeholder="Password app (16 caratteri)" value="${gmailSaved ? '****************' : ''}" data-saved="${gmailSaved ? '1' : '0'}" onfocus="if(this.dataset.saved==='1'){this.value='';this.dataset.saved='0';}" autocomplete="off" style="flex:1;min-width:190px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+              <button class="btn" style="padding:7px 12px;font-size:12px;" onclick="saveGmailAppPassword()">Salva nel Vault &amp; Testa IMAP</button>
+            </div>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('watg')} onchange="localStorage.setItem('bo_chk_watg', this.checked ? '1' : '0')" />
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">5i. (Opzionale) Autorizza WhatsApp Web e Telegram Web su ChromeBackOffice</div>
+              <span class="pill info">Opz. Chat</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              Per leggere chat, trascrivere vocali e preparare bozze sicure: apri <strong>ChromeBackOffice</strong>, vai su <code>web.whatsapp.com</code> e/o <code>web.telegram.org</code> e scansiona il QR Code una sola volta.
+            </div>
+            <div style="margin-top:8px;">
+              <button class="btn btn-sec" style="padding:6px 12px;font-size:12px;" onclick="runStep('open-chrome-backoffice', {})">Apri ChromeBackOffice</button>
+            </div>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${tgSaved || localStorage.getItem('bo_chk_tgbot') === '1' ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_tgbot', this.checked ? '1' : '0')" />
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">5j. (Opzionale) Bot Telegram su Smartphone</div>
+              <span class="pill ${tgSaved ? 'ok' : 'info'}">${tgSaved ? 'Salvato nel Vault' : 'Opz. Mobile'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              1. Su Telegram scrivi a <strong>@BotFather</strong> → invia <code>/newbot</code> → scegli nome e username (che termina con <code>bot</code>) → copia il <strong>token HTTP API</strong> e incollalo qui sotto per cifrarlo nel Vault.<br/>
+              2. <strong>Apri la chat con il tuo nuovo bot</strong> (clicca il link <code>t.me/&lt;tuo_bot&gt;</code> ricevuto da @BotFather) e premi <strong>Avvia</strong> (oppure invia <code>/start</code>): serve per attivare la chat e permettere ad Antigravity di riconoscerti e aggiungerti alla whitelist in Prima Chat.
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
+              <input id="tgBotToken" type="password" placeholder="Token @BotFather (es. 123456789:ABC...)" value="${tgSaved ? '********************************' : ''}" data-saved="${tgSaved ? '1' : '0'}" onfocus="if(this.dataset.saved==='1'){this.value='';this.dataset.saved='0';}" autocomplete="off" style="flex:1;min-width:220px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+              <button class="btn" style="padding:7px 12px;font-size:12px;" onclick="saveTelegramBotToken()">Salva Token nel Vault</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('healthList').innerHTML =
+        rowHtml('Anteprima Documenti (:3016)', h.sidecar_3016_online ? 'Attivo e raggiungibile' : 'Offline (avvia da Step 4 o Antigravity)', !!h.sidecar_3016_online) +
+        rowHtml('Antigravity "Run in background"', w.antigravity_run_in_bg ? 'Attivo' : 'Da attivare in Step 5', !!w.antigravity_run_in_bg) +
+        rowHtml('Antigravity "Keep computer awake"', w.antigravity_keep_awake ? 'Attivo' : 'Da attivare in Step 5', !!w.antigravity_keep_awake);
+      updateDynamicDots();
+    }
+
+    async function refreshState() {
+      try {
+        const res = await fetch('/api/state');
+        const data = await res.json();
+        renderState(data);
+      } catch (e) {
+        appendLog('Errore lettura stato: ' + e.message);
+      }
+    }
+
+    async function executeAsyncStep(step, params) {
+      if (activeJobId) {
+        appendLog('Attendi il completamento dell\'operazione in corso (oppure clicca Annulla).');
+        return null;
+      }
+      appendLog(`\n=== Avvio step: ${step} ===`);
+      setBusy(true, `In corso: ${step}...`);
+      try {
+        const startRes = await fetch('/api/run-step', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ step, params })
+        });
+        const startData = await startRes.json();
+        if (!startData.ok || !startData.job_id) {
+          appendLog('Errore avvio step: ' + JSON.stringify(startData));
+          return null;
+        }
+        activeJobId = startData.job_id;
+        let offset = 0;
+        let lastStateVersion = 0;
+        let consecutiveErrors = 0;
+        let finalResult = null;
+
+        while (true) {
+          await new Promise(r => setTimeout(r, 900));
+          try {
+            const pollRes = await fetch(`/api/job?id=${encodeURIComponent(activeJobId)}&offset=${offset}`);
+            const pollData = await pollRes.json();
+            consecutiveErrors = 0;
+            if (pollData.current_task) {
+              activeTaskLabel = pollData.current_task;
+              updateJobBanner();
+            }
+            if (Array.isArray(pollData.logs) && pollData.logs.length > 0) {
+              appendLog(pollData.logs);
+            }
+            if (typeof pollData.next_offset === 'number') {
+              offset = pollData.next_offset;
+            }
+            if (typeof pollData.state_version === 'number' && pollData.state_version > lastStateVersion) {
+              lastStateVersion = pollData.state_version;
+              refreshState();
+            }
+            if (pollData.status !== 'running') {
+              finalResult = pollData.result || { ok: pollData.status === 'done', exit_code: pollData.status === 'done' ? 0 : 1 };
+              break;
+            }
+          } catch (pollErr) {
+            consecutiveErrors++;
+            if (consecutiveErrors >= 5) {
+              appendLog('Connessione persa con il server locale dell\'installer: ' + pollErr.message);
+              return null;
+            }
+          }
+        }
+
+        appendLog(finalResult.ok ? `=== Step ${step}: COMPLETATO ===` : `=== Step ${step}: ERRORE (exit ${finalResult.exit_code}) ===`);
+        return finalResult;
+      } catch (e) {
+        appendLog('Errore richiesta: ' + e.message);
+        return null;
+      } finally {
+        activeJobId = null;
+        setBusy(false);
+        await refreshState();
+      }
+    }
+
+    async function cancelActiveJob() {
+      if (!activeJobId) return;
+      try {
+        await fetch(`/api/job-cancel?id=${encodeURIComponent(activeJobId)}`, { method: 'POST' });
+        appendLog('Richiesta di annullamento inviata...');
+      } catch (e) {
+        appendLog('Errore annullamento: ' + e.message);
+      }
+    }
+
+    async function runStep(step, params) {
+      await executeAsyncStep(step, params);
+    }
+
+    async function generateEngineSshKey() {
+      const data = await executeAsyncStep('setup-engine-ssh-key', {});
+      if (!data) return;
+      if (data.remote_url) {
+        document.getElementById('repoUrlInput').value = data.remote_url;
+      }
+      if (data.public_key) {
+        try { await navigator.clipboard.writeText(data.public_key); } catch (e) {}
+        appendLog('Chiave pubblica pronta negli appunti! Aggiungila come Deploy Key (sola lettura) su GitHub.');
+      }
+    }
+
+    async function copyText(txt) {
+      try {
+        await navigator.clipboard.writeText(txt);
+        appendLog('Copiato negli appunti: ' + txt);
+      } catch (e) {
+        appendLog('Copia manualmente: ' + txt);
+      }
+    }
+
+    async function saveGmailAppPassword() {
+      const emailEl = document.getElementById('gmailAppEmail');
+      const passEl = document.getElementById('gmailAppPass');
+      const email = (emailEl ? emailEl.value : '').trim();
+      if (passEl && passEl.dataset.saved === '1') {
+        alert('Password app già salvata nel Vault. Clicca sul campo e inserisci una nuova password da 16 caratteri solo se vuoi sostituirla.');
+        return;
+      }
+      const appPassword = (passEl ? passEl.value : '').replace(/\s+/g, '');
+      if (!email || !email.includes('@')) {
+        alert('Inserisci un indirizzo email Gmail valido (es. nome@gmail.com).');
+        return;
+      }
+      if (appPassword.length !== 16) {
+        alert('La Password per le app Google deve avere esattamente 16 caratteri (spazi esclusi).');
+        return;
+      }
+      localStorage.setItem('bo_gmail_addr', email);
+      if (passEl) passEl.value = '';
+      const res = await executeAsyncStep('save-gmail-app-password', { email, app_password: appPassword });
+      if (res && res.ok) {
+        localStorage.setItem('bo_chk_gapppass', '1');
+      }
+    }
+
+    async function saveTelegramBotToken() {
+      const tokEl = document.getElementById('tgBotToken');
+      if (tokEl && tokEl.dataset.saved === '1') {
+        alert('Token Bot Telegram già salvato nel Vault. Clicca sul campo e incolla un nuovo token solo se vuoi sostituirlo.');
+        return;
+      }
+      const token = (tokEl ? tokEl.value : '').trim();
+      if (!token || !token.includes(':')) {
+        alert('Inserisci un token Bot Telegram valido ricevuto da @BotFather.');
+        return;
+      }
+      if (tokEl) tokEl.value = '';
+      const res = await executeAsyncStep('save-telegram-bot-token', { token });
+      if (res && res.ok) {
+        localStorage.setItem('bo_chk_tgbot', '1');
+      }
+    }
+
+    async function copyOnboardingPrompt() {
+      try {
+        await navigator.clipboard.writeText(ONBOARDING_PROMPT);
+        document.getElementById('copyMsg').textContent = 'Prompt copiato negli appunti! Incollalo nella prima chat di Antigravity.';
+      } catch (e) {
+        document.getElementById('copyMsg').textContent = 'Copia manualmente: ' + ONBOARDING_PROMPT;
+      }
+      localStorage.setItem('bo_step6_prompt_copied', '1');
+      updateDynamicDots();
+    }
+
+    async function shutdownWizard() {
+      try {
+        await fetch('/api/shutdown', { method: 'POST' });
+      } catch (e) {}
+      window.close();
+    }
+
+    refreshState();
+  </script>
+</body>
+</html>

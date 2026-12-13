@@ -1,0 +1,156 @@
+{
+  "meta": {
+    "schema_version": "2.0",
+    "updated_at": "2026-12-06T20:52:19",
+    "profile_slug": "sergon",
+    "onboarding_status": "CONFIGURATO"
+  },
+  "anagrafica": {
+    "ragione_sociale": "Studio Demo Back-Office",
+    "forma_giuridica": "[NON CONFIGURATO]",
+    "partita_iva": "01212270324",
+    "codice_fiscale": "SRGNDR86S02L424Y",
+    "codice_sdi": "N92GLON",
+    "regime_fiscale": "RF19",
+    "sede_legale": "via Andrea Rapicio 5, Trieste (TS)",
+    "rappresentante_legale": "Studio Demo Back-Office",
+    "codici_ateco": [
+      {
+        "codice": "62.10.00",
+        "descrizione": "Attività di programmazione informatica",
+        "ruolo": "primario"
+      },
+      {
+        "codice": "85.52.01",
+        "descrizione": "Corsi di danza",
+        "ruolo": "secondario"
+      }
+    ]
+  },
+  "coordinate_bancarie": {
+    "iban_principali": [
+      {
+        "etichetta": "Conto BancoPosta Principale",
+        "banca": "Poste Italiane Spa",
+        "iban": "IT23G0760102200000067386565",
+        "bic": "BPPIITRRXXX",
+        "abi": "07601",
+        "cab": "02200",
+        "cin": "G",
+        "numero_conto": "000067386565",
+        "principale": true
+      }
+    ],
+    "altri_rapporti": [
+      {
+        "tipo": "libretto_postale",
+        "etichetta": "Libretto Postale",
+        "numero": "43793991",
+        "istituto": "Poste Italiane",
+        "note": ""
+      }
+    ]
+  },
+  "canali_comunicazione": {
+    "email_ordinaria": {
+      "tipo": "gmail_and_imap",
+      "indirizzo_primario": "demo.ufficio@example.com",
+      "indirizzo_secondario": "info@studio-demo.it",
+      "stato": "CONFIGURATO"
+    },
+    "pec": {
+      "indirizzo": "[NON CONFIGURATO]",
+      "provider": "[NON CONFIGURATO]",
+      "account_key": "[NON CONFIGURATO]",
+      "cartella_locale_eml": "[NON CONFIGURATO]",
+      "stato": "[NON CONFIGURATO]"
+    },
+    "calendario_primario": {
+      "tipo": "google_calendar",
+      "account": "demo.ufficio@example.com",
+      "stato": "CONFIGURATO"
+    },
+    "email_accounts": [
+      {
+        "alias": "netsons_andrea",
+        "email": "info@studio-demo.it",
+        "display_name": "Studio Demo Back-Office",
+        "tipo": "standard",
+        "provider": "netsons",
+        "imap_host": "mail.studio-demo.it",
+        "imap_port": 993,
+        "imap_ssl": true,
+        "smtp_host": "mail.studio-demo.it",
+        "smtp_port": 465,
+        "smtp_ssl": true,
+        "drafts_folder": "INBOX.Drafts",
+        "is_default": true,
+        "transport": "auto",
+        "stato": "CONFIGURATO"
+      }
+    ],
+    "telegram": {
+      "mode": "dual_bot",
+      "bot_username": "@andrea_backoffice_bot",
+      "bot_token_env": "TELEGRAM_BOT_TOKEN",
+      "bots": {
+        "assistant": {
+          "bot_username": "@andrea_backoffice_bot",
+          "bot_token_env": "TELEGRAM_BOT_TOKEN",
+          "display_name": "BackOffice Assistente"
+        },
+        "manager": {
+          "bot_username": "@backoffice_manager_andrea_bot",
+          "bot_token_env": "TELEGRAM_BOT_TOKEN_MANAGER",
+          "display_name": "BackOffice Manager",
+          "allowed_roles": [
+            "titolare",
+            "amministrazione"
+          ],
+          "fallback_to_assistant": false
+        }
+      },
+      "users_file": "user://config/telegram_users.json",
+      "percorso_inbox": "runtime://inbox_telegram",
+      "finestra_raggruppamento_sec": 180,
+      "strict_mode": false,
+      "stato": "CONFIGURATO"
+    }
+  },
+  "ecosistema_software": {
+    "gestionale": "app.fatturaelettronica.pa.it",
+    "crm": "[NON CONFIGURATO]",
+    "home_banking": "[NON CONFIGURATO]",
+    "formati_preferiti": [
+      "FatturaPA_XML_1.2.2",
+      "SEPA_pain.001.001.03",
+      "XLSX",
+      "CSV"
+    ]
+  },
+  "archivi_e_integrazioni": {
+    "manifest_archivi": "user://archivi/manifest.json",
+    "rubrica_contatti": "user://archivi/rubrica_contatti.json",
+    "database_sqlite_primario": "user://data/archivio_backoffice.sqlite",
+    "bacheca_agenti": {
+      "backend": "gdrive",
+      "drive_folder_name": "BackOffice_Bacheca",
+      "drive_folder_id": "",
+      "local_folder_path": "",
+      "stato": "[NON CONFIGURATO]"
+    },
+    "work_sources": [
+      {
+        "id": "documenti_lavoro",
+        "label": "Back-Office Documenti",
+        "description": "",
+        "remote_folder_name": "Back-Office Documenti",
+        "remote_folder_id": "17f-NgOmLS2uyzJx6Q5a3YqayIBQ3IX-O",
+        "max_file_mb": 25,
+        "extensions_profile": "office",
+        "allowed_extensions": [],
+        "include_sqlite": false
+      }
+    ]
+  }
+}

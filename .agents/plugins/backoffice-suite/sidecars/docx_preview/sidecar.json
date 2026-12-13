@@ -1,0 +1,33 @@
+{
+  "command": "node",
+  "args": [
+    "launch.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Back-Office Suite",
+  "description": "Unified Back-Office Document Suite (Word, Excel, PDF, FatturaPA, SQLite, SEPA, Email/PEC, ICS, vCard)",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Back-Office Suite",
+    "views": [
+      {
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "path": "/",
+        "title": "Back-Office Document Suite",
+        "file_extensions": [
+          ".docx",
+          ".xlsx",
+          ".csv",
+          ".pdf",
+          ".xml",
+          ".p7m",
+          ".eml",
+          ".ics",
+          ".vcf",
+          ".sqlite",
+          ".db"
+        ]
+      }
+    ]
+  }
+}

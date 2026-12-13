@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "archive_type": "manifest",
+  "updated_at": "",
+  "archives": {
+    "rubrica_contatti": {
+      "id": "rubrica_contatti",
+      "scope": "universal",
+      "format": "json",
+      "path": "user://archivi/rubrica_contatti.json",
+      "description": "Rubrica anagrafica unificata (clienti, fornitori, consulenti, banche, collaboratori, PA, contatti personali)",
+      "primary_keys": [
+        "id"
+      ],
+      "owner_proc": null
+    }
+  }
+}

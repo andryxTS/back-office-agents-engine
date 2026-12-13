@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""
+calendar_tool.py - Modulo Core & CLI per Google Calendar API (Back-Office Coworking)
+Supporta doppio binario di autenticazione permanente:
+1. Token ufficiale del plugin gcalendar (C:\\Users\\info\\.gemini\\antigravity\\plugin_data\\gcalendar\\token.json)
+2. Token locale custom (calendar_token.json)
+
+Fornisce:
+- Lettura appuntamenti di oggi (get_today_events)
+- Ricerca eventi per data o intervallo (list_events)
+- Creazione, aggiornamento ed eliminazione eventi
+- Integrazione nativa in docs_sidecar.py (:3055)
+"""
+
+import os
+import sys
+import json
+import datetime
+import argparse
+from google.oauth2.credentials import Credentials
+from google.auth.transport.requests import Request
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+from tools.workspace_paths import resolve_oauth_file as _resolve_oauth_file
+
+LOCAL_TOKEN_FILE = str(_resolve_oauth_file('calendar_token.json', engine_root=BASE_DIR, for_write=True))
+PLUGIN_TOKEN_FILE = os.path.expanduser(r'~\.gemini\antigravity\plugin_data\gcalendar\token.json')
+
+SCOPES = [
+    'https://www.googleapis.com/auth/calendar',
+    'https://www.googleapis.com/auth/calendar.events'
+]
+
+
+def get_calendar_credentials():
+    """
+    Risolve e carica le credenziali con refresh automatico.
+    Priorità:
+    1. Plugin token ufficiale gcalendar (~\\.gemini\\antigravity\\plugin_data\\gcalendar\\token.json)
+    2. Token locale calendar_token.json
+    """
+    token_path = None
+    is_plugin_format = False
+
+    if os.path.exists(PLUGIN_TOKEN_FILE):
+        token_path = PLUGIN_TOKEN_FILE
+        is_plugin_format = True
+    elif os.path.exists(LOCAL_TOKEN_FILE):
+        token_path = LOCAL_TOKEN_FILE
+        is_plugin_format = False
+    else:
+        raise FileNotFoundError(
+            f"Nessun file token trovato per Google Calendar.\n"
+            f"Verifica '{PLUGIN_TOKEN_FILE}' o '{LOCAL_TOKEN_FILE}'.\n"
+            f"Esegui l'autenticazione tramite 'gcalendar auth login' o 'python auth_gcalendar.py'."
+        )
+
+    with open(token_path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+
+    if is_plugin_format:
+        tok = data.get('token', {})
+        access_token = tok.get('access_token')
+        refresh_token = tok.get('refresh_token')
+        client_id = data.get('client_id')
+        client_secret = data.get('client_secret')
+        scopes = data.get('scopes', SCOPES)
+
+        creds = Credentials(
+            token=access_token,
+            refresh_token=refresh_token,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=client_id,
+            client_secret=client_secret,
+            scopes=scopes
+        )
+
+        if not creds.valid or creds.expired:
+            if creds.refresh_token:
+                creds.refresh(Request())
+                data['token']['access_token'] = creds.token
+                if creds.expiry:
+                    data['token']['expiry'] = creds.expiry.isoformat()
+                with open(token_path, 'w', encoding='utf-8') as fw:
+                    json.dump(data, fw, indent=2)
+            else:
+                raise ValueError("Token gcalendar privo di refresh_token. Riesegui gcalendar auth login.")
+    else:
+        creds = Credentials.from_authorized_user_file(token_path, SCOPES)
+        if not creds.valid or creds.expired:
+            if creds.refresh_token:
+                creds.refresh(Request())
+                with open(token_path, 'w', encoding='utf-8') as fw:
+                    fw.write(creds.to_json())
+            else:
+                raise ValueError("Token locale privo di refresh_token. Riesegui python auth_gcalendar.py.")
+
+    return creds
+
+
+def get_calendar_service():
+    """Costruisce il client di servizio Google Calendar API v3."""
+    creds = get_calendar_credentials()
+    return build('calendar', 'v3', credentials=creds, cache_discovery=False)
+
+
+def format_error(e):
+    """Formatta gli errori in modo chiaro e leggibile."""
+    if isinstance(e, HttpError):
+        try:
+            err_details = json.loads(e.content.decode('utf-8'))
+            msg = err_details.get('error', {}).get('message', str(e))
+            code = err_details.get('error', {}).get('code', e.resp.status)
+            return f"Errore Google Calendar API [{code}]: {msg}"
+        except Exception:
+            return f"Errore Google Calendar API: {e}"
+    return str(e)
+
+
+def list_events(calendar_id='primary', time_min=None, time_max=None, max_results=50, single_events=True, order_by='startTime'):
+    """
+    Recupera una lista di eventi dal calendario specificato.
+    """
+    service = get_calendar_service()
+    kwargs = {
+        'calendarId': calendar_id,
+        'maxResults': max_results,
+        'singleEvents': single_events,
+    }
+    if time_min:
+        kwargs['timeMin'] = time_min
+    if time_max:
+        kwargs['timeMax'] = time_max
+    if single_events and order_by:
+        kwargs['orderBy'] = order_by
+
+    res = service.events().list(**kwargs).execute()
+    items = res.get('items', [])
+    events = []
+    for item in items:
+        start = item.get('start', {})
+        end = item.get('end', {})
+        events.append({
+            'id': item.get('id'),
+            'summary': item.get('summary', '(Nessun titolo)'),
+            'description': item.get('description', ''),
+            'location': item.get('location', ''),
+            'start': start.get('dateTime') or start.get('date'),
+            'end': end.get('dateTime') or end.get('date'),
+            'status': item.get('status'),
+            'htmlLink': item.get('htmlLink'),
+            'attendees': [att.get('email') for att in item.get('attendees', [])]
+        })
+    return events
+
+
+def get_today_events(target_date_str=None, calendar_id='primary'):
+    """
+    Recupera tutti gli eventi per una determinata giornata (default: OGGI).
+    target_date_str nel formato 'YYYY-MM-DD' o None per la data corrente.
+    """
+    if target_date_str:
+        target_date = datetime.date.fromisoformat(target_date_str)
+    else:
+        target_date = datetime.date.today()
+
+    start_dt = datetime.datetime.combine(target_date, datetime.time.min).astimezone()
+    end_dt = datetime.datetime.combine(target_date, datetime.time.max).astimezone()
+
+    time_min = start_dt.isoformat()
+    time_max = end_dt.isoformat()
+
+    events = list_events(
+        calendar_id=calendar_id,
+        time_min=time_min,
+        time_max=time_max,
+        max_results=100,
+        single_events=True,
+        order_by='startTime'
+    )
+    return {
+        'date': target_date.isoformat(),
+        'count': len(events),
+        'events': events
+    }
+
+
+def create_event(summary, start_iso, end_iso, description="", location="", attendees=None, calendar_id='primary'):
+    """
+    Crea un nuovo evento su Google Calendar.
+    start_iso e end_iso devono essere stringhe ISO (es. '2026-11-04T15:00:00+01:00' o '2026-11-04').
+    """
+    service = get_calendar_service()
+    event_body = {
+        'summary': summary,
+        'description': description,
+        'location': location
+    }
+
+    if 'T' in start_iso:
+        event_body['start'] = {'dateTime': start_iso}
+        event_body['end'] = {'dateTime': end_iso}
+    else:
+        event_body['start'] = {'date': start_iso}
+        event_body['end'] = {'date': end_iso}
+
+    if attendees:
+        event_body['attendees'] = [{'email': email.strip()} for email in attendees if email.strip()]
+
+    created = service.events().insert(calendarId=calendar_id, body=event_body).execute()
+    return {
+        'id': created.get('id'),
+        'summary': created.get('summary'),
+        'start': created.get('start', {}).get('dateTime') or created.get('start', {}).get('date'),
+        'end': created.get('end', {}).get('dateTime') or created.get('end', {}).get('date'),
+        'htmlLink': created.get('htmlLink')
+    }
+
+
+def delete_event(event_id, calendar_id='primary'):
+    """Elimina un evento specificato."""
+    service = get_calendar_service()
+    service.events().delete(calendarId=calendar_id, eventId=event_id).execute()
+    return {'id': event_id, 'deleted': True}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Calendar Tool - CLI di gestione Google Calendar")
+    subparsers = parser.add_subparsers(dest="command", help="Comando da eseguire")
+
+    # Comando 'today'
+    p_today = subparsers.add_parser("today", help="Mostra gli eventi programmati per oggi")
+    p_today.add_argument("--date", help="Data specifica YYYY-MM-DD (default: oggi)")
+    p_today.add_argument("--json", action="store_true", help="Output formattato in JSON")
+
+    # Comando 'list'
+    p_list = subparsers.add_parser("list", help="Elenca eventi in un intervallo")
+    p_list.add_argument("--start", help="Data/ora minima ISO (es. 2026-11-01T00:00:00Z)")
+    p_list.add_argument("--end", help="Data/ora massima ISO (es. 2026-11-30T23:59:59Z)")
+    p_list.add_argument("--max", type=int, default=50, help="Numero massimo di eventi (default 50)")
+    p_list.add_argument("--json", action="store_true", help="Output formattato in JSON")
+
+    # Comando 'create'
+    p_create = subparsers.add_parser("create", help="Crea un nuovo evento")
+    p_create.add_argument("--summary", required=True, help="Titolo dell'evento")
+    p_create.add_argument("--start", required=True, help="Inizio ISO (es. 2026-11-04T15:00:00+01:00)")
+    p_create.add_argument("--end", required=True, help="Fine ISO (es. 2026-11-04T16:00:00+01:00)")
+    p_create.add_argument("--desc", default="", help="Descrizione dell'evento")
+    p_create.add_argument("--loc", default="", help="Luogo")
+    p_create.add_argument("--attendees", nargs="*", default=[], help="Lista di email partecipanti")
+
+    # Comando 'delete'
+    p_del = subparsers.add_parser("delete", help="Elimina un evento per ID")
+    p_del.add_argument("event_id", help="ID dell'evento da eliminare")
+
+    # Comando 'status'
+    subparsers.add_parser("status", help="Verifica lo stato del token Google Calendar")
+
+    args = parser.parse_args()
+
+    if not args.command or args.command == "status":
+        try:
+            creds = get_calendar_credentials()
+            print("STATUS: Connessione Google Calendar attiva!")
+            print(f"Token valido: {creds.valid}, Scaduto: {creds.expired}")
+            print(f"Refresh token presente: {bool(creds.refresh_token)}")
+        except Exception as e:
+            print(f"STATUS ERRORE: {format_error(e)}")
+            sys.exit(1)
+        return
+
+    try:
+        if args.command == "today":
+            data = get_today_events(target_date_str=args.date)
+            if args.json:
+                print(json.dumps(data, indent=2, ensure_ascii=False))
+            else:
+                print(f"\n📅 Eventi per {data['date']} (Totale: {data['count']}):")
+                print("="*60)
+                if not data['events']:
+                    print("  Nessun evento o appuntamento programmato per questa giornata.")
+                for ev in data['events']:
+                    print(f"• [{ev['start']} - {ev['end']}] {ev['summary']}")
+                    if ev['location']:
+                        print(f"  📍 Luogo: {ev['location']}")
+                    if ev['description']:
+                        print(f"  📝 Note: {ev['description']}")
+                    print(f"  🔗 Link: {ev['htmlLink']}")
+                print("="*60 + "\n")
+
+        elif args.command == "list":
+            events = list_events(time_min=args.start, time_max=args.end, max_results=args.max)
+            if args.json:
+                print(json.dumps(events, indent=2, ensure_ascii=False))
+            else:
+                print(f"\n📅 Eventi trovati (Totale: {len(events)}):")
+                print("="*60)
+                for ev in events:
+                    print(f"• [{ev['start']}] {ev['summary']} (ID: {ev['id']})")
+                print("="*60 + "\n")
+
+        elif args.command == "create":
+            res = create_event(
+                summary=args.summary,
+                start_iso=args.start,
+                end_iso=args.end,
+                description=args.desc,
+                location=args.loc,
+                attendees=args.attendees
+            )
+            print(f"✅ Evento creato con successo! ID: {res['id']}")
+            print(f"🔗 Link: {res['htmlLink']}")
+
+        elif args.command == "delete":
+            res = delete_event(args.event_id)
+            print(f"🗑️ Evento eliminato con successo: {res['id']}")
+
+    except Exception as e:
+        print(f"ERRORE: {format_error(e)}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

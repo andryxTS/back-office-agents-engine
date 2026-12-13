@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "preventivi-auto": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/mcp-server.mjs"
+      ],
+      "env": {
+        "PREVENTIVI_AUTO_LOG_LEVEL": "info"
+      }
+    }
+  }
+}

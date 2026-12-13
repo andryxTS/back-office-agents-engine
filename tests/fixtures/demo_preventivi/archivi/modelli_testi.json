@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0",
+  "archive_type": "modelli_testi",
+  "updated_at": "2026-11-28T12:55:00",
+  "items": [
+    {
+      "id": "mod_prev_nuovo_formale",
+      "chiave": "prev_nuovo_formale",
+      "titolo": "Preventivo Nuovo Prospect (Lei cordiale e concreto)",
+      "categoria": "preventivo",
+      "canale": "email",
+      "oggetto": "Proposta {{NUMERO}} - {{OGGETTO}}",
+      "corpo": "Gentile {{SALUTO_NOME}},\n\nla ringraziamo per averci contattato.\n\nIn allegato trova il documento **Pro-Forma {{NUMERO}}** con il dettaglio della configurazione pensata per lavorare direttamente sui vostri file attuali (**Word, Excel, PDF, email**), senza dover imparare nuovi gestionali complessi e mantenendo sempre l'**approvazione umana prima di ogni invio**.\n\n**In sintesi:**\n{{RIEPILOGO_VOCI}}\n\n**Totale complessivo (IVA inclusa): {{TOTALE}}**\n**Modalità di pagamento:** {{PAGAMENTO}}\n**Validità offerta:** fino al {{VALIDITA_FINO}}\n\nSe desidera, possiamo organizzare una **breve verifica pratica sui vostri documenti reali** di ufficio per confermare ogni dettaglio.\n\n{{FIRMA}}",
+      "variabili": [
+        "NUMERO",
+        "OGGETTO",
+        "SALUTO_NOME",
+        "RIEPILOGO_VOCI",
+        "TOTALE",
+        "PAGAMENTO",
+        "VALIDITA_FINO",
+        "FIRMA"
+      ],
+      "attivo": true
+    },
+    {
+      "id": "mod_prev_storico_confidenziale",
+      "chiave": "prev_storico_confidenziale",
+      "titolo": "Preventivo Cliente Storico (Tu diretto e pratico)",
+      "categoria": "preventivo",
+      "canale": "email",
+      "oggetto": "Preventivo {{NUMERO}} - {{OGGETTO}}",
+      "corpo": "Ciao {{SALUTO_NOME}},\n\ncome richiesto ti trasmettiamo in allegato il **Pro-Forma {{NUMERO}}** per {{OGGETTO}}.\n\n**Ecco il riepilogo veloce:**\n{{RIEPILOGO_VOCI}}\n\n**Totale IVA compresa: {{TOTALE}}**\n**Condizioni concordate:** {{PAGAMENTO}}\n**Offerta valida fino al:** {{VALIDITA_FINO}}\n\nFacci sapere se torna tutto o se occorre adattare qualche voce prima di partire.\n\n{{FIRMA}}",
+      "variabili": [
+        "NUMERO",
+        "OGGETTO",
+        "SALUTO_NOME",
+        "RIEPILOGO_VOCI",
+        "TOTALE",
+        "PAGAMENTO",
+        "VALIDITA_FINO",
+        "FIRMA"
+      ],
+      "attivo": true
+    },
+    {
+      "id": "mod_prev_chiarimenti_incompleto",
+      "chiave": "prev_chiarimenti_incompleto",
+      "titolo": "Richiesta Chiarimenti per Preventivo Incompleto",
+      "categoria": "preventivo",
+      "canale": "email",
+      "oggetto": "Re: {{OGGETTO}} - Un paio di dettagli per prepararle un preventivo preciso",
+      "corpo": "Gentile {{SALUTO_NOME}},\n\ngrazie per il messaggio.\n\nPer poterle preparare un **preventivo realistico e su misura** (evitando stime imprecise o voci non necessarie), abbiamo bisogno di **3 informazioni rapide**:\n{{DOMANDE_CHIARIMENTO}}\n\nSe preferisce, possiamo sentirci **15 minuti al telefono** o organizzare un incontro in ufficio per vedere al volo un caso pratico sui vostri file.\n\n{{FIRMA}}",
+      "variabili": [
+        "OGGETTO",
+        "SALUTO_NOME",
+        "DOMANDE_CHIARIMENTO",
+        "FIRMA"
+      ],
+      "attivo": true
+    },
+    {
+      "id": "mod_prev_firma_default",
+      "chiave": "prev_firma_default",
+      "titolo": "Firma Segreteria Studio Demo Back-Office - Back-Office PMI",
+      "categoria": "firma",
+      "canale": "email",
+      "oggetto": "",
+      "corpo": "Cordiali saluti,\n**Segreteria - Studio Demo Back-Office**\nConsulenza e Automazione Back-Office AI per PMI (Trieste)\nEmail: info@studio-demo.it",
+      "variabili": [],
+      "attivo": true
+    },
+    {
+      "id": "mod_prev_clausole_standard",
+      "chiave": "prev_clausole_standard",
+      "titolo": "Clausole Standard Offerta Back-Office AI",
+      "categoria": "clausola",
+      "canale": "documento",
+      "oggetto": "",
+      "corpo": "Tutte le elaborazioni operano su postazione e account del Cliente con approccio Safe Drafts (nessun invio automatico senza conferma). I file aziendali restano sui PC/server del Cliente.",
+      "variabili": [],
+      "attivo": true
+    }
+  ]
+}

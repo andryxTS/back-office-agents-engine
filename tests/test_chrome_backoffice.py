@@ -1,0 +1,254 @@
+import ctypes
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+TOOLS_DIR = ROOT_DIR / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import chrome_backoffice  # noqa: E402
+
+
+class TestChromeBackOffice(unittest.TestCase):
+    def test_build_chrome_flags_modes(self) -> None:
+        f_hidden = chrome_backoffice.build_chrome_flags(9223, "C:/tmp/prof", "hidden", "https://keep.google.com/")
+        self.assertIn("--window-position=-32000,-32000", f_hidden)
+        self.assertNotIn("--headless=new", f_hidden)
+        self.assertIn("https://keep.google.com/", f_hidden)
+
+        f_min = chrome_backoffice.build_chrome_flags(9223, "C:/tmp/prof", "minimized")
+        self.assertIn("--window-position=-32000,-32000", f_min)
+
+        f_vis = chrome_backoffice.build_chrome_flags(9223, "C:/tmp/prof", "visible")
+        self.assertNotIn("--window-position=-32000,-32000", f_vis)
+        self.assertNotIn("--headless=new", f_vis)
+
+        f_hl = chrome_backoffice.build_chrome_flags(9223, "C:/tmp/prof", "headless")
+        self.assertIn("--headless=new", f_hl)
+
+    def test_is_rect_offscreen(self) -> None:
+        fake_u32 = MagicMock()
+        fake_u32.MonitorFromRect.return_value = 1
+
+        self.assertTrue(chrome_backoffice._is_rect_offscreen((-32000, -32000, -30080, -30968), user32=fake_u32))
+        self.assertTrue(chrome_backoffice._is_rect_offscreen((100, 100, 250, 500), user32=fake_u32))
+        self.assertTrue(chrome_backoffice._is_rect_offscreen((100, 100, 800, 250), user32=fake_u32))
+        self.assertFalse(chrome_backoffice._is_rect_offscreen((100, 100, 900, 700), user32=fake_u32))
+
+        fake_u32.MonitorFromRect.return_value = 0
+        self.assertTrue(chrome_backoffice._is_rect_offscreen((100, 100, 900, 700), user32=fake_u32))
+
+    def test_sanitize_profile_window_placement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            def_dir = Path(tmp) / "Default"
+            def_dir.mkdir(parents=True, exist_ok=True)
+            prefs_path = def_dir / "Preferences"
+            prefs_path.write_text(
+                json.dumps(
+                    {
+                        "browser": {
+                            "window_placement": {
+                                "bottom": -30968,
+                                "left": -32000,
+                                "maximized": False,
+                                "right": -30080,
+                                "top": -32000,
+                                "work_area_bottom": 1032,
+                                "work_area_left": 0,
+                                "work_area_right": 1920,
+                                "work_area_top": 0,
+                            }
+                        },
+                        "profile": {"name": "BackOffice"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            changed = chrome_backoffice.sanitize_profile_window_placement(
+                tmp, target_rect=(100, 100, 1380, 900)
+            )
+            self.assertTrue(changed)
+
+            updated = json.loads(prefs_path.read_text(encoding="utf-8"))
+            wp = updated["browser"]["window_placement"]
+            self.assertEqual((wp["left"], wp["top"], wp["right"], wp["bottom"]), (100, 100, 1380, 900))
+            self.assertEqual(updated["profile"]["name"], "BackOffice")
+
+            changed_again = chrome_backoffice.sanitize_profile_window_placement(tmp)
+            self.assertFalse(changed_again)
+
+    @unittest.skipUnless(sys.platform == "win32", "Richiede Win32 ctypes")
+    def test_apply_win32_hide_sets_toolwindow_and_only_if_offscreen(self) -> None:
+        fake_u32 = MagicMock()
+        is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+        get_attr = "GetWindowLongPtrW" if is_64 else "GetWindowLongW"
+        set_attr = "SetWindowLongPtrW" if is_64 else "SetWindowLongW"
+        setattr(fake_u32, get_attr, MagicMock(return_value=chrome_backoffice.WS_EX_APPWINDOW))
+        setattr(fake_u32, set_attr, MagicMock(return_value=chrome_backoffice.WS_EX_APPWINDOW))
+        fake_u32.MonitorFromRect.return_value = 1
+        fake_u32.IsWindowVisible.return_value = 1
+
+        def _rect_onscreen(_hwnd, rect_ptr):
+            rect = ctypes.cast(rect_ptr, ctypes.POINTER(ctypes.wintypes.RECT)).contents
+            rect.left, rect.top, rect.right, rect.bottom = 100, 100, 1100, 800
+            return 1
+
+        def _rect_offscreen(_hwnd, rect_ptr):
+            rect = ctypes.cast(rect_ptr, ctypes.POINTER(ctypes.wintypes.RECT)).contents
+            rect.left, rect.top, rect.right, rect.bottom = -32000, -32000, -30080, -30968
+            return 1
+
+        with patch.object(ctypes.windll, "user32", fake_u32), patch.object(
+            chrome_backoffice, "stop_flash"
+        ) as m_stop:
+            fake_u32.GetWindowRect.side_effect = _rect_onscreen
+            skipped = chrome_backoffice._apply_win32_hide([555], only_if_offscreen=True)
+            self.assertEqual(skipped, 0)
+            fake_u32.ShowWindow.assert_not_called()
+
+            fake_u32.GetWindowRect.side_effect = _rect_offscreen
+            hid = chrome_backoffice._apply_win32_hide([555], only_if_offscreen=True)
+            self.assertEqual(hid, 1)
+            set_fn = getattr(fake_u32, set_attr)
+            new_ex = set_fn.call_args[0][2]
+            self.assertTrue(new_ex & chrome_backoffice.WS_EX_TOOLWINDOW)
+            self.assertTrue(new_ex & chrome_backoffice.WS_EX_NOACTIVATE)
+            self.assertFalse(new_ex & chrome_backoffice.WS_EX_APPWINDOW)
+            self.assertGreaterEqual(m_stop.call_count, 2)
+
+    @unittest.skipUnless(sys.platform == "win32", "Richiede Win32 ctypes")
+    def test_apply_win32_show_restores_appwindow_and_offscreen_rect(self) -> None:
+        fake_u32 = MagicMock()
+        is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+        get_attr = "GetWindowLongPtrW" if is_64 else "GetWindowLongW"
+        set_attr = "SetWindowLongPtrW" if is_64 else "SetWindowLongW"
+        setattr(
+            fake_u32,
+            get_attr,
+            MagicMock(return_value=chrome_backoffice.WS_EX_TOOLWINDOW | chrome_backoffice.WS_EX_NOACTIVATE),
+        )
+        setattr(fake_u32, set_attr, MagicMock(return_value=0))
+        fake_u32.MonitorFromRect.return_value = 1
+
+        def _get_wp(_hwnd, wp_ptr):
+            wp = ctypes.cast(wp_ptr, ctypes.POINTER(chrome_backoffice.WINDOWPLACEMENT)).contents
+            wp.rcNormalPosition.left = -32000
+            wp.rcNormalPosition.top = -32000
+            wp.rcNormalPosition.right = -30080
+            wp.rcNormalPosition.bottom = -30968
+            return 1
+
+        def _get_rect(_hwnd, rect_ptr):
+            rect = ctypes.cast(rect_ptr, ctypes.POINTER(ctypes.wintypes.RECT)).contents
+            rect.left, rect.top, rect.right, rect.bottom = -32000, -32000, -30080, -30968
+            return 1
+
+        fake_u32.GetWindowPlacement.side_effect = _get_wp
+        fake_u32.GetWindowRect.side_effect = _get_rect
+
+        smart_mock = {
+            "rect": (120, 80, 1400, 960),
+            "work_area": (0, 0, 1920, 1040),
+            "monitor_area": (0, 0, 1920, 1080),
+        }
+
+        with patch.object(ctypes.windll, "user32", fake_u32), patch.object(
+            chrome_backoffice, "stop_flash"
+        ) as m_stop, patch.object(
+            chrome_backoffice, "compute_smart_target_rect", return_value=smart_mock
+        ):
+            shown = chrome_backoffice._apply_win32_show([777])
+            self.assertEqual(shown, 1)
+            set_fn = getattr(fake_u32, set_attr)
+            restored_ex = set_fn.call_args[0][2]
+            self.assertTrue(restored_ex & chrome_backoffice.WS_EX_APPWINDOW)
+            self.assertFalse(restored_ex & chrome_backoffice.WS_EX_TOOLWINDOW)
+            self.assertFalse(restored_ex & chrome_backoffice.WS_EX_NOACTIVATE)
+            fake_u32.SetWindowPlacement.assert_called_once()
+            fake_u32.SetForegroundWindow.assert_called_once_with(777)
+            self.assertGreaterEqual(m_stop.call_count, 2)
+
+    def test_cdp_find_matching_tab_exact_prefix_root_and_no_false_deep_path(self) -> None:
+        tabs = [
+            {"id": "T_KEEP", "type": "page", "url": "https://keep.google.com/#home"},
+            {"id": "T_GH", "type": "page", "url": "https://github.com/settings/profile"},
+            {"id": "T_IFR", "type": "iframe", "url": "https://github.com/settings/codespaces"},
+        ]
+        with patch.object(chrome_backoffice, "cdp_get_json", return_value=tabs):
+            m_exact = chrome_backoffice.cdp_find_matching_tab(9223, "https://github.com/settings/profile/")
+            self.assertEqual(m_exact["id"], "T_GH")
+
+            m_prefix = chrome_backoffice.cdp_find_matching_tab(9223, "https://github.com/settings")
+            self.assertEqual(m_prefix["id"], "T_GH")
+
+            m_root = chrome_backoffice.cdp_find_matching_tab(9223, "https://keep.google.com/")
+            self.assertEqual(m_root["id"], "T_KEEP")
+
+            m_host_only = chrome_backoffice.cdp_find_matching_tab(9223, "github.com")
+            self.assertEqual(m_host_only["id"], "T_GH")
+
+            # Deep-path diverso dello stesso host NON deve matchare T_GH
+            m_other = chrome_backoffice.cdp_find_matching_tab(9223, "https://github.com/settings/keys")
+            self.assertIsNone(m_other)
+
+            # Prefisso parziale di segmento ("prof") NON deve matchare "profile"
+            m_partial_seg = chrome_backoffice.cdp_find_matching_tab(9223, "https://github.com/settings/prof")
+            self.assertIsNone(m_partial_seg)
+
+    def test_cmd_show_activates_matching_tab_before_show_without_new_tab(self) -> None:
+        parser = chrome_backoffice.build_parser()
+        args = parser.parse_args(["show", "--port", "9223", "--url", "https://github.com/settings/codespaces"])
+        call_order = []
+
+        def _fake_activate(port, tid, timeout=2.0):
+            call_order.append(("activate", port, tid))
+            return True
+
+        def _fake_show(hwnds, exclude_pids=None):
+            call_order.append(("show", hwnds))
+            return 1
+
+        with patch.object(
+            chrome_backoffice,
+            "cdp_find_matching_tab",
+            return_value={"id": "T_CS", "type": "page", "url": "https://github.com/settings/codespaces"},
+        ), patch.object(chrome_backoffice, "cdp_activate_target", side_effect=_fake_activate), patch.object(
+            chrome_backoffice, "cdp_open_url"
+        ) as m_open, patch.object(
+            chrome_backoffice, "get_chrome_pids_for_port", return_value=[1234]
+        ), patch.object(
+            chrome_backoffice, "find_windows_for_pids", return_value=[9999]
+        ), patch.object(
+            chrome_backoffice, "_apply_win32_show", side_effect=_fake_show
+        ):
+            rc = chrome_backoffice.cmd_show(args)
+            self.assertEqual(rc, 0)
+            m_open.assert_not_called()
+            self.assertEqual(call_order, [("activate", 9223, "T_CS"), ("show", [9999])])
+
+        # Anche --target-id deve attivare direttamente senza aprire nuove tab
+        args_tid = parser.parse_args(["show", "--port", "9223", "--target-id", "T_DIRECT"])
+        call_order.clear()
+        with patch.object(chrome_backoffice, "cdp_activate_target", side_effect=_fake_activate), patch.object(
+            chrome_backoffice, "cdp_open_url"
+        ) as m_open, patch.object(
+            chrome_backoffice, "get_chrome_pids_for_port", return_value=[1234]
+        ), patch.object(
+            chrome_backoffice, "find_windows_for_pids", return_value=[9999]
+        ), patch.object(
+            chrome_backoffice, "_apply_win32_show", side_effect=_fake_show
+        ):
+            rc = chrome_backoffice.cmd_show(args_tid)
+            self.assertEqual(rc, 0)
+            m_open.assert_not_called()
+            self.assertEqual(call_order, [("activate", 9223, "T_DIRECT"), ("show", [9999])])
+
+
+if __name__ == "__main__":
+    unittest.main()

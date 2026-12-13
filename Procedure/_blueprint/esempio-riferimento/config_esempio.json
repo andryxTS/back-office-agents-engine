@@ -1,0 +1,9 @@
+{
+  "nome_procedura": "esempio-riferimento",
+  "versione_blueprint": "2.0",
+  "soglia_alert": 100.0,
+  "voci_esempio": [
+    {"codice": "VOCE-01", "descrizione": "Verifica anagrafica", "valore": 45.0, "stato": "OK"},
+    {"codice": "VOCE-02", "descrizione": "Controllo scadenza", "valore": 150.0, "stato": "ALERT"}
+  ]
+}

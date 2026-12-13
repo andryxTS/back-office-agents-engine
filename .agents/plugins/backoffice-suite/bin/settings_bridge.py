@@ -1,0 +1,2297 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+settings_bridge.py
+------------------
+Bridge Python deterministico (stdlib-only) per la MCP App
+"Impostazioni Back-Office" (`ui://backoffice-suite/settings.html`).
+
+Gestisce lettura/scrittura atomica di:
+- Watcher / Centro Notifiche (`watcher_rules.json`, `watcher_custom_rules.json`, presence)
+- Keep-Alive Windows & Telegram (`~/.gemini/keepalive_config.json`, `telegram_users.json`)
+- Profilo Azienda & Cartelle lavoro (`profilo_azienda.json`, `local_machine.json`)
+- Caselle Email/PEC & Vault Cifrato (`credentials_manager.py`, MAI valori in chiaro)
+
+Regola ferrea: stdout SOLO JSON UTF-8; diagnostica solo su stderr.
+"""
+
+from __future__ import annotations
+
+import datetime
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+# ------------------------------------------------------------------------------
+# UTF-8 su stdin / stdout / stderr
+# ------------------------------------------------------------------------------
+for _stream in (sys.stdin, sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+
+
+# ------------------------------------------------------------------------------
+# Risoluzione portabile <ENGINE_ROOT>
+# ------------------------------------------------------------------------------
+def resolve_engine_root() -> Path:
+    env_dir = os.environ.get("BACKOFFICE_ENGINE_DIR", "").strip()
+    if env_dir:
+        cand = Path(env_dir).expanduser()
+        if (cand / "tools" / "workspace_paths.py").is_file():
+            return cand.resolve()
+
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "tools" / "workspace_paths.py").is_file():
+            return parent.resolve()
+
+    home_default = Path.home() / "BackOffice" / "back-office-agents-suite"
+    if (home_default / "tools" / "workspace_paths.py").is_file():
+        return home_default.resolve()
+
+    cwd = Path.cwd()
+    if (cwd / "tools" / "workspace_paths.py").is_file():
+        return cwd.resolve()
+
+    return home_default if home_default.is_dir() else cwd
+
+
+ENGINE_ROOT = resolve_engine_root()
+for _p in (
+    str(ENGINE_ROOT),
+    str(ENGINE_ROOT / "tools"),
+    str(ENGINE_ROOT / "tools" / "watcher"),
+    str(ENGINE_ROOT / "tools" / "keepalive_client"),
+):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from tools import workspace_paths  # noqa: E402
+from tools.watcher import rule_engine  # noqa: E402
+from tools import telegram_users_manager as tum  # noqa: E402
+from tools import credentials_manager as cm  # noqa: E402
+import agy_keepalive as ka  # noqa: E402
+
+
+# ------------------------------------------------------------------------------
+# Staffetta Cloud Automations Telegram (Opzione C) — Preset, Prompt & Stato Live
+# ------------------------------------------------------------------------------
+SHIFT_RELAY_DEFAULT_PRESET = "08_23"
+SHIFT_RELAY_PRESETS: Dict[str, Dict[str, Any]] = {
+    "08_23": {
+        "label": "08:00 – 22:58 (4 turni, ~15h — consigliata)",
+        "coverage_label": "08:00 – 22:58",
+        "slot_hours": "8,12,16,20,23",
+        "automation_hours": ["08:00", "12:00", "16:00", "20:00"],
+        "slots_display": ["08:00 – 11:58", "12:00 – 15:58", "16:00 – 19:58", "20:00 – 22:58"],
+    },
+    "08_22": {
+        "label": "08:00 – 21:58 (4 turni, ~14h — margine extra)",
+        "coverage_label": "08:00 – 21:58",
+        "slot_hours": "8,12,16,20,22",
+        "automation_hours": ["08:00", "12:00", "16:00", "20:00"],
+        "slots_display": ["08:00 – 11:58", "12:00 – 15:58", "16:00 – 19:58", "20:00 – 21:58"],
+    },
+    "09_23": {
+        "label": "09:00 – 22:58 (4 turni, ~14h — allineata al reset 09:00)",
+        "coverage_label": "09:00 – 22:58",
+        "slot_hours": "9,13,17,21,23",
+        "automation_hours": ["09:00", "13:00", "17:00", "21:00"],
+        "slots_display": ["09:00 – 12:58", "13:00 – 16:58", "17:00 – 20:58", "21:00 – 22:58"],
+    },
+}
+
+_EMAIL_TOOL_MOD: Any = None
+
+
+def _load_email_tool_module() -> Any:
+    global _EMAIL_TOOL_MOD
+    if _EMAIL_TOOL_MOD is not None:
+        return _EMAIL_TOOL_MOD
+    try:
+        import email_tool as et  # noqa: E402
+        _EMAIL_TOOL_MOD = et
+        return et
+    except Exception:
+        return None
+
+
+def _build_shift_relay_prompt(slot_hours: str) -> str:
+    clean_slots = str(slot_hours or "8,12,16,20,23").strip() or "8,12,16,20,23"
+    return (
+        "Avvia il turno della staffetta Telegram Back-Office (Architettura Opzione C: tu sei L1 su Flash; il Subagente Listener gira su flash_lite).\n"
+        "\n"
+        "1. Leggi `Skills/SKILL_TELEGRAM_BRIDGE.md` (in particolare Sez. 2.5, 2.6, 6 e 7).\n"
+        "2. Acquisisci il turno ed avvia il poller:\n"
+        f"   `python3 tools/telegram_shift_relay.py acquire --slot-hours {clean_slots} --tz Europe/Rome --margin-seconds 120`\n"
+        "   - Salva mentalmente `recent_context` restituito nel JSON di `acquire` (ultimi messaggi e `recent_media` con `file_id` del turno precedente).\n"
+        "   - Se `acquire` esce con codice 3 (`previous_shift_still_active`), fermati e riporta l'esito.\n"
+        "3. Spawna il Subagente Listener Ultra-Snello con `invoke_subagent(TypeName=\"self\", Model=\"flash_lite\", Role=\"Telegram Shift Listener\")` passando questo micro-prompt inline (sostituendo `<L1_CONV_ID>` con il tuo conversation ID):\n"
+        "   \"Sei il Subagente Listener Ultra-Snello del turno Telegram. Parent L1: <L1_CONV_ID>.\n"
+        "   DIVIETO ASSOLUTO: NON leggere skill/AGENTS.md, NON elaborare richieste utente e NON rispondere mai nel merito su Telegram (unico invio consentito: feedback presa in carico).\n"
+        "   Lancia subito `python3 tools/telegram_shift_relay.py wait --max-wait 540` con `IsDaemon: false` e `WaitMsBeforeAsync: 500`.\n"
+        "   Su uscita di `wait`:\n"
+        "   - `idle`: rilancia subito `python3 tools/telegram_shift_relay.py wait --max-wait 540` senza testo superfluo.\n"
+        "   - `telegram_message` / `telegram_batch` / `pending_events`: se contiene messaggi utente autorizzati (`auth.status != 'unknown_unverified'`), invia 1 solo feedback `python3 tools/telegram_bridge.py send --chat-id <id> --text \"⏳ Ricevuto, ci sto lavorando...\"`, inoltra l'intero payload JSON a L1 via `send_message`, esegui `python3 tools/telegram_bridge.py ack <id1> [id2 ...]` e rilancia subito `wait --max-wait 540`.\n"
+        "   - `poller_down`: 1 retry `python3 tools/telegram_bridge.py start-poller` (`IsDaemon: false`); se ok rilancia `wait`, altrimenti invia `POLLER_DOWN_ESCALATION` a L1 e fermati in `idle`.\n"
+        "   - `shift_end`: invia `SHIFT_ENDED:<reason>` a L1 via `send_message` e fermati in `idle` (NON rilanciare `wait`).\n"
+        "   - Errore quota/sandbox (`sandbox is stopped` / `today's allowance of remote agent environment time`): NON ritentare alcun comando, invia `SHIFT_QUOTA_EXHAUSTED` a L1 via `send_message` e fermati in `idle`.\"\n"
+        "4. Regole operative per L1 (Flash) quando ricevi messaggi dal Listener:\n"
+        "   - **Continuità tra turni**: se l'utente fa riferimento a messaggi/foto/PDF precedenti, consulta `recent_context` e riscarica subito l'allegato con `python3 tools/telegram_shift_relay.py fetch-file --file-id <FILE_ID>`.\n"
+        "   - **Google Drive (`SYS-007`)**: i documenti dell'utente vivono su Google Drive (`work_sources[]` e relativo `remote_folder_id` in `profilo_azienda.json`). Mai salvare documenti richiesti dall'utente solo sul disco effimero della VM dicendo di averli salvati su Drive.\n"
+        "   - **Canale Telegram pulito**: VIETATO inviare `sidecar://`, `:3016`, path `/home/antigravity/...` o cornici `****`. Usa `send-document` per i file prodotti e `python3 tools/telegram_bridge.py send --chat-id <id> --text - <<'EOF'` per inviare risposte sicure senza perdita di backtick/ID.\n"
+        "   - **Anti-Bluff**: se una fonte/foto/documento manca davvero anche dopo aver controllato `recent_context` e Google Drive, fermati subito al 1° messaggio e chiedilo esplicitamente — mai inventare dati, farmaci, dosaggi o risposte generiche.\n"
+        "5. Chiusura turno: quando ricevi `SHIFT_ENDED:<reason>`, completa eventuali lavorazioni utente già avviate, arresta eventuali daemon in background (`manage_task(Action=\"kill\")`), esegui `python3 tools/telegram_shift_relay.py release --reason <reason>` e chiudi la chat senza rilanciare `wait`. Se ricevi `SHIFT_QUOTA_EXHAUSTED` (sandbox già fermata per esaurimento quota giornaliera), NON eseguire `release` né altri comandi sulla VM (il lease KV scade automaticamente in 10 minuti) e chiudi la chat segnalando l'attesa del reset (`00:00 PT` / `09:00 CET`)."
+    )
+
+
+def _query_shift_relay_cf_live(timeout: int = 4) -> Dict[str, Any]:
+    et = _load_email_tool_module()
+    if et is None or not hasattr(et, "bridge_presence_status"):
+        return {
+            "primary": {"ok": False, "kv_configured": False, "active": False, "error": "email_tool_unavailable"},
+            "handoff": {"ok": False, "kv_configured": False, "active": False},
+        }
+    try:
+        primary = et.bridge_presence_status(owner="tg_shift_relay", timeout=timeout)
+        if not isinstance(primary, dict):
+            primary = {"ok": False, "kv_configured": False, "active": False}
+    except Exception as exc:
+        primary = {"ok": False, "kv_configured": False, "active": False, "error": str(exc)}
+    try:
+        handoff = et.bridge_presence_status(owner="tg_shift_handoff", timeout=timeout)
+        if not isinstance(handoff, dict):
+            handoff = {"ok": False, "kv_configured": False, "active": False}
+    except Exception as exc:
+        handoff = {"ok": False, "kv_configured": False, "active": False, "error": str(exc)}
+    return {"primary": primary, "handoff": handoff}
+
+
+# ------------------------------------------------------------------------------
+# Utilità comuni
+# ------------------------------------------------------------------------------
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+
+
+def _read_json(path: Path, default: Any = None) -> Any:
+    if not path.is_file():
+        return default
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return default
+
+
+def _resolve_user_root(payload: Dict[str, Any]) -> Path:
+    raw = str(payload.get("user_root") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return workspace_paths.get_user_root()
+
+
+def _get_rules_path(user_root: Path) -> Path:
+    return user_root / "config" / "watcher_rules.json"
+
+
+def _get_profilo_path(user_root: Path) -> Path:
+    return user_root / "config" / "profilo_azienda.json"
+
+
+def _get_local_machine_path(user_root: Path) -> Path:
+    return user_root / "config" / "local_machine.json"
+
+
+def _get_overlay_pos_path(user_root: Path) -> Path:
+    return user_root / "config" / "overlay_pos.json"
+
+
+_CU_CORNER_IDS = ("top-left", "top-right", "bottom-left", "bottom-right")
+_CU_DEFAULT_CORNERS: Dict[str, bool] = {
+    "top-left": False,
+    "top-right": False,
+    "bottom-left": True,
+    "bottom-right": True,
+}
+
+
+def _read_overlay_pos_map(user_root: Path) -> Dict[str, Dict[str, Any]]:
+    raw = _read_json(_get_overlay_pos_path(user_root), {})
+    if not isinstance(raw, dict):
+        raw = {}
+    src = raw.get("corners") if isinstance(raw.get("corners"), dict) else raw
+    result: Dict[str, Dict[str, Any]] = {}
+    for cid in _CU_CORNER_IDS:
+        entry = src.get(cid) if isinstance(src.get(cid), dict) else {}
+        item: Dict[str, Any] = {
+            "visible": bool(entry["visible"]) if "visible" in entry and entry["visible"] is not None else _CU_DEFAULT_CORNERS[cid],
+        }
+        if "x" in entry and entry["x"] is not None:
+            try:
+                item["x"] = int(entry["x"])
+            except Exception:
+                pass
+        if "y" in entry and entry["y"] is not None:
+            try:
+                item["y"] = int(entry["y"])
+            except Exception:
+                pass
+        result[cid] = item
+    if not any(v.get("visible") for v in result.values()):
+        result["bottom-right"]["visible"] = True
+    return result
+
+
+def _build_computer_use_summary(user_root: Path) -> Dict[str, Any]:
+    cmap = _read_overlay_pos_map(user_root)
+    corners_out: Dict[str, Dict[str, Any]] = {}
+    visible_count = 0
+    has_custom_positions = False
+    for cid in _CU_CORNER_IDS:
+        entry = cmap[cid]
+        vis = bool(entry.get("visible"))
+        if vis:
+            visible_count += 1
+        custom_pos = ("x" in entry and "y" in entry)
+        if custom_pos:
+            has_custom_positions = True
+        corners_out[cid] = {
+            "visible": vis,
+            "has_custom_pos": custom_pos,
+        }
+    return {
+        "corners": corners_out,
+        "visible_count": visible_count,
+        "has_custom_positions": has_custom_positions,
+        "tray_mode": "active_only",
+    }
+
+
+def _get_keepalive_config_path(payload: Dict[str, Any]) -> Path:
+    raw = str(payload.get("keepalive_config_path") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path.home() / ".gemini" / "keepalive_config.json").resolve()
+
+
+def _get_keepalive_state_path(payload: Dict[str, Any]) -> Path:
+    raw = str(payload.get("keepalive_state_path") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path.home() / ".gemini" / "keepalive_state.json").resolve()
+
+
+def _resolve_watcher_ui_url(user_root: Path) -> Optional[str]:
+    url_file = workspace_paths.get_runtime_dir(user_root=user_root) / "watcher_ui.url"
+    if not url_file.is_file():
+        return None
+    try:
+        raw = url_file.read_text(encoding="utf-8").strip()
+        if raw.startswith("http://127.0.0.1:") or raw.startswith("http://localhost:"):
+            return raw.rstrip("/")
+    except Exception:
+        pass
+    return None
+
+
+def _http_json(
+    url: str,
+    method: str = "GET",
+    body: Optional[Dict[str, Any]] = None,
+    timeout: float = 2.0,
+) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+    data_bytes = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Accept": "application/json"}
+    if data_bytes is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return True, json.loads(raw), ""
+            except Exception:
+                return True, {"ok": True}, ""
+    except urllib.error.HTTPError as exc:
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            parsed = json.loads(err_body) if err_body.strip() else None
+            if isinstance(parsed, dict):
+                return False, parsed, str(parsed.get("error") or parsed.get("message") or f"HTTP {exc.code}")
+        except Exception:
+            pass
+        return False, None, f"HTTP {exc.code}"
+    except Exception as exc:
+        return False, None, str(exc)
+
+
+def _ensure_pywinpty_windows() -> Tuple[bool, str]:
+    """Verifica o installa automaticamente `pywinpty` su Windows (necessario a agy_keepalive.py)."""
+    if sys.platform != "win32":
+        return True, "non_windows"
+    if importlib.util.find_spec("winpty") is not None:
+        return True, "already_installed"
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--upgrade", "pywinpty"],
+            capture_output=True,
+            text=True,
+            timeout=80,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode == 0:
+            importlib.invalidate_caches()
+            if importlib.util.find_spec("winpty") is not None:
+                return True, "installed"
+        err_tail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip().splitlines()
+        detail = err_tail[-1][:160] if err_tail else f"exit {proc.returncode}"
+        return False, f"Installazione automatica 'pywinpty' non riuscita ({detail}). Esegui: python -m pip install pywinpty"
+    except subprocess.TimeoutExpired:
+        return False, "Timeout durante l'installazione automatica di 'pywinpty'."
+    except Exception as exc:
+        return False, f"Impossibile installare 'pywinpty': {exc}"
+
+
+def _find_ahk_v2_exe() -> Optional[str]:
+    if sys.platform != "win32":
+        return None
+    candidates = [
+        Path(r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe"),
+        Path(r"C:\Program Files\AutoHotkey\v2\AutoHotkey.exe"),
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "AutoHotkey" / "v2" / "AutoHotkey64.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "AutoHotkey" / "v2" / "AutoHotkey.exe",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    found = shutil.which("AutoHotkey64.exe") or shutil.which("AutoHotkey.exe")
+    return found
+
+
+def _get_startup_lnk_path() -> Path:
+    return (
+        Path(os.environ.get("APPDATA", ""))
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs"
+        / "Startup"
+        / "AntigravityKeepAlive.lnk"
+    )
+
+
+def _check_keepalive_daemon_windows() -> Dict[str, Any]:
+    """Verifica rapida (non bloccante) stato Keep-Alive su Windows (processo, Task Scheduler, Startup, prerequisiti)."""
+    ahk_exe = _find_ahk_v2_exe()
+    agy_available = bool(shutil.which("agy"))
+    pywinpty_available = importlib.util.find_spec("winpty") is not None
+    info: Dict[str, Any] = {
+        "running": False,
+        "pid": None,
+        "installed_startup": False,
+        "startup_method": "none",
+        "ahk_available": bool(ahk_exe),
+        "agy_available": agy_available,
+        "pywinpty_available": pywinpty_available,
+        "platform": sys.platform,
+    }
+    if sys.platform != "win32":
+        return info
+
+    try:
+        if _get_startup_lnk_path().is_file():
+            info["installed_startup"] = True
+            info["startup_method"] = "startup_shortcut"
+    except Exception:
+        pass
+
+    try:
+        ps_cmd = (
+            "$p = Get-CimInstance Win32_Process -Filter \"Name LIKE 'AutoHotkey%'\" -ErrorAction SilentlyContinue "
+            "| Where-Object { $_.CommandLine -like '*antigravity_keepalive.ahk*' } | Select-Object -First 1; "
+            "$t = Get-ScheduledTask -TaskName 'AntigravityKeepAlive' -ErrorAction SilentlyContinue; "
+            "$taskState = if ($t -and $t.State -ne 'Disabled') { 'ACTIVE' } else { 'NONE' }; "
+            "$procPid = if ($p) { $p.ProcessId } else { 0 }; "
+            "Write-Output \"PID=$procPid;TASK=$taskState\""
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        out = (proc.stdout or "").strip()
+        if proc.returncode == 0 and out:
+            m_pid = re.search(r"PID=(\d+)", out)
+            if m_pid and int(m_pid.group(1)) > 0:
+                info["running"] = True
+                info["pid"] = int(m_pid.group(1))
+            if "TASK=ACTIVE" in out:
+                info["installed_startup"] = True
+                info["startup_method"] = "task_scheduler"
+    except Exception:
+        pass
+    return info
+
+
+def _stop_keepalive_ahk_windows() -> bool:
+    """Termina SOLO il processo antigravity_keepalive.ahk (MAI altri script AHK)."""
+    if sys.platform != "win32":
+        return False
+    ps_cmd = (
+        "$procs = Get-CimInstance Win32_Process -Filter \"Name LIKE 'AutoHotkey%'\" -ErrorAction SilentlyContinue "
+        "| Where-Object { $_.CommandLine -like '*antigravity_keepalive.ahk*' }; "
+        "foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; "
+        "Write-Output 'OK'"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def _install_keepalive_startup_windows(ahk_exe: str, ahk_script: Path) -> Tuple[bool, str]:
+    """Crea shell:startup\\AntigravityKeepAlive.lnk (zero privilegi admin)."""
+    lnk_path = _get_startup_lnk_path()
+    lnk_path.parent.mkdir(parents=True, exist_ok=True)
+    ps_script = (
+        "$wsh = New-Object -ComObject WScript.Shell; "
+        f"$s = $wsh.CreateShortcut('{str(lnk_path).replace(chr(39), chr(39)*2)}'); "
+        f"$s.TargetPath = '{ahk_exe.replace(chr(39), chr(39)*2)}'; "
+        f"$s.Arguments = '\"{str(ahk_script).replace(chr(39), chr(39)*2)}\"'; "
+        f"$s.WorkingDirectory = '{str(ahk_script.parent).replace(chr(39), chr(39)*2)}'; "
+        "$s.Description = 'Antigravity Back-Office Keep-Alive'; "
+        "$s.Save()"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode == 0 and lnk_path.is_file():
+            return True, "startup_shortcut"
+        return False, (proc.stderr or "Errore creazione collegamento avvio automatico.").strip()
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _remove_keepalive_startup_windows() -> None:
+    """Rimuove AntigravityKeepAlive.lnk da shell:startup e prova best-effort a disabilitare eventuale Task."""
+    try:
+        lnk_path = _get_startup_lnk_path()
+        if lnk_path.is_file():
+            lnk_path.unlink()
+    except Exception:
+        pass
+    try:
+        subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "if (Get-ScheduledTask -TaskName 'AntigravityKeepAlive' -ErrorAction SilentlyContinue) { "
+                "Disable-ScheduledTask -TaskName 'AntigravityKeepAlive' -ErrorAction SilentlyContinue | Out-Null }",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        pass
+
+
+_QUICKBOOT_MOD: Any = None
+
+
+def _load_quickboot_module() -> Any:
+    global _QUICKBOOT_MOD
+    if _QUICKBOOT_MOD is not None:
+        return _QUICKBOOT_MOD
+    qb_path = ENGINE_ROOT / "Procedure" / "_sistema" / "SYS-000-quickboot-azienda" / "quickboot_manager.py"
+    if not qb_path.is_file():
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("_bo_quickboot_manager", str(qb_path))
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _QUICKBOOT_MOD = mod
+            return mod
+    except Exception:
+        return None
+    return None
+
+
+def _build_vault_summary(user_root: Path) -> Dict[str, Any]:
+    """Restituisce stato Vault e chiavi rigorosamente mascherate (MAI valori in chiaro)."""
+    status_obj: Dict[str, Any] = {}
+    try:
+        status_obj = cm.get_vault_status(user_root=user_root)
+    except Exception as exc:
+        status_obj = {"error": str(exc), "vault_exists": False, "cache_ready": False}
+
+    masked_keys: List[Dict[str, Any]] = []
+    seen_names: set[str] = set()
+
+    # 1. Leggi chiavi dalla cache ufficiale (valori mascherati)
+    try:
+        cache = cm.load_secrets_cache()
+        if isinstance(cache, dict):
+            env_map = cache.get("env")
+            if isinstance(env_map, dict):
+                for k in sorted(env_map.keys()):
+                    v = env_map.get(k)
+                    if isinstance(v, str) and v.strip():
+                        masked_keys.append(
+                            {
+                                "name": str(k),
+                                "section": "env",
+                                "masked": cm._mask_secret_value(v),
+                                "source": "cache",
+                            }
+                        )
+                        seen_names.add(str(k))
+    except Exception:
+        pass
+
+    # 2. Se passphrase disponibile localmente, integra eventuali chiavi presenti solo nel vault
+    try:
+        vault_path = cm.get_default_vault_path(user_root=user_root)
+        passphrase, _src = cm.resolve_passphrase_with_source(user_root=user_root, required=False)
+        if vault_path.is_file() and passphrase:
+            vault_data = cm.load_vault(vault_path, passphrase)
+            env_map = vault_data.get("env") if isinstance(vault_data, dict) else None
+            if isinstance(env_map, dict):
+                for k in sorted(env_map.keys()):
+                    if str(k) in seen_names:
+                        continue
+                    v = env_map.get(k)
+                    if isinstance(v, str) and v.strip():
+                        masked_keys.append(
+                            {
+                                "name": str(k),
+                                "section": "env",
+                                "masked": cm._mask_secret_value(v),
+                                "source": "vault",
+                            }
+                        )
+                        seen_names.add(str(k))
+    except Exception:
+        pass
+
+    return {
+        "vault_exists": bool(status_obj.get("vault_exists")),
+        "cache_ready": bool(status_obj.get("cache_ready")),
+        "key_configured": bool(status_obj.get("key_configured")),
+        "state": str(status_obj.get("state") or ("UNLOCKED" if status_obj.get("cache_ready") else "LOCKED")),
+        "keys": masked_keys,
+    }
+
+
+def _sanitize_email_account(acc: Dict[str, Any]) -> Dict[str, Any]:
+    provider = str(acc.get("provider") or "custom").strip().lower()
+    default_drafts = "INBOX.Drafts" if provider == "netsons" else "Drafts"
+    transport = str(acc.get("transport") or "auto").strip().lower()
+    if transport not in ("auto", "direct", "bridge"):
+        transport = "auto"
+    out = {
+        "alias": str(acc.get("alias") or "").strip(),
+        "email": str(acc.get("email") or "").strip(),
+        "display_name": str(acc.get("display_name") or "").strip(),
+        "tipo": str(acc.get("tipo") or "standard").strip().lower(),
+        "provider": provider,
+        "imap_host": str(acc.get("imap_host") or "").strip(),
+        "imap_port": int(acc.get("imap_port") or 993),
+        "imap_ssl": bool(acc.get("imap_ssl", True)),
+        "smtp_host": str(acc.get("smtp_host") or "").strip(),
+        "smtp_port": int(acc.get("smtp_port") or 465),
+        "smtp_ssl": bool(acc.get("smtp_ssl", True)),
+        "drafts_folder": str(acc.get("drafts_folder") or default_drafts).strip() or default_drafts,
+        "transport": transport,
+        "is_default": bool(acc.get("is_default", False)),
+        "stato": str(acc.get("stato") or "CONFIGURATO").strip(),
+    }
+    return out
+
+
+def _clean_placeholder(val: Any) -> str:
+    s = str(val or "").strip()
+    return "" if s == "[NON CONFIGURATO]" else s
+
+
+# ------------------------------------------------------------------------------
+# Azione 1: load_all
+# ------------------------------------------------------------------------------
+def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    rules_path = _get_rules_path(user_root)
+
+    # 1. Watcher rules (system + custom)
+    rules_cfg = rule_engine.load_watcher_rules(rules_path)
+    rules_list = []
+    for r in rules_cfg.get("rules") or []:
+        if not isinstance(r, dict):
+            continue
+        rules_list.append(
+            {
+                "id": str(r.get("id") or ""),
+                "name": str(r.get("name") or r.get("id") or ""),
+                "source": str(r.get("source") or "email"),
+                "origin": str(r.get("origin") or "system"),
+                "mode": str(r.get("mode") or "recurring"),
+                "action": str(r.get("action") or "notify_only"),
+                "enabled": bool(r.get("enabled", True)),
+                "user_intent": str(r.get("user_intent") or ""),
+                "notification_title": str(r.get("notification_title") or ""),
+                "on_match": str(r.get("on_match") or ("delete" if r.get("mode") == "one_shot" else "keep")),
+                "bypass_automated_filters": bool(r.get("bypass_automated_filters", True)),
+                "match": r.get("match") if isinstance(r.get("match"), dict) else {},
+            }
+        )
+
+    watcher_block = {
+        "poll_interval_seconds": int(rules_cfg.get("poll_interval_seconds") or 300),
+        "quiet_hours": rules_cfg.get("quiet_hours") or {"enabled": False, "start": "21:00", "end": "07:30"},
+        "presence": rules_cfg.get("presence") or {"local_email_paused": False, "ttl_sec": 600, "heartbeat_sec": 480},
+        "doubtful_triage": rules_cfg.get("doubtful_triage") or {"enabled": True, "interval_minutes": 120},
+        "scadenziario": rules_cfg.get("scadenziario") or {"enabled": False, "sync_todo": False},
+        "proactive": rules_cfg.get("proactive") or {},
+        "interactive_model": str((rules_cfg.get("wakeup") or {}).get("interactive_model") or "gemini-4-neon-low"),
+        "rules": rules_list,
+    }
+
+    # 2. Watcher live state (best-effort, non bloccante)
+    watcher_live: Dict[str, Any] = {
+        "online": False,
+        "ui_url": None,
+        "unread_count": 0,
+        "triage_pending_count": 0,
+        "remote_bridge": {},
+    }
+    ui_url = _resolve_watcher_ui_url(user_root)
+    if ui_url:
+        ok, live_data, _err = _http_json(f"{ui_url}/api/state", method="GET", timeout=1.5)
+        if ok and isinstance(live_data, dict):
+            watcher_live = {
+                "online": True,
+                "ui_url": ui_url,
+                "unread_count": int(live_data.get("unread_count") or 0),
+                "triage_pending_count": int(live_data.get("triage_pending_count") or 0),
+                "remote_bridge": live_data.get("remote_bridge") if isinstance(live_data.get("remote_bridge"), dict) else {},
+                "presence": live_data.get("presence") if isinstance(live_data.get("presence"), dict) else watcher_block["presence"],
+            }
+            if isinstance(live_data.get("scadenziario"), dict):
+                watcher_block["scadenziario"]["configured"] = bool(live_data["scadenziario"].get("configured", False))
+
+    # 3. Keep-Alive config + state + daemon status (veritiero: mai "enabled: true" se mai configurato)
+    ka_cfg_path = _get_keepalive_config_path(payload)
+    ka_state_path = _get_keepalive_state_path(payload)
+    ka_cfg_exists = ka_cfg_path.is_file()
+    ka_cfg = dict(ka.DEFAULT_CONFIG)
+    raw_ka = _read_json(ka_cfg_path, default={})
+    if isinstance(raw_ka, dict):
+        ka_cfg.update({k: v for k, v in raw_ka.items() if v is not None})
+    ka_state = _read_json(ka_state_path, default={})
+    if not isinstance(ka_state, dict):
+        ka_state = {}
+    daemon_info = _check_keepalive_daemon_windows() if not payload.get("_skip_process_check") else {
+        "running": False,
+        "pid": None,
+        "installed_startup": False,
+        "startup_method": "none",
+        "ahk_available": False,
+        "agy_available": False,
+        "pywinpty_available": False,
+        "platform": sys.platform,
+    }
+    if not ka_cfg_exists:
+        ka_cfg["enabled"] = bool(daemon_info.get("running") or daemon_info.get("installed_startup"))
+    effective_enabled = bool(ka_cfg.get("enabled", False))
+    startup_missing = bool(
+        effective_enabled
+        and sys.platform == "win32"
+        and not payload.get("_skip_process_check")
+        and not daemon_info.get("installed_startup")
+    )
+    last_run_ts_val = float(ka_state.get("last_run_ts") or 0)
+    raw_remote_state = str(ka_state.get("remote_listener_state") or "").strip().lower()
+    cov_sec = float(ka_cfg.get("coverage_hours") or 6) * 3600.0
+    if raw_remote_state == "stopped":
+        eff_remote_state = "stopped"
+    elif (
+        last_run_ts_val > 0
+        and (time.time() - last_run_ts_val) <= cov_sec
+        and str(ka_state.get("last_mode") or "") in ("start_day", "ping", "eod")
+    ):
+        eff_remote_state = "running"
+    else:
+        eff_remote_state = "unknown"
+
+    keepalive_block = {
+        "config": ka_cfg,
+        "config_exists": ka_cfg_exists,
+        "effective_enabled": effective_enabled,
+        "startup_missing": startup_missing,
+        "state": {
+            "date": ka_state.get("date"),
+            "last_mode": ka_state.get("last_mode"),
+            "last_run_ts": last_run_ts_val,
+            "coverage_until": ka_state.get("coverage_until") or "",
+            "remote_listener_state": eff_remote_state,
+            "runs_today": int(ka_state.get("runs_today") or 0),
+        },
+        "daemon": daemon_info,
+    }
+
+    # 4. Profilo Azienda + Email Accounts + Telegram
+    profilo = _read_json(_get_profilo_path(user_root), default={})
+    if not isinstance(profilo, dict):
+        profilo = {}
+    anag = profilo.get("anagrafica") if isinstance(profilo.get("anagrafica"), dict) else {}
+    banc = profilo.get("coordinate_bancarie") if isinstance(profilo.get("coordinate_bancarie"), dict) else {}
+    ibans = banc.get("iban_principali") if isinstance(banc.get("iban_principali"), list) else []
+    iban0 = ibans[0] if ibans and isinstance(ibans[0], dict) else {}
+    canali = profilo.get("canali_comunicazione") if isinstance(profilo.get("canali_comunicazione"), dict) else {}
+    email_ord = canali.get("email_ordinaria") if isinstance(canali.get("email_ordinaria"), dict) else {}
+    pec_obj = canali.get("pec") if isinstance(canali.get("pec"), dict) else {}
+    cal_obj = canali.get("calendario_primario") if isinstance(canali.get("calendario_primario"), dict) else {}
+    eco = profilo.get("ecosistema_software") if isinstance(profilo.get("ecosistema_software"), dict) else {}
+    local_machine = workspace_paths.load_local_machine_config(user_root=user_root)
+    lm_paths = local_machine.get("paths") if isinstance(local_machine.get("paths"), dict) else {}
+    work_dir_val = str(lm_paths.get("cartella_documenti_lavoro") or local_machine.get("work_dir") or "").strip()
+
+    profile_block = {
+        "ragione_sociale": _clean_placeholder(anag.get("ragione_sociale")),
+        "forma_giuridica": _clean_placeholder(anag.get("forma_giuridica")),
+        "partita_iva": _clean_placeholder(anag.get("partita_iva")),
+        "codice_fiscale": _clean_placeholder(anag.get("codice_fiscale")),
+        "codice_sdi": _clean_placeholder(anag.get("codice_sdi")),
+        "regime_fiscale": _clean_placeholder(anag.get("regime_fiscale")) or "RF01",
+        "sede_legale": _clean_placeholder(anag.get("sede_legale")),
+        "rappresentante_legale": _clean_placeholder(anag.get("rappresentante_legale")),
+        "iban_etichetta": _clean_placeholder(iban0.get("etichetta")),
+        "iban_banca": _clean_placeholder(iban0.get("banca")),
+        "iban": _clean_placeholder(iban0.get("iban")),
+        "bic": _clean_placeholder(iban0.get("bic")),
+        "email_primaria": _clean_placeholder(email_ord.get("indirizzo_primario")),
+        "email_secondaria": _clean_placeholder(email_ord.get("indirizzo_secondario")),
+        "pec_indirizzo": _clean_placeholder(pec_obj.get("indirizzo")),
+        "calendario_account": _clean_placeholder(cal_obj.get("account")),
+        "gestionale": _clean_placeholder(eco.get("gestionale")),
+        "crm": _clean_placeholder(eco.get("crm")),
+        "work_dir": work_dir_val,
+    }
+
+    raw_accounts = canali.get("email_accounts") if isinstance(canali.get("email_accounts"), list) else []
+    email_accounts = [_sanitize_email_account(a) for a in raw_accounts if isinstance(a, dict)]
+
+    # 5. Telegram config & users
+    tg_cfg = canali.get("telegram") if isinstance(canali.get("telegram"), dict) else {}
+    tg_bots_list: List[Dict[str, str]] = []
+    raw_bots = tg_cfg.get("bots")
+    if isinstance(raw_bots, dict):
+        for bk, bv in raw_bots.items():
+            if isinstance(bv, dict):
+                bu = _clean_placeholder(bv.get("bot_username"))
+                if bu:
+                    tg_bots_list.append(
+                        {
+                            "key": str(bk),
+                            "display_name": _clean_placeholder(bv.get("display_name")) or str(bk).capitalize(),
+                            "bot_username": bu,
+                        }
+                    )
+    users_file = tum.resolve_users_file(user_root=user_root)
+    users_cfg = tum.load_users_config(users_file) or tum.default_users_config(strict_mode=False)
+    telegram_block = {
+        "mode": str(tg_cfg.get("mode") or "single_bot"),
+        "bot_username": _clean_placeholder(tg_cfg.get("bot_username")),
+        "bots": tg_bots_list,
+        "stato": _clean_placeholder(tg_cfg.get("stato")) or "NON CONFIGURATO",
+        "strict_mode": bool(users_cfg.get("strict_mode", False)),
+        "allowed": users_cfg.get("allowed") or [],
+        "banned": users_cfg.get("banned") or [],
+    }
+
+    # 6. Staffetta Cloud Telegram (stato LIVE Cloudflare KV + preset fascia oraria)
+    sr_saved = tg_cfg.get("shift_relay") if isinstance(tg_cfg.get("shift_relay"), dict) else {}
+    preset_id = str(sr_saved.get("preset") or SHIFT_RELAY_DEFAULT_PRESET).strip()
+    if preset_id not in SHIFT_RELAY_PRESETS:
+        preset_id = SHIFT_RELAY_DEFAULT_PRESET
+    preset_obj = SHIFT_RELAY_PRESETS[preset_id]
+
+    skip_cf = bool(payload.get("_skip_cf_check")) or (
+        bool(payload.get("_skip_process_check")) and not bool(payload.get("_force_cf_check"))
+    )
+    if skip_cf:
+        cf_primary: Dict[str, Any] = {"ok": False, "kv_configured": False, "active": False}
+        cf_handoff: Dict[str, Any] = {"ok": False, "kv_configured": False, "active": False}
+    else:
+        cf_live = _query_shift_relay_cf_live(timeout=4)
+        cf_primary = cf_live.get("primary") or {}
+        cf_handoff = cf_live.get("handoff") or {}
+
+    active_meta = cf_primary.get("meta") if isinstance(cf_primary.get("meta"), dict) else {}
+    last_meta = cf_primary.get("last_meta") if isinstance(cf_primary.get("last_meta"), dict) else {}
+    shift_relay_block = {
+        "kv_configured": bool(cf_primary.get("kv_configured")),
+        "online_check_ok": bool(cf_primary.get("ok")),
+        "active": bool(cf_primary.get("active")),
+        "handoff_pending": bool(cf_handoff.get("active")),
+        "shift_id": str(active_meta.get("shift_id") or last_meta.get("shift_id") or ""),
+        "started_at": active_meta.get("started_at"),
+        "ends_at": active_meta.get("ends_at"),
+        "updated_at": cf_primary.get("updated_at") or "",
+        "expires_at": cf_primary.get("expires_at") or "",
+        "released": bool(cf_primary.get("released", False)),
+        "last_released_at": last_meta.get("released_at"),
+        "last_reason": str(last_meta.get("reason") or ""),
+        "preset": preset_id,
+        "slot_hours": preset_obj["slot_hours"],
+        "automation_hours": preset_obj["automation_hours"],
+        "slots_display": preset_obj["slots_display"],
+        "coverage_label": preset_obj["coverage_label"],
+        "prompt_template": _build_shift_relay_prompt(preset_obj["slot_hours"]),
+        "presets": [
+            {
+                "id": k,
+                "label": v["label"],
+                "coverage_label": v["coverage_label"],
+                "slot_hours": v["slot_hours"],
+                "automation_hours": v["automation_hours"],
+                "slots_display": v["slots_display"],
+            }
+            for k, v in SHIFT_RELAY_PRESETS.items()
+        ],
+        "legacy_keepalive_active": bool(
+            daemon_info.get("running")
+            or daemon_info.get("installed_startup")
+            or effective_enabled
+        ),
+        "error": cf_primary.get("error") if not cf_primary.get("ok") else None,
+    }
+
+    # 7. Vault status (mascherato)
+    vault_block = _build_vault_summary(user_root)
+
+    # 8. Newsletter & Disiscrizioni
+    mailing_lists_block = _build_mailing_lists_summary(user_root)
+
+    # 9. Anti-Spam & Blacklist
+    antispam_block = _build_antispam_summary(user_root)
+
+    return {
+        "ok": True,
+        "watcher": watcher_block,
+        "watcher_live": watcher_live,
+        "keepalive": keepalive_block,
+        "shift_relay": shift_relay_block,
+        "telegram": telegram_block,
+        "profile": profile_block,
+        "email_accounts": email_accounts,
+        "vault": vault_block,
+        "mailing_lists": mailing_lists_block,
+        "antispam": antispam_block,
+        "computer_use": _build_computer_use_summary(user_root),
+    }
+
+
+# ------------------------------------------------------------------------------
+# Azione 2: save_watcher
+# ------------------------------------------------------------------------------
+def action_save_watcher(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    rules_path = _get_rules_path(user_root)
+    res = rule_engine.update_watcher_settings(rules_path, payload)
+
+    interactive_model = str(payload.get("interactive_model") or "").strip()
+    if interactive_model:
+        raw_cfg = _read_json(rules_path, default={})
+        if isinstance(raw_cfg, dict):
+            wk = raw_cfg.setdefault("wakeup", {})
+            if isinstance(wk, dict):
+                wk["interactive_model"] = interactive_model
+                _atomic_write_json(rules_path, raw_cfg)
+
+    return {
+        "ok": bool(res.get("ok", True)),
+        "watcher": {
+            "poll_interval_seconds": res.get("poll_interval_seconds"),
+            "quiet_hours": res.get("quiet_hours"),
+            "doubtful_triage": res.get("doubtful_triage"),
+            "scadenziario": res.get("scadenziario"),
+            "proactive": res.get("proactive"),
+            "interactive_model": interactive_model or None,
+        },
+        "message": "Impostazioni salvate.",
+    }
+
+
+# ------------------------------------------------------------------------------
+# Azione 3: set_presence
+# ------------------------------------------------------------------------------
+def action_set_presence(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    rules_path = _get_rules_path(user_root)
+    paused = bool(payload.get("local_email_paused", False))
+
+    # Aggiorna sempre su disco
+    res = rule_engine.update_presence_settings(rules_path, local_email_paused=paused)
+
+    # Notifica best-effort al sidecar live se attivo
+    live_notified = False
+    ui_url = _resolve_watcher_ui_url(user_root)
+    if ui_url:
+        ok, _data, _err = _http_json(
+            f"{ui_url}/api/presence/handoff",
+            method="POST",
+            body={"paused": paused},
+            timeout=3.0,
+        )
+        live_notified = ok
+
+    msg = (
+        "Notifiche email passate a Telegram (modalità fuori ufficio)."
+        if paused
+        else "Notifiche email riprese su questo PC."
+    )
+    return {
+        "ok": True,
+        "local_email_paused": paused,
+        "presence": res.get("presence"),
+        "live_notified": live_notified,
+        "message": msg,
+    }
+
+
+# ------------------------------------------------------------------------------
+# Azione 4: manage_rule
+# ------------------------------------------------------------------------------
+def action_manage_rule(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    rules_path = _get_rules_path(user_root)
+    op = str(payload.get("op") or "").strip().lower()
+
+    if op == "toggle":
+        rule_id = str(payload.get("rule_id") or "").strip()
+        if not rule_id:
+            return {"ok": False, "error": "Identificativo regola mancante."}
+        enabled = bool(payload.get("enabled", True))
+        try:
+            res = rule_engine.toggle_user_rule(rules_path, rule_id, enabled)
+        except (KeyError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": bool(res.get("ok", False)),
+            "message": "Avviso attivato." if enabled else "Avviso disattivato.",
+            "error": res.get("error"),
+        }
+
+    if op == "delete":
+        rule_id = str(payload.get("rule_id") or "").strip()
+        if not rule_id:
+            return {"ok": False, "error": "Identificativo regola mancante."}
+        try:
+            res = rule_engine.remove_user_rule(rules_path, rule_id)
+        except (KeyError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": bool(res.get("ok", False)),
+            "message": "Avviso personalizzato eliminato.",
+            "error": res.get("error"),
+        }
+
+    if op == "add":
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            return {"ok": False, "error": "Inserisci un nome per l'avviso."}
+        slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:40] or "avviso"
+        rule_id = str(payload.get("rule_id") or f"custom_{slug}").strip()
+        mode = "one_shot" if str(payload.get("mode") or "").lower() == "one_shot" else "recurring"
+        action = "notify_and_wakeup" if str(payload.get("action") or "").lower() == "notify_and_wakeup" else "notify_only"
+        enabled = bool(payload["enabled"]) if "enabled" in payload else True
+
+        def _split_list(val: Any) -> List[str]:
+            if isinstance(val, list):
+                return [str(x).strip() for x in val if str(x).strip()]
+            return [x.strip() for x in str(val or "").split(",") if x.strip()]
+
+        keywords = _split_list(payload.get("keywords"))
+        exclude_keywords = _split_list(payload.get("exclude_keywords"))
+        from_contains = _split_list(payload.get("from_contains"))
+        if not keywords and not from_contains:
+            return {"ok": False, "error": "Inserisci almeno una parola chiave o un mittente."}
+
+        user_intent = str(payload.get("user_intent") or "").strip() or name
+        notif_title = str(payload.get("notification_title") or payload.get("notify_title") or name).strip() or name
+
+        try:
+            res = rule_engine.add_or_update_user_rule(
+                rules_path,
+                rule_id=rule_id,
+                name=name,
+                enabled=enabled,
+                mode=mode,
+                action=action,
+                any_keywords=keywords,
+                exclude_keywords=exclude_keywords,
+                from_contains=from_contains,
+                user_intent=user_intent,
+                notification_title=notif_title,
+                storage="custom",
+            )
+        except (KeyError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+        verb = "aggiornato" if res.get("updated") else "creato"
+        return {
+            "ok": bool(res.get("ok", True)),
+            "rule_id": rule_id,
+            "updated": bool(res.get("updated", False)),
+            "message": f"Avviso '{name}' {verb}.",
+        }
+
+    return {"ok": False, "error": f"Operazione regola non supportata: {op}"}
+
+
+# ------------------------------------------------------------------------------
+# Azione 5: save_keepalive
+# ------------------------------------------------------------------------------
+def action_save_keepalive(payload: Dict[str, Any]) -> Dict[str, Any]:
+    action = str(payload.get("action") or "save").strip().lower()
+    cfg_path = _get_keepalive_config_path(payload)
+
+    if action == "save":
+        cur = dict(ka.DEFAULT_CONFIG)
+        existing = _read_json(cfg_path, default={})
+        if isinstance(existing, dict):
+            cur.update({k: v for k, v in existing.items() if v is not None})
+
+        if "enabled" in payload:
+            cur["enabled"] = bool(payload["enabled"])
+        if "project" in payload and str(payload.get("project") or "").strip():
+            cur["project"] = str(payload["project"]).strip()
+        if "model" in payload and str(payload.get("model") or "").strip():
+            cur["model"] = str(payload["model"]).strip()
+        if "adaptive_schedule" in payload:
+            cur["adaptive_schedule"] = bool(payload["adaptive_schedule"])
+        for int_key, lo, hi in (
+            ("morning_interval_minutes", 15, 360),
+            ("afternoon_interval_minutes", 15, 360),
+            ("evening_interval_minutes", 15, 360),
+            ("eod_min_gap_minutes", 5, 180),
+            ("coverage_hours", 1, 24),
+        ):
+            if int_key in payload and payload[int_key] is not None:
+                try:
+                    cur[int_key] = max(lo, min(hi, int(payload[int_key])))
+                except (TypeError, ValueError):
+                    pass
+
+        _atomic_write_json(cfg_path, cur)
+
+        # Se l'utente ha attivato/disattivato l'interruttore principale su Windows,
+        # gestisce realmente avvio automatico (shell:startup) e processo antigravity_keepalive.ahk
+        if (
+            "enabled" in payload
+            and sys.platform == "win32"
+            and not payload.get("_skip_system_hooks")
+            and not payload.get("_skip_process_check")
+        ):
+            if cur["enabled"]:
+                ok_pty, pty_msg = _ensure_pywinpty_windows()
+                if not ok_pty:
+                    return {
+                        "ok": False,
+                        "config": cur,
+                        "error": pty_msg,
+                    }
+                ahk_script = ENGINE_ROOT / "tools" / "keepalive_client" / "windows" / "antigravity_keepalive.ahk"
+                ahk_exe = _find_ahk_v2_exe()
+                if not ahk_exe or not ahk_script.is_file():
+                    return {
+                        "ok": False,
+                        "config": cur,
+                        "error": "AutoHotkey v2 o script Keep-Alive non trovato sul PC: impossibile attivare l'avvio automatico.",
+                    }
+                status_now = _check_keepalive_daemon_windows()
+                if not status_now.get("installed_startup"):
+                    ok_lnk, lnk_detail = _install_keepalive_startup_windows(ahk_exe, ahk_script)
+                    if not ok_lnk:
+                        return {
+                            "ok": False,
+                            "config": cur,
+                            "error": f"Impostazione salvata ma avvio automatico Windows non registrato: {lnk_detail}",
+                        }
+                if not status_now.get("running"):
+                    try:
+                        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+                        subprocess.Popen([ahk_exe, str(ahk_script)], creationflags=flags)
+                        time.sleep(0.6)
+                    except Exception as exc:
+                        return {
+                            "ok": False,
+                            "config": cur,
+                            "error": f"Avvio automatico registrato, ma impossibile avviare subito il servizio: {exc}",
+                        }
+                return {
+                    "ok": True,
+                    "config": cur,
+                    "message": "Assistente Telegram attivato all'avvio di Windows e avviato in background.",
+                }
+            else:
+                _remove_keepalive_startup_windows()
+                _stop_keepalive_ahk_windows()
+                return {
+                    "ok": True,
+                    "config": cur,
+                    "message": "Assistente Telegram disattivato all'avvio di Windows e servizio arrestato.",
+                }
+
+        return {
+            "ok": True,
+            "config": cur,
+            "message": "Impostazioni assistente Telegram salvate.",
+        }
+
+    if action in ("ping_now", "start_day_now", "stop_listener_now"):
+        if sys.platform == "win32" and not payload.get("_skip_system_hooks"):
+            ok_pty, pty_msg = _ensure_pywinpty_windows()
+            if not ok_pty:
+                return {"ok": False, "error": pty_msg}
+        ka_script = ENGINE_ROOT / "tools" / "keepalive_client" / "agy_keepalive.py"
+        if not ka_script.is_file():
+            return {"ok": False, "error": "Modulo Keep-Alive non trovato."}
+        if action == "start_day_now":
+            ka_mode, ka_timeout = "start_day", 75
+        elif action == "stop_listener_now":
+            ka_mode, ka_timeout = "stop_listener", 65
+        else:
+            ka_mode, ka_timeout = "ping", 45
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(ka_script), ka_mode, "--force"],
+                capture_output=True,
+                text=True,
+                timeout=ka_timeout,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            out_txt = (proc.stdout or "").strip()
+            parsed = None
+            if out_txt:
+                try:
+                    parsed = json.loads(out_txt.splitlines()[-1])
+                except Exception:
+                    parsed = None
+            if proc.returncode == 10:
+                return {
+                    "ok": False,
+                    "auth_required": True,
+                    "error": "Sessione scaduta: esegui l'accesso all'assistente remoto.",
+                }
+            if proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "error": (parsed.get("error") if isinstance(parsed, dict) else None)
+                    or "Controllo non riuscito. Verifica connessione e accesso.",
+                }
+            cov = parsed.get("coverage_until") if isinstance(parsed, dict) else ""
+            if action == "start_day_now":
+                msg = (
+                    f"Avvio Listener Telegram remoto inviato. Copertura stimata fino alle {cov}."
+                    if cov
+                    else "Avvio Listener Telegram remoto inviato."
+                )
+            elif action == "stop_listener_now":
+                msg = "Comando di arresto inviato al Listener Telegram remoto."
+            else:
+                msg = f"Assistente remoto attivo. Copertura stimata fino alle {cov}." if cov else "Controllo riuscito."
+            return {
+                "ok": True,
+                "coverage_until": cov,
+                "message": msg,
+            }
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "Il controllo ha superato il tempo limite."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if action == "start_daemon":
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Avvio automatico disponibile solo su Windows."}
+        if not payload.get("_skip_system_hooks"):
+            ok_pty, pty_msg = _ensure_pywinpty_windows()
+            if not ok_pty:
+                return {"ok": False, "error": pty_msg}
+        ahk_script = ENGINE_ROOT / "tools" / "keepalive_client" / "windows" / "antigravity_keepalive.ahk"
+        if not ahk_script.is_file():
+            return {"ok": False, "error": "Servizio Keep-Alive non trovato."}
+        ahk_exe = _find_ahk_v2_exe()
+        if not ahk_exe:
+            return {"ok": False, "error": "AutoHotkey v2 non trovato sul PC."}
+        try:
+            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+            subprocess.Popen([ahk_exe, str(ahk_script)], creationflags=flags)
+            time.sleep(0.5)
+            return {"ok": True, "message": "Servizio avviato in background."}
+        except Exception as exc:
+            return {"ok": False, "error": f"Impossibile avviare il servizio: {exc}"}
+
+    if action == "stop_daemon":
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Operazione disponibile solo su Windows."}
+        ok_stop = _stop_keepalive_ahk_windows()
+        return {
+            "ok": ok_stop,
+            "message": "Servizio arrestato." if ok_stop else "Impossibile arrestare il servizio.",
+        }
+
+    if action == "open_login":
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Apertura guidata disponibile solo su Windows."}
+        try:
+            ps_cmd = (
+                "Write-Host '=== Verifica / Accesso Account Antigravity CLI ===' -ForegroundColor Cyan; "
+                "Write-Host 'Comandi utili dentro agy: /help (vedi account attivo), /projects (progetti remoti), /logout (cambia account), /exit (esci).' -ForegroundColor Yellow; "
+                "Write-Host ''; agy"
+            )
+            subprocess.Popen(
+                ["powershell", "-NoExit", "-Command", ps_cmd],
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            )
+            return {"ok": True, "message": "Terminale Antigravity aperto: usa /help per verificare l'account o /logout per cambiarlo."}
+        except Exception as exc:
+            return {"ok": False, "error": f"Impossibile aprire la finestra di accesso: {exc}"}
+
+    return {"ok": False, "error": f"Azione keepalive non supportata: {action}"}
+
+
+# ------------------------------------------------------------------------------
+# Azione 6: manage_telegram_user
+# ------------------------------------------------------------------------------
+def action_manage_telegram_user(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    users_file = tum.resolve_users_file(user_root=user_root)
+    cfg = tum.load_users_config(users_file) or tum.default_users_config(strict_mode=False)
+    op = str(payload.get("op") or "").strip().lower()
+
+    if op == "set_strict":
+        cfg["strict_mode"] = bool(payload.get("strict_mode", False))
+        cfg["updated_at"] = tum._utc_now_iso()
+        tum.save_users_config(users_file, cfg)
+        return {
+            "ok": True,
+            "strict_mode": cfg["strict_mode"],
+            "message": "Modalità rigida attivata." if cfg["strict_mode"] else "Modalità rigida disattivata.",
+        }
+
+    if op == "add":
+        nome = str(payload.get("nome") or "").strip()
+        cognome = str(payload.get("cognome") or "").strip()
+        numero = str(payload.get("numero") or "").strip()
+        uid = str(payload.get("id") or "").strip()
+        role = tum.normalize_user_role(payload.get("role") or "titolare")
+        if not nome and not numero and not uid:
+            return {"ok": False, "error": "Inserisci almeno nome e numero di telefono (o ID)."}
+        rec = {
+            "nome": nome,
+            "cognome": cognome,
+            "numero": numero,
+            "id": uid,
+            "role": role,
+            "added_at": tum._utc_now_iso(),
+        }
+        allowed = list(cfg.get("allowed") or [])
+        allowed.append(rec)
+        cfg["allowed"] = allowed
+        cfg["updated_at"] = tum._utc_now_iso()
+        tum.save_users_config(users_file, cfg)
+        return {"ok": True, "message": f"Utente '{(nome + ' ' + cognome).strip() or numero}' aggiunto."}
+
+    if op == "set_role":
+        target_id = str(payload.get("id") or "").strip()
+        target_num = str(payload.get("numero") or "").strip()
+        role = tum.normalize_user_role(payload.get("role") or "titolare")
+        found = False
+        for item in cfg.get("allowed") or []:
+            if not isinstance(item, dict):
+                continue
+            if (target_id and str(item.get("id") or "").strip() == target_id) or (
+                target_num and tum.phones_match(str(item.get("numero") or ""), target_num)
+            ):
+                item["role"] = role
+                found = True
+                break
+        if not found:
+            return {"ok": False, "error": "Utente non trovato."}
+        cfg["updated_at"] = tum._utc_now_iso()
+        tum.save_users_config(users_file, cfg)
+        return {"ok": True, "message": f"Ruolo aggiornato a '{role}'."}
+
+    if op == "remove":
+        target_id = str(payload.get("id") or "").strip()
+        target_num = str(payload.get("numero") or "").strip()
+        target_name = str(payload.get("nome") or "").strip().lower()
+        before = list(cfg.get("allowed") or [])
+        after = []
+        removed = False
+        for item in before:
+            if not isinstance(item, dict):
+                continue
+            match_id = bool(target_id and str(item.get("id") or "").strip() == target_id)
+            match_num = bool(target_num and tum.phones_match(str(item.get("numero") or ""), target_num))
+            match_name = bool(not target_id and not target_num and target_name and str(item.get("nome") or "").strip().lower() == target_name)
+            if not removed and (match_id or match_num or match_name):
+                removed = True
+                continue
+            after.append(item)
+        if not removed:
+            return {"ok": False, "error": "Utente non trovato."}
+        cfg["allowed"] = after
+        cfg["updated_at"] = tum._utc_now_iso()
+        tum.save_users_config(users_file, cfg)
+        return {"ok": True, "message": "Utente rimosso dagli autorizzati."}
+
+    if op == "unban":
+        target_id = str(payload.get("id") or "").strip()
+        before = list(cfg.get("banned") or [])
+        after = [b for b in before if not (isinstance(b, dict) and str(b.get("id") or "").strip() == target_id)]
+        cfg["banned"] = after
+        cfg["updated_at"] = tum._utc_now_iso()
+        tum.save_users_config(users_file, cfg)
+        return {"ok": True, "message": "Utente sbloccato."}
+
+    return {"ok": False, "error": f"Operazione utente Telegram non supportata: {op}"}
+
+
+# ------------------------------------------------------------------------------
+# Azione 7: save_profile
+# ------------------------------------------------------------------------------
+def action_save_profile(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    profilo_path = _get_profilo_path(user_root)
+
+    # Validazione fiscale/bancaria tramite quickboot_manager (se valori non vuoti)
+    qb = _load_quickboot_module()
+    if qb is not None:
+        piva_raw = str(payload.get("partita_iva") or "").strip()
+        if piva_raw and piva_raw != "[NON CONFIGURATO]":
+            v_piva = qb.validate_partita_iva(piva_raw)
+            if not v_piva.get("valid"):
+                return {"ok": False, "error": f"Partita IVA non valida: {v_piva.get('error', 'formato errato')}"}
+        cf_raw = str(payload.get("codice_fiscale") or "").strip()
+        if cf_raw and cf_raw != "[NON CONFIGURATO]":
+            v_cf = qb.validate_codice_fiscale(cf_raw)
+            if not v_cf.get("valid"):
+                return {"ok": False, "error": f"Codice Fiscale non valido: {v_cf.get('error', 'formato errato')}"}
+        iban_raw = str(payload.get("iban") or "").strip()
+        if iban_raw and iban_raw != "[NON CONFIGURATO]":
+            v_iban = qb.validate_iban(iban_raw)
+            if not v_iban.get("valid"):
+                return {"ok": False, "error": f"IBAN non valido: {v_iban.get('error', 'formato errato')}"}
+
+    profilo = _read_json(profilo_path, default={})
+    if not isinstance(profilo, dict):
+        profilo = {}
+
+    meta = profilo.setdefault("meta", {"schema_version": "2.0", "onboarding_status": "CONFIGURATO"})
+    meta["updated_at"] = datetime.datetime.now().replace(microsecond=0).isoformat()
+
+    anag = profilo.setdefault("anagrafica", {})
+    for k in (
+        "ragione_sociale",
+        "forma_giuridica",
+        "partita_iva",
+        "codice_fiscale",
+        "codice_sdi",
+        "regime_fiscale",
+        "sede_legale",
+        "rappresentante_legale",
+    ):
+        if k in payload:
+            val = str(payload.get(k) or "").strip()
+            anag[k] = val if val else "[NON CONFIGURATO]"
+
+    banc = profilo.setdefault("coordinate_bancarie", {})
+    ibans = banc.setdefault("iban_principali", [])
+    if any(k in payload for k in ("iban", "iban_banca", "iban_etichetta", "bic")):
+        iban_val = str(payload.get("iban") or "").strip().replace(" ", "").upper()
+        if not ibans or not isinstance(ibans[0], dict):
+            ibans.insert(0, {"principale": True})
+        ibans[0]["etichetta"] = str(payload.get("iban_etichetta") or ibans[0].get("etichetta") or "Conto Principale").strip()
+        ibans[0]["banca"] = str(payload.get("iban_banca") or ibans[0].get("banca") or "").strip()
+        ibans[0]["iban"] = iban_val
+        ibans[0]["bic"] = str(payload.get("bic") or ibans[0].get("bic") or "").strip().upper()
+        ibans[0]["principale"] = True
+
+    canali = profilo.setdefault("canali_comunicazione", {})
+    if "email_primaria" in payload or "email_secondaria" in payload:
+        eo = canali.setdefault("email_ordinaria", {"tipo": "gmail_and_imap", "stato": "CONFIGURATO"})
+        if "email_primaria" in payload:
+            eo["indirizzo_primario"] = str(payload.get("email_primaria") or "").strip() or "[NON CONFIGURATO]"
+        if "email_secondaria" in payload:
+            eo["indirizzo_secondario"] = str(payload.get("email_secondaria") or "").strip() or "[NON CONFIGURATO]"
+    if "pec_indirizzo" in payload:
+        pec = canali.setdefault("pec", {})
+        pv = str(payload.get("pec_indirizzo") or "").strip()
+        pec["indirizzo"] = pv if pv else "[NON CONFIGURATO]"
+        pec["stato"] = "CONFIGURATO" if pv else "[NON CONFIGURATO]"
+    if "calendario_account" in payload:
+        cal = canali.setdefault("calendario_primario", {"tipo": "google_calendar"})
+        cv = str(payload.get("calendario_account") or "").strip()
+        cal["account"] = cv if cv else "[NON CONFIGURATO]"
+        cal["stato"] = "CONFIGURATO" if cv else "[NON CONFIGURATO]"
+
+    eco = profilo.setdefault("ecosistema_software", {})
+    if "gestionale" in payload:
+        gv = str(payload.get("gestionale") or "").strip()
+        eco["gestionale"] = gv if gv else "[NON CONFIGURATO]"
+    if "crm" in payload:
+        cv = str(payload.get("crm") or "").strip()
+        eco["crm"] = cv if cv else "[NON CONFIGURATO]"
+
+    _atomic_write_json(profilo_path, profilo)
+
+    # Rigenera specchio Markdown PROFILO_AZIENDA.md (best-effort)
+    if qb is not None and hasattr(qb, "generate_markdown"):
+        try:
+            md_path = profilo_path.parent / "PROFILO_AZIENDA.md"
+            qb.generate_markdown(profilo, output_md_path=md_path, profile_path=profilo_path, user_root=user_root)
+        except Exception as exc:
+            sys.stderr.write(f"[settings_bridge] generate_markdown skipped: {exc}\n")
+
+    # Cartella documenti di lavoro locale (local_machine.json -> paths.cartella_documenti_lavoro)
+    if "work_dir" in payload:
+        wd = str(payload.get("work_dir") or "").strip()
+        lm = workspace_paths.load_local_machine_config(user_root=user_root)
+        lm.pop("work_dir", None)
+        lm.setdefault("paths", {})["cartella_documenti_lavoro"] = wd
+        workspace_paths.save_local_machine_config(lm, user_root=user_root)
+
+    return {"ok": True, "message": "Profilo aziendale salvato."}
+
+
+# ------------------------------------------------------------------------------
+# Azione 8: manage_email_account
+# ------------------------------------------------------------------------------
+def action_manage_email_account(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    op = str(payload.get("op") or "").strip().lower()
+
+    if op == "test":
+        alias = str(payload.get("alias") or "").strip()
+        if not alias:
+            return {"ok": False, "error": "Seleziona una casella da verificare."}
+        email_tool = ENGINE_ROOT / "email_tool.py"
+        if not email_tool.is_file():
+            return {"ok": False, "error": "Strumento verifica email non trovato."}
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(email_tool), "doctor", alias],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode == 0:
+                return {"ok": True, "message": f"Connessione riuscita per la casella '{alias}'."}
+            raw_diag = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+            hint_line = ""
+            for ln in reversed(raw_diag.splitlines()):
+                t = ln.strip()
+                if t and not t.startswith("{") and "password" not in t.lower() and "token" not in t.lower():
+                    hint_line = t[:140]
+                    break
+            return {
+                "ok": False,
+                "error": f"Verifica non riuscita per '{alias}'. {hint_line or 'Controlla host, porta e password nel Vault.'}",
+            }
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "Timeout durante la verifica della casella email."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    profilo_path = _get_profilo_path(user_root)
+    profilo = _read_json(profilo_path, default={})
+    if not isinstance(profilo, dict):
+        profilo = {}
+    canali = profilo.setdefault("canali_comunicazione", {})
+    accounts = list(canali.get("email_accounts") or [])
+
+    if op == "delete":
+        alias = str(payload.get("alias") or "").strip()
+        new_accounts = [a for a in accounts if not (isinstance(a, dict) and str(a.get("alias") or "").strip() == alias)]
+        canali["email_accounts"] = new_accounts
+        _atomic_write_json(profilo_path, profilo)
+        return {"ok": True, "message": f"Casella '{alias}' rimossa."}
+
+    if op == "upsert":
+        alias = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(payload.get("alias") or "").strip()).strip("_")
+        email_addr = str(payload.get("email") or "").strip()
+        if not alias or not email_addr:
+            return {"ok": False, "error": "Alias e indirizzo email sono obbligatori."}
+        existing_acc: Dict[str, Any] = {}
+        for a in accounts:
+            if isinstance(a, dict) and str(a.get("alias") or "").strip() == alias:
+                existing_acc = dict(a)
+                break
+        merged_input = {**existing_acc, **{k: v for k, v in payload.items() if k != "password" and v is not None}}
+        if not str(payload.get("drafts_folder") or "").strip() and existing_acc.get("drafts_folder"):
+            merged_input["drafts_folder"] = existing_acc["drafts_folder"]
+        if not str(payload.get("transport") or "").strip() and existing_acc.get("transport"):
+            merged_input["transport"] = existing_acc["transport"]
+        sanitized = _sanitize_email_account(
+            {
+                **merged_input,
+                "alias": alias,
+                "email": email_addr,
+                "stato": "CONFIGURATO",
+            }
+        )
+        # Preserva eventuali campi extra non-segreti già presenti (es. username, password_env)
+        record = {**existing_acc, **sanitized}
+        record.pop("password", None)
+        record.pop("smtp_password", None)
+        if record["is_default"]:
+            for a in accounts:
+                if isinstance(a, dict):
+                    a["is_default"] = False
+        replaced = False
+        for i, a in enumerate(accounts):
+            if isinstance(a, dict) and str(a.get("alias") or "").strip() == alias:
+                accounts[i] = record
+                replaced = True
+                break
+        if not replaced:
+            accounts.append(record)
+        canali["email_accounts"] = accounts
+        _atomic_write_json(profilo_path, profilo)
+
+        # Password opzionale -> salvata SOLO nel Vault cifrato, mai in profilo_azienda.json
+        pwd = str(payload.get("password") or "")
+        vault_msg = ""
+        if pwd.strip():
+            env_key = f"EMAIL_PASS_{alias.upper()}"
+            v_res = action_vault_action(
+                {
+                    "user_root": str(user_root),
+                    "op": "set_secret",
+                    "name": env_key,
+                    "value": pwd,
+                }
+            )
+            if v_res.get("ok"):
+                vault_msg = " Password salvata in modo cifrato."
+            else:
+                vault_msg = f" Casella salvata, ma password non salvata nel Vault ({v_res.get('error', 'errore')})."
+
+        return {"ok": True, "message": f"Casella '{email_addr}' salvata.{vault_msg}"}
+
+    return {"ok": False, "error": f"Operazione casella email non supportata: {op}"}
+
+
+# ------------------------------------------------------------------------------
+# Azione 9: vault_action (zero esposizione valori in chiaro)
+# ------------------------------------------------------------------------------
+def action_vault_action(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    op = str(payload.get("op") or "status").strip().lower()
+
+    if op == "status":
+        return {"ok": True, "vault": _build_vault_summary(user_root)}
+
+    if op == "unlock":
+        provided_pass = str(payload.get("passphrase") or "").strip()
+        save_key_file = bool(payload.get("save_key_file", False))
+        if not provided_pass:
+            return {"ok": False, "error": "Inserisci la passphrase del Vault."}
+        try:
+            vault_path = cm.get_default_vault_path(user_root=user_root)
+            if vault_path.is_file():
+                data = cm.load_vault(vault_path, provided_pass)
+            else:
+                data = cm._empty_payload()
+                cm.save_vault(vault_path, data, provided_pass, portable=True)
+            cm._write_cache_with_mirror(data)
+            if save_key_file:
+                key_path = user_root / "config" / "secrets.key"
+                key_path.parent.mkdir(parents=True, exist_ok=True)
+                key_path.write_text(provided_pass + "\n", encoding="utf-8")
+            return {
+                "ok": True,
+                "message": "Archivio credenziali sbloccato." + (" Chiave salvata su questo PC." if save_key_file else ""),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": cm._sanitize_error_message(str(exc), provided_pass)}
+
+    if op == "set_secret":
+        name = str(payload.get("name") or "").strip()
+        value = str(payload.get("value") or "")
+        provided_pass = str(payload.get("passphrase") or "").strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]{1,80}$", name):
+            return {"ok": False, "error": "Nome chiave non valido (usa solo lettere, numeri e underscore)."}
+        if not value.strip():
+            return {"ok": False, "error": "Il valore della credenziale non può essere vuoto."}
+
+        try:
+            vault_path = cm.get_default_vault_path(user_root=user_root)
+            passphrase, _src = cm.resolve_passphrase_with_source(user_root=user_root, required=False)
+            if not passphrase and provided_pass:
+                passphrase = provided_pass
+            if not passphrase:
+                return {
+                    "ok": False,
+                    "error": "Chiave del Vault non presente su questo PC. Usa 'Sblocca per modifiche' inserendo la passphrase.",
+                }
+            if vault_path.is_file():
+                data = cm.load_vault(vault_path, passphrase)
+            else:
+                data = cm._empty_payload()
+            env_map = data.setdefault("env", {})
+            env_map[name] = value
+            cm.save_vault(vault_path, data, passphrase, portable=True)
+            cm._write_cache_with_mirror(data)
+            return {
+                "ok": True,
+                "name": name,
+                "masked": cm._mask_secret_value(value),
+                "message": f"Credenziale '{name}' salvata in modo cifrato.",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": cm._sanitize_error_message(str(exc), value)}
+
+    if op == "remove_secret":
+        name = str(payload.get("name") or "").strip()
+        provided_pass = str(payload.get("passphrase") or "").strip()
+        if not name:
+            return {"ok": False, "error": "Nome chiave mancante."}
+        try:
+            vault_path = cm.get_default_vault_path(user_root=user_root)
+            passphrase, _src = cm.resolve_passphrase_with_source(user_root=user_root, required=False)
+            if not passphrase and provided_pass:
+                passphrase = provided_pass
+            if not passphrase or not vault_path.is_file():
+                return {"ok": False, "error": "Vault non sbloccato in scrittura. Usa 'Sblocca per modifiche' prima di rimuovere una chiave."}
+            data = cm.load_vault(vault_path, passphrase)
+            env_map = data.get("env") if isinstance(data, dict) else None
+            if isinstance(env_map, dict) and name in env_map:
+                del env_map[name]
+                cm.save_vault(vault_path, data, passphrase, portable=True)
+                cm._write_cache_with_mirror(data)
+                return {"ok": True, "message": f"Credenziale '{name}' rimossa."}
+            return {"ok": False, "error": f"Credenziale '{name}' non trovata nel Vault."}
+        except Exception as exc:
+            return {"ok": False, "error": cm._sanitize_error_message(str(exc), provided_pass)}
+
+    return {"ok": False, "error": f"Operazione Vault non supportata: {op}"}
+
+
+# ------------------------------------------------------------------------------
+# Azione 10: watcher_action (proxy best-effort verso Centro Notifiche live)
+# ------------------------------------------------------------------------------
+def action_watcher_action(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    op = str(payload.get("op") or "").strip().lower()
+    ui_url = _resolve_watcher_ui_url(user_root)
+
+    if not ui_url:
+        return {
+            "ok": False,
+            "error": "Il servizio di monitoraggio notifiche non è al momento attivo.",
+        }
+
+    if op == "open_notifications_ui":
+        if sys.platform == "win32":
+            try:
+                os.startfile(ui_url)  # type: ignore[attr-defined]
+                return {"ok": True, "message": "Centro Notifiche aperto."}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        return {"ok": True, "ui_url": ui_url, "message": "Centro Notifiche attivo."}
+
+    if op == "poll_now":
+        ok, data, err = _http_json(f"{ui_url}/api/poll", method="POST", body={}, timeout=15.0)
+        return {"ok": ok, "message": "Controllo completato." if ok else (err or "Controllo non riuscito.")}
+
+    if op == "run_triage_now":
+        ok, data, err = _http_json(f"{ui_url}/api/run-triage", method="POST", body={}, timeout=20.0)
+        msg = (data.get("message") if isinstance(data, dict) else None) or ("Verifica email incerte avviata." if ok else err)
+        return {"ok": ok, "message": msg}
+
+    if op == "sync_keep":
+        show_login = bool(payload.get("show_login", False))
+        ok, data, err = _http_json(
+            f"{ui_url}/api/sync-remote",
+            method="POST",
+            body={"show_login": show_login},
+            timeout=30.0,
+        )
+        msg = (data.get("message") if isinstance(data, dict) else None) or ("Sincronizzazione completata." if ok else err)
+        return {"ok": ok, "message": msg}
+
+    if op == "ack_all":
+        ok, _data, err = _http_json(f"{ui_url}/api/ack", method="POST", body={"all": True, "source": "settings_app"}, timeout=5.0)
+        return {"ok": ok, "message": "Tutte le notifiche segnate come lette." if ok else err}
+
+    if op == "clear_remote_notifications":
+        ok, _data, err = _http_json(f"{ui_url}/api/clear-remote-notifications", method="POST", body={}, timeout=5.0)
+        return {"ok": ok, "message": "Avvisi dal telefono segnati come letti." if ok else err}
+
+    return {"ok": False, "error": f"Azione watcher non supportata: {op}"}
+
+
+# ------------------------------------------------------------------------------
+# Azione 5b: shift_relay (Staffetta Cloud Automations + Cloudflare KV Live)
+# ------------------------------------------------------------------------------
+def action_shift_relay(payload: Dict[str, Any]) -> Dict[str, Any]:
+    op = str(payload.get("action") or payload.get("op") or "refresh").strip().lower()
+
+    if op == "refresh":
+        cf_live = _query_shift_relay_cf_live(timeout=5)
+        primary = cf_live.get("primary") or {}
+        handoff = cf_live.get("handoff") or {}
+        active = bool(primary.get("active"))
+        kv_ok = bool(primary.get("kv_configured"))
+        if not kv_ok:
+            msg = "Collegamento cloud non configurato sul profilo corrente."
+        elif active:
+            msg = "Assistente Telegram attivo in Cloud."
+        else:
+            msg = "Assistente Telegram in pausa / fuori orario."
+        return {
+            "ok": True,
+            "active": active,
+            "kv_configured": kv_ok,
+            "handoff_pending": bool(handoff.get("active")),
+            "message": msg,
+        }
+
+    if op == "request_stop":
+        et = _load_email_tool_module()
+        if et is None or not hasattr(et, "bridge_presence_status") or not hasattr(et, "bridge_presence_heartbeat"):
+            return {"ok": False, "error": "Modulo di collegamento cloud non disponibile."}
+        try:
+            st = et.bridge_presence_status(owner="tg_shift_relay", timeout=5)
+        except Exception as exc:
+            return {"ok": False, "error": f"Impossibile verificare lo stato cloud: {exc}"}
+        if not isinstance(st, dict) or not st.get("kv_configured"):
+            return {"ok": False, "error": "Collegamento cloud non configurato sul profilo corrente."}
+        if not st.get("active"):
+            return {
+                "ok": True,
+                "already_stopped": True,
+                "message": "Nessun turno cloud attivo al momento.",
+            }
+        try:
+            hb = et.bridge_presence_heartbeat(
+                owner="tg_shift_handoff",
+                ttl_sec=60,
+                meta={"requester_shift_id": f"manual_stop_{int(time.time())}", "requested_at": int(time.time())},
+                timeout=5,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"Errore invio segnale di chiusura: {exc}"}
+        if not isinstance(hb, dict) or not hb.get("ok"):
+            return {"ok": False, "error": str((hb or {}).get("error") or "Impossibile inviare il segnale di chiusura.")}
+        return {
+            "ok": True,
+            "stop_requested": True,
+            "message": "Segnale di chiusura inviato: il turno attivo si fermerà in modo pulito entro 15–20 secondi.",
+        }
+
+    if op == "save_schedule":
+        preset = str(payload.get("preset") or "").strip()
+        if preset not in SHIFT_RELAY_PRESETS:
+            return {"ok": False, "error": f"Fascia oraria non valida: {preset}"}
+        p_obj = SHIFT_RELAY_PRESETS[preset]
+        user_root = _resolve_user_root(payload)
+        prof_path = _get_profilo_path(user_root)
+        profilo = _read_json(prof_path, default={})
+        if not isinstance(profilo, dict):
+            profilo = {}
+        canali = profilo.setdefault("canali_comunicazione", {})
+        if not isinstance(canali, dict):
+            canali = {}
+            profilo["canali_comunicazione"] = canali
+        tg_cfg = canali.setdefault("telegram", {})
+        if not isinstance(tg_cfg, dict):
+            tg_cfg = {}
+            canali["telegram"] = tg_cfg
+        tg_cfg["shift_relay"] = {
+            "preset": preset,
+            "slot_hours": p_obj["slot_hours"],
+            "automation_hours": p_obj["automation_hours"],
+            "updated_at": int(time.time()),
+        }
+        _atomic_write_json(prof_path, profilo)
+        return {
+            "ok": True,
+            "preset": preset,
+            "slot_hours": p_obj["slot_hours"],
+            "coverage_label": p_obj["coverage_label"],
+            "prompt_template": _build_shift_relay_prompt(p_obj["slot_hours"]),
+            "message": f"Fascia oraria salvata ({p_obj['coverage_label']}). Ricorda di aggiornare il prompt nelle 4 automazioni Cloud.",
+        }
+
+    if op == "cleanup_legacy":
+        cfg_path = _get_keepalive_config_path(payload)
+        cur = dict(ka.DEFAULT_CONFIG)
+        existing = _read_json(cfg_path, default={})
+        if isinstance(existing, dict):
+            cur.update({k: v for k, v in existing.items() if v is not None})
+        cur["enabled"] = False
+        _atomic_write_json(cfg_path, cur)
+        if (
+            sys.platform == "win32"
+            and not payload.get("_skip_system_hooks")
+            and not payload.get("_skip_process_check")
+        ):
+            _remove_keepalive_startup_windows()
+            _stop_keepalive_ahk_windows()
+        return {
+            "ok": True,
+            "message": "Vecchio timer locale su Windows disattivato e rimosso dall'avvio automatico.",
+        }
+
+    return {"ok": False, "error": f"Azione staffetta cloud non supportata: {op}"}
+
+
+# ------------------------------------------------------------------------------
+# Azione 11: manage_mailing_lists (Newsletter & Disiscrizioni)
+# ------------------------------------------------------------------------------
+def _build_mailing_lists_summary(user_root: Path) -> Dict[str, Any]:
+    try:
+        import mailing_list_manager as mlm  # type: ignore
+
+        cfg = mlm.load_config(user_root)
+        store = mlm.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=user_root))
+        return {
+            "enabled": bool(cfg.get("enabled", True)),
+            "config": cfg,
+            "stats": store.get_stats(),
+            "pending_lists": store.get_pending_for_digest(limit=80),
+            "persistent_lists": store.get_persistent_lists(limit=80),
+            "history_lists": store.list_all(limit=120),
+            "db_path": str(store.db_path),
+        }
+    except Exception as exc:
+        return {
+            "enabled": True,
+            "config": {},
+            "stats": {},
+            "pending_lists": [],
+            "persistent_lists": [],
+            "history_lists": [],
+            "error": str(exc),
+        }
+
+
+def action_manage_mailing_lists(payload: Dict[str, Any]) -> Dict[str, Any]:
+    import mailing_list_manager as mlm  # type: ignore
+
+    user_root = _resolve_user_root(payload)
+    op = str(payload.get("op") or "").strip().lower()
+    cfg = mlm.load_config(user_root)
+    store = mlm.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=user_root))
+
+    if op == "save_settings":
+        for k in (
+            "enabled",
+            "daily_digest_time",
+            "grace_period_days",
+            "max_attempts",
+            "persistent_action",
+            "cleanup_old_emails_default",
+            "gdpr_notice_enabled",
+            "allow_mailto_unsubscribe",
+            "use_browser_fallback",
+        ):
+            if k in payload and payload[k] is not None:
+                cfg[k] = payload[k]
+        mlm.save_config(user_root, cfg)
+        return {"ok": True, "message": "Impostazioni newsletter salvate.", "mailing_lists": _build_mailing_lists_summary(user_root)}
+
+    if op == "add_whitelist":
+        pat = str(payload.get("pattern") or "").strip().lower()
+        lbl = str(payload.get("label") or pat).strip()
+        if not pat or ("@" not in pat and "." not in pat):
+            return {"ok": False, "error": "Inserisci un indirizzo email o un dominio valido (es. @azienda.it)."}
+        wl = list(cfg.get("whitelist") or [])
+        if not any(str(w.get("pattern") or "").lower() == pat for w in wl):
+            wl.append({"pattern": pat, "label": lbl, "added_at": mlm._now_iso(), "source": "manual"})
+            cfg["whitelist"] = wl
+            mlm.save_config(user_root, cfg)
+        return {"ok": True, "message": f"Aggiunto alle liste approvate: {pat}", "mailing_lists": _build_mailing_lists_summary(user_root)}
+
+    if op == "remove_whitelist":
+        pat = str(payload.get("pattern") or "").strip().lower()
+        cfg["whitelist"] = [w for w in (cfg.get("whitelist") or []) if str(w.get("pattern") or "").lower() != pat]
+        mlm.save_config(user_root, cfg)
+        return {"ok": True, "message": f"Rimosso dalle liste approvate: {pat}", "mailing_lists": _build_mailing_lists_summary(user_root)}
+
+    if op == "add_alt_email":
+        em = mlm._normalize_email(payload.get("email"))
+        if not em:
+            return {"ok": False, "error": "Inserisci un indirizzo email valido."}
+        alts = list(cfg.get("alternative_emails") or [])
+        if not any(str(a.get("email") or "").lower() == em for a in alts):
+            alts.append({
+                "email": em,
+                "status": "confirmed",
+                "detected_from": "manual",
+                "added_at": mlm._now_iso(),
+                "last_seen_at": mlm._now_iso(),
+            })
+            cfg["alternative_emails"] = alts
+        cfg["ignored_alternative_emails"] = [x for x in (cfg.get("ignored_alternative_emails") or []) if x != em]
+        mlm.save_config(user_root, cfg)
+        return {"ok": True, "message": f"Email alternativa aggiunta: {em}", "mailing_lists": _build_mailing_lists_summary(user_root)}
+
+    if op == "confirm_alt_email":
+        em = mlm._normalize_email(payload.get("email"))
+        for a in cfg.get("alternative_emails") or []:
+            if str(a.get("email") or "").lower() == em:
+                a["status"] = "confirmed"
+        mlm.save_config(user_root, cfg)
+        return {"ok": True, "message": f"Email alternativa confermata: {em}", "mailing_lists": _build_mailing_lists_summary(user_root)}
+
+    if op == "remove_alt_email":
+        em = mlm._normalize_email(payload.get("email"))
+        cfg["alternative_emails"] = [a for a in (cfg.get("alternative_emails") or []) if str(a.get("email") or "").lower() != em]
+        ign = list(cfg.get("ignored_alternative_emails") or [])
+        if em and em not in ign:
+            ign.append(em)
+            cfg["ignored_alternative_emails"] = ign
+        mlm.save_config(user_root, cfg)
+        return {"ok": True, "message": f"Email alternativa rimossa: {em}", "mailing_lists": _build_mailing_lists_summary(user_root)}
+
+    if op == "scan_recent":
+        days = int(payload.get("days") or 30)
+        res = mlm.scan_recent_emails(user_root, days=days)
+        res["mailing_lists"] = _build_mailing_lists_summary(user_root)
+        return res
+
+    if op == "trigger_digest_now":
+        ui_url = _resolve_watcher_ui_url(user_root)
+        if ui_url:
+            ok, data, err = _http_json(f"{ui_url}/api/mailing-lists/trigger-digest", method="POST", body={}, timeout=15.0)
+            msg = (data.get("message") if isinstance(data, dict) else None) or (err or "Riepilogo aggiornato.")
+            return {"ok": ok, "message": msg, "mailing_lists": _build_mailing_lists_summary(user_root)}
+        pending = store.get_pending_for_digest(limit=80)
+        return {
+            "ok": True,
+            "pending_count": len(pending),
+            "message": f"Ci sono {len(pending)} newsletter in attesa di revisione.",
+            "mailing_lists": _build_mailing_lists_summary(user_root),
+        }
+
+    if op == "set_list_status":
+        lid = int(payload.get("id") or 0)
+        new_st = str(payload.get("status") or "").strip().lower()
+        auto_spam = payload.get("auto_spam_move")
+        reset_att = bool(payload.get("reset_attempts", False))
+        if lid <= 0 or not new_st:
+            return {"ok": False, "error": "Parametri mancanti."}
+        rec = store.set_status(
+            lid,
+            new_st,
+            auto_spam_move=(bool(auto_spam) if auto_spam is not None else None),
+            reset_attempts=reset_att,
+        )
+        if rec and new_st == "whitelisted":
+            pat = str(rec.get("sender_email") or "").lower()
+            if pat and not any(str(w.get("pattern") or "").lower() == pat for w in cfg.get("whitelist") or []):
+                cfg.setdefault("whitelist", []).append({
+                    "pattern": pat,
+                    "label": str(rec.get("sender_name") or pat),
+                    "added_at": mlm._now_iso(),
+                    "source": "settings",
+                })
+                mlm.save_config(user_root, cfg)
+        return {"ok": rec is not None, "message": "Stato lista aggiornato.", "mailing_lists": _build_mailing_lists_summary(user_root)}
+
+    if op == "prepare_gdpr_draft":
+        lid = int(payload.get("id") or 0)
+        res = mlm.prepare_gdpr_draft(user_root, lid)
+        res["mailing_lists"] = _build_mailing_lists_summary(user_root)
+        return res
+
+    return {"ok": False, "error": f"Operazione non supportata: {op}"}
+
+
+# ------------------------------------------------------------------------------
+# Azione 12: manage_antispam (Anti-Spam, Blacklist & Registro Spam)
+# ------------------------------------------------------------------------------
+def _build_antispam_summary(user_root: Path) -> Dict[str, Any]:
+    try:
+        watcher_dir = str(resolve_engine_root() / "tools" / "watcher")
+        if watcher_dir not in sys.path:
+            sys.path.insert(0, watcher_dir)
+        import spam_blacklist  # type: ignore
+        from state_store import WatcherStateStore  # type: ignore
+
+        blk_data = spam_blacklist.load_blacklist_data(user_root)
+        entries = list(blk_data.get("entries") or [])
+        whitelist = list(blk_data.get("whitelist") or [])
+        settings = dict(blk_data.get("settings") or spam_blacklist.DEFAULT_BLACKLIST_SETTINGS)
+
+        quarantine: List[Dict[str, Any]] = []
+        state_db = workspace_paths.get_runtime_dir(user_root=user_root) / "watcher_state.sqlite"
+        if state_db.is_file():
+            try:
+                st = WatcherStateStore(state_db)
+                quarantine = st.list_spam_quarantine(limit=60, include_restored=True)
+            except Exception:
+                quarantine = []
+
+        total_hits = sum(int(e.get("blocked_count") or 0) for e in entries)
+        total_moved = sum(1 for q in quarantine if q.get("moved_ok"))
+        total_restored = sum(1 for q in quarantine if q.get("restored_at"))
+        return {
+            "settings": settings,
+            "entries": entries,
+            "whitelist": whitelist,
+            "quarantine": quarantine,
+            "stats": {
+                "total_blocked_senders": len(entries),
+                "total_hits": total_hits,
+                "total_moved_spam": total_moved,
+                "total_restored": total_restored,
+            },
+        }
+    except Exception as exc:
+        return {
+            "settings": {},
+            "entries": [],
+            "whitelist": [],
+            "quarantine": [],
+            "stats": {},
+            "error": str(exc),
+        }
+
+
+def action_manage_antispam(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    watcher_dir = str(resolve_engine_root() / "tools" / "watcher")
+    if watcher_dir not in sys.path:
+        sys.path.insert(0, watcher_dir)
+    import spam_blacklist  # type: ignore
+    from state_store import WatcherStateStore  # type: ignore
+
+    op = str(payload.get("op") or "").strip().lower()
+    if op == "save_settings":
+        patch = {
+            k: bool(payload[k])
+            for k in spam_blacklist.DEFAULT_BLACKLIST_SETTINGS
+            if k in payload and payload[k] is not None
+        }
+        spam_blacklist.save_blacklist_settings(user_root, patch)
+        return {
+            "ok": True,
+            "message": "Impostazioni Anti-Spam salvate.",
+            "antispam": _build_antispam_summary(user_root),
+        }
+
+    if op == "add_blacklist":
+        pat = str(payload.get("pattern") or "").strip()
+        scope = str(payload.get("scope") or "").strip().lower() or None
+        reason = str(payload.get("reason") or "Aggiunto manualmente").strip()
+        rules_raw = _read_json(_get_rules_path(user_root), {}) or {}
+        own_domains = ((rules_raw.get("email") or {}).get("own_domains") or []) if isinstance(rules_raw, dict) else []
+        res = spam_blacklist.add_blacklist_entry(
+            user_root,
+            pat,
+            source="manual",
+            reason=reason,
+            scope=scope,
+            own_domains=own_domains,
+        )
+        msg = f"Bloccato: {res.get('pattern') or pat}" if res.get("ok") else str(res.get("error") or "Impossibile aggiungere.")
+        return {"ok": bool(res.get("ok")), "message": msg, "error": res.get("error"), "antispam": _build_antispam_summary(user_root)}
+
+    if op == "remove_blacklist":
+        key = str(payload.get("id") or payload.get("pattern") or "").strip()
+        also_wl = bool(payload.get("also_whitelist"))
+        res = spam_blacklist.remove_blacklist_entry(user_root, key, also_whitelist=also_wl)
+        msg = "Mittente sbloccato e protetto in Whitelist." if (res.get("ok") and also_wl) else ("Rimosso dalla Blacklist." if res.get("ok") else str(res.get("error") or "Errore."))
+        return {"ok": bool(res.get("ok")), "message": msg, "error": res.get("error"), "antispam": _build_antispam_summary(user_root)}
+
+    if op == "add_whitelist":
+        pat = str(payload.get("pattern") or "").strip()
+        note = str(payload.get("note") or "").strip()
+        res = spam_blacklist.add_whitelist_entry(user_root, pat, note=note)
+        msg = f"Protetto in Whitelist: {res.get('pattern') or pat}" if res.get("ok") else str(res.get("error") or "Errore.")
+        return {"ok": bool(res.get("ok")), "message": msg, "error": res.get("error"), "antispam": _build_antispam_summary(user_root)}
+
+    if op == "remove_whitelist":
+        pat = str(payload.get("pattern") or "").strip()
+        res = spam_blacklist.remove_whitelist_entry(user_root, pat)
+        msg = "Rimosso dalla Whitelist." if res.get("ok") else str(res.get("error") or "Errore.")
+        return {"ok": bool(res.get("ok")), "message": msg, "error": res.get("error"), "antispam": _build_antispam_summary(user_root)}
+
+    if op == "restore_email":
+        entry_id = int(payload.get("id") or 0)
+        also_wl = bool(payload.get("also_whitelist", True))
+        state_db = workspace_paths.get_runtime_dir(user_root=user_root) / "watcher_state.sqlite"
+        if not state_db.is_file():
+            return {"ok": False, "error": "Registro Spam non disponibile.", "antispam": _build_antispam_summary(user_root)}
+        st = WatcherStateStore(state_db)
+        row = st.get_spam_quarantine(entry_id)
+        if not row:
+            return {"ok": False, "error": "Email non trovata nel registro.", "antispam": _build_antispam_summary(user_root)}
+        et = _load_email_tool_module()
+        rs_res = et.restore_message_from_spam(
+            message_id=str(row.get("message_id") or ""),
+            uid=str(row.get("uid") or ""),
+            source_folder=str(row.get("target_folder") or ""),
+            target_folder=str(row.get("folder") or "INBOX"),
+            account=str(row.get("account") or "").strip() or None,
+            subject=str(row.get("subject") or ""),
+            sender=str(row.get("sender") or ""),
+        )
+        if rs_res.get("ok"):
+            st.mark_spam_quarantine_restored(entry_id)
+        else:
+            st.mark_spam_quarantine_restored(entry_id, error=str(rs_res.get("error") or ""))
+        if also_wl:
+            if row.get("blacklist_pattern"):
+                spam_blacklist.remove_blacklist_entry(user_root, str(row["blacklist_pattern"]), also_whitelist=True)
+            elif row.get("sender"):
+                spam_blacklist.add_whitelist_entry(user_root, str(row["sender"]), note="Ripristinato da Spam")
+        msg = (
+            "Email ripristinata in Posta in Arrivo e mittente protetto."
+            if rs_res.get("ok")
+            else str(rs_res.get("error") or "Impossibile ripristinare l'email.")
+        )
+        return {"ok": bool(rs_res.get("ok")), "message": msg, "error": rs_res.get("error"), "antispam": _build_antispam_summary(user_root)}
+
+    return {"ok": False, "error": f"Operazione non supportata: {op}"}
+
+
+def action_save_computer_use(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    op = str(payload.get("op") or "").strip().lower()
+    cfg_path = _get_overlay_pos_path(user_root)
+
+    if op == "toggle_corner":
+        cid = str(payload.get("corner_id") or "").strip()
+        if cid not in _CU_CORNER_IDS:
+            return {"ok": False, "error": "Posizione pulsante non valida."}
+        next_vis = bool(payload.get("visible"))
+        cmap = _read_overlay_pos_map(user_root)
+        cmap[cid]["visible"] = next_vis
+        if not any(v.get("visible") for v in cmap.values()):
+            return {
+                "ok": False,
+                "error": "Almeno un pulsante ARRESTA deve restare attivo.",
+                "computer_use": _build_computer_use_summary(user_root),
+            }
+        _atomic_write_json(cfg_path, cmap)
+        return {
+            "ok": True,
+            "message": "Pulsanti ARRESTA aggiornati.",
+            "computer_use": _build_computer_use_summary(user_root),
+        }
+
+    if op == "reset_positions":
+        defaults = {cid: {"visible": _CU_DEFAULT_CORNERS[cid]} for cid in _CU_CORNER_IDS}
+        _atomic_write_json(cfg_path, defaults)
+        return {
+            "ok": True,
+            "message": "Posizioni predefinite dei pulsanti ripristinate.",
+            "computer_use": _build_computer_use_summary(user_root),
+        }
+
+    return {"ok": False, "error": f"Operazione non supportata: {op}"}
+
+
+# ------------------------------------------------------------------------------
+# Dispatcher CLI
+# ------------------------------------------------------------------------------
+ACTIONS = {
+    "load_all": action_load_all,
+    "save_watcher": action_save_watcher,
+    "set_presence": action_set_presence,
+    "manage_rule": action_manage_rule,
+    "save_keepalive": action_save_keepalive,
+    "shift_relay": action_shift_relay,
+    "manage_telegram_user": action_manage_telegram_user,
+    "save_profile": action_save_profile,
+    "manage_email_account": action_manage_email_account,
+    "vault_action": action_vault_action,
+    "watcher_action": action_watcher_action,
+    "manage_mailing_lists": action_manage_mailing_lists,
+    "manage_antispam": action_manage_antispam,
+    "save_computer_use": action_save_computer_use,
+}
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = argv if argv is not None else sys.argv[1:]
+    if not args:
+        print(json.dumps({"ok": False, "error": "Azione mancante."}, ensure_ascii=False))
+        return 1
+
+    action_name = str(args[0]).strip()
+    fn = ACTIONS.get(action_name)
+    if fn is None:
+        print(json.dumps({"ok": False, "error": f"Azione sconosciuta: {action_name}"}, ensure_ascii=False))
+        return 1
+
+    payload: Dict[str, Any] = {}
+    if "--stdin" in args:
+        try:
+            raw_in = sys.stdin.read()
+            if raw_in.strip():
+                parsed = json.loads(raw_in)
+                if isinstance(parsed, dict):
+                    payload = parsed
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": f"Payload JSON non valido: {exc}"}, ensure_ascii=False))
+            return 1
+
+    try:
+        result = fn(payload)
+    except Exception as exc:
+        sys.stderr.write(f"[settings_bridge] unhandled error in {action_name}: {exc}\n")
+        result = {"ok": False, "error": "Errore interno durante l'operazione richiesta."}
+
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

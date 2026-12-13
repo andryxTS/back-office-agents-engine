@@ -1,0 +1,20 @@
+# Dipendenze Python canoniche - Back-Office Agents Suite
+# Installate automaticamente su nuovi PC via `tools/setup_backoffice_env.py install-deps`
+# e sui PC clienti esistenti via `tools/engine_auto_update.py` ad ogni modifica di questo file.
+google-api-python-client>=2.100.0
+google-auth>=2.23.0
+google-auth-oauthlib>=1.1.0
+google-auth-httplib2>=0.1.1
+python-docx>=1.1.0
+openpyxl>=3.1.2
+pymupdf>=1.24.0
+lxml>=5.1.0
+pillow>=10.0.0
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+numpy>=1.26.0
+onnxruntime>=1.17.0
+fastembed>=0.5.0
+cryptography>=42.0.0
+pywin32>=306; sys_platform == "win32"
+pywinpty>=2.0.12; sys_platform == "win32"

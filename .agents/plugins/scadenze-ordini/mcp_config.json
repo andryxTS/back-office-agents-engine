@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "scadenze-ordini": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/mcp-server.mjs"
+      ],
+      "env": {
+        "SCADENZE_ORDINI_LOG_LEVEL": "info"
+      }
+    }
+  }
+}

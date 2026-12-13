@@ -1,0 +1,1763 @@
+﻿<#
+.SYNOPSIS
+    Back-Office Agents Suite — Installer GUI & Diagnostica Windows (PowerShell 5.1+ HttpListener Async + Edge --app).
+.DESCRIPTION
+    Avvia un mini-server HTTP locale su 127.0.0.1 (senza privilegi di amministratore) con esecuzione
+    asincrona dei job e streaming live dei log, e apre Microsoft Edge in modalita' app (--app)
+    con interfaccia grafica a 5 step per installare, verificare o riparare l'ambiente Back-Office Agents.
+.PARAMETER Port
+    Porta TCP locale su 127.0.0.1. Default 0 = selezione automatica nel range 18900..18950.
+.PARAMETER DryRun
+    Modalita' simulazione/diagnostica: non modifica il sistema ma restituisce i comandi pianificati.
+.PARAMETER NoBrowser
+    Non apre Edge/browser automaticamente (utile per test automatizzati e dry-run headless).
+.PARAMETER BaseDir
+    Cartella base di installazione Back-Office (default: %USERPROFILE%\BackOffice).
+#>
+[CmdletBinding()]
+param(
+    [int]$Port = 0,
+    [switch]$DryRun,
+    [switch]$NoBrowser,
+    [string]$BaseDir = ''
+)
+
+$ErrorActionPreference = 'Stop'
+
+try {
+    [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+} catch {
+}
+
+$InstallerDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$EngineRoot   = Split-Path -Parent $InstallerDir
+$UiHtmlPath   = Join-Path $InstallerDir 'ui\index.html'
+$LogFilePath  = Join-Path $env:TEMP 'BackOfficeInstaller.log'
+
+if ([string]::IsNullOrWhiteSpace($BaseDir)) {
+    $BaseDir = Join-Path $env:USERPROFILE 'BackOffice'
+}
+
+if (-not (Test-Path -LiteralPath $UiHtmlPath -PathType Leaf)) {
+    throw "File UI mancante: $UiHtmlPath"
+}
+
+function Write-InstallerLog {
+    param([string]$Message)
+    try {
+        $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        [System.IO.File]::AppendAllText($LogFilePath, "[$ts] $Message`r`n", (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+    }
+}
+
+function Add-JobLog {
+    param([object]$LogList, [string]$Message)
+    if ($null -ne $LogList) {
+        [void]$LogList.Add($Message)
+    }
+    Write-InstallerLog $Message
+}
+
+function Set-JobProgress {
+    param([hashtable]$JobRef, [string]$TaskLabel = '', [switch]$BumpState)
+    if ($null -eq $JobRef) { return }
+    if (-not [string]::IsNullOrWhiteSpace($TaskLabel)) {
+        $JobRef['current_task'] = $TaskLabel
+    }
+    if ($BumpState) {
+        $JobRef['state_version'] = ([int]$JobRef['state_version']) + 1
+    }
+}
+
+function Refresh-ProcessPath {
+    try {
+        $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        $userPath    = [Environment]::GetEnvironmentVariable('Path', 'User')
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $merged = New-Object System.Collections.Generic.List[string]
+        foreach ($chunk in @($env:Path, $machinePath, $userPath)) {
+            if ([string]::IsNullOrWhiteSpace($chunk)) { continue }
+            foreach ($seg in ($chunk -split ';')) {
+                $clean = $seg.Trim()
+                if (-not [string]::IsNullOrWhiteSpace($clean) -and $seen.Add($clean)) {
+                    $merged.Add($clean)
+                }
+            }
+        }
+        if ($merged.Count -gt 0) {
+            $env:Path = ($merged -join ';')
+        }
+    } catch {
+    }
+}
+
+function Resolve-ExePath {
+    param(
+        [string[]]$Names,
+        [string[]]$Candidates
+    )
+    foreach ($cand in $Candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+            return $cand
+        }
+    }
+    foreach ($n in $Names) {
+        $cmd = Get-Command -Name $n -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $cmd -and $null -ne $cmd.PSObject.Properties['Source']) {
+            $src = [string]$cmd.Source
+            if (-not [string]::IsNullOrWhiteSpace($src) -and (Test-Path -LiteralPath $src -PathType Leaf)) {
+                return $src
+            }
+        }
+    }
+    return $null
+}
+
+function Test-RealPythonExe {
+    param([string]$Candidate)
+    if ([string]::IsNullOrWhiteSpace($Candidate)) { return $false }
+    if ($Candidate -like '*\Microsoft\WindowsApps\*') { return $false }
+    if (-not (Test-Path -LiteralPath $Candidate -PathType Leaf)) { return $false }
+    try {
+        $r = Invoke-ProcessCapture -FilePath $Candidate -Arguments @('--version') -TimeoutSec 6
+        $txt = if (-not [string]::IsNullOrWhiteSpace($r.stdout)) { $r.stdout } else { $r.stderr }
+        return ($r.ok -and $txt -match 'Python\s+3\.')
+    } catch {
+        return $false
+    }
+}
+
+function Resolve-PythonExe {
+    $cands = New-Object System.Collections.Generic.List[string]
+    foreach ($ver in @('Python312', 'Python313', 'Python311', 'Python310')) {
+        if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $cands.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\$ver\python.exe"))
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $cands.Add((Join-Path $env:ProgramFiles "$ver\python.exe"))
+        }
+    }
+    foreach ($c in $cands) {
+        if (Test-RealPythonExe -Candidate $c) { return $c }
+    }
+    $pyLauncher = Resolve-ExePath -Names @('py.exe') -Candidates @(
+        (Join-Path $env:WINDIR 'py.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Launcher\py.exe')
+    )
+    if ($pyLauncher) {
+        try {
+            $r = Invoke-ProcessCapture -FilePath $pyLauncher -Arguments @('-3', '-c', 'import sys; print(sys.executable)') -TimeoutSec 6
+            if ($r.ok -and -not [string]::IsNullOrWhiteSpace($r.stdout)) {
+                $resolved = ($r.stdout -split "`n")[0].Trim()
+                if (Test-RealPythonExe -Candidate $resolved) { return $resolved }
+            }
+        } catch {
+        }
+    }
+    foreach ($n in @('python.exe', 'python')) {
+        $cmds = @(Get-Command -Name $n -All -ErrorAction SilentlyContinue)
+        foreach ($cmd in $cmds) {
+            if ($null -ne $cmd -and $null -ne $cmd.PSObject.Properties['Source']) {
+                $src = [string]$cmd.Source
+                if (Test-RealPythonExe -Candidate $src) { return $src }
+            }
+        }
+    }
+    return $null
+}
+
+function Resolve-NodeAndNpm {
+    $nodeCands = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+        $nodeCands.Add((Join-Path $env:ProgramFiles 'nodejs\node.exe'))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $nodeCands.Add((Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe'))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:NVM_SYMLINK)) {
+        $nodeCands.Add((Join-Path $env:NVM_SYMLINK 'node.exe'))
+    }
+    $nodeExe = Resolve-ExePath -Names @('node.exe', 'node') -Candidates $nodeCands.ToArray()
+    if (-not $nodeExe -and -not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+        $fnmRoot = Join-Path $env:APPDATA 'fnm\node-versions'
+        if (Test-Path -LiteralPath $fnmRoot -PathType Container) {
+            $dirs = Get-ChildItem -LiteralPath $fnmRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+            foreach ($d in $dirs) {
+                $cand = Join-Path $d.FullName 'installation\node.exe'
+                if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                    $nodeExe = $cand
+                    break
+                }
+            }
+        }
+    }
+    $npmExe = $null
+    if ($nodeExe) {
+        $sibNpm = Join-Path (Split-Path -Parent $nodeExe) 'npm.cmd'
+        if (Test-Path -LiteralPath $sibNpm -PathType Leaf) {
+            $npmExe = $sibNpm
+        }
+    }
+    if (-not $npmExe) {
+        $npmExe = Resolve-ExePath -Names @('npm.cmd', 'npm') -Candidates @(
+            (Join-Path $env:ProgramFiles 'nodejs\npm.cmd'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\npm.cmd')
+        )
+    }
+    return @{ node = $nodeExe; npm = $npmExe }
+}
+
+function Add-DirToProcessPath {
+    param([string]$ExePath)
+    if ([string]::IsNullOrWhiteSpace($ExePath)) { return }
+    try {
+        $dir = Split-Path -Parent $ExePath
+        if (-not [string]::IsNullOrWhiteSpace($dir) -and (Test-Path -LiteralPath $dir -PathType Container)) {
+            $parts = @($env:Path -split ';')
+            if ($parts -notcontains $dir) {
+                $env:Path = "$dir;$env:Path"
+            }
+        }
+    } catch {
+    }
+}
+
+function Resolve-EffectiveEngineRoot {
+    param([string]$CurrentBaseDir, [string]$FallbackEngineRoot = '')
+    $refRoot = if (-not [string]::IsNullOrWhiteSpace($FallbackEngineRoot)) { $FallbackEngineRoot } else { $EngineRoot }
+    if (-not [string]::IsNullOrWhiteSpace($refRoot) -and (Test-Path -LiteralPath (Join-Path $refRoot 'tools\setup_backoffice_env.py') -PathType Leaf)) {
+        return $refRoot
+    }
+    return (Join-Path $CurrentBaseDir 'back-office-agents-suite')
+}
+
+function Get-AntigravityAppSettings {
+    $res = @{ run_in_background = $false; keep_computer_awake = $false }
+    if ([string]::IsNullOrWhiteSpace($env:APPDATA)) { return $res }
+    $storagePath = Join-Path $env:APPDATA 'Antigravity\app_storage.json'
+    if (-not (Test-Path -LiteralPath $storagePath -PathType Leaf)) { return $res }
+    try {
+        $obj = (Get-Content -LiteralPath $storagePath -Raw -Encoding UTF8) | ConvertFrom-Json
+        if ($null -eq $obj) { return $res }
+        foreach ($pair in @(
+            @{ JsonKey = 'runInBackground'; OutKey = 'run_in_background' },
+            @{ JsonKey = 'keepComputerAwake'; OutKey = 'keep_computer_awake' }
+        )) {
+            $prop = $obj.PSObject.Properties[$pair.JsonKey]
+            if ($null -ne $prop -and $null -ne $prop.Value) {
+                if ($prop.Value -is [bool]) {
+                    $res[$pair.OutKey] = [bool]$prop.Value
+                } else {
+                    $res[$pair.OutKey] = (([string]$prop.Value).Trim().ToLowerInvariant() -eq 'true')
+                }
+            }
+        }
+    } catch {
+    }
+    return $res
+}
+
+function Test-AntigravityRunInBackground {
+    return (Get-AntigravityAppSettings).run_in_background
+}
+
+function Test-ChromeDevToolsMcpConfigured {
+    if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) { return $false }
+    $mcpPath = Join-Path $env:USERPROFILE '.gemini\config\mcp_config.json'
+    if (-not (Test-Path -LiteralPath $mcpPath -PathType Leaf)) { return $false }
+    try {
+        $obj = (Get-Content -LiteralPath $mcpPath -Raw -Encoding UTF8) | ConvertFrom-Json
+        if ($null -eq $obj -or $null -eq $obj.mcpServers) { return $false }
+        $prop = $obj.mcpServers.PSObject.Properties['chrome-devtools-mcp']
+        if ($null -eq $prop -or $null -eq $prop.Value) { return $false }
+        $argsVal = $prop.Value.args
+        if ($null -eq $argsVal) { return $true }
+        $joined = ($argsVal -join ' ')
+        return ($joined -match '127\.0\.0\.1:9223' -or $joined -match 'chrome-devtools-mcp')
+    } catch {
+        return $false
+    }
+}
+
+function Test-SuitePluginsEnabled {
+    if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) { return $false }
+    $cfgPath = Join-Path $env:USERPROFILE '.gemini\config\config.json'
+    if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) { return $false }
+    try {
+        $obj = (Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8) | ConvertFrom-Json
+        if ($null -eq $obj -or $null -eq $obj.plugins) { return $false }
+        $bo = $obj.plugins.PSObject.Properties['backoffice-suite']
+        return ($null -ne $bo -and $null -ne $bo.Value -and $null -ne $bo.Value.PSObject.Properties['enabled'] -and [bool]$bo.Value.enabled)
+    } catch {
+        return $false
+    }
+}
+
+function Find-LocalPackageInstaller {
+    param([string]$Key)
+    if ([string]::IsNullOrWhiteSpace($Key) -or [string]::IsNullOrWhiteSpace($InstallerDir)) { return $null }
+    $pkgRoot = Join-Path $InstallerDir 'packages'
+    if (-not (Test-Path -LiteralPath $pkgRoot -PathType Container)) { return $null }
+
+    $subDir = Join-Path $pkgRoot $Key
+    if (Test-Path -LiteralPath $subDir -PathType Container) {
+        $hit = Get-ChildItem -LiteralPath $subDir -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in @('.exe', '.msi') } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+        if ($null -ne $hit) { return $hit.FullName }
+    }
+
+    $patterns = @{
+        'git'         = '*git*'
+        'python'      = '*python*'
+        'node'        = '*node*'
+        'ahk'         = '*autohotkey*'
+        'chrome'      = '*chrome*'
+        'gdrive'      = '*googledrive*'
+        'antigravity' = '*antigravity*'
+    }
+    $pat = $patterns[$Key]
+    if (-not [string]::IsNullOrWhiteSpace($pat)) {
+        $hit2 = Get-ChildItem -LiteralPath $pkgRoot -File -Filter $pat -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in @('.exe', '.msi') } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+        if ($null -ne $hit2) { return $hit2.FullName }
+    }
+    return $null
+}
+
+function Install-LocalPackage {
+    param(
+        [string]$Key,
+        [string]$PackagePath,
+        [object]$LiveLogs = $null
+    )
+    $ext = [System.IO.Path]::GetExtension($PackagePath).ToLowerInvariant()
+    if ($ext -eq '.msi') {
+        $msiExe = Join-Path $env:WINDIR 'System32\msiexec.exe'
+        Add-JobLog -LogList $LiveLogs -Message "> [OFFLINE] msiexec /i `"$PackagePath`" /qn /norestart"
+        return (Invoke-ProcessCapture -FilePath $msiExe -Arguments @('/i', $PackagePath, '/qn', '/norestart') -TimeoutSec 600 -LiveLogs $LiveLogs)
+    }
+    $silentArgs = switch ($Key) {
+        'git'         { @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS') }
+        'python'      { @('/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0') }
+        'ahk'         { @('/silent') }
+        'chrome'      { @('/silent', '/install') }
+        'gdrive'      { @('--silent', '--desktop_shortcut') }
+        'antigravity' { @('/VERYSILENT', '/NORESTART') }
+        default       { @('/SILENT', '/NORESTART') }
+    }
+    Add-JobLog -LogList $LiveLogs -Message "> [OFFLINE] `"$PackagePath`" $($silentArgs -join ' ')"
+    return (Invoke-ProcessCapture -FilePath $PackagePath -Arguments $silentArgs -TimeoutSec 600 -LiveLogs $LiveLogs)
+}
+
+function Test-Win11ContextMenuInstalled {
+    try {
+        $regRoot = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
+        if (Test-Path -LiteralPath $regRoot) {
+            $hit = Get-ChildItem -LiteralPath $regRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Antigravity.BackOfficeContextMenu*' } | Select-Object -First 1
+            if ($null -ne $hit) { return $true }
+        }
+    } catch {
+    }
+    return $false
+}
+
+function Find-FreePort {
+    param([int]$Preferred = 0)
+    if ($Preferred -gt 0) {
+        return $Preferred
+    }
+    for ($p = 18900; $p -le 18950; $p++) {
+        $tcp = $null
+        try {
+            $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $p)
+            $tcp.Start()
+            $tcp.Stop()
+            return $p
+        } catch {
+            if ($null -ne $tcp) {
+                try { $tcp.Stop() } catch {}
+            }
+        }
+    }
+    throw "Nessuna porta libera trovata nel range 18900..18950."
+}
+
+function Invoke-ProcessCapture {
+    param(
+        [string]$FilePath,
+        [string[]]$Arguments,
+        [string]$WorkingDirectory = '',
+        [hashtable]$ExtraEnv = @{},
+        [int]$TimeoutSec = 300,
+        [object]$LiveLogs = $null
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $escapedArgs = @()
+    foreach ($a in $Arguments) {
+        if ($null -eq $a -or $a.Length -eq 0) {
+            $escapedArgs += '""'
+        } elseif ($a -match '[\s"]') {
+            $escapedArgs += ('"' + ($a -replace '"', '\"') + '"')
+        } else {
+            $escapedArgs += $a
+        }
+    }
+    $psi.Arguments = ($escapedArgs -join ' ')
+    if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory) -and (Test-Path -LiteralPath $WorkingDirectory -PathType Container)) {
+        $psi.WorkingDirectory = $WorkingDirectory
+    }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    foreach ($k in $ExtraEnv.Keys) {
+        $psi.EnvironmentVariables[$k] = [string]$ExtraEnv[$k]
+    }
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    try { $proc.StandardInput.Close() } catch {}
+
+    if ($null -ne $LiveLogs) {
+        $outLines = New-Object System.Collections.Generic.List[string]
+        $errLines = New-Object System.Collections.Generic.List[string]
+        $outTask = $proc.StandardOutput.ReadLineAsync()
+        $errTask = $proc.StandardError.ReadLineAsync()
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $lastOutSec = 0
+        $timedOut = $false
+
+        while ($true) {
+            if ($null -ne $outTask -and $outTask.IsCompleted) {
+                $line = $outTask.GetAwaiter().GetResult()
+                if ($null -eq $line) {
+                    $outTask = $null
+                } else {
+                    $outLines.Add($line)
+                    Add-JobLog -LogList $LiveLogs -Message $line
+                    $lastOutSec = [int]$sw.Elapsed.TotalSeconds
+                    $outTask = $proc.StandardOutput.ReadLineAsync()
+                }
+            }
+            if ($null -ne $errTask -and $errTask.IsCompleted) {
+                $line = $errTask.GetAwaiter().GetResult()
+                if ($null -eq $line) {
+                    $errTask = $null
+                } else {
+                    $errLines.Add($line)
+                    Add-JobLog -LogList $LiveLogs -Message $line
+                    $lastOutSec = [int]$sw.Elapsed.TotalSeconds
+                    $errTask = $proc.StandardError.ReadLineAsync()
+                }
+            }
+            if ($null -eq $outTask -and $null -eq $errTask -and $proc.HasExited) {
+                break
+            }
+            $nowSec = [int]$sw.Elapsed.TotalSeconds
+            if (($nowSec - $lastOutSec) -ge 10 -and (-not $proc.HasExited)) {
+                Add-JobLog -LogList $LiveLogs -Message "... operazione ancora in corso (${nowSec}s) ..."
+                $lastOutSec = $nowSec
+            }
+            if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) {
+                $timedOut = $true
+                try { $proc.Kill() } catch {}
+                break
+            }
+            Start-Sleep -Milliseconds 60
+        }
+
+        if ($timedOut) {
+            $msg = "Timeout dopo ${TimeoutSec}s: $FilePath $($psi.Arguments)"
+            [void]$LiveLogs.Add($msg)
+            return @{
+                ok        = $false
+                exit_code = -1
+                stdout    = ($outLines -join "`n").Trim()
+                stderr    = $msg
+            }
+        }
+        return @{
+            ok        = ($proc.ExitCode -eq 0)
+            exit_code = $proc.ExitCode
+            stdout    = ($outLines -join "`n").Trim()
+            stderr    = ($errLines -join "`n").Trim()
+        }
+    }
+
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $finished = $proc.WaitForExit($TimeoutSec * 1000)
+    if (-not $finished) {
+        try { $proc.Kill() } catch {}
+        return @{
+            ok        = $false
+            exit_code = -1
+            stdout    = ''
+            stderr    = "Timeout dopo ${TimeoutSec}s: $FilePath $($psi.Arguments)"
+        }
+    }
+    $outTxt = $stdoutTask.GetAwaiter().GetResult()
+    $errTxt = $stderrTask.GetAwaiter().GetResult()
+    return @{
+        ok        = ($proc.ExitCode -eq 0)
+        exit_code = $proc.ExitCode
+        stdout    = ($outTxt -replace "`r`n", "`n").Trim()
+        stderr    = ($errTxt -replace "`r`n", "`n").Trim()
+    }
+}
+
+function Get-CommandVersionLine {
+    param([string]$Exe, [string[]]$CmdArgs)
+    if ([string]::IsNullOrWhiteSpace($Exe)) { return '' }
+    try {
+        $r = Invoke-ProcessCapture -FilePath $Exe -Arguments $CmdArgs -TimeoutSec 8
+        $txt = if (-not [string]::IsNullOrWhiteSpace($r.stdout)) { $r.stdout } else { $r.stderr }
+        if ([string]::IsNullOrWhiteSpace($txt)) { return '' }
+        return ($txt -split "`n")[0].Trim()
+    } catch {
+        return ''
+    }
+}
+
+function Get-InstallerState {
+    param([string]$CurrentBaseDir)
+    Refresh-ProcessPath
+
+    $wingetExe = Resolve-ExePath -Names @('winget.exe', 'winget') -Candidates @()
+    $gitExe    = Resolve-ExePath -Names @('git.exe', 'git') -Candidates @(
+        (Join-Path $env:ProgramFiles 'Git\cmd\git.exe')
+    )
+    $pyExe     = Resolve-PythonExe
+    $nodeInfo  = Resolve-NodeAndNpm
+    $nodeExe   = $nodeInfo.node
+    $npmExe    = $nodeInfo.npm
+    $ahkExe    = Resolve-ExePath -Names @('AutoHotkey64.exe') -Candidates @(
+        (Join-Path $env:ProgramFiles 'AutoHotkey\v2\AutoHotkey64.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\AutoHotkey\v2\AutoHotkey64.exe')
+    )
+    $chromeExe = Resolve-ExePath -Names @('chrome.exe') -Candidates @(
+        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+    )
+    $agyExe    = Resolve-ExePath -Names @('Antigravity.exe') -Candidates @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\antigravity\Antigravity.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Antigravity\Antigravity.exe'),
+        (Join-Path $env:ProgramFiles 'Antigravity\Antigravity.exe')
+    )
+    $gdrivePath = $null
+    $gdriveVer  = ''
+    $gdriveRoot = if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) { Join-Path $env:ProgramFiles 'Google\Drive File Stream' } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($gdriveRoot) -and (Test-Path -LiteralPath $gdriveRoot -PathType Container)) {
+        $verDirs = Get-ChildItem -LiteralPath $gdriveRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+\.\d+' } | Sort-Object Name -Descending
+        foreach ($vd in $verDirs) {
+            $exeCand = Join-Path $vd.FullName 'GoogleDriveFS.exe'
+            if (Test-Path -LiteralPath $exeCand -PathType Leaf) {
+                $gdrivePath = $exeCand
+                $gdriveVer  = $vd.Name
+                break
+            }
+        }
+        if (-not $gdrivePath) {
+            $launchBat = Join-Path $gdriveRoot 'launch.bat'
+            if (Test-Path -LiteralPath $launchBat -PathType Leaf) {
+                $gdrivePath = $launchBat
+            }
+        }
+    }
+
+    $effEngine = Resolve-EffectiveEngineRoot -CurrentBaseDir $CurrentBaseDir -FallbackEngineRoot $EngineRoot
+    $enginePresent = Test-Path -LiteralPath (Join-Path $effEngine 'tools\setup_backoffice_env.py') -PathType Leaf
+
+    $engineBranch = ''
+    if ($gitExe -and $enginePresent -and (Test-Path -LiteralPath (Join-Path $effEngine '.git'))) {
+        $br = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $effEngine, 'rev-parse', '--abbrev-ref', 'HEAD') -TimeoutSec 8
+        if ($br.ok) { $engineBranch = $br.stdout }
+    }
+
+    $userRepos = @()
+    if (Test-Path -LiteralPath $CurrentBaseDir -PathType Container) {
+        Get-ChildItem -LiteralPath $CurrentBaseDir -Directory -Filter 'back-office-utente-*' -ErrorAction SilentlyContinue | ForEach-Object {
+            $userRepos += $_.FullName
+        }
+    }
+
+    $pinFile = Join-Path $effEngine '.backoffice_workspace.json'
+    $pwPkg   = Join-Path $env:USERPROFILE '.antigravity-tools\node_modules\playwright\package.json'
+    $gaFile  = Join-Path $env:USERPROFILE '.gemini\config\AGENTS.md'
+    $sidecarServer = Join-Path $effEngine 'docx_preview_sidecar\server.mjs'
+    $pluginSettings = Join-Path $effEngine '.agents\plugins\backoffice-suite\dist\settings.html'
+    $pluginMcp = Join-Path $effEngine '.agents\plugins\backoffice-suite\bin\mcp-server.mjs'
+    $sidecarReady = (Test-Path -LiteralPath $sidecarServer -PathType Leaf) -and (Test-Path -LiteralPath $pluginSettings -PathType Leaf) -and (Test-Path -LiteralPath $pluginMcp -PathType Leaf)
+    $engineSshPub = Join-Path $env:USERPROFILE '.ssh\backoffice_engine_readonly_ed25519.pub'
+    $engineSshKeyOk = Test-Path -LiteralPath $engineSshPub -PathType Leaf
+    $engineSshPubText = if ($engineSshKeyOk) { (Get-Content -LiteralPath $engineSshPub -Raw -Encoding UTF8 -ErrorAction SilentlyContinue).Trim() } else { '' }
+    $cuPrebuilt = Join-Path $effEngine '.agents\plugins\computer-use\bin\prebuilt\ComputerUseWorker.exe'
+    $cuCacheDir = Join-Path $effEngine '.agents\plugins\computer-use\bin\cache'
+    $cuReady = (Test-Path -LiteralPath $cuPrebuilt -PathType Leaf)
+    if (-not $cuReady -and (Test-Path -LiteralPath $cuCacheDir -PathType Container)) {
+        $cuHit = Get-ChildItem -LiteralPath $cuCacheDir -File -Filter 'ComputerUseWorker_*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $cuHit) { $cuReady = $true }
+    }
+    $startupDir = [Environment]::GetFolderPath('Startup')
+    $ahkLnk  = if ($startupDir) { Join-Path $startupDir 'BackOfficeSuiteAHK.lnk' } else { '' }
+    $agyLnk  = if ($startupDir) { Join-Path $startupDir 'AntigravityTrayAutostart.lnk' } else { '' }
+    $sendToLnk = Join-Path $env:APPDATA 'Microsoft\Windows\SendTo\Aprilo in Antigravity.lnk'
+    $sendToOk  = Test-Path -LiteralPath $sendToLnk -PathType Leaf
+    $win11CtxOk = Test-Win11ContextMenuInstalled
+    $agySettings = Get-AntigravityAppSettings
+    $agyRunInBg = [bool]$agySettings.run_in_background
+    $agyKeepAwake = [bool]$agySettings.keep_computer_awake
+    $chromeMcpOk = Test-ChromeDevToolsMcpConfigured
+    $globalPluginsDir = Join-Path $env:USERPROFILE '.gemini\config\plugins'
+    $suitePluginsSynced = (Test-Path -LiteralPath (Join-Path $globalPluginsDir 'backoffice-suite\plugin.json') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $globalPluginsDir 'computer-use\plugin.json') -PathType Leaf)
+    $suitePluginsEnabled = Test-SuitePluginsEnabled
+
+    $vaultGmailPass = $false
+    $vaultGmailEmail = ''
+    $vaultTgToken = $false
+    if ($pyExe -and $enginePresent) {
+        try {
+            $vCode = "import json; from tools import credentials_manager as cm, workspace_paths as wp; c = cm.load_secrets_cache() or {}; env = c.get('env') or {}; prof_p = wp.get_user_config_dir() / 'profilo_azienda.json'; prof = json.loads(prof_p.read_text(encoding='utf-8')) if prof_p.exists() else {}; accs = (prof.get('canali') or {}).get('email') or prof.get('email_accounts') or []; gm = next((a.get('email','') for a in accs if isinstance(a, dict) and (a.get('alias')=='gmail_principale' or a.get('provider')=='gmail')), ''); print(json.dumps({'gmail_pass': bool(str(env.get('EMAIL_PASS_GMAIL_PRINCIPALE','')).strip()), 'gmail_email': gm, 'tg_token': bool(str(env.get('TELEGRAM_BOT_TOKEN','')).strip())}))"
+            $rV = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $vCode) -WorkingDirectory $effEngine -TimeoutSec 6
+            if ($rV.ok -and -not [string]::IsNullOrWhiteSpace($rV.stdout)) {
+                $vObj = $rV.stdout | ConvertFrom-Json
+                if ($null -ne $vObj) {
+                    $vaultGmailPass = [bool]$vObj.gmail_pass
+                    if ($null -ne $vObj.gmail_email) { $vaultGmailEmail = [string]$vObj.gmail_email }
+                    $vaultTgToken = [bool]$vObj.tg_token
+                }
+            }
+        } catch {
+        }
+    }
+
+    $locGit    = Find-LocalPackageInstaller 'git'
+    $locPy     = Find-LocalPackageInstaller 'python'
+    $locNode   = Find-LocalPackageInstaller 'node'
+    $locAhk    = Find-LocalPackageInstaller 'ahk'
+    $locChrome = Find-LocalPackageInstaller 'chrome'
+    $locGdrive = Find-LocalPackageInstaller 'gdrive'
+    $locAgy    = Find-LocalPackageInstaller 'antigravity'
+
+    $wordTaskOk = $false
+    $engineAutoUpdateTaskOk = $false
+    try {
+        $t = Get-ScheduledTask -TaskName 'AntigravityWordServer' -ErrorAction SilentlyContinue
+        if ($null -ne $t) { $wordTaskOk = $true }
+        $te = Get-ScheduledTask -TaskName 'AntigravityEngineAutoUpdate' -ErrorAction SilentlyContinue
+        if ($null -ne $te) { $engineAutoUpdateTaskOk = $true }
+    } catch {
+    }
+
+    $sidecarOnline = $false
+    try {
+        $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:3016/api/list-docs' -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
+        if ($resp.StatusCode -eq 200) { $sidecarOnline = $true }
+    } catch {
+    }
+
+    $pyDepsOk = $false
+    if ($pyExe) {
+        $chk = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', 'import importlib.util; mods=["cryptography","openpyxl","fitz","fastembed"]; print("OK" if all(importlib.util.find_spec(m) for m in mods) else "MISSING")') -TimeoutSec 10
+        if ($chk.ok -and $chk.stdout -match 'OK') { $pyDepsOk = $true }
+    }
+
+    return [ordered]@{
+        ok                    = $true
+        dry_run               = [bool]$DryRun
+        log_file              = $LogFilePath
+        base_dir              = $CurrentBaseDir
+        engine_root           = $effEngine
+        effective_engine_root = $effEngine
+        engine_present        = $enginePresent
+        engine_branch         = $engineBranch
+        engine_ssh_key        = $engineSshKeyOk
+        engine_ssh_pubkey     = $engineSshPubText
+        user_repos            = $userRepos
+        prereqs     = [ordered]@{
+            winget      = [ordered]@{ ok = [bool]$wingetExe; path = $wingetExe; version = (Get-CommandVersionLine $wingetExe @('--version')) }
+            git         = [ordered]@{ ok = [bool]$gitExe;    path = $gitExe;    version = (Get-CommandVersionLine $gitExe @('--version')); winget_id = 'Git.Git'; key = 'git'; local_installer = $(if ($locGit) { [System.IO.Path]::GetFileName($locGit) } else { '' }) }
+            python      = [ordered]@{ ok = [bool]$pyExe;     path = $pyExe;     version = (Get-CommandVersionLine $pyExe @('--version')); winget_id = 'Python.Python.3.12'; key = 'python'; local_installer = $(if ($locPy) { [System.IO.Path]::GetFileName($locPy) } else { '' }) }
+            node        = [ordered]@{ ok = [bool]$nodeExe;   path = $nodeExe;   version = (Get-CommandVersionLine $nodeExe @('--version')); winget_id = 'OpenJS.NodeJS.LTS'; key = 'node'; local_installer = $(if ($locNode) { [System.IO.Path]::GetFileName($locNode) } else { '' }) }
+            npm         = [ordered]@{ ok = [bool]$npmExe;    path = $npmExe }
+            ahk         = [ordered]@{ ok = [bool]$ahkExe;    path = $ahkExe;    winget_id = 'AutoHotkey.AutoHotkey'; key = 'ahk'; local_installer = $(if ($locAhk) { [System.IO.Path]::GetFileName($locAhk) } else { '' }) }
+            chrome      = [ordered]@{ ok = [bool]$chromeExe; path = $chromeExe; winget_id = 'Google.Chrome'; key = 'chrome'; local_installer = $(if ($locChrome) { [System.IO.Path]::GetFileName($locChrome) } else { '' }) }
+            gdrive      = [ordered]@{ ok = [bool]$gdrivePath; path = $gdrivePath; version = $gdriveVer; winget_id = 'Google.GoogleDrive'; key = 'gdrive'; local_installer = $(if ($locGdrive) { [System.IO.Path]::GetFileName($locGdrive) } else { '' }) }
+            antigravity = [ordered]@{ ok = [bool]$agyExe;    path = $agyExe;    key = 'antigravity'; local_installer = $(if ($locAgy) { [System.IO.Path]::GetFileName($locAgy) } else { '' }) }
+        }
+        deps        = [ordered]@{
+            python_packages    = $pyDepsOk
+            sidecar_ready      = $sidecarReady
+            playwright_js      = (Test-Path -LiteralPath $pwPkg -PathType Leaf)
+            computer_use_ready = $cuReady
+        }
+        windows     = [ordered]@{
+            workspace_pin          = (Test-Path -LiteralPath $pinFile -PathType Leaf)
+            global_agents          = (Test-Path -LiteralPath $gaFile -PathType Leaf)
+            word_server_task       = $wordTaskOk
+            engine_autoupdate_task = $engineAutoUpdateTaskOk
+            ahk_startup            = (-not [string]::IsNullOrWhiteSpace($ahkLnk) -and (Test-Path -LiteralPath $ahkLnk -PathType Leaf))
+            antigravity_tray       = (-not [string]::IsNullOrWhiteSpace($agyLnk) -and (Test-Path -LiteralPath $agyLnk -PathType Leaf))
+            antigravity_run_in_bg  = $agyRunInBg
+            antigravity_keep_awake = $agyKeepAwake
+            chrome_devtools_mcp    = $chromeMcpOk
+            suite_plugins_synced   = $suitePluginsSynced
+            suite_plugins_enabled  = $suitePluginsEnabled
+            win11_context_menu     = $win11CtxOk
+            sendto_shortcut        = $sendToOk
+            context_menu_ok        = ($win11CtxOk -or $sendToOk)
+        }
+        vault       = [ordered]@{
+            gmail_app_password_saved = $vaultGmailPass
+            gmail_email              = $vaultGmailEmail
+            telegram_bot_token_saved = $vaultTgToken
+        }
+        health      = [ordered]@{
+            sidecar_3016_online = $sidecarOnline
+        }
+    }
+}
+
+function Invoke-WizardStep {
+    param(
+        [string]$Step,
+        [object]$Params,
+        [string]$CurrentBaseDir,
+        [bool]$IsDryRun = $false,
+        [string]$FallbackEngineRoot = '',
+        [object]$LiveLogs = $null,
+        [hashtable]$JobRef = $null
+    )
+    Refresh-ProcessPath
+
+    if ($null -ne $JobRef) {
+        $logs = $JobRef['logs']
+    } elseif ($null -ne $LiveLogs) {
+        $logs = $LiveLogs
+    } else {
+        $logs = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+    }
+    $ok = $true
+    $exitCode = 0
+
+    $gitExe   = Resolve-ExePath -Names @('git.exe', 'git') -Candidates @((Join-Path $env:ProgramFiles 'Git\cmd\git.exe'))
+    $pyExe    = Resolve-PythonExe
+    $nodeInfo = Resolve-NodeAndNpm
+    $npmExe   = $nodeInfo.npm
+    Add-DirToProcessPath $gitExe
+    Add-DirToProcessPath $pyExe
+    Add-DirToProcessPath $nodeInfo.node
+    Add-DirToProcessPath $npmExe
+
+    $effEngine = Resolve-EffectiveEngineRoot -CurrentBaseDir $CurrentBaseDir -FallbackEngineRoot $FallbackEngineRoot
+    $setupScript = Join-Path $effEngine 'tools\setup_backoffice_env.py'
+    $WINGET_ALREADY_INSTALLED = -1978335189
+
+    switch ($Step) {
+        'install-prereq' {
+            $wingetId = ''
+            $pkgKey = ''
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['winget_id']) {
+                $wingetId = [string]$Params.winget_id
+            }
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['key']) {
+                $pkgKey = [string]$Params.key
+            }
+            if ([string]::IsNullOrWhiteSpace($pkgKey) -and -not [string]::IsNullOrWhiteSpace($wingetId)) {
+                $idToKey = @{
+                    'Git.Git' = 'git'; 'Python.Python.3.12' = 'python'; 'OpenJS.NodeJS.LTS' = 'node';
+                    'AutoHotkey.AutoHotkey' = 'ahk'; 'Google.Chrome' = 'chrome'; 'Google.GoogleDrive' = 'gdrive'
+                }
+                if ($idToKey.ContainsKey($wingetId)) { $pkgKey = $idToKey[$wingetId] }
+            }
+            $localPkg = if (-not [string]::IsNullOrWhiteSpace($pkgKey)) { Find-LocalPackageInstaller $pkgKey } else { $null }
+            if ($localPkg) {
+                Set-JobProgress -JobRef $JobRef -TaskLabel "Installazione offline $pkgKey..."
+                if ($IsDryRun) {
+                    Add-JobLog -LogList $logs -Message "[DRY-RUN] Installazione offline simulata da: $localPkg"
+                } else {
+                    $r = Install-LocalPackage -Key $pkgKey -PackagePath $localPkg -LiveLogs $logs
+                    $ok = $r.ok; $exitCode = $r.exit_code
+                    Refresh-ProcessPath
+                }
+                Set-JobProgress -JobRef $JobRef -BumpState
+            } elseif ($pkgKey -eq 'antigravity') {
+                $dlUrl = 'https://antigravity.google/download'
+                if ($IsDryRun) {
+                    Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura pagina download Antigravity: $dlUrl"
+                } else {
+                    Start-Process $dlUrl
+                    Add-JobLog -LogList $logs -Message "Aperta pagina download Antigravity: $dlUrl. Installa Antigravity e poi clicca Aggiorna Stato."
+                }
+            } elseif ([string]::IsNullOrWhiteSpace($wingetId)) {
+                Add-JobLog -LogList $logs -Message 'winget_id o pacchetto locale mancante.'
+                return @{ ok = $false; step = $Step; dry_run = $IsDryRun; exit_code = 1; logs = @($logs) }
+            } else {
+                $wArgs = @('install', '--id', $wingetId, '-e', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+                Add-JobLog -LogList $logs -Message "> winget $($wArgs -join ' ')"
+                if ($IsDryRun) {
+                    Add-JobLog -LogList $logs -Message "[DRY-RUN] Comando simulato senza modifiche al sistema."
+                } else {
+                    $wingetExe = Resolve-ExePath -Names @('winget.exe', 'winget') -Candidates @()
+                    if (-not $wingetExe) {
+                        $ok = $false; $exitCode = 1; Add-JobLog -LogList $logs -Message 'ERRORE: winget non trovato su questo PC.'
+                    } else {
+                        $r = Invoke-ProcessCapture -FilePath $wingetExe -Arguments $wArgs -TimeoutSec 600 -LiveLogs $logs
+                        if ($r.ok -or $r.exit_code -eq $WINGET_ALREADY_INSTALLED) {
+                            $ok = $true; $exitCode = 0
+                            if ($r.exit_code -eq $WINGET_ALREADY_INSTALLED) {
+                                Add-JobLog -LogList $logs -Message "OK: $wingetId risulta gia' installato/aggiornato."
+                            }
+                        } else {
+                            $ok = $false; $exitCode = $r.exit_code
+                        }
+                        Refresh-ProcessPath
+                    }
+                }
+                Set-JobProgress -JobRef $JobRef -BumpState
+            }
+        }
+        'install-all-prereqs' {
+            $stNow = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
+            $pMap = $stNow.prereqs
+            $keys = @('git', 'python', 'node', 'ahk', 'chrome', 'gdrive', 'antigravity')
+            $missing = New-Object System.Collections.Generic.List[object]
+            foreach ($k in $keys) {
+                $item = $pMap[$k]
+                if ($null -ne $item -and (-not [bool]$item.ok)) {
+                    $hasLocal = -not [string]::IsNullOrWhiteSpace([string]$item.local_installer)
+                    $hasWinget = ($null -ne $item.winget_id) -and (-not [string]::IsNullOrWhiteSpace([string]$item.winget_id))
+                    if ($hasLocal -or $hasWinget) {
+                        $missing.Add($item)
+                    }
+                }
+            }
+            if ($missing.Count -eq 0) {
+                Add-JobLog -LogList $logs -Message "Tutti i prerequisiti automatici sono gia' installati."
+            } else {
+                $wingetExe = Resolve-ExePath -Names @('winget.exe', 'winget') -Candidates @()
+                $idxPkg = 0
+                $totPkg = $missing.Count
+                foreach ($m in $missing) {
+                    $idxPkg++
+                    $pKey = [string]$m.key
+                    $wid = if ($null -ne $m.winget_id) { [string]$m.winget_id } else { '' }
+                    $localPkg = Find-LocalPackageInstaller $pKey
+                    if ($localPkg) {
+                        Set-JobProgress -JobRef $JobRef -TaskLabel "Installazione offline $pKey ($idxPkg/$totPkg)..."
+                        if ($IsDryRun) {
+                            Add-JobLog -LogList $logs -Message "[DRY-RUN] Installazione offline simulata per $pKey da $localPkg."
+                        } else {
+                            $r = Install-LocalPackage -Key $pKey -PackagePath $localPkg -LiveLogs $logs
+                            if (-not $r.ok) {
+                                $ok = $false; $exitCode = $r.exit_code
+                                Add-JobLog -LogList $logs -Message "AVVISO: installazione offline $pKey terminata con codice $($r.exit_code)."
+                            }
+                            Refresh-ProcessPath
+                        }
+                    } elseif (-not [string]::IsNullOrWhiteSpace($wid)) {
+                        Set-JobProgress -JobRef $JobRef -TaskLabel "Installazione $wid ($idxPkg/$totPkg)..."
+                        $wArgs = @('install', '--id', $wid, '-e', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+                        Add-JobLog -LogList $logs -Message "> winget $($wArgs -join ' ')"
+                        if ($IsDryRun) {
+                            Add-JobLog -LogList $logs -Message "[DRY-RUN] Installazione simulata per $wid."
+                        } elseif (-not $wingetExe) {
+                            $ok = $false; $exitCode = 1; Add-JobLog -LogList $logs -Message 'ERRORE: winget non trovato su questo PC.'
+                        } else {
+                            $r = Invoke-ProcessCapture -FilePath $wingetExe -Arguments $wArgs -TimeoutSec 600 -LiveLogs $logs
+                            if ($r.exit_code -eq $WINGET_ALREADY_INSTALLED) {
+                                Add-JobLog -LogList $logs -Message "OK: $wid risulta gia' installato/aggiornato."
+                            } elseif (-not $r.ok) {
+                                $ok = $false
+                                $exitCode = $r.exit_code
+                                Add-JobLog -LogList $logs -Message "AVVISO: installazione $wid terminata con codice $($r.exit_code)."
+                            }
+                            Refresh-ProcessPath
+                        }
+                    }
+                    Set-JobProgress -JobRef $JobRef -BumpState
+                }
+            }
+        }
+        'setup-engine-ssh-key' {
+            $repoSlug = 'andryxTS/back-office-agents-suite'
+            $deployUrl = "https://github.com/$repoSlug/settings/keys"
+            $remoteSsh = "git@github-backoffice-engine:$repoSlug.git"
+            $sshDir = Join-Path $env:USERPROFILE '.ssh'
+            $keyPath = Join-Path $sshDir 'backoffice_engine_readonly_ed25519'
+            $pubPath = "$keyPath.pub"
+            $pubKeyOut = ''
+
+            if ((Test-Path -LiteralPath $setupScript -PathType Leaf) -and $pyExe) {
+                $sshArgs = @($setupScript, 'setup-engine-ssh-key', '--copy-clipboard', '--json')
+                [void]$logs.Add("> python $($sshArgs -join ' ')")
+                if ($IsDryRun) {
+                    [void]$logs.Add('[DRY-RUN] Simulazione generazione Deploy Key RO tramite setup_backoffice_env.py.')
+                    if (Test-Path -LiteralPath $pubPath -PathType Leaf) {
+                        $pubKeyOut = (Get-Content -LiteralPath $pubPath -Raw -Encoding UTF8).Trim()
+                    }
+                } else {
+                    $rSsh = Invoke-ProcessCapture -FilePath $pyExe -Arguments $sshArgs -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
+                    if (-not $rSsh.ok) { $ok = $false; $exitCode = $rSsh.exit_code }
+                    if (Test-Path -LiteralPath $pubPath -PathType Leaf) {
+                        $pubKeyOut = (Get-Content -LiteralPath $pubPath -Raw -Encoding UTF8).Trim()
+                    }
+                }
+            } else {
+                [void]$logs.Add("> ssh-keygen -t ed25519 -N '' -C 'backoffice-engine-ro-$env:COMPUTERNAME' -f `"$keyPath`"")
+                if ($IsDryRun) {
+                    [void]$logs.Add('[DRY-RUN] Simulazione generazione Deploy Key RO (PC vergine pre-clone).')
+                } else {
+                    $sshKeygen = Resolve-ExePath -Names @('ssh-keygen.exe') -Candidates @(
+                        (Join-Path $env:WINDIR 'System32\OpenSSH\ssh-keygen.exe')
+                    )
+                    if (-not $sshKeygen) {
+                        $ok = $false; $exitCode = 1; [void]$logs.Add('ERRORE: ssh-keygen.exe non trovato (OpenSSH Client Windows).')
+                    } else {
+                        if (-not (Test-Path -LiteralPath $sshDir -PathType Container)) {
+                            New-Item -ItemType Directory -Path $sshDir -Force | Out-Null
+                        }
+                        if (-not (Test-Path -LiteralPath $keyPath -PathType Leaf) -or -not (Test-Path -LiteralPath $pubPath -PathType Leaf)) {
+                            $rKg = Invoke-ProcessCapture -FilePath $sshKeygen -Arguments @('-t', 'ed25519', '-N', '', '-C', "backoffice-engine-ro-$env:COMPUTERNAME", '-f', $keyPath) -TimeoutSec 20 -LiveLogs $logs
+                            if (-not $rKg.ok) { $ok = $false; $exitCode = $rKg.exit_code }
+                        }
+                        if ($ok -and (Test-Path -LiteralPath $pubPath -PathType Leaf)) {
+                            $pubKeyOut = (Get-Content -LiteralPath $pubPath -Raw -Encoding UTF8).Trim()
+                            $posixKey = ($keyPath -replace '\\', '/')
+                            $cfgPath = Join-Path $sshDir 'config'
+                            $block = @(
+                                '# BEGIN BACKOFFICE-ENGINE-UPDATE',
+                                'Host github-backoffice-engine',
+                                '    HostName github.com',
+                                '    User git',
+                                "    IdentityFile `"$posixKey`"",
+                                '    IdentitiesOnly yes',
+                                '    StrictHostKeyChecking accept-new',
+                                '# END BACKOFFICE-ENGINE-UPDATE'
+                            ) -join "`n"
+                            $existing = if (Test-Path -LiteralPath $cfgPath -PathType Leaf) { Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 } else { '' }
+                            $rx = '(?ms)^# BEGIN BACKOFFICE-ENGINE-UPDATE\r?\n.*?^# END BACKOFFICE-ENGINE-UPDATE\r?\n?'
+                            if ($existing -match $rx) {
+                                $updated = [regex]::Replace($existing, $rx, $block + "`n")
+                            } else {
+                                $sep = if (-not [string]::IsNullOrWhiteSpace($existing)) { "`n`n" } else { '' }
+                                $updated = $existing.TrimEnd() + $sep + $block + "`n"
+                            }
+                            [System.IO.File]::WriteAllText($cfgPath, $updated, (New-Object System.Text.UTF8Encoding($false)))
+                            try { Set-Clipboard -Value $pubKeyOut } catch {}
+                            [void]$logs.Add('OK: Chiave SSH RO generata, ~/.ssh/config aggiornato e chiave pubblica copiata negli appunti.')
+                        }
+                    }
+                }
+            }
+            return @{
+                ok                     = $ok
+                step                   = $Step
+                dry_run                = $IsDryRun
+                exit_code              = $exitCode
+                logs                   = @($logs)
+                public_key             = $pubKeyOut
+                remote_url             = $remoteSsh
+                github_deploy_keys_url = $deployUrl
+            }
+        }
+        'test-engine-ssh' {
+            $sshExe = Resolve-ExePath -Names @('ssh.exe') -Candidates @(
+                (Join-Path $env:WINDIR 'System32\OpenSSH\ssh.exe'),
+                (Join-Path $env:ProgramFiles 'Git\usr\bin\ssh.exe')
+            )
+            [void]$logs.Add('> ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new git@github-backoffice-engine')
+            if ($IsDryRun) {
+                [void]$logs.Add('[DRY-RUN] Test connessione SSH simulato.')
+            } elseif (-not $sshExe) {
+                $ok = $false; $exitCode = 1; [void]$logs.Add('ERRORE: ssh.exe non trovato.')
+            } else {
+                $rT = Invoke-ProcessCapture -FilePath $sshExe -Arguments @('-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new', 'git@github-backoffice-engine') -TimeoutSec 20 -LiveLogs $logs
+                $combined = "$($rT.stdout)`n$($rT.stderr)"
+                if ($combined -match 'successfully authenticated') {
+                    $ok = $true; $exitCode = 0
+                    Add-JobLog -LogList $logs -Message 'OK: Autenticazione SSH GitHub verificata! Puoi procedere con il clone Engine.'
+                } elseif ($combined -match 'Could not resolve hostname') {
+                    $ok = $false; $exitCode = if ($rT.exit_code -ne 0) { $rT.exit_code } else { 255 }
+                    Add-JobLog -LogList $logs -Message "ERRORE: ~/.ssh/config non contiene l'alias github-backoffice-engine (o ha encoding non valido). Clicca di nuovo 'Genera & Copia Chiave SSH Engine (RO)' e riprova."
+                } else {
+                    $ok = $false; $exitCode = if ($rT.exit_code -ne 0) { $rT.exit_code } else { 1 }
+                    Add-JobLog -LogList $logs -Message 'ERRORE: GitHub non ha ancora autorizzato la Deploy Key. Aggiungi la chiave pubblica su GitHub -> Settings -> Deploy keys (sola lettura) e riprova.'
+                }
+            }
+        }
+        'open-deploy-keys-url' {
+            $deployUrl = 'https://github.com/andryxTS/back-office-agents-suite/settings/keys'
+            if ($IsDryRun) {
+                [void]$logs.Add("[DRY-RUN] Apertura simulata: $deployUrl")
+            } else {
+                Start-Process $deployUrl
+                [void]$logs.Add("Aperta pagina GitHub Deploy Keys: $deployUrl")
+            }
+        }
+        'setup-repos' {
+            $slug = 'azienda'
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['slug'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.slug)) {
+                $rawSlug = ([string]$Params.slug).Trim().ToLowerInvariant()
+                $slug = (($rawSlug -replace '\s+', '-') -replace '[^a-z0-9_-]', '').Trim('-')
+                if ($slug.Length -lt 2) { $slug = 'azienda' }
+                if ($slug -ne $rawSlug) {
+                    Add-JobLog -LogList $logs -Message "Slug normalizzato automaticamente: '$rawSlug' -> '$slug'"
+                }
+            }
+            $base = $CurrentBaseDir
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['base_dir'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.base_dir)) {
+                $base = ([string]$Params.base_dir).Trim()
+            }
+            $repoUrl = 'https://github.com/andryxTS/back-office-agents-engine.git'
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['repo_url'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.repo_url)) {
+                $repoUrl = ([string]$Params.repo_url).Trim()
+            }
+            $branch = 'release'
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['branch'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.branch)) {
+                $branch = ([string]$Params.branch).Trim()
+            }
+
+            $targetEngine = Resolve-EffectiveEngineRoot -CurrentBaseDir $base -FallbackEngineRoot $FallbackEngineRoot
+            $targetSetup  = Join-Path $targetEngine 'tools\setup_backoffice_env.py'
+            if (-not (Test-Path -LiteralPath $targetSetup -PathType Leaf)) {
+                if ((Test-Path -LiteralPath $targetEngine -PathType Container) -and (@(Get-ChildItem -LiteralPath $targetEngine -Force -ErrorAction SilentlyContinue).Count -gt 0)) {
+                    $ok = $false; $exitCode = 1
+                    [void]$logs.Add("ERRORE: la cartella '$targetEngine' esiste gia' e non e' vuota, ma non contiene tools\setup_backoffice_env.py. Rimuovila o svuotala prima di clonare.")
+                } else {
+                    [void]$logs.Add("> git clone --branch $branch `"$repoUrl`" `"$targetEngine`"")
+                    if ($IsDryRun) {
+                        [void]$logs.Add('[DRY-RUN] Simulazione clone Engine (branch ' + $branch + ').')
+                    } else {
+                        if (-not $gitExe) {
+                            $ok = $false; $exitCode = 1; [void]$logs.Add('ERRORE: Git non trovato. Completa prima lo Step 1.')
+                        } else {
+                            if (-not (Test-Path -LiteralPath $base -PathType Container)) {
+                                New-Item -ItemType Directory -Path $base -Force | Out-Null
+                            }
+                            $rClone = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('clone', '--progress', '--branch', $branch, $repoUrl, $targetEngine) -ExtraEnv @{ GIT_TERMINAL_PROMPT = '0' } -TimeoutSec 300 -LiveLogs $logs
+                            if (-not $rClone.ok) { $ok = $false; $exitCode = $rClone.exit_code }
+                        }
+                    }
+                }
+            }
+
+            if ($ok) {
+                $scafArgs = @($targetSetup, 'scaffold-user-repo', '--slug', $slug, '--base-dir', $base, '--git-init', '--json')
+                $cfgArgs  = @($targetSetup, 'configure-paths', '--base-dir', $base, '--slug', $slug, '--json')
+                if ($IsDryRun) {
+                    $scafArgs += '--dry-run'
+                    $cfgArgs  += '--dry-run'
+                }
+                [void]$logs.Add("> python $($scafArgs -join ' ')")
+                if (-not $pyExe) {
+                    $ok = $false; $exitCode = 1; [void]$logs.Add('ERRORE: Python reale non trovato. Completa prima lo Step 1.')
+                } elseif (-not (Test-Path -LiteralPath $targetSetup -PathType Leaf) -and $IsDryRun) {
+                    [void]$logs.Add('[DRY-RUN] setup_backoffice_env.py sara'' eseguito dopo il clone Engine.')
+                } else {
+                    $r1 = Invoke-ProcessCapture -FilePath $pyExe -Arguments $scafArgs -WorkingDirectory $targetEngine -TimeoutSec 60 -LiveLogs $logs
+                    if (-not $r1.ok) { $ok = $false; $exitCode = $r1.exit_code }
+
+                    if ($ok) {
+                        [void]$logs.Add("> python $($cfgArgs -join ' ')")
+                        $r2 = Invoke-ProcessCapture -FilePath $pyExe -Arguments $cfgArgs -WorkingDirectory $targetEngine -TimeoutSec 60 -LiveLogs $logs
+                        if (-not $r2.ok) { $ok = $false; $exitCode = $r2.exit_code }
+                    }
+                }
+            }
+        }
+        'install-deps' {
+            $depsArgs = @($setupScript, 'install-deps', '--warmup-memory-model', '--json')
+            $pwArgs   = @($setupScript, 'install-playwright', '--json')
+            if ($IsDryRun) {
+                $depsArgs += '--dry-run'
+                $pwArgs   += '--dry-run'
+            }
+            $sidecarDir = Join-Path $effEngine 'docx_preview_sidecar'
+            $cuBuild    = Join-Path $effEngine '.agents\plugins\computer-use\build.ps1'
+
+            if (-not $pyExe) {
+                $ok = $false; $exitCode = 1; [void]$logs.Add('ERRORE: Python reale non trovato.')
+            } elseif (-not (Test-Path -LiteralPath $setupScript -PathType Leaf)) {
+                $ok = $false; $exitCode = 1; [void]$logs.Add("ERRORE: Engine non trovato ($setupScript). Completa prima lo Step 2.")
+            } else {
+                Set-JobProgress -JobRef $JobRef -TaskLabel 'Installazione librerie Python e modello ONNX...'
+                Add-JobLog -LogList $logs -Message "> python $($depsArgs -join ' ')"
+                $r1 = Invoke-ProcessCapture -FilePath $pyExe -Arguments $depsArgs -WorkingDirectory $effEngine -TimeoutSec 720 -LiveLogs $logs
+                if (-not $r1.ok) { $ok = $false; $exitCode = $r1.exit_code }
+                Set-JobProgress -JobRef $JobRef -BumpState
+
+                if ($ok) {
+                    if (Test-Path -LiteralPath (Join-Path $sidecarDir 'package.json') -PathType Leaf) {
+                        Set-JobProgress -JobRef $JobRef -TaskLabel 'Installazione dipendenze sidecar Node...'
+                        Add-JobLog -LogList $logs -Message "> npm --prefix `"$sidecarDir`" install --omit=dev"
+                        if ($IsDryRun) {
+                            Add-JobLog -LogList $logs -Message '[DRY-RUN] Skip esecuzione npm install sidecar.'
+                        } elseif ($npmExe) {
+                            $r2 = Invoke-ProcessCapture -FilePath $npmExe -Arguments @('--prefix', $sidecarDir, 'install', '--omit=dev', '--no-audit', '--no-fund') -WorkingDirectory $sidecarDir -TimeoutSec 300 -LiveLogs $logs
+                            if (-not $r2.ok) { $ok = $false; $exitCode = $r2.exit_code }
+                        } else {
+                            Add-JobLog -LogList $logs -Message 'NOTA: npm non trovato, skip installazione sidecar.'
+                        }
+                    } else {
+                        Add-JobLog -LogList $logs -Message 'OK: docx_preview_sidecar non richiede dipendenze npm esterne (stdlib Node + vendor/).'
+                    }
+                    Set-JobProgress -JobRef $JobRef -BumpState
+                }
+
+                if ($ok) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Installazione Playwright JS...'
+                    Add-JobLog -LogList $logs -Message "> python $($pwArgs -join ' ')"
+                    $r3 = Invoke-ProcessCapture -FilePath $pyExe -Arguments $pwArgs -WorkingDirectory $effEngine -TimeoutSec 300 -LiveLogs $logs
+                    if (-not $r3.ok) { $ok = $false; $exitCode = $r3.exit_code }
+                    Set-JobProgress -JobRef $JobRef -BumpState
+                }
+
+                if ($ok -and (Test-Path -LiteralPath $cuBuild -PathType Leaf)) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Compilazione plugin Computer Use...'
+                    Add-JobLog -LogList $logs -Message "> powershell -File `"$cuBuild`""
+                    if ($IsDryRun) {
+                        Add-JobLog -LogList $logs -Message '[DRY-RUN] Skip build plugin computer-use.'
+                    } else {
+                        $r4 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $cuBuild) -WorkingDirectory (Split-Path -Parent $cuBuild) -TimeoutSec 240 -LiveLogs $logs
+                        if (-not $r4.ok) { Add-JobLog -LogList $logs -Message 'AVVISO: build computer-use terminato con warning/errore non bloccante.' }
+                    }
+                    Set-JobProgress -JobRef $JobRef -BumpState
+                }
+            }
+        }
+        'install-windows' {
+            $gaArgs = @($setupScript, 'install-global-agents', '--json')
+            $mcpArgs = @($setupScript, 'install-mcp-config', '--json')
+            if ($IsDryRun) {
+                $gaArgs += '--dry-run'
+                $mcpArgs += '--dry-run'
+            }
+
+            $vbsPath   = Join-Path $effEngine 'docx_preview_sidecar\launch_hidden.vbs'
+            $ahkScript = Join-Path $effEngine 'ahk_suite\install_startup.ps1'
+            $agyScript = Join-Path $effEngine 'tools\watcher\install_antigravity_autostart.ps1'
+            $w11Script = Join-Path $effEngine 'docx_preview_sidecar\win11_context_menu\install_win11_context_menu.ps1'
+            $sndScript = Join-Path $effEngine 'docx_preview_sidecar\install_sendto.ps1'
+
+            if ($pyExe -and (Test-Path -LiteralPath $setupScript -PathType Leaf)) {
+                Set-JobProgress -JobRef $JobRef -TaskLabel 'Installazione regole globali AGENTS.md...'
+                [void]$logs.Add("> python $($gaArgs -join ' ')")
+                $rGa = Invoke-ProcessCapture -FilePath $pyExe -Arguments $gaArgs -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
+                if (-not $rGa.ok) { $ok = $false; $exitCode = $rGa.exit_code }
+                Set-JobProgress -JobRef $JobRef -BumpState
+
+                Set-JobProgress -JobRef $JobRef -TaskLabel 'Configurazione MCP chrome-devtools-mcp (:9223)...'
+                [void]$logs.Add("> python $($mcpArgs -join ' ')")
+                $rMcp = Invoke-ProcessCapture -FilePath $pyExe -Arguments $mcpArgs -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
+                if (-not $rMcp.ok) { [void]$logs.Add('AVVISO: configurazione chrome-devtools-mcp terminata con warning non bloccante.') }
+                Set-JobProgress -JobRef $JobRef -BumpState
+            }
+
+            [void]$logs.Add("> Register-ScheduledTask AntigravityWordServer -> wscript.exe //B //NoLogo `"$vbsPath`"")
+            if ($IsDryRun) {
+                [void]$logs.Add('[DRY-RUN] Skip registrazione Scheduled Task AntigravityWordServer, Startup AHK, Autostart Tray e Menu Contestuale.')
+            } else {
+                $wscriptExe = Join-Path $env:WINDIR 'System32\wscript.exe'
+                try {
+                    $action = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //NoLogo `"$vbsPath`"" -WorkingDirectory (Split-Path -Parent $vbsPath)
+                    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+                    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
+                    $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+                    Register-ScheduledTask -TaskName 'AntigravityWordServer' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+                    Start-ScheduledTask -TaskName 'AntigravityWordServer' -ErrorAction SilentlyContinue
+                    [void]$logs.Add('OK: Scheduled Task AntigravityWordServer registrato e avviato.')
+                } catch {
+                    [void]$logs.Add("AVVISO AntigravityWordServer: $($_.Exception.Message)")
+                }
+
+                $online3016 = $false
+                for ($i = 0; $i -lt 8; $i++) {
+                    Start-Sleep -Seconds 1
+                    try {
+                        $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:3016/api/list-docs' -TimeoutSec 2 -UseBasicParsing -ErrorAction Stop
+                        if ($resp.StatusCode -eq 200) { $online3016 = $true; break }
+                    } catch {
+                    }
+                }
+                if (-not $online3016 -and (Test-Path -LiteralPath $vbsPath -PathType Leaf)) {
+                    [void]$logs.Add('AVVISO: :3016 non ancora raggiungibile via Scheduled Task, tento avvio diretto launch_hidden.vbs...')
+                    try {
+                        Start-Process -FilePath $wscriptExe -ArgumentList @('//B', '//NoLogo', "`"$vbsPath`"") -WorkingDirectory (Split-Path -Parent $vbsPath)
+                        Start-Sleep -Seconds 3
+                        $resp2 = Invoke-WebRequest -Uri 'http://127.0.0.1:3016/api/list-docs' -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
+                        if ($resp2.StatusCode -eq 200) { $online3016 = $true }
+                    } catch {
+                    }
+                }
+                if ($online3016) {
+                    [void]$logs.Add('OK: Servizio Anteprima Documenti (:3016) online.')
+                } else {
+                    [void]$logs.Add('AVVISO: :3016 risulta ancora offline (verra'' verificato in Step 5 o da Antigravity via SYS-008).')
+                }
+
+                if (Test-Path -LiteralPath $ahkScript -PathType Leaf) {
+                    [void]$logs.Add("> powershell -File `"$ahkScript`"")
+                    $rAhk = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ahkScript) -TimeoutSec 30 -LiveLogs $logs
+                    if (-not $rAhk.ok) { [void]$logs.Add("AVVISO AHK Startup: exit $($rAhk.exit_code)") }
+                }
+
+                # Sincronizza i plugin della suite in ~/.gemini/config/plugins/ (escluso remote-support riservato al manutentore)
+                try {
+                    $srcPlugins = Join-Path $effEngine '.agents\plugins'
+                    $dstPlugins = Join-Path $env:USERPROFILE '.gemini\config\plugins'
+                    New-Item -ItemType Directory -Path $dstPlugins -Force | Out-Null
+                    $syncedNames = @()
+                    foreach ($pname in @('backoffice-suite','computer-use','preventivi-auto','scadenze-ordini','video-studio')) {
+                        $pSrc = Join-Path $srcPlugins $pname
+                        $pDst = Join-Path $dstPlugins $pname
+                        if (Test-Path -LiteralPath $pSrc -PathType Container) {
+                            $item = Get-Item -LiteralPath $pDst -ErrorAction SilentlyContinue
+                            if ($null -ne $item -and $item.LinkType) { continue }
+                            Copy-Item -Path $pSrc -Destination $dstPlugins -Recurse -Force
+                            $syncedNames += $pname
+                        }
+                    }
+                    [void]$logs.Add("OK: Plugin suite sincronizzati in ~/.gemini/config/plugins/: $($syncedNames -join ', ')")
+                } catch {
+                    [void]$logs.Add("AVVISO sync plugin suite: $($_.Exception.Message)")
+                }
+
+                # Avvia subito i demoni AHK (Dock + BackOfficeSuite) senza attendere il riavvio di Windows
+                try {
+                    $ahkRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'AutoHotkey*' })
+                    if ($ahkRunning.Count -eq 0) {
+                        $sd = [Environment]::GetFolderPath('Startup')
+                        foreach ($lnkName in @('BackOfficeSuiteAHK.lnk','AntigravityDockAHK.lnk')) {
+                            $lnkPath = Join-Path $sd $lnkName
+                            if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
+                                Start-Process -FilePath $lnkPath
+                                [void]$logs.Add("OK: Avviato demone $lnkName")
+                            }
+                        }
+                    }
+                } catch {
+                    [void]$logs.Add("AVVISO avvio immediato AHK: $($_.Exception.Message)")
+                }
+
+                if (Test-Path -LiteralPath $agyScript -PathType Leaf) {
+                    [void]$logs.Add("> powershell -File `"$agyScript`"")
+                    $rAgy = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $agyScript) -TimeoutSec 30 -LiveLogs $logs
+                    if (-not $rAgy.ok) { [void]$logs.Add("AVVISO Antigravity Tray: exit $($rAgy.exit_code)") }
+                }
+
+                $win11Ok = $false
+                if (Test-Path -LiteralPath $w11Script -PathType Leaf) {
+                    [void]$logs.Add("> powershell -File `"$w11Script`"")
+                    $rW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w11Script) -TimeoutSec 60 -LiveLogs $logs
+                    $win11Ok = $rW11.ok
+                }
+                if (-not $win11Ok -and (Test-Path -LiteralPath $sndScript -PathType Leaf)) {
+                    [void]$logs.Add("> Fallback SendTo: powershell -File `"$sndScript`"")
+                    $rSnd = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sndScript) -TimeoutSec 30 -LiveLogs $logs
+                    if (-not $rSnd.ok) { [void]$logs.Add("AVVISO SendTo: exit $($rSnd.exit_code)") }
+                }
+            }
+        }
+        'install-engine-autoupdate' {
+            $curBranch = ''
+            if ($gitExe -and (Test-Path -LiteralPath (Join-Path $effEngine '.git'))) {
+                $br = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $effEngine, 'rev-parse', '--abbrev-ref', 'HEAD') -TimeoutSec 8
+                if ($br.ok) { $curBranch = $br.stdout }
+            }
+            if ($curBranch -eq 'main') {
+                $ok = $false; $exitCode = 1
+                [void]$logs.Add("BLOCCATO: questo PC e' sul branch 'main' (Manutentore). L'auto-update va attivato solo sui PC clienti sul branch 'release'.")
+            } elseif (-not $pyExe) {
+                $ok = $false; $exitCode = 1; [void]$logs.Add('ERRORE: Python reale non trovato.')
+            } else {
+                $auArgs = @($setupScript, 'install-engine-autoupdate', '--switch-to-release', '--json')
+                if ($IsDryRun) { $auArgs += '--dry-run' }
+                [void]$logs.Add("> python $($auArgs -join ' ')")
+                $rAu = Invoke-ProcessCapture -FilePath $pyExe -Arguments $auArgs -WorkingDirectory $effEngine -TimeoutSec 40 -LiveLogs $logs
+                if (-not $rAu.ok) { $ok = $false; $exitCode = $rAu.exit_code }
+            }
+        }
+        'health-check' {
+            if ($pyExe -and (Test-Path -LiteralPath $setupScript -PathType Leaf)) {
+                [void]$logs.Add("> python `"$setupScript`" status --json")
+                $rSt = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($setupScript, 'status', '--json') -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
+                if (-not $rSt.ok) { $ok = $false; $exitCode = $rSt.exit_code }
+                $watcherScript = Join-Path $effEngine 'tools\watcher\backoffice_watcher.py'
+                if (Test-Path -LiteralPath $watcherScript -PathType Leaf) {
+                    [void]$logs.Add('> python tools/watcher/backoffice_watcher.py setup-project --json')
+                    $null = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($watcherScript, 'setup-project', '--json') -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
+                }
+            } else {
+                $ok = $false; $exitCode = 1; [void]$logs.Add('ERRORE: Python reale o Engine non trovato.')
+            }
+        }
+        'open-antigravity-download' {
+            $dlUrl = 'https://antigravity.google/download'
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata: $dlUrl"
+            } else {
+                Start-Process $dlUrl
+                Add-JobLog -LogList $logs -Message "Aperta pagina download Antigravity: $dlUrl"
+            }
+        }
+        'open-gdrive' {
+            $stG = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
+            $gdExe = $stG.prereqs.gdrive.path
+            if (-not $gdExe) {
+                $ok = $false; $exitCode = 1; Add-JobLog -LogList $logs -Message 'Google Drive for Desktop non risulta ancora installato.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Avvio simulato Google Drive: $gdExe"
+            } else {
+                Start-Process -FilePath $gdExe
+                Add-JobLog -LogList $logs -Message "Google Drive for Desktop avviato: $gdExe"
+            }
+        }
+        'open-antigravity' {
+            $agyExe = Resolve-ExePath -Names @('Antigravity.exe') -Candidates @(
+                (Join-Path $env:LOCALAPPDATA 'Programs\antigravity\Antigravity.exe'),
+                (Join-Path $env:LOCALAPPDATA 'Programs\Antigravity\Antigravity.exe'),
+                (Join-Path $env:ProgramFiles 'Antigravity\Antigravity.exe')
+            )
+            if (-not $agyExe) {
+                $ok = $false; $exitCode = 1; [void]$logs.Add('Antigravity.exe non trovato nei percorsi standard.')
+            } elseif ($IsDryRun) {
+                [void]$logs.Add("[DRY-RUN] Avvio simulato: $agyExe")
+            } else {
+                Start-Process -FilePath $agyExe
+                [void]$logs.Add("Antigravity avviato: $agyExe")
+            }
+        }
+        'save-gmail-app-password' {
+            $gEmail = ''
+            $gPassRaw = ''
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['email']) {
+                $gEmail = [string]$Params.email
+            }
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['app_password']) {
+                $gPassRaw = [string]$Params.app_password
+            }
+            $gEmail = $gEmail.Trim()
+            $gPassClean = ($gPassRaw -replace '\s+', '')
+            if ([string]::IsNullOrWhiteSpace($gEmail) -or -not ($gEmail -match '^[^@\s]+@[^@\s]+\.[^@\s]+$')) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Inserisci un indirizzo email Gmail valido (es. nome@gmail.com).'
+            } elseif ($gPassClean.Length -ne 16) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message "La Password per le app deve avere esattamente 16 caratteri (spazi esclusi; ricevuti $($gPassClean.Length))."
+            } elseif (-not $pyExe -or -not (Test-Path -LiteralPath $effEngine -PathType Container)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Python o cartella Engine non trovati: completa prima gli Step 1-3.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Registrazione simulata Gmail ($gEmail) nel Vault cifrato + test IMAP."
+            } else {
+                $qbScript = Join-Path $effEngine 'Procedure\_sistema\SYS-000-quickboot-azienda\quickboot_manager.py'
+                $credScript = Join-Path $effEngine 'tools\credentials_manager.py'
+                $emailScript = Join-Path $effEngine 'email_tool.py'
+                Set-JobProgress -JobRef $JobRef -TaskLabel "Registrazione casella $gEmail..."
+                [void]$logs.Add("> python quickboot_manager.py add-email-account --alias gmail_principale --email $gEmail --provider gmail")
+                $rAdd = Invoke-ProcessCapture -FilePath $pyExe -Arguments @(
+                    $qbScript, 'add-email-account',
+                    '--alias', 'gmail_principale',
+                    '--email', $gEmail,
+                    '--imap-host', 'imap.gmail.com', '--imap-port', '993', '--imap-ssl', 'true',
+                    '--smtp-host', 'smtp.gmail.com', '--smtp-port', '465', '--smtp-ssl', 'true',
+                    '--tipo', 'standard', '--provider', 'gmail'
+                ) -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
+                if (-not $rAdd.ok) {
+                    $ok = $false; $exitCode = $rAdd.exit_code
+                } else {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Inizializzazione chiave Vault e salvataggio cifrato...'
+                    $initKeyCode = 'import secrets; from pathlib import Path; from tools.workspace_paths import get_user_root; kp = get_user_root() / "config" / "secrets.key"; kp.parent.mkdir(parents=True, exist_ok=True); (not kp.exists()) and kp.write_text(secrets.token_hex(32), encoding="utf-8"); print("KEY_READY")'
+                    $rKey = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $initKeyCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
+                    if (-not $rKey.ok) {
+                        $ok = $false; $exitCode = $rKey.exit_code
+                    } else {
+                        [void]$logs.Add('> python tools/credentials_manager.py set --section env --name EMAIL_PASS_GMAIL_PRINCIPALE --value ****** --sync-cache')
+                        $rCred = Invoke-ProcessCapture -FilePath $pyExe -Arguments @(
+                            $credScript, 'set', '--section', 'env', '--name', 'EMAIL_PASS_GMAIL_PRINCIPALE', '--value', $gPassClean, '--sync-cache'
+                        ) -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
+                        if (-not $rCred.ok) {
+                            $ok = $false; $exitCode = $rCred.exit_code
+                        } else {
+                            Set-JobProgress -JobRef $JobRef -TaskLabel 'Verifica connessione IMAP/SMTP Gmail...'
+                            [void]$logs.Add('> python email_tool.py doctor gmail_principale --transport direct')
+                            $rDoc = Invoke-ProcessCapture -FilePath $pyExe -Arguments @(
+                                $emailScript, 'doctor', 'gmail_principale', '--transport', 'direct'
+                            ) -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
+                            if (-not $rDoc.ok) {
+                                $ok = $false; $exitCode = $rDoc.exit_code
+                                Add-JobLog -LogList $logs -Message 'Password salvata nel Vault, ma il test IMAP ha segnalato un errore: verifica indirizzo e Password per le app.'
+                            } else {
+                                Add-JobLog -LogList $logs -Message "Gmail ($gEmail) salvata nel Vault cifrato e connessione IMAP verificata!"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        'open-chrome-backoffice' {
+            $cbScript = Join-Path $effEngine 'tools\chrome_backoffice.py'
+            if (-not $pyExe -or -not (Test-Path -LiteralPath $cbScript -PathType Leaf)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'chrome_backoffice.py o Python non trovati.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message '[DRY-RUN] Avvio simulato ChromeBackOffice (:9223).'
+            } else {
+                [void]$logs.Add('> python tools/chrome_backoffice.py show')
+                $rCb = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($cbScript, 'show') -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
+                if (-not $rCb.ok) { $ok = $false; $exitCode = $rCb.exit_code }
+                else { Add-JobLog -LogList $logs -Message 'ChromeBackOffice aperto: scansiona i QR di WhatsApp Web e/o Telegram Web.' }
+            }
+        }
+        'save-telegram-bot-token' {
+            $tgTok = ''
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['token']) {
+                $tgTok = ([string]$Params.token).Trim()
+            }
+            if ([string]::IsNullOrWhiteSpace($tgTok) -or -not ($tgTok -match '^\d+:[A-Za-z0-9_-]{20,}$')) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Token Bot Telegram non valido (formato atteso da @BotFather: 123456789:ABCdef...).'
+            } elseif (-not $pyExe -or -not (Test-Path -LiteralPath $effEngine -PathType Container)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Python o cartella Engine non trovati: completa prima gli Step 1-3.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message '[DRY-RUN] Salvataggio simulato TELEGRAM_BOT_TOKEN nel Vault cifrato.'
+            } else {
+                $credScript = Join-Path $effEngine 'tools\credentials_manager.py'
+                $initKeyCode = 'import secrets; from pathlib import Path; from tools.workspace_paths import get_user_root; kp = get_user_root() / "config" / "secrets.key"; kp.parent.mkdir(parents=True, exist_ok=True); (not kp.exists()) and kp.write_text(secrets.token_hex(32), encoding="utf-8"); print("KEY_READY")'
+                $rKey = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $initKeyCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
+                if (-not $rKey.ok) {
+                    $ok = $false; $exitCode = $rKey.exit_code
+                } else {
+                    [void]$logs.Add('> python tools/credentials_manager.py set --section env --name TELEGRAM_BOT_TOKEN --value ****** --sync-cache')
+                    $rCred = Invoke-ProcessCapture -FilePath $pyExe -Arguments @(
+                        $credScript, 'set', '--section', 'env', '--name', 'TELEGRAM_BOT_TOKEN', '--value', $tgTok, '--sync-cache'
+                    ) -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
+                    if (-not $rCred.ok) {
+                        $ok = $false; $exitCode = $rCred.exit_code
+                    } else {
+                        Add-JobLog -LogList $logs -Message 'Token Bot Telegram salvato nel Vault cifrato!'
+                    }
+                }
+            }
+        }
+        default {
+            $ok = $false; $exitCode = 1; [void]$logs.Add("Step sconosciuto: $Step")
+        }
+    }
+
+    return @{
+        ok        = $ok
+        step      = $Step
+        dry_run   = $IsDryRun
+        exit_code = $exitCode
+        logs      = @($logs)
+    }
+}
+
+$script:Jobs = [hashtable]::Synchronized(@{})
+
+$WorkerFunctionNames = @(
+    'Write-InstallerLog',
+    'Add-JobLog',
+    'Set-JobProgress',
+    'Refresh-ProcessPath',
+    'Resolve-ExePath',
+    'Test-RealPythonExe',
+    'Resolve-PythonExe',
+    'Resolve-NodeAndNpm',
+    'Add-DirToProcessPath',
+    'Resolve-EffectiveEngineRoot',
+    'Get-AntigravityAppSettings',
+    'Test-AntigravityRunInBackground',
+    'Test-ChromeDevToolsMcpConfigured',
+    'Test-SuitePluginsEnabled',
+    'Find-LocalPackageInstaller',
+    'Install-LocalPackage',
+    'Test-Win11ContextMenuInstalled',
+    'Invoke-ProcessCapture',
+    'Get-CommandVersionLine',
+    'Get-InstallerState',
+    'Invoke-WizardStep'
+)
+
+function Start-AsyncWizardJob {
+    param(
+        [string]$Step,
+        [object]$Params,
+        [string]$CurrentBaseDir
+    )
+    $jobId = [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    $job = [hashtable]::Synchronized(@{
+        id            = $jobId
+        step          = $Step
+        status        = 'running'
+        current_task  = $Step
+        state_version = 0
+        started_at    = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        logs          = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+        result        = $null
+        ps            = $null
+        runspace      = $null
+        handle        = $null
+    })
+    $script:Jobs[$jobId] = $job
+
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($fnName in $WorkerFunctionNames) {
+        $cmdInfo = Get-Command -Name $fnName -CommandType Function -ErrorAction Stop
+        $entry = New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fnName, $cmdInfo.Definition)
+        $iss.Commands.Add($entry)
+    }
+    $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
+    $rs.Open()
+    $rs.SessionStateProxy.SetVariable('DryRun', [bool]$DryRun)
+    $rs.SessionStateProxy.SetVariable('EngineRoot', $EngineRoot)
+    $rs.SessionStateProxy.SetVariable('InstallerDir', $InstallerDir)
+    $rs.SessionStateProxy.SetVariable('LogFilePath', $LogFilePath)
+
+    $ps = [PowerShell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript({
+        param($JobObj, $StepName, $StepParams, $CurBase, $IsDry, $FallbackEng)
+        try {
+            $res = Invoke-WizardStep -Step $StepName -Params $StepParams -CurrentBaseDir $CurBase -IsDryRun $IsDry -FallbackEngineRoot $FallbackEng -JobRef $JobObj
+            $JobObj.result = $res
+            $JobObj.status = if ($res.ok) { 'done' } else { 'error' }
+        } catch {
+            $errMsg = "ERRORE INTERNO STEP $StepName`: $($_.Exception.Message) | $($_.ScriptStackTrace)"
+            [void]$JobObj.logs.Add($errMsg)
+            Write-InstallerLog $errMsg
+            $JobObj.result = @{
+                ok        = $false
+                step      = $StepName
+                dry_run   = $IsDry
+                exit_code = 1
+                logs      = @($JobObj.logs)
+            }
+            $JobObj.status = 'error'
+        }
+    }).AddArgument($job).AddArgument($Step).AddArgument($Params).AddArgument($CurrentBaseDir).AddArgument([bool]$DryRun).AddArgument($EngineRoot)
+
+    $job.ps = $ps
+    $job.runspace = $rs
+    $job.handle = $ps.BeginInvoke()
+    Write-InstallerLog "Job avviato: id=$jobId step=$Step"
+    return $jobId
+}
+
+function Send-HttpBytes {
+    param(
+        [System.Net.HttpListenerResponse]$Response,
+        [int]$StatusCode,
+        [string]$ContentType,
+        [byte[]]$Bytes
+    )
+    try {
+        $Response.StatusCode = $StatusCode
+        if (-not [string]::IsNullOrWhiteSpace($ContentType)) {
+            $Response.ContentType = $ContentType
+        }
+        $Response.ContentLength64 = $Bytes.Length
+        if ($Bytes.Length -gt 0) {
+            $Response.OutputStream.Write($Bytes, 0, $Bytes.Length)
+        }
+    } catch {
+        Write-InstallerLog "Send-HttpBytes warning: $($_.Exception.Message)"
+    } finally {
+        try { $Response.OutputStream.Close() } catch {}
+        try { $Response.Close() } catch {}
+    }
+}
+
+function Send-JsonResponse {
+    param(
+        [System.Net.HttpListenerResponse]$Response,
+        [int]$StatusCode,
+        [object]$Payload
+    )
+    $json = $Payload | ConvertTo-Json -Depth 8 -Compress
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    Send-HttpBytes -Response $Response -StatusCode $StatusCode -ContentType 'application/json; charset=utf-8' -Bytes $bytes
+}
+
+function Launch-WizardBrowser {
+    param([string]$Url)
+    $winW = 1040
+    $winH = 700
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+        $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        if ($null -ne $wa -and $wa.Width -gt 400 -and $wa.Height -gt 400) {
+            $winW = [Math]::Min(1080, [Math]::Max(760, [int]($wa.Width - 60)))
+            $winH = [Math]::Min(780, [Math]::Max(560, [int]($wa.Height - 40)))
+        }
+    } catch {
+    }
+    $edgeExe = Resolve-ExePath -Names @('msedge.exe') -Candidates @(
+        (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),
+        (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe')
+    )
+    $profileDir = Join-Path $env:TEMP 'BackOfficeInstallerEdge'
+    if ($edgeExe) {
+        Start-Process -FilePath $edgeExe -ArgumentList @("--app=$Url", "--window-size=$winW,$winH", '--window-position=40,16', "--user-data-dir=$profileDir")
+        return
+    }
+    $chromeExe = Resolve-ExePath -Names @('chrome.exe') -Candidates @(
+        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe')
+    )
+    if ($chromeExe) {
+        Start-Process -FilePath $chromeExe -ArgumentList @("--app=$Url", "--window-size=$winW,$winH", '--window-position=40,16')
+        return
+    }
+    Start-Process $Url
+}
+
+$SelectedPort = Find-FreePort -Preferred $Port
+$Prefix = "http://127.0.0.1:${SelectedPort}/"
+$Listener = New-Object System.Net.HttpListener
+$Listener.Prefixes.Add($Prefix)
+$Listener.Start()
+
+Write-InstallerLog "BACKOFFICE_INSTALLER_READY $Prefix (DryRun=$([bool]$DryRun))"
+Write-Output "BACKOFFICE_INSTALLER_READY $Prefix (DryRun=$([bool]$DryRun))"
+
+if (-not $NoBrowser) {
+    Launch-WizardBrowser -Url $Prefix
+}
+
+$Running = $true
+try {
+    while ($Running -and $Listener.IsListening) {
+        $context = $Listener.GetContext()
+        $req = $context.Request
+        $res = $context.Response
+        $path = $req.Url.AbsolutePath
+
+        try {
+            if ($req.HttpMethod -eq 'OPTIONS' -or $path -eq '/favicon.ico') {
+                Send-HttpBytes -Response $res -StatusCode 204 -ContentType '' -Bytes ([byte[]]@())
+            } elseif ($req.HttpMethod -eq 'GET' -and ($path -eq '/' -or $path -eq '/index.html')) {
+                $htmlBytes = [System.IO.File]::ReadAllBytes($UiHtmlPath)
+                Send-HttpBytes -Response $res -StatusCode 200 -ContentType 'text/html; charset=utf-8' -Bytes $htmlBytes
+            } elseif ($req.HttpMethod -eq 'GET' -and $path -eq '/api/health') {
+                Send-JsonResponse -Response $res -StatusCode 200 -Payload @{ ok = $true }
+            } elseif ($req.HttpMethod -eq 'GET' -and $path -eq '/api/state') {
+                $st = Get-InstallerState -CurrentBaseDir $BaseDir
+                Send-JsonResponse -Response $res -StatusCode 200 -Payload $st
+            } elseif ($req.HttpMethod -eq 'POST' -and $path -eq '/api/run-step') {
+                $reader = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
+                $bodyRaw = $reader.ReadToEnd()
+                $reader.Close()
+                $bodyObj = if (-not [string]::IsNullOrWhiteSpace($bodyRaw)) { $bodyRaw | ConvertFrom-Json } else { $null }
+                $stepName = if ($null -ne $bodyObj -and $null -ne $bodyObj.PSObject.Properties['step']) { [string]$bodyObj.step } else { '' }
+                $stepParams = if ($null -ne $bodyObj -and $null -ne $bodyObj.PSObject.Properties['params']) { $bodyObj.params } else { $null }
+                if ($stepName -eq 'setup-repos' -and $null -ne $stepParams -and $null -ne $stepParams.PSObject.Properties['base_dir'] -and -not [string]::IsNullOrWhiteSpace([string]$stepParams.base_dir)) {
+                    $BaseDir = ([string]$stepParams.base_dir).Trim()
+                }
+                $isSync = ($req.QueryString['sync'] -eq '1')
+                if ($isSync) {
+                    $stepRes = Invoke-WizardStep -Step $stepName -Params $stepParams -CurrentBaseDir $BaseDir -IsDryRun ([bool]$DryRun) -FallbackEngineRoot $EngineRoot
+                    Send-JsonResponse -Response $res -StatusCode 200 -Payload $stepRes
+                } else {
+                    $jid = Start-AsyncWizardJob -Step $stepName -Params $stepParams -CurrentBaseDir $BaseDir
+                    Send-JsonResponse -Response $res -StatusCode 202 -Payload @{ ok = $true; job_id = $jid; status = 'running'; step = $stepName }
+                }
+            } elseif ($req.HttpMethod -eq 'GET' -and $path -eq '/api/job') {
+                $jid = $req.QueryString['id']
+                $offset = 0
+                [void][int]::TryParse($req.QueryString['offset'], [ref]$offset)
+                if ([string]::IsNullOrWhiteSpace($jid) -or -not $script:Jobs.ContainsKey($jid)) {
+                    Send-JsonResponse -Response $res -StatusCode 404 -Payload @{ ok = $false; error = "Job non trovato: $jid" }
+                } else {
+                    $job = $script:Jobs[$jid]
+                    $allLogs = @($job.logs.ToArray())
+                    $total = $allLogs.Count
+                    $slice = New-Object System.Collections.Generic.List[string]
+                    for ($idx = $offset; $idx -lt $total; $idx++) {
+                        $slice.Add([string]$allLogs[$idx])
+                    }
+                    $elapsedSec = [Math]::Max(0, [int]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$job.started_at))
+                    $payload = @{
+                        ok            = $true
+                        job_id        = $jid
+                        step          = $job.step
+                        status        = $job.status
+                        current_task  = [string]$job.current_task
+                        state_version = [int]$job.state_version
+                        elapsed_sec   = $elapsedSec
+                        logs          = $slice.ToArray()
+                        next_offset   = $total
+                        result        = if ($job.status -ne 'running') { $job.result } else { $null }
+                    }
+                    if ($job.status -ne 'running' -and $null -ne $job.ps) {
+                        try { $job.ps.Dispose() } catch {}
+                        try { $job.runspace.Close(); $job.runspace.Dispose() } catch {}
+                        $job.ps = $null
+                        $job.runspace = $null
+                    }
+                    Send-JsonResponse -Response $res -StatusCode 200 -Payload $payload
+                }
+            } elseif ($req.HttpMethod -eq 'POST' -and $path -eq '/api/job-cancel') {
+                $jid = $req.QueryString['id']
+                if ([string]::IsNullOrWhiteSpace($jid) -or -not $script:Jobs.ContainsKey($jid)) {
+                    Send-JsonResponse -Response $res -StatusCode 404 -Payload @{ ok = $false; error = "Job non trovato: $jid" }
+                } else {
+                    $job = $script:Jobs[$jid]
+                    if ($job.status -eq 'running') {
+                        try { if ($null -ne $job.ps) { $job.ps.Stop() } } catch {}
+                        $job.status = 'cancelled'
+                        [void]$job.logs.Add('--- Operazione annullata dall''utente ---')
+                        $job.result = @{ ok = $false; step = $job.step; dry_run = [bool]$DryRun; exit_code = -2; logs = @($job.logs.ToArray()) }
+                    }
+                    Send-JsonResponse -Response $res -StatusCode 200 -Payload @{ ok = $true; job_id = $jid; status = $job.status }
+                }
+            } elseif ($req.HttpMethod -eq 'POST' -and $path -eq '/api/open-terminal') {
+                if (-not (Test-Path -LiteralPath $LogFilePath -PathType Leaf)) {
+                    Write-InstallerLog 'Log live inizializzato.'
+                }
+                if (-not $DryRun) {
+                    $tailCmd = "Host.UI.RawUI.WindowTitle = 'Back-Office Installer — Log Live'; Get-Content -LiteralPath '$LogFilePath' -Wait -Tail 50"
+                    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit', '-NoProfile', '-Command', $tailCmd)
+                }
+                Send-JsonResponse -Response $res -StatusCode 200 -Payload @{ ok = $true; log_file = $LogFilePath }
+            } elseif ($req.HttpMethod -eq 'POST' -and $path -eq '/api/shutdown') {
+                $Running = $false
+                Send-JsonResponse -Response $res -StatusCode 200 -Payload @{ ok = $true; message = 'Chiusura installer in corso.' }
+            } else {
+                Send-JsonResponse -Response $res -StatusCode 404 -Payload @{ ok = $false; error = "Endpoint non trovato: $path" }
+            }
+        } catch {
+            Write-InstallerLog "HTTP handler error on $path`: $($_.Exception.Message)"
+            try {
+                Send-JsonResponse -Response $res -StatusCode 500 -Payload @{ ok = $false; error = $_.Exception.Message }
+            } catch {
+            }
+        }
+    }
+} finally {
+    foreach ($k in @($script:Jobs.Keys)) {
+        $j = $script:Jobs[$k]
+        try { if ($null -ne $j.ps) { $j.ps.Stop(); $j.ps.Dispose() } } catch {}
+        try { if ($null -ne $j.runspace) { $j.runspace.Close(); $j.runspace.Dispose() } } catch {}
+    }
+    try { $Listener.Stop() } catch {}
+    try { $Listener.Close() } catch {}
+    Write-InstallerLog 'Installer terminato.'
+}
+
+exit 0

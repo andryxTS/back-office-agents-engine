@@ -1,0 +1,4 @@
+# Ignore on-the-fly compiled C# worker binaries and debug symbols
+bin/cache/
+*.pdb
+_build_tmp_*.exe

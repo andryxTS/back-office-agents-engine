@@ -1,0 +1,14 @@
+{
+  "name": "scadenze-ordini",
+  "displayName": "Scadenze & Ordini",
+  "version": "1.0.0",
+  "description": "Plugin opzionale per il controllo di scadenze, ordini, riconciliazione fatture e pagamenti, previsione cassa e distinte SEPA.",
+  "author": "Back-Office Agents Suite",
+  "logo": "assets/logo.svg",
+  "disabled": true,
+  "suggestedPrompts": [
+    "Apri Scadenze & Ordini e controlla anomalie, insoluti e cassa",
+    "Mostrami il riepilogo rapido delle scadenze e dei pagamenti in arrivo",
+    "Verifica i falsi insoluti e prepara la distinta SEPA fornitori"
+  ]
+}

@@ -1,0 +1,32 @@
+# Backup automatici pre-aggiornamento (mantiene solo .gitkeep)
+backups/*
+!backups/.gitkeep
+
+# Database locali e indici binari/runtime (mantiene eventuale .gitkeep)
+data/*.sqlite*
+data/*.db
+data/indices/
+!data/.gitkeep
+
+# Cartella runtime locale efimera (bozze email, inbox telegram, cache)
+runtime/
+
+# File temporanei e backup di sistema/editor
+*.bak
+*.tmp
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+Thumbs.db
+
+# Configurazione locale per macchina, stato runtime UI e segreti locali
+local_machine.json
+config/overlay_pos.json
+# config/secrets.enc (vault cifrato PBKDF2 600k) e' tracciato nel repo utente privato; MAI tracciare secrets.key!
+secrets.key
+config/email_accounts.json
+gdrive_token.json
+client_secret.json
+.env
+.env.*

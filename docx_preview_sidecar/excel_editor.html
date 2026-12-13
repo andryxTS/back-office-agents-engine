@@ -1,0 +1,3748 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Microsoft Excel - Unified Back-Office Spreadsheet</title>
+  <script>
+    /* Iniezione dati iniziale a 0ms */
+    /*__XLSX_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <style>
+    :root {
+      --excel-green: #107c41;
+      --excel-green-hover: #0d6535;
+      --excel-green-dark: #0a542b;
+      --excel-green-light: #e2efda;
+      --excel-green-selection: rgba(16, 124, 65, 0.15);
+      --toolbar-bg: #f8fafc;
+      --toolbar-border: #e2e8f0;
+      --grid-bg: #ffffff;
+      --header-bg: #f1f5f9;
+      --header-border: #cbd5e1;
+      --cell-border: #e2e8f0;
+      --text-main: #1e293b;
+      --text-muted: #64748b;
+      --accent: #107c41;
+      --badge-saved: rgba(255, 255, 255, 0.2);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: #f1f5f9;
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      margin: 0;
+    }
+
+    /* ==========================================================================
+       1. EXCEL TITLE BAR (30px ULTRA COMPATTA, ZERO OVERFLOW)
+       ========================================================================== */
+    .excel-titlebar {
+      background: linear-gradient(135deg, var(--excel-green) 0%, var(--excel-green-dark) 100%);
+      color: #ffffff;
+      height: 30px;
+      min-height: 30px;
+      max-height: 30px;
+      padding: 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 100;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+      width: 100%;
+      flex-shrink: 0;
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .excel-logo {
+      background-color: #ffffff;
+      color: var(--excel-green);
+      font-weight: 900;
+      font-size: 11px;
+      width: 18px;
+      height: 18px;
+      min-width: 18px;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      flex-shrink: 0;
+      letter-spacing: -0.5px;
+    }
+
+    .app-name {
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.3px;
+      white-space: nowrap;
+      color: #e2f4e9;
+    }
+
+    /* Selettore File Dropdown */
+    .doc-select-title {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 1px 8px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 600;
+      height: 22px;
+      cursor: pointer;
+      flex: 0 1 280px;
+      min-width: 100px;
+      max-width: 340px;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      white-space: nowrap;
+      outline: none;
+      transition: background 0.2s;
+    }
+
+    .doc-select-title:hover {
+      background: rgba(255, 255, 255, 0.24);
+    }
+
+    .doc-select-title option {
+      background-color: #1e293b;
+      color: #ffffff;
+    }
+
+    .doc-select-title optgroup {
+      background-color: #0f172a;
+      color: #94a3b8;
+      font-style: normal;
+      font-weight: 700;
+    }
+
+    body.embed-mode .nav-hide-embed {
+      display: none !important;
+    }
+
+    /* Badge Stato Salvataggio */
+    .save-status-badge {
+      font-size: 10.5px;
+      padding: 1px 8px;
+      border-radius: 10px;
+      background-color: var(--badge-saved);
+      color: #e2f4e9;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 18px;
+      line-height: 18px;
+      transition: all 0.2s ease;
+    }
+
+    .save-status-badge.unsaved {
+      background-color: #fef08a;
+      color: #854d0e;
+      font-weight: 600;
+    }
+
+    .save-status-badge.saving {
+      background-color: #bfdbfe;
+      color: #1e40af;
+      font-weight: 600;
+    }
+
+    .save-status-badge.error {
+      background-color: #fecaca;
+      color: #991b1b;
+      font-weight: 600;
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn-top {
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      color: #ffffff;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      text-decoration: none;
+      transition: all 0.15s;
+    }
+
+    .btn-top:hover {
+      background: rgba(255, 255, 255, 0.28);
+    }
+
+    .btn-top.btn-save {
+      background: #ffffff;
+      color: var(--excel-green-dark);
+      border: none;
+      font-weight: 700;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+    }
+
+    .btn-top.btn-save:hover {
+      background: #e2f4e9;
+    }
+
+    /* ==========================================================================
+       2. EXCEL TOOLBAR (RESPONSIVA ULTRA-COMPATTA A 1 RIGA CON POPUP OVERFLOW)
+       ========================================================================== */
+    .excel-toolbar {
+      background: var(--toolbar-bg);
+      border-bottom: 1px solid var(--toolbar-border);
+      min-height: 32px;
+      height: auto;
+      padding: 3px 8px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 3px 5px;
+      z-index: 90;
+      overflow: visible;
+      flex-shrink: 0;
+    }
+
+    .toolbar-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .toolbar-divider {
+      width: 1px;
+      height: 18px;
+      background-color: var(--toolbar-border);
+      margin: 0 2px;
+      flex-shrink: 0;
+    }
+
+    .tool-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-main);
+      height: 24px;
+      min-width: 24px;
+      padding: 0 5px;
+      border-radius: 3px;
+      font-size: 11.5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-weight: 500;
+      transition: all 0.1s;
+      flex-shrink: 0;
+    }
+
+    .tool-btn:hover:not(:disabled) {
+      background-color: #e2e8f0;
+      border-color: #cbd5e1;
+    }
+
+    .tool-btn:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+
+    .tool-btn.active {
+      background-color: var(--excel-green-light);
+      color: var(--excel-green-dark);
+      border-color: #bbf7d0;
+      font-weight: 700;
+    }
+
+    .tool-btn svg {
+      width: 13px;
+      height: 13px;
+      fill: currentColor;
+    }
+
+    /* POPOVER MENU GESTIONE RIGHE / COLONNE */
+    .popover-menu {
+      display: none;
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      z-index: 2000;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+      padding: 4px 0;
+      min-width: 195px;
+      animation: popoverFadeIn 0.12s ease-out;
+    }
+
+    .popover-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 12px;
+      border: none;
+      background: transparent;
+      font-size: 11.5px;
+      font-family: inherit;
+      color: var(--text-main);
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.12s;
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .popover-item:hover {
+      background-color: #f1f5f9;
+    }
+
+    .popover-item.danger:hover {
+      background-color: #fee2e2;
+      color: #991b1b;
+    }
+
+    .popover-divider {
+      height: 1px;
+      background-color: #e2e8f0;
+      margin: 3px 0;
+    }
+
+    @keyframes popoverFadeIn {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Color picker label wrapper */
+    .color-btn-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .color-btn-wrap input[type="color"] {
+      position: absolute;
+      opacity: 0;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+      left: 0;
+      top: 0;
+    }
+
+    .color-indicator {
+      display: inline-block;
+      width: 12px;
+      height: 3px;
+      margin-top: 1px;
+      border-radius: 1px;
+    }
+
+    /* Box Ricerca Ultra-Compatto */
+    .search-input-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      margin-left: auto;
+      flex-shrink: 0;
+    }
+
+    .search-input {
+      width: 68px;
+      padding: 2px 6px;
+      font-size: 11px;
+      height: 24px;
+      box-sizing: border-box;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      outline: none;
+      transition: width 0.18s;
+      color: var(--text-main);
+      background: #ffffff;
+    }
+
+    .search-input:focus {
+      width: 98px;
+      border-color: var(--excel-green);
+    }
+
+    /* ==========================================================================
+       3. BARRA DELLA FORMULA (fx - 28px)
+       ========================================================================== */
+    .excel-formulabar {
+      background: #ffffff;
+      border-bottom: 1px solid #cbd5e1;
+      height: 28px;
+      min-height: 28px;
+      max-height: 28px;
+      padding: 0 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      z-index: 80;
+      flex-shrink: 0;
+    }
+
+    .cell-coord-box {
+      width: 55px;
+      height: 22px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      font-size: 11.5px;
+      font-weight: 700;
+      font-family: Consolas, monospace;
+      color: var(--excel-green-dark);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .fx-symbol {
+      font-style: italic;
+      font-family: "Georgia", serif;
+      font-weight: bold;
+      color: #64748b;
+      font-size: 13px;
+      flex-shrink: 0;
+      padding: 0 3px;
+      user-select: none;
+    }
+
+    .formula-input {
+      flex: 1;
+      height: 22px;
+      border: 1px solid transparent;
+      padding: 0 6px;
+      font-size: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Consolas, sans-serif;
+      outline: none;
+      color: var(--text-main);
+      user-select: text;
+      cursor: text;
+    }
+
+    .formula-input:focus {
+      border-color: #94a3b8;
+      background: #f8fafc;
+      border-radius: 2px;
+    }
+
+    /* ==========================================================================
+       4. GRID VIEWPORT & TABELLA INTERATTIVA
+       ========================================================================== */
+    .excel-viewport {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      background: #ffffff;
+      position: relative;
+      padding-bottom: 72px;
+    }
+
+    .excel-table {
+      border-collapse: separate;
+      border-spacing: 0;
+      table-layout: fixed !important;
+      width: max-content !important;
+      font-size: 12px;
+      color: var(--text-main);
+      background: #ffffff;
+    }
+
+    /* Angolo vuoto in alto a sinistra */
+    .corner-header {
+      width: 42px;
+      min-width: 42px;
+      max-width: 42px;
+      height: 24px;
+      background: var(--header-bg);
+      border-right: 1px solid var(--header-border);
+      border-bottom: 1px solid var(--header-border);
+      position: sticky;
+      top: 0;
+      left: 0;
+      z-index: 40;
+      cursor: pointer;
+      overflow: hidden !important;
+      text-overflow: ellipsis;
+      white-space: nowrap !important;
+      box-sizing: border-box !important;
+    }
+
+    .corner-header:hover {
+      background: #e2e8f0;
+    }
+
+    /* Header Colonne (A, B, C...) */
+    .col-header {
+      background: var(--header-bg);
+      border-right: 1px solid var(--header-border);
+      border-bottom: 1px solid var(--header-border);
+      font-weight: 600;
+      font-size: 11px;
+      color: #475569;
+      text-align: center;
+      vertical-align: middle;
+      height: 24px;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      position: relative;
+      user-select: none;
+      cursor: pointer;
+      overflow: hidden !important;
+      text-overflow: ellipsis;
+      white-space: nowrap !important;
+      box-sizing: border-box !important;
+    }
+
+    .col-header:hover {
+      background: #e2e8f0;
+    }
+
+    .col-header.col-selected {
+      background: var(--excel-green-light);
+      color: var(--excel-green-dark);
+      font-weight: 700;
+    }
+
+    /* Colonna resizer handle */
+    .col-resizer {
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 5px;
+      height: 100%;
+      cursor: col-resize;
+      z-index: 35;
+    }
+
+    .col-resizer:hover {
+      background-color: var(--excel-green);
+    }
+
+    /* Header Righe (1, 2, 3...) */
+    .row-header {
+      background: var(--header-bg);
+      border-right: 1px solid var(--header-border);
+      border-bottom: 1px solid var(--header-border);
+      font-weight: 600;
+      font-size: 11px;
+      color: #475569;
+      text-align: center;
+      vertical-align: middle;
+      width: 42px;
+      min-width: 42px;
+      max-width: 42px;
+      position: sticky;
+      left: 0;
+      z-index: 20;
+      user-select: none;
+      cursor: pointer;
+      overflow: hidden !important;
+      text-overflow: ellipsis;
+      white-space: nowrap !important;
+      box-sizing: border-box !important;
+    }
+
+    .row-header:hover {
+      background: #e2e8f0;
+    }
+
+    .row-header.row-selected {
+      background: var(--excel-green-light);
+      color: var(--excel-green-dark);
+      font-weight: 700;
+    }
+
+    /* Celle dati */
+    .excel-cell {
+      border-right: 1px solid var(--cell-border);
+      border-bottom: 1px solid var(--cell-border);
+      padding: 2px 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      vertical-align: middle;
+      font-family: "Segoe UI", Arial, sans-serif;
+      height: 22px;
+      min-height: 22px;
+      position: relative;
+      user-select: none;
+      cursor: cell;
+      background: #ffffff;
+      outline: none;
+      box-sizing: border-box !important;
+    }
+
+    .excel-cell.wrap-text {
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+
+    /* Toggle griglia nascosta */
+    .excel-table.hide-gridlines .excel-cell {
+      border-right-color: transparent;
+      border-bottom-color: transparent;
+    }
+
+    @media print {
+      @page {
+        size: A4 landscape;
+        margin: 8mm;
+      }
+      body {
+        height: auto !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+      }
+      .excel-titlebar,
+      .excel-toolbar,
+      .excel-formulabar,
+      .find-banner,
+      .excel-bottombar,
+      .excel-table thead,
+      .row-header,
+      .col-resizer {
+        display: none !important;
+      }
+      .excel-viewport {
+        overflow: visible !important;
+        height: auto !important;
+        padding-bottom: 0 !important;
+        background: #ffffff !important;
+      }
+      .excel-cell.active-cell {
+        outline: none !important;
+      }
+      .excel-cell.active-cell::after {
+        display: none !important;
+      }
+      .excel-table.print-no-gridlines .excel-cell {
+        border-right-color: transparent;
+        border-bottom-color: transparent;
+      }
+    }
+
+    /* Cella attiva selezionata */
+    .excel-cell.active-cell {
+      outline: 2px solid var(--excel-green) !important;
+      outline-offset: -1px;
+      z-index: 10;
+    }
+
+    /* Fill handle in basso a destra della cella attiva */
+    .excel-cell.active-cell::after {
+      content: '';
+      position: absolute;
+      right: -2px;
+      bottom: -2px;
+      width: 6px;
+      height: 6px;
+      background-color: var(--excel-green);
+      cursor: crosshair;
+      z-index: 15;
+    }
+
+    /* Celle dentro il range di selezione */
+    .excel-cell.in-range {
+      background-color: var(--excel-green-selection) !important;
+    }
+
+    /* Cella in modalità editing */
+    .excel-cell.editing {
+      outline: 2px solid var(--excel-green) !important;
+      background: #ffffff !important;
+      cursor: text;
+      user-select: text;
+      z-index: 12;
+    }
+
+    .cell-editor-input {
+      width: 100%;
+      height: 100%;
+      border: none;
+      outline: none;
+      padding: 0;
+      margin: 0;
+      background: transparent;
+      font: inherit;
+      color: inherit;
+      cursor: text;
+    }
+
+    /* Highlight di ricerca */
+    .excel-cell.search-highlight {
+      background-color: #fef08a !important;
+    }
+
+    .excel-cell.search-highlight-current {
+      background-color: #fde047 !important;
+      outline: 2px solid #d97706 !important;
+      outline-offset: -1px;
+      z-index: 11;
+    }
+
+    /* Bannerino compatto Deep-Link / Ricerca */
+    .find-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 4px 10px;
+      background: #fefce8;
+      border-bottom: 1px solid #facc15;
+      color: #713f12;
+      font-size: 11.5px;
+      flex-shrink: 0;
+      z-index: 75;
+    }
+
+    .find-banner.visible {
+      display: flex;
+    }
+
+    .find-banner-info {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .find-banner-term {
+      font-weight: 700;
+      color: #854d0e;
+      max-width: 260px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      display: inline-block;
+      vertical-align: bottom;
+    }
+
+    .find-banner-count {
+      font-weight: 600;
+      color: #a16207;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .find-banner-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .find-banner-btn {
+      background: #ffffff;
+      border: 1px solid #eab308;
+      color: #713f12;
+      border-radius: 3px;
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      height: 21px;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      transition: background 0.12s;
+    }
+
+    .find-banner-btn:hover:not(:disabled) {
+      background: #fef08a;
+    }
+
+    .find-banner-btn:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    .find-banner-btn.clear-btn {
+      border-color: #d97706;
+      background: #fffbeb;
+    }
+
+    .find-banner-btn.clear-btn:hover {
+      background: #fde68a;
+    }
+
+    /* ==========================================================================
+       5. BOTTOM BAR: SHEET TABS & STATUSBAR (30px)
+       ========================================================================== */
+    .excel-bottombar {
+      height: 30px;
+      min-height: 30px;
+      max-height: 30px;
+      background: #f8fafc;
+      border-top: 1px solid #cbd5e1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px;
+      z-index: 95;
+      flex-shrink: 0;
+    }
+
+    .sheet-tabs-container {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      overflow-x: auto;
+      height: 100%;
+      flex: 1;
+    }
+
+    .sheet-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 12px;
+      height: 26px;
+      background: #e2e8f0;
+      border: 1px solid #cbd5e1;
+      border-bottom: none;
+      border-radius: 4px 4px 0 0;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-main);
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+
+    .sheet-tab:hover {
+      background: #f1f5f9;
+    }
+
+    .sheet-tab.active {
+      background: #ffffff;
+      color: var(--excel-green);
+      font-weight: 700;
+      border-top: 2px solid var(--excel-green);
+    }
+
+    .btn-add-sheet {
+      width: 22px;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 3px;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: bold;
+      transition: all 0.1s;
+    }
+
+    .btn-add-sheet:hover {
+      background: #e2e8f0;
+      color: var(--excel-green);
+    }
+
+    .excel-statusbar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 11px;
+      color: var(--text-muted);
+      padding-left: 12px;
+      flex-shrink: 0;
+    }
+
+    .status-stat {
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    /* ==========================================================================
+       6. CLOUD GOOGLE SHEETS BADGE, TOAST & CONFLICT MODAL
+       ========================================================================== */
+    .cloud-mode-badge {
+      font-size: 10.5px;
+      padding: 1px 8px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.22);
+      border: 1px solid rgba(255, 255, 255, 0.38);
+      color: #ffffff;
+      font-weight: 600;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 20px;
+      line-height: 18px;
+      flex-shrink: 0;
+    }
+
+    .cloud-doc-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 340px;
+      min-width: 60px;
+    }
+
+    .gsheet-toast {
+      position: fixed;
+      bottom: 38px;
+      right: 16px;
+      z-index: 2600;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-left: 4px solid #10b981;
+      border-radius: 8px;
+      padding: 9px 12px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.3);
+      display: none;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      max-width: 440px;
+    }
+
+    .gsheet-toast.open {
+      display: flex;
+    }
+
+    .gsheet-toast-btn {
+      background: #10b981;
+      color: #06281c;
+      border: none;
+      border-radius: 4px;
+      padding: 4px 9px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .gsheet-toast-btn:hover {
+      background: #34d399;
+    }
+
+    .gsheet-toast-close {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-size: 14px;
+      cursor: pointer;
+      padding: 0 3px;
+      line-height: 1;
+    }
+
+    .gsheet-toast-close:hover {
+      color: #ffffff;
+    }
+
+    .gsheet-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 3000;
+      background: rgba(15, 23, 42, 0.52);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .gsheet-modal-backdrop.open {
+      display: flex;
+    }
+
+    .gsheet-modal {
+      background: #ffffff;
+      border-radius: 10px;
+      border: 1px solid #cbd5e1;
+      box-shadow: 0 18px 40px rgba(15, 23, 42, 0.25);
+      max-width: 440px;
+      width: 100%;
+      padding: 18px 20px;
+      color: var(--text-main);
+    }
+
+    .gsheet-modal h3 {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #991b1b;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .gsheet-modal p {
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: #475569;
+      margin-bottom: 14px;
+    }
+
+    .gsheet-modal-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .gsheet-modal-btn {
+      border-radius: 5px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #1e293b;
+    }
+
+    .gsheet-modal-btn:hover {
+      background: #e2e8f0;
+    }
+
+    .gsheet-modal-btn.reload {
+      background: var(--excel-green);
+      border-color: var(--excel-green);
+      color: #ffffff;
+    }
+
+    .gsheet-modal-btn.reload:hover {
+      background: var(--excel-green-hover);
+    }
+
+    .gsheet-modal-btn.force {
+      background: #fef2f2;
+      border-color: #fecaca;
+      color: #991b1b;
+    }
+
+    .gsheet-modal-btn.force:hover {
+      background: #fee2e2;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 1. EXCEL TITLE BAR (30px) -->
+  <header class="excel-titlebar">
+    <div class="titlebar-left">
+      <div class="excel-logo">X</div>
+      <span class="app-name">Excel</span>
+
+      <button type="button" id="btnHome" class="btn-top nav-hide-embed" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
+
+      <!-- Badge & Titolo Cloud Google Sheets (nascosti in modalità locale) -->
+      <span id="cloudModeBadge" class="cloud-mode-badge" style="display:none;">☁️ Google Sheets</span>
+      <span id="cloudDocTitle" class="cloud-doc-title" style="display:none;" title=""></span>
+
+      <!-- Selettore file dal workspace -->
+      <select id="docSelector" class="doc-select-title" title="Seleziona documento XLSX o CSV">
+        <option value="">Caricamento documenti...</option>
+      </select>
+
+      <!-- Badge di salvataggio unificato -->
+      <span id="saveStatus" class="save-status-badge">● Salvato</span>
+    </div>
+
+    <div class="titlebar-right">
+      <button type="button" id="btnBrowseNative" class="btn-top nav-hide-embed" title="Apri file Excel/CSV dal PC (con salvataggio in-place)">
+        📂 Sfoglia PC
+      </button>
+      <button type="button" id="btnSplitView" class="btn-top nav-hide-embed" title="Apri affiancato in Split-View">
+        ⇄ Split-View
+      </button>
+      <button id="btnReload" class="btn-top" title="Ricarica da disco">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
+        Ricarica
+      </button>
+      <button id="btnSave" class="btn-top btn-save" title="Salva modifiche (Ctrl+S)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+        Salva (Ctrl+S)
+      </button>
+    </div>
+  </header>
+
+  <!-- 2. EXCEL TOOLBAR (ULTRA-COMPATTA) -->
+  <nav class="excel-toolbar">
+    <!-- Gruppo Annulla / Ripristina -->
+    <div class="toolbar-group">
+      <button id="btnUndo" class="tool-btn" title="Annulla (Ctrl+Z)" disabled>↶ Annulla</button>
+      <button id="btnRedo" class="tool-btn" title="Ripristina (Ctrl+Y)" disabled>↷ Ripristina</button>
+    </div>
+
+    <div class="toolbar-divider"></div>
+
+    <!-- Popover Unificato Gestione Righe & Colonne -->
+    <div class="toolbar-group">
+      <div class="toolbar-item-wrapper" style="position: relative;">
+        <button id="btnTableOps" class="tool-btn" title="Gestione Righe e Colonne" style="gap: 2px; font-weight: 600;">
+          <span style="font-size: 13px;">⊞</span><span style="font-size: 9px;">▾</span>
+        </button>
+        <div id="popoverTableOps" class="popover-menu">
+          <button id="popBtnAddRow" class="popover-item">➕ Inserisci Riga sotto</button>
+          <button id="popBtnAddCol" class="popover-item">➕ Inserisci Colonna a destra</button>
+          <div class="popover-divider"></div>
+          <button id="popBtnDelRow" class="popover-item danger">🗑️ Elimina Riga selezionata</button>
+          <button id="popBtnDelCol" class="popover-item danger">🗑️ Elimina Colonna selezionata</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toolbar-divider"></div>
+
+    <!-- Gruppo Font & Stili -->
+    <div class="toolbar-group">
+      <button id="btnBold" class="tool-btn" title="Grassetto (Ctrl+B)"><b>B</b></button>
+      <button id="btnItalic" class="tool-btn" title="Corsivo (Ctrl+I)"><i>I</i></button>
+      <button id="btnUnderline" class="tool-btn" title="Sottolineato (Ctrl+U)"><u>U</u></button>
+    </div>
+
+    <div class="toolbar-divider"></div>
+
+    <!-- Gruppo Allineamento -->
+    <div class="toolbar-group">
+      <button id="btnAlignLeft" class="tool-btn" title="Allinea a Sinistra">
+        <svg viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 4h12v2H3zm0 4h18v2H3zm0 4h12v2H3z"/></svg>
+      </button>
+      <button id="btnAlignCenter" class="tool-btn" title="Allinea al Centro">
+        <svg viewBox="0 0 24 24"><path d="M3 5h18v2H3zm3 4h12v2H6zm-3 4h18v2H3zm3 4h12v2H6z"/></svg>
+      </button>
+      <button id="btnAlignRight" class="tool-btn" title="Allinea a Destra">
+        <svg viewBox="0 0 24 24"><path d="M3 5h18v2H3zm6 4h12v2H9zm-6 4h18v2H3zm6 4h12v2H9z"/></svg>
+      </button>
+    </div>
+
+    <div class="toolbar-divider"></div>
+
+    <!-- Gruppo Colori -->
+    <div class="toolbar-group">
+      <div class="color-btn-wrap tool-btn" title="Colore di Sfondo Cella">
+        <svg viewBox="0 0 24 24" style="width:13px;height:13px;"><path d="M19 11l-6-6-1.4 1.4 1.6 1.6H3v2h10.2l-1.6 1.6L13 13l6-6zm-8 4v-2H1v2h10zm10 4v-2H1v2h20z"/></svg>
+        <span id="bgIndicator" class="color-indicator" style="background:#e2efda;"></span>
+        <input type="color" id="bgColorPicker" value="#e2efda">
+      </div>
+      <div class="color-btn-wrap tool-btn" title="Colore del Testo">
+        <span style="font-weight:bold;font-size:12px;">A</span>
+        <span id="textColorIndicator" class="color-indicator" style="background:#107c41;"></span>
+        <input type="color" id="textColorPicker" value="#107c41">
+      </div>
+    </div>
+
+    <div class="toolbar-divider"></div>
+
+    <!-- Gruppo Formati Numerici -->
+    <div class="toolbar-group">
+      <button id="btnFmtCurrency" class="tool-btn" title="Formato Valuta (€)">€</button>
+      <button id="btnFmtPercent" class="tool-btn" title="Formato Percentuale (%)">%</button>
+      <button id="btnFmtNumber" class="tool-btn" title="Formato Numero (#,##0)">#</button>
+    </div>
+
+    <div class="toolbar-divider"></div>
+
+    <!-- Toggle Griglia -->
+    <div class="toolbar-group">
+      <button id="btnToggleGrid" class="tool-btn active" title="Mostra/Nascondi Griglia di Sfondo">⊞ Griglia</button>
+    </div>
+
+    <!-- Ricerca Rapida Ultra-Compatta -->
+    <div class="search-input-wrap">
+      <input type="text" id="searchInput" class="search-input" placeholder="🔍 Cerca">
+    </div>
+  </nav>
+
+  <!-- 3. BARRA DELLA FORMULA (fx - 28px) -->
+  <div class="excel-formulabar">
+    <div id="activeCellLabel" class="cell-coord-box">A1</div>
+    <span class="fx-symbol">fx</span>
+    <input type="text" id="formulaBar" class="formula-input" placeholder="Valore o formula (es. =SUM(B2:B10) oppure =C4*D4)">
+  </div>
+
+  <!-- 3b. BANNERINO COMPATTO RICERCA / DEEP-LINK -->
+  <div id="findBanner" class="find-banner" role="status" aria-live="polite">
+    <div class="find-banner-info">
+      <span>🔍 Evidenziato:</span>
+      <span id="findBannerTerm" class="find-banner-term"></span>
+      <span id="findBannerCount" class="find-banner-count">(0/0)</span>
+    </div>
+    <div class="find-banner-actions">
+      <button type="button" id="btnFindPrev" class="find-banner-btn" title="Risultato precedente">◀</button>
+      <button type="button" id="btnFindNext" class="find-banner-btn" title="Risultato successivo">▶ Successivo</button>
+      <button type="button" id="btnFindClear" class="find-banner-btn clear-btn" title="Pulisci evidenziazione">✕ Pulisci</button>
+    </div>
+  </div>
+
+  <!-- 4. GRID VIEWPORT -->
+  <main id="excelViewport" class="excel-viewport">
+    <table id="excelTable" class="excel-table">
+      <!-- Generato dinamicamente in JS -->
+    </table>
+  </main>
+
+  <!-- 5. BOTTOM BAR (TABS E STATUSBAR - 30px) -->
+  <footer class="excel-bottombar">
+    <div class="sheet-tabs-container">
+      <div id="sheetTabsList" style="display:inline-flex;gap:2px;"></div>
+      <button id="btnAddSheet" class="btn-add-sheet" title="Aggiungi Foglio">+</button>
+    </div>
+
+    <div class="excel-statusbar">
+      <span id="statusMode">PRONTO</span>
+      <span id="statusCount" style="display:none;">Conteggio: <b class="status-stat" id="statCount">0</b></span>
+      <span id="statusAverage" style="display:none;">Media: <b class="status-stat" id="statAverage">0</b></span>
+      <span id="statusSum" style="display:none;">Somma: <b class="status-stat" id="statSum">0</b></span>
+    </div>
+  </footer>
+
+  <!-- Toast aggiornamento Cloud Google Sheets -->
+  <div id="gsheetUpdateToast" class="gsheet-toast" role="status" aria-live="polite">
+    <span>☁️ Nuova versione su Google Sheets:</span>
+    <button type="button" id="btnToastReloadGsheet" class="gsheet-toast-btn">Aggiorna ora</button>
+    <button type="button" id="btnToastCloseGsheet" class="gsheet-toast-close" title="Chiudi">×</button>
+  </div>
+
+  <!-- Modal Conflitto 409 CONFLICT_DETECTED -->
+  <div id="gsheetConflictModal" class="gsheet-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="gsheetConflictTitle">
+    <div class="gsheet-modal">
+      <h3 id="gsheetConflictTitle">⚠️ Conflitto di versione su Google Sheets</h3>
+      <p id="gsheetConflictMsg">
+        Il foglio è stato modificato sul Cloud dopo l'ultimo caricamento. Vuoi ricaricare l'ultima versione da Google Sheets o forzare la sovrascrittura con le tue modifiche locali?
+      </p>
+      <div class="gsheet-modal-actions">
+        <button type="button" id="btnConflictCancel" class="gsheet-modal-btn">Annulla</button>
+        <button type="button" id="btnConflictForce" class="gsheet-modal-btn force">Forza salvataggio</button>
+        <button type="button" id="btnConflictReload" class="gsheet-modal-btn reload">Ricarica dal Cloud</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /* ==========================================================================
+       EXCEL ENGINE CLIENT-SIDE & STATE MANAGEMENT
+       ========================================================================== */
+    const state = {
+      filepath: "Preventivo_e_Budget_2026.xlsx",
+      filename: "Preventivo_e_Budget_2026.xlsx",
+      csvDelimiter: null,
+      csvEncoding: null,
+      isCloudGsheet: false,
+      gsheetId: "",
+      gsheetTitle: "",
+      currentRevisionId: "",
+      gsheetModifiedTime: "",
+      sheets: [],
+      activeSheetIndex: 0,
+      activeCell: { col: 1, row: 1, coord: "A1" },
+      selectionRange: null, // { startCol, startRow, endCol, endRow }
+      isDirty: false,
+      isEditing: false,
+      activeEditorClose: null,
+      isSelecting: false,
+      showGridlines: true,
+      searchQuery: "",
+      findMatches: [],
+      findCurrentIndex: -1,
+      findTerm: "",
+      undoStack: [],
+      redoStack: []
+    };
+
+    // Helper conversioni coordinate
+    function colIndexToLetter(idx) {
+      let temp, letter = '';
+      while (idx > 0) {
+        temp = (idx - 1) % 26;
+        letter = String.fromCharCode(temp + 65) + letter;
+        idx = (idx - temp - 1) / 26;
+      }
+      return letter;
+    }
+
+    function colLetterToIndex(letter) {
+      let sum = 0;
+      for (let i = 0; i < letter.length; i++) {
+        sum *= 26;
+        sum += (letter.charCodeAt(i) - 64);
+      }
+      return sum;
+    }
+
+    function splitCoord(coord) {
+      const match = coord.match(/^([A-Z]+)([0-9]+)$/);
+      if (!match) return { col: 1, row: 1, colLetter: 'A' };
+      return {
+        col: colLetterToIndex(match[1]),
+        row: parseInt(match[2], 10),
+        colLetter: match[1]
+      };
+    }
+
+    function makeCoord(col, row) {
+      return `${colIndexToLetter(col)}${row}`;
+    }
+
+    function getActiveSheet() {
+      if (!state.sheets || state.sheets.length === 0) return null;
+      return state.sheets[state.activeSheetIndex] || state.sheets[0];
+    }
+
+    /* ==========================================================================
+       FORMULA EVALUATION ENGINE CLIENT-SIDE
+       Supporta: SUM/SOMMA, AVERAGE/MEDIA, COUNT/CONTA, MIN, MAX, ABS, ROUND, IF/SE e aritmetica
+       ========================================================================== */
+    function splitTopLevelArgs(argsStr) {
+      const args = [];
+      let cur = '';
+      let depth = 0;
+      let inQuotes = false;
+      for (let i = 0; i < argsStr.length; i++) {
+        const ch = argsStr[i];
+        if (ch === '"') {
+          inQuotes = !inQuotes;
+          cur += ch;
+        } else if (!inQuotes) {
+          if (ch === '(') {
+            depth++;
+            cur += ch;
+          } else if (ch === ')') {
+            depth--;
+            cur += ch;
+          } else if ((ch === ',' || ch === ';') && depth === 0) {
+            args.push(cur.trim());
+            cur = '';
+          } else {
+            cur += ch;
+          }
+        } else {
+          cur += ch;
+        }
+      }
+      if (cur.length > 0 || args.length > 0) args.push(cur.trim());
+      return args;
+    }
+
+    function evaluateFormula(formulaStr, sheet) {
+      if (!formulaStr || !formulaStr.startsWith('=')) return formulaStr;
+      const rawExpr = formulaStr.substring(1).trim();
+
+      function getRangeNumbers(rangeStr) {
+        const nums = [];
+        const parts = rangeStr.replace(/\$/g, '').split(':');
+        if (parts.length === 2) {
+          const c1 = splitCoord(parts[0].trim());
+          const c2 = splitCoord(parts[1].trim());
+          const minCol = Math.min(c1.col, c2.col);
+          const maxCol = Math.max(c1.col, c2.col);
+          const minRow = Math.min(c1.row, c2.row);
+          const maxRow = Math.max(c1.row, c2.row);
+
+          for (let r = minRow; r <= maxRow; r++) {
+            for (let c = minCol; c <= maxCol; c++) {
+              const coord = makeCoord(c, r);
+              const cell = sheet.cells[coord];
+              if (cell && cell.v !== undefined && cell.v !== null && cell.v !== "") {
+                const n = parseFloat(cell.v);
+                if (!isNaN(n)) nums.push(n);
+              }
+            }
+          }
+        } else if (parts.length === 1) {
+          const coord = parts[0].trim();
+          const cell = sheet.cells[coord];
+          if (cell && cell.v !== undefined && cell.v !== null && cell.v !== "") {
+            const n = parseFloat(cell.v);
+            if (!isNaN(n)) nums.push(n);
+          }
+        }
+        return nums;
+      }
+
+      function evalSubExpr(expr) {
+        expr = expr.trim();
+        if (!expr) return 0;
+
+        // String literal
+        if (expr.length >= 2 && expr.startsWith('"') && expr.endsWith('"') && (expr.match(/"/g) || []).length === 2) {
+          return expr.slice(1, -1);
+        }
+
+        // Gestione IF / SE(...)
+        const ifMatch = expr.match(/^(IF|SE)\s*\(([\s\S]*)\)$/i);
+        if (ifMatch) {
+          const args = splitTopLevelArgs(ifMatch[2]);
+          if (args.length >= 2) {
+            const condStr = args[0];
+            let condResult = false;
+            const ops = ['>=', '<=', '<>', '!=', '=', '>', '<'];
+            let matchedOp = null;
+            for (const op of ops) {
+              if (condStr.includes(op)) {
+                matchedOp = op;
+                break;
+              }
+            }
+            if (matchedOp) {
+              const idx = condStr.indexOf(matchedOp);
+              const lv = evalSubExpr(condStr.slice(0, idx));
+              const rv = evalSubExpr(condStr.slice(idx + matchedOp.length));
+              const ln = parseFloat(lv), rn = parseFloat(rv);
+              const bothNum = !isNaN(ln) && !isNaN(rn) && typeof lv !== 'boolean' && typeof rv !== 'boolean';
+              if (matchedOp === '=') condResult = bothNum ? (ln === rn) : (String(lv) === String(rv));
+              else if (matchedOp === '<>' || matchedOp === '!=') condResult = bothNum ? (ln !== rn) : (String(lv) !== String(rv));
+              else if (matchedOp === '>') condResult = ln > rn;
+              else if (matchedOp === '<') condResult = ln < rn;
+              else if (matchedOp === '>=') condResult = ln >= rn;
+              else if (matchedOp === '<=') condResult = ln <= rn;
+            } else {
+              condResult = !!evalSubExpr(condStr);
+            }
+            if (condResult) return evalSubExpr(args[1]);
+            return args.length >= 3 ? evalSubExpr(args[2]) : false;
+          }
+        }
+
+        // Funzioni annidate: SUM, SOMMA, AVERAGE, MEDIA, COUNT, CONTA, MIN, MAX, ABS, ROUND
+        const fnRegex = /\b(SUM|SOMMA|AVERAGE|MEDIA|COUNT|CONTA|MIN|MAX|ABS|ROUND)\s*\(([^()]*)\)/gi;
+        let parsed = expr;
+        let prev = null;
+        while (prev !== parsed) {
+          prev = parsed;
+          parsed = parsed.replace(fnRegex, (match, fnName, inner) => {
+            const upperFn = fnName.toUpperCase();
+            if (upperFn === 'ABS') {
+              const v = parseFloat(evalSubExpr(inner));
+              return isNaN(v) ? '0' : String(Math.abs(v));
+            }
+            if (upperFn === 'ROUND') {
+              const rArgs = splitTopLevelArgs(inner);
+              const v = parseFloat(evalSubExpr(rArgs[0] || '0'));
+              const d = parseInt(evalSubExpr(rArgs[1] || '0'), 10) || 0;
+              const factor = Math.pow(10, d);
+              return isNaN(v) ? '0' : String(Math.round(v * factor) / factor);
+            }
+            const nums = getRangeNumbers(inner.toUpperCase());
+            if (upperFn === 'SUM' || upperFn === 'SOMMA') return nums.reduce((a, b) => a + b, 0);
+            if (upperFn === 'AVERAGE' || upperFn === 'MEDIA') return nums.length ? (nums.reduce((a, b) => a + b, 0) / nums.length) : 0;
+            if (upperFn === 'COUNT' || upperFn === 'CONTA') return nums.length;
+            if (upperFn === 'MIN') return nums.length ? Math.min(...nums) : 0;
+            if (upperFn === 'MAX') return nums.length ? Math.max(...nums) : 0;
+            return 0;
+          });
+        }
+
+        // Risoluzione singole coordinate celle rimanenti (es. C4*D4, $E$9)
+        parsed = parsed.replace(/\$?([A-Z]+)\$?([0-9]+)\b/g, (match, colL, rowN) => {
+          const coord = `${colL.toUpperCase()}${rowN}`;
+          const cell = sheet.cells[coord];
+          if (!cell || cell.v === undefined || cell.v === null || cell.v === "") return "0";
+          const n = parseFloat(cell.v);
+          return isNaN(n) ? JSON.stringify(String(cell.v)) : n.toString();
+        });
+
+        if (!/^[0-9\.\+\-\*\/\(\)\s]+$/.test(parsed)) {
+          return "#VALUE!";
+        }
+
+        try {
+          const result = new Function(`"use strict"; return (${parsed});`)();
+          if (typeof result === 'number') {
+            return isFinite(result) ? Math.round(result * 1000000) / 1000000 : "#DIV/0!";
+          }
+          return result;
+        } catch (err) {
+          return "#ERROR!";
+        }
+      }
+
+      return evalSubExpr(rawExpr);
+    }
+
+    // Ricalcola a cascata tutte le formule del foglio
+    function recalculateSheet(sheet) {
+      if (!sheet || !sheet.cells) return;
+      for (let pass = 0; pass < 2; pass++) {
+        for (const [coord, cell] of Object.entries(sheet.cells)) {
+          if (cell.f && cell.f.startsWith('=')) {
+            const calculated = evaluateFormula(cell.f, sheet);
+            if (calculated !== "#VALUE!" && calculated !== "#ERROR!") {
+              cell.v = calculated;
+            } else if (cell.v === undefined || cell.v === null || String(cell.v).startsWith('=')) {
+              cell.v = calculated;
+            }
+          }
+        }
+      }
+    }
+
+    function shouldColorRed(cell) {
+      if (!cell || cell.v === undefined || cell.v === null) return false;
+      const numFmt = cell.num_format || "";
+      if (!/\[(Red|Rosso)\]/i.test(numFmt)) return false;
+      const num = parseFloat(cell.v);
+      return !isNaN(num) && num < 0;
+    }
+
+    // Formattatore visivo numeri / valuta / date
+    function formatCellDisplay(cell) {
+      if (!cell || cell.v === undefined || cell.v === null || cell.v === "") return "";
+      const val = cell.v;
+      const numFmt = cell.num_format || "";
+
+      // Gestione Date (ISO string o seriale Excel con formato data)
+      if (cell.t === 'd' || (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}(T.*)?$/.test(val))) {
+        const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (m) {
+          if (numFmt.toUpperCase().includes('YYYY-MM-DD')) return `${m[1]}-${m[2]}-${m[3]}`;
+          return `${m[3]}/${m[2]}/${m[1]}`;
+        }
+      }
+
+      if (typeof val === 'number' || (typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val))) {
+        const num = parseFloat(val);
+        if (/[dmy]/i.test(numFmt) && !numFmt.includes('€') && !numFmt.includes('#') && !numFmt.includes('0%')) {
+          // Seriale data Excel (giorni dal 1899-12-30)
+          const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(num) * 86400000);
+          if (!isNaN(dt.getTime())) {
+            const dd = String(dt.getUTCDate()).padStart(2, '0');
+            const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+            const yyyy = dt.getUTCFullYear();
+            return `${dd}/${mm}/${yyyy}`;
+          }
+        }
+        if (numFmt.includes('€')) {
+          const absFmt = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' }).format(Math.abs(num));
+          return (num < 0 ? '-€ ' : '€ ') + absFmt;
+        } else if (numFmt.includes('%')) {
+          const pct = (numFmt.includes('C') && num > 1) ? num : (num * 100);
+          const decMatch = numFmt.match(/\.(0+)%/);
+          const decimals = decMatch ? decMatch[1].length : 1;
+          return pct.toFixed(decimals).replace('.', ',') + '%';
+        } else if (numFmt.includes('#,##0')) {
+          const hasDec = numFmt.includes('.00');
+          return new Intl.NumberFormat('it-IT', {
+            minimumFractionDigits: hasDec ? 2 : 0,
+            maximumFractionDigits: 2,
+            useGrouping: 'always'
+          }).format(num);
+        }
+      }
+      return val.toString();
+    }
+
+    function mapBorderCss(side) {
+      if (!side || !side.style || side.style === 'none') return '';
+      const col = '#' + String(side.color || '000000').replace('#', '');
+      const st = side.style;
+      if (st === 'double') return `3px double ${col}`;
+      if (st === 'medium') return `2px solid ${col}`;
+      if (st === 'thick') return `3px solid ${col}`;
+      if (st === 'dashed' || st === 'dashDot' || st === 'slantDashDot') return `1px dashed ${col}`;
+      if (st === 'mediumDashed' || st === 'mediumDashDot') return `2px dashed ${col}`;
+      if (st === 'dotted' || st === 'hair') return `1px dotted ${col}`;
+      return `1px solid ${col}`;
+    }
+
+    /* ==========================================================================
+       RENDERING GRIGLIA EXCEL
+       ========================================================================== */
+    function renderGrid() {
+      const sheet = getActiveSheet();
+      const table = document.getElementById('excelTable');
+      if (!sheet) {
+        table.innerHTML = '<tr><td style="padding:20px;color:#64748b;">Nessun foglio disponibile</td></tr>';
+        return;
+      }
+
+      recalculateSheet(sheet);
+
+      // Classi visibilità griglia (editing vs stampa)
+      table.classList.toggle('hide-gridlines', !state.showGridlines);
+      table.classList.toggle('print-no-gridlines', sheet.show_gridlines === false || !state.showGridlines);
+
+      // Mappa celle coperte da merge
+      const mergedHiddenCoords = new Set();
+      const mergedSpanMap = {};
+      if (Array.isArray(sheet.merged_cells)) {
+        for (const m of sheet.merged_cells) {
+          mergedSpanMap[`${m.start_row},${m.start_col}`] = { colspan: m.colspan, rowspan: m.rowspan };
+          for (let mr = m.start_row; mr <= m.end_row; mr++) {
+            for (let mc = m.start_col; mc <= m.end_col; mc++) {
+              if (mr !== m.start_row || mc !== m.start_col) {
+                mergedHiddenCoords.add(`${mr},${mc}`);
+              }
+            }
+          }
+        }
+      }
+
+      // Determina dimensioni minime della griglia (almeno 35 righe e 16 colonne)
+      const maxRow = Math.max(sheet.max_row || 1, 35);
+      const maxCol = Math.max(sheet.max_col || 1, 16);
+
+      let html = '<colgroup>';
+      html += '<col id="col-dim-0" style="width:42px;min-width:42px;max-width:42px;">';
+      for (let c = 1; c <= maxCol; c++) {
+        const letter = colIndexToLetter(c);
+        const width = (sheet.col_widths && sheet.col_widths[letter]) ? Math.round(sheet.col_widths[letter] * 8.2) : 85;
+        html += `<col id="col-dim-${c}" style="width:${width}px;min-width:${width}px;max-width:${width}px;">`;
+      }
+      html += '</colgroup>';
+
+      // Riga Header Colonne
+      html += '<thead><tr>';
+      html += '<th class="corner-header" title="Seleziona tutto"></th>';
+      for (let c = 1; c <= maxCol; c++) {
+        const letter = colIndexToLetter(c);
+        const width = (sheet.col_widths && sheet.col_widths[letter]) ? Math.round(sheet.col_widths[letter] * 8.2) : 85;
+        html += `<th class="col-header" data-col="${c}" style="width:${width}px;min-width:${width}px;max-width:${width}px;">
+          ${letter}
+          <div class="col-resizer" data-col="${c}"></div>
+        </th>`;
+      }
+      html += '</tr></thead>';
+
+      // Righe Dati
+      html += '<tbody>';
+      for (let r = 1; r <= maxRow; r++) {
+        const rowH = (sheet.row_heights && sheet.row_heights[String(r)]) ? sheet.row_heights[String(r)] : 22;
+        html += `<tr style="height:${rowH}px;">`;
+        html += `<th class="row-header" data-row="${r}" style="height:${rowH}px;">${r}</th>`;
+
+        for (let c = 1; c <= maxCol; c++) {
+          const coord = makeCoord(c, r);
+          const cell = (sheet.cells && sheet.cells[coord]) ? sheet.cells[coord] : null;
+
+          if (mergedHiddenCoords.has(`${r},${c}`) || (cell && cell.merged_hidden)) {
+            continue;
+          }
+
+          const displayTxt = cell ? formatCellDisplay(cell) : "";
+          const isActive = (state.activeCell.col === c && state.activeCell.row === r);
+
+          let styleAttr = `height:${rowH}px;`;
+          let classAttr = 'excel-cell';
+          if (isActive) classAttr += ' active-cell';
+          if (cell && cell.wrap_text) classAttr += ' wrap-text';
+
+          let spanAttr = '';
+          const spanInfo = mergedSpanMap[`${r},${c}`] || (cell && (cell.colspan > 1 || cell.rowspan > 1) ? { colspan: cell.colspan || 1, rowspan: cell.rowspan || 1 } : null);
+          if (spanInfo) {
+            if (spanInfo.colspan > 1) spanAttr += ` colspan="${spanInfo.colspan}"`;
+            if (spanInfo.rowspan > 1) spanAttr += ` rowspan="${spanInfo.rowspan}"`;
+          }
+
+          if (cell) {
+            if (cell.bold) styleAttr += 'font-weight:bold;';
+            if (cell.italic) styleAttr += 'font-style:italic;';
+            if (cell.underline || cell.strike) {
+              const decos = [];
+              if (cell.underline) decos.push('underline');
+              if (cell.strike) decos.push('line-through');
+              styleAttr += `text-decoration:${decos.join(' ')};`;
+            }
+            if (cell.font_name) styleAttr += `font-family:'${escapeHtml(cell.font_name).replace(/'/g, '')}','Segoe UI',Arial,sans-serif;`;
+            if (cell.font_size) styleAttr += `font-size:${cell.font_size}pt;`;
+
+            if (shouldColorRed(cell)) {
+              styleAttr += 'color:#DC2626;';
+            } else if (cell.color) {
+              styleAttr += `color:#${cell.color.replace('#','')};`;
+            }
+
+            if (cell.bg) styleAttr += `background-color:#${cell.bg.replace('#','')};`;
+            if (cell.align) styleAttr += `text-align:${cell.align};`;
+            if (cell.vertical) {
+              const vAlign = cell.vertical === 'center' ? 'middle' : cell.vertical;
+              styleAttr += `vertical-align:${vAlign};`;
+            }
+
+            if (cell.borders) {
+              for (const sideName of ['top', 'right', 'bottom', 'left']) {
+                const cssB = mapBorderCss(cell.borders[sideName]);
+                if (cssB) styleAttr += `border-${sideName}:${cssB};`;
+              }
+            }
+          }
+
+          html += `<td class="${classAttr}"${spanAttr} data-col="${c}" data-row="${r}" data-coord="${coord}" style="${styleAttr}">${escapeHtml(displayTxt)}</td>`;
+        }
+        html += `</tr>`;
+      }
+      html += '</tbody>';
+
+      table.innerHTML = html;
+
+      // Aggiorna formula bar e indicatori
+      syncActiveCellUI();
+      attachGridEventListeners();
+      updateSelectionStats();
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    /* ==========================================================================
+       GESTIONE SCHEDE FOGLI (TABS)
+       ========================================================================== */
+    function renderSheetTabs() {
+      const container = document.getElementById('sheetTabsList');
+      if (!container) return;
+
+      container.innerHTML = state.sheets.map((s, idx) => {
+        const isActive = (idx === state.activeSheetIndex);
+        return `<div class="sheet-tab ${isActive ? 'active' : ''}" data-sheet-idx="${idx}" title="Clicca per visualizzare, doppio clic per rinominare">
+          <span>${escapeHtml(s.name)}</span>
+        </div>`;
+      }).join('');
+
+      // Click handler sui tabs
+      container.querySelectorAll('.sheet-tab').forEach(el => {
+        el.addEventListener('click', (e) => {
+          const idx = parseInt(el.getAttribute('data-sheet-idx'), 10);
+          if (idx !== state.activeSheetIndex) {
+            state.activeSheetIndex = idx;
+            renderSheetTabs();
+            renderGrid();
+            if (state.findTerm) {
+              applyFindQuery(state.findTerm, { autoSwitchSheet: false, skipInputSync: true });
+            }
+          }
+        });
+
+        el.addEventListener('dblclick', (e) => {
+          const idx = parseInt(el.getAttribute('data-sheet-idx'), 10);
+          const currentName = state.sheets[idx].name;
+          const newName = prompt("Rinomina foglio:", currentName);
+          if (newName && newName.trim() && newName.trim() !== currentName) {
+            state.sheets[idx].name = newName.trim();
+            markDirty();
+            renderSheetTabs();
+          }
+        });
+      });
+    }
+
+    /* ==========================================================================
+       SINCRONIZZAZIONE CELLA ATTIVA & FORMULA BAR
+       ========================================================================== */
+    function setActiveCell(col, row) {
+      state.activeCell = { col, row, coord: makeCoord(col, row) };
+      state.selectionRange = { startCol: col, startRow: row, endCol: col, endRow: row };
+
+      document.querySelectorAll('.excel-cell.active-cell').forEach(el => el.classList.remove('active-cell'));
+      document.querySelectorAll('.excel-cell.in-range').forEach(el => el.classList.remove('in-range'));
+
+      const targetEl = document.querySelector(`.excel-cell[data-coord="${state.activeCell.coord}"]`);
+      if (targetEl) {
+        targetEl.classList.add('active-cell');
+        // Scroll in vista se necessario
+        targetEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+
+      // Evidenzia header colonna e riga corrispondenti
+      document.querySelectorAll('.col-header.col-selected').forEach(el => el.classList.remove('col-selected'));
+      document.querySelectorAll('.row-header.row-selected').forEach(el => el.classList.remove('row-selected'));
+
+      const colHdr = document.querySelector(`.col-header[data-col="${col}"]`);
+      if (colHdr) colHdr.classList.add('col-selected');
+      const rowHdr = document.querySelector(`.row-header[data-row="${row}"]`);
+      if (rowHdr) rowHdr.classList.add('row-selected');
+
+      syncActiveCellUI();
+      updateSelectionStats();
+    }
+
+    function syncActiveCellUI() {
+      const coordLabel = document.getElementById('activeCellLabel');
+      const formulaInput = document.getElementById('formulaBar');
+      const sheet = getActiveSheet();
+
+      coordLabel.textContent = state.activeCell.coord;
+
+      if (!sheet || !sheet.cells || !sheet.cells[state.activeCell.coord]) {
+        formulaInput.value = "";
+        return;
+      }
+
+      const cell = sheet.cells[state.activeCell.coord];
+      // Se c'è una formula la mostra, altrimenti mostra il valore
+      if (cell.f) {
+        formulaInput.value = cell.f;
+      } else if (cell.v !== undefined && cell.v !== null) {
+        formulaInput.value = cell.v;
+      } else {
+        formulaInput.value = "";
+      }
+
+      // Aggiorna stato pulsanti toolbar (Bold, Italic, Allineamento)
+      document.getElementById('btnBold').classList.toggle('active', !!cell.bold);
+      document.getElementById('btnItalic').classList.toggle('active', !!cell.italic);
+    }
+
+    /* ==========================================================================
+       HISTORY STACK (UNDO / REDO) & APPLICAZIONE MODIFICHE VALORI E FORMULE
+       ========================================================================== */
+    function cloneCell(cell) {
+      return cell ? JSON.parse(JSON.stringify(cell)) : null;
+    }
+
+    function getRawCellValue(cell) {
+      if (!cell) return "";
+      if (cell.f !== undefined && cell.f !== null && cell.f !== "") return String(cell.f);
+      if (cell.v !== undefined && cell.v !== null) return String(cell.v);
+      return "";
+    }
+
+    function getCellStyleSnapshot(cell) {
+      if (!cell) return {};
+      return {
+        bold: !!cell.bold,
+        italic: !!cell.italic,
+        underline: !!cell.underline,
+        align: cell.align || null,
+        color: cell.color || null,
+        bg: cell.bg || null,
+        num_format: cell.num_format || null
+      };
+    }
+
+    function updateUndoRedoButtons() {
+      const btnUndo = document.getElementById('btnUndo');
+      const btnRedo = document.getElementById('btnRedo');
+      if (btnUndo) btnUndo.disabled = state.undoStack.length === 0;
+      if (btnRedo) btnRedo.disabled = state.redoStack.length === 0;
+    }
+
+    function pushHistoryEntry(sheetIdx, row, col, coord, oldCell, newCell) {
+      state.undoStack.push({
+        sheetIdx,
+        row,
+        col,
+        coord,
+        oldRawValue: getRawCellValue(oldCell),
+        newRawValue: getRawCellValue(newCell),
+        oldStyle: getCellStyleSnapshot(oldCell),
+        newStyle: getCellStyleSnapshot(newCell),
+        oldCell: cloneCell(oldCell),
+        newCell: cloneCell(newCell)
+      });
+      if (state.undoStack.length > 100) state.undoStack.shift();
+      state.redoStack = [];
+      updateUndoRedoButtons();
+    }
+
+    function applyHistoryState(entry, isUndo) {
+      const sheet = state.sheets[entry.sheetIdx];
+      if (!sheet) return;
+      if (!sheet.cells) sheet.cells = {};
+
+      const snapshot = isUndo ? entry.oldCell : entry.newCell;
+      if (snapshot === null) {
+        delete sheet.cells[entry.coord];
+      } else {
+        sheet.cells[entry.coord] = cloneCell(snapshot);
+      }
+
+      if (state.activeSheetIndex !== entry.sheetIdx) {
+        state.activeSheetIndex = entry.sheetIdx;
+        renderSheetTabs();
+      }
+
+      recalculateSheet(sheet);
+      markDirty();
+      renderGrid();
+      setActiveCell(entry.col, entry.row);
+      updateUndoRedoButtons();
+    }
+
+    function undo() {
+      if (state.isEditing && state.activeEditorClose) {
+        state.activeEditorClose(true);
+      }
+      if (state.undoStack.length === 0) return;
+      const entry = state.undoStack.pop();
+      state.redoStack.push(entry);
+      applyHistoryState(entry, true);
+    }
+
+    function redo() {
+      if (state.isEditing && state.activeEditorClose) {
+        state.activeEditorClose(true);
+      }
+      if (state.redoStack.length === 0) return;
+      const entry = state.redoStack.pop();
+      state.undoStack.push(entry);
+      applyHistoryState(entry, false);
+    }
+
+    function commitCellValue(newVal, targetCoord) {
+      const sheet = getActiveSheet();
+      if (!sheet) return false;
+
+      if (!sheet.cells) sheet.cells = {};
+      const coord = targetCoord || state.activeCell.coord;
+      const { col, row } = splitCoord(coord);
+      const oldCell = cloneCell(sheet.cells[coord]);
+      const oldRaw = getRawCellValue(oldCell);
+      const nextRaw = newVal !== undefined && newVal !== null ? String(newVal) : "";
+
+      // Nessuna modifica reale: non alterare la cella e non sporcare history/dirty
+      if (nextRaw === oldRaw) {
+        return false;
+      }
+
+      let cell = sheet.cells[coord];
+      if (!cell) {
+        cell = { v: "", t: "s", bold: false, italic: false, align: "left" };
+        sheet.cells[coord] = cell;
+      }
+
+      const trimmed = nextRaw.trim();
+      if (trimmed.startsWith('=')) {
+        cell.f = trimmed;
+        cell.v = evaluateFormula(trimmed, sheet);
+        cell.t = 's';
+      } else {
+        delete cell.f;
+        // Tipo numerico o stringa
+        if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+          cell.v = parseFloat(trimmed);
+          cell.t = 'n';
+        } else {
+          cell.v = nextRaw;
+          cell.t = 's';
+        }
+      }
+
+      pushHistoryEntry(state.activeSheetIndex, row, col, coord, oldCell, cell);
+      markDirty();
+      recalculateSheet(sheet);
+
+      // Aggiorna UI cella
+      const cellEl = document.querySelector(`.excel-cell[data-coord="${coord}"]`);
+      if (cellEl) {
+        cellEl.textContent = formatCellDisplay(cell);
+      }
+
+      // Ricalcola e aggiorna tutte le altre celle dipendenti a video
+      for (const [cCoord, cCell] of Object.entries(sheet.cells)) {
+        if (cCell.f) {
+          const el = document.querySelector(`.excel-cell[data-coord="${cCoord}"]`);
+          if (el) el.textContent = formatCellDisplay(cCell);
+        }
+      }
+
+      updateSelectionStats();
+      return true;
+    }
+
+    function markDirty() {
+      state.isDirty = true;
+      const badge = document.getElementById('saveStatus');
+      badge.textContent = "Modifiche non salvate";
+      badge.className = "save-status-badge unsaved";
+    }
+
+    function markSaved() {
+      state.isDirty = false;
+      const badge = document.getElementById('saveStatus');
+      badge.textContent = "● Salvato";
+      badge.className = "save-status-badge";
+    }
+
+    function markSaving() {
+      const badge = document.getElementById('saveStatus');
+      badge.textContent = "Salvataggio in corso...";
+      badge.className = "save-status-badge saving";
+    }
+
+    function markError(msg) {
+      const badge = document.getElementById('saveStatus');
+      badge.textContent = msg || "Errore salvataggio";
+      badge.className = "save-status-badge error";
+    }
+
+    /* ==========================================================================
+       STATISTICHE SELEZIONE AUTOMATICHE (BARRA DI STATO)
+       ========================================================================== */
+    function updateSelectionStats() {
+      const sheet = getActiveSheet();
+      if (!sheet || !sheet.cells) return;
+
+      const sel = state.selectionRange || {
+        startCol: state.activeCell.col,
+        startRow: state.activeCell.row,
+        endCol: state.activeCell.col,
+        endRow: state.activeCell.row
+      };
+
+      const minCol = Math.min(sel.startCol, sel.endCol);
+      const maxCol = Math.max(sel.startCol, sel.endCol);
+      const minRow = Math.min(sel.startRow, sel.endRow);
+      const maxRow = Math.max(sel.startRow, sel.endRow);
+
+      let count = 0;
+      let sum = 0;
+      let numCount = 0;
+
+      for (let r = minRow; r <= maxRow; r++) {
+        for (let c = minCol; c <= maxCol; c++) {
+          const coord = makeCoord(c, r);
+          const cell = sheet.cells[coord];
+          if (cell && cell.v !== undefined && cell.v !== null && cell.v !== "") {
+            count++;
+            const n = parseFloat(cell.v);
+            if (!isNaN(n)) {
+              sum += n;
+              numCount++;
+            }
+          }
+        }
+      }
+
+      const totalCells = (maxCol - minCol + 1) * (maxRow - minRow + 1);
+
+      if (totalCells > 1 && count > 0) {
+        document.getElementById('statusCount').style.display = 'inline';
+        document.getElementById('statCount').textContent = count;
+
+        if (numCount > 0) {
+          document.getElementById('statusSum').style.display = 'inline';
+          document.getElementById('statSum').textContent = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 2 }).format(sum);
+
+          document.getElementById('statusAverage').style.display = 'inline';
+          document.getElementById('statAverage').textContent = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 2 }).format(sum / numCount);
+        } else {
+          document.getElementById('statusSum').style.display = 'none';
+          document.getElementById('statusAverage').style.display = 'none';
+        }
+      } else {
+        document.getElementById('statusCount').style.display = 'none';
+        document.getElementById('statusSum').style.display = 'none';
+        document.getElementById('statusAverage').style.display = 'none';
+      }
+    }
+
+    /* ==========================================================================
+       GESTIONE EVENTI GRID & TASTIERA
+       ========================================================================== */
+    function attachGridEventListeners() {
+      const table = document.getElementById('excelTable');
+
+      // Click e selezione celle
+      table.querySelectorAll('.excel-cell').forEach(cellEl => {
+        cellEl.addEventListener('mousedown', (e) => {
+          if (e.target.tagName === 'INPUT' || e.target.classList.contains('cell-editor-input')) return;
+          // Commit eventuale editor inline prima di cambiare activeCell (previene race condition blur -> cella sbagliata)
+          if (state.isEditing && state.activeEditorClose) {
+            state.activeEditorClose(true);
+          }
+          // Commit eventuale formulaBar in corso prima di cambiare activeCell
+          if (formulaBarSession) {
+            const fb = document.getElementById('formulaBar');
+            if (fb && fb.value !== formulaBarSession.initialVal) {
+              commitCellValue(fb.value, formulaBarSession.coord);
+            }
+            formulaBarSession = null;
+          }
+          const col = parseInt(cellEl.getAttribute('data-col'), 10);
+          const row = parseInt(cellEl.getAttribute('data-row'), 10);
+          setActiveCell(col, row);
+          state.isSelecting = true;
+        });
+
+        cellEl.addEventListener('mouseenter', (e) => {
+          if (state.isSelecting) {
+            const col = parseInt(cellEl.getAttribute('data-col'), 10);
+            const row = parseInt(cellEl.getAttribute('data-row'), 10);
+            state.selectionRange.endCol = col;
+            state.selectionRange.endRow = row;
+
+            // Highlight visivo celle nel range
+            const minCol = Math.min(state.selectionRange.startCol, col);
+            const maxCol = Math.max(state.selectionRange.startCol, col);
+            const minRow = Math.min(state.selectionRange.startRow, row);
+            const maxRow = Math.max(state.selectionRange.startRow, row);
+
+            document.querySelectorAll('.excel-cell').forEach(el => {
+              const c = parseInt(el.getAttribute('data-col'), 10);
+              const r = parseInt(el.getAttribute('data-row'), 10);
+              if (c >= minCol && c <= maxCol && r >= minRow && r <= maxRow) {
+                el.classList.add('in-range');
+              } else {
+                el.classList.remove('in-range');
+              }
+            });
+
+            updateSelectionStats();
+          }
+        });
+
+        // Doppio clic: avvia editing in-cell
+        cellEl.addEventListener('dblclick', (e) => {
+          if (e.target.tagName === 'INPUT' || e.target.classList.contains('cell-editor-input')) return;
+          startInCellEdit(cellEl);
+        });
+      });
+
+      // Drag Resize Colonne (Comportamento Nativo Excel: consente restringimento fino a 20px troncando il testo)
+      table.querySelectorAll('.col-resizer').forEach(resizer => {
+        const colIdx = parseInt(resizer.getAttribute('data-col'), 10);
+        const th = resizer.parentElement;
+
+        resizer.addEventListener('mousedown', (e) => {
+          e.stopPropagation();
+          const startX = e.pageX;
+          const startWidth = th.offsetWidth;
+          const colElem = document.getElementById(`col-dim-${colIdx}`);
+
+          function onMouseMove(moveEvent) {
+            // Permette di rimpicciolire liberamente fino a 20px troncando il contenuto
+            const newWidth = Math.max(20, startWidth + (moveEvent.pageX - startX));
+            const widthPx = newWidth + 'px';
+
+            th.style.width = widthPx;
+            th.style.minWidth = widthPx;
+            th.style.maxWidth = widthPx;
+
+            if (colElem) {
+              colElem.style.width = widthPx;
+              colElem.style.minWidth = widthPx;
+              colElem.style.maxWidth = widthPx;
+            }
+
+            table.querySelectorAll(`.excel-cell[data-col="${colIdx}"]`).forEach(td => {
+              td.style.width = widthPx;
+              td.style.minWidth = widthPx;
+              td.style.maxWidth = widthPx;
+            });
+
+            // Salva nel foglio
+            const sheet = getActiveSheet();
+            if (sheet) {
+              if (!sheet.col_widths) sheet.col_widths = {};
+              sheet.col_widths[colIndexToLetter(colIdx)] = Math.round(newWidth / 8.5);
+              markDirty();
+            }
+          }
+
+          function onMouseUp() {
+            window.removeEventListener('mousemove', onMouseMove);
+            window.removeEventListener('mouseup', onMouseUp);
+          }
+
+          window.addEventListener('mousemove', onMouseMove);
+          window.addEventListener('mouseup', onMouseUp);
+        });
+
+        // Doppio clic su resizer: auto-fit della colonna in base al contenuto massimo
+        resizer.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          const sheet = getActiveSheet();
+          if (!sheet) return;
+
+          let maxLen = 4;
+          const maxRow = Math.max(sheet.max_row || 1, 35);
+          for (let r = 1; r <= maxRow; r++) {
+            const coord = makeCoord(colIdx, r);
+            const cell = sheet.cells ? sheet.cells[coord] : null;
+            if (cell && cell.v !== undefined && cell.v !== null) {
+              const strLen = String(cell.v).length;
+              if (strLen > maxLen) maxLen = strLen;
+            }
+          }
+
+          const optimalWidth = Math.max(45, Math.min(maxLen * 9 + 20, 350));
+          const widthPx = optimalWidth + 'px';
+
+          th.style.width = widthPx;
+          th.style.minWidth = widthPx;
+          th.style.maxWidth = widthPx;
+
+          const colElem = document.getElementById(`col-dim-${colIdx}`);
+          if (colElem) {
+            colElem.style.width = widthPx;
+            colElem.style.minWidth = widthPx;
+            colElem.style.maxWidth = widthPx;
+          }
+
+          if (!sheet.col_widths) sheet.col_widths = {};
+          sheet.col_widths[colIndexToLetter(colIdx)] = Math.round(optimalWidth / 8.5);
+          markDirty();
+        });
+      });
+    }
+
+    let formulaBarSession = null;
+
+    // Modalità In-Cell Edit
+    function startInCellEdit(cellEl) {
+      if (state.isEditing) return;
+      state.isEditing = true;
+
+      const editCol = parseInt(cellEl.getAttribute('data-col'), 10);
+      const editRow = parseInt(cellEl.getAttribute('data-row'), 10);
+      const editCoord = cellEl.getAttribute('data-coord') || makeCoord(editCol, editRow);
+
+      const sheet = getActiveSheet();
+      const cell = sheet && sheet.cells ? sheet.cells[editCoord] : null;
+      const initialVal = getRawCellValue(cell);
+
+      cellEl.classList.add('editing');
+      cellEl.innerHTML = `<input type="text" class="cell-editor-input" value="${escapeHtml(initialVal)}">`;
+      const input = cellEl.querySelector('.cell-editor-input');
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+
+      function closeEditor(commit) {
+        if (!state.isEditing) return;
+        state.isEditing = false;
+        state.activeEditorClose = null;
+        const val = input.value;
+        cellEl.classList.remove('editing');
+
+        if (commit && val !== initialVal) {
+          commitCellValue(val, editCoord);
+          if (state.activeCell.coord === editCoord) {
+            syncActiveCellUI();
+          }
+        } else {
+          const currentCell = sheet && sheet.cells ? sheet.cells[editCoord] : null;
+          cellEl.textContent = formatCellDisplay(currentCell);
+        }
+      }
+
+      state.activeEditorClose = closeEditor;
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          closeEditor(true);
+          setActiveCell(editCol, editRow + 1);
+        } else if (e.key === 'Tab') {
+          e.preventDefault();
+          closeEditor(true);
+          setActiveCell(editCol + 1, editRow);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closeEditor(false);
+        }
+      });
+
+      input.addEventListener('blur', () => {
+        closeEditor(true);
+      });
+    }
+
+    // Navigazione Tastiera Globale
+    window.addEventListener('keydown', (e) => {
+      // Se stiamo digitando in un input formula o search, non intercettiamo
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') {
+        if (e.target.id === 'formulaBar') {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            const targetCoord = formulaBarSession ? formulaBarSession.coord : state.activeCell.coord;
+            const changed = !formulaBarSession || e.target.value !== formulaBarSession.initialVal;
+            if (changed) {
+              commitCellValue(e.target.value, targetCoord);
+            }
+            formulaBarSession = null;
+            e.target.blur();
+            setActiveCell(state.activeCell.col, state.activeCell.row + 1);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            if (formulaBarSession) {
+              e.target.value = formulaBarSession.initialVal;
+              formulaBarSession = null;
+            }
+            e.target.blur();
+          }
+        }
+        return;
+      }
+
+      // Scorciatoia Undo Ctrl+Z
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        undo();
+        return;
+      }
+
+      // Scorciatoia Redo Ctrl+Y o Ctrl+Shift+Z
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+        e.preventDefault();
+        redo();
+        return;
+      }
+
+      // Scorciatoia Salva Ctrl+S
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveWorkbookToServer();
+        return;
+      }
+
+      // Scorciatoia Bold Ctrl+B
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        toggleCellStyle('bold');
+        return;
+      }
+
+      // Frecce direzionali
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (state.activeCell.row > 1) setActiveCell(state.activeCell.col, state.activeCell.row - 1);
+      } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
+        e.preventDefault();
+        setActiveCell(state.activeCell.col, state.activeCell.row + 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (state.activeCell.col > 1) setActiveCell(state.activeCell.col - 1, state.activeCell.row);
+      } else if (e.key === 'ArrowRight' || e.key === 'Tab') {
+        e.preventDefault();
+        setActiveCell(state.activeCell.col + 1, state.activeCell.row);
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        commitCellValue("");
+        syncActiveCellUI();
+      } else if (e.key === 'F2') {
+        e.preventDefault();
+        const cellEl = document.querySelector(`.excel-cell[data-coord="${state.activeCell.coord}"]`);
+        if (cellEl) startInCellEdit(cellEl);
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        // Avvia digitazione diretta
+        const cellEl = document.querySelector(`.excel-cell[data-coord="${state.activeCell.coord}"]`);
+        if (cellEl) {
+          startInCellEdit(cellEl);
+          const input = cellEl.querySelector('.cell-editor-input');
+          if (input) input.value = e.key;
+        }
+      }
+    });
+
+    /* ==========================================================================
+       AZIONI TOOLBAR
+       ========================================================================== */
+    function toggleCellStyle(prop) {
+      const sheet = getActiveSheet();
+      if (!sheet) return;
+      if (!sheet.cells) sheet.cells = {};
+      const coord = state.activeCell.coord;
+      const oldCell = cloneCell(sheet.cells[coord]);
+      if (!sheet.cells[coord]) sheet.cells[coord] = { v: "", t: "s" };
+
+      const current = !!sheet.cells[coord][prop];
+      sheet.cells[coord][prop] = !current;
+      pushHistoryEntry(state.activeSheetIndex, state.activeCell.row, state.activeCell.col, coord, oldCell, sheet.cells[coord]);
+      markDirty();
+      renderGrid();
+    }
+
+    function setCellAlign(align) {
+      const sheet = getActiveSheet();
+      if (!sheet) return;
+      if (!sheet.cells) sheet.cells = {};
+      const coord = state.activeCell.coord;
+      const oldCell = cloneCell(sheet.cells[coord]);
+      if (!sheet.cells[coord]) sheet.cells[coord] = { v: "", t: "s" };
+      if (sheet.cells[coord].align === align) return;
+
+      sheet.cells[coord].align = align;
+      pushHistoryEntry(state.activeSheetIndex, state.activeCell.row, state.activeCell.col, coord, oldCell, sheet.cells[coord]);
+      markDirty();
+      renderGrid();
+    }
+
+    function setCellColor(prop, hexVal) {
+      const sheet = getActiveSheet();
+      if (!sheet) return;
+      if (!sheet.cells) sheet.cells = {};
+      const coord = state.activeCell.coord;
+      const oldCell = cloneCell(sheet.cells[coord]);
+      if (!sheet.cells[coord]) sheet.cells[coord] = { v: "", t: "s" };
+
+      const normalized = hexVal.replace('#', '').toUpperCase();
+      if (sheet.cells[coord][prop] === normalized) return;
+
+      sheet.cells[coord][prop] = normalized;
+      pushHistoryEntry(state.activeSheetIndex, state.activeCell.row, state.activeCell.col, coord, oldCell, sheet.cells[coord]);
+      markDirty();
+      renderGrid();
+    }
+
+    function setCellNumFormat(fmt) {
+      const sheet = getActiveSheet();
+      if (!sheet) return;
+      if (!sheet.cells) sheet.cells = {};
+      const coord = state.activeCell.coord;
+      const oldCell = cloneCell(sheet.cells[coord]);
+      if (!sheet.cells[coord]) sheet.cells[coord] = { v: "", t: "s" };
+      if (sheet.cells[coord].num_format === fmt) return;
+
+      sheet.cells[coord].num_format = fmt;
+      pushHistoryEntry(state.activeSheetIndex, state.activeCell.row, state.activeCell.col, coord, oldCell, sheet.cells[coord]);
+      markDirty();
+      renderGrid();
+    }
+
+    // Aggiungi / Rimuovi Righe e Colonne
+    function insertRow() {
+      const sheet = getActiveSheet();
+      if (!sheet) return;
+      sheet.max_row = (sheet.max_row || 1) + 1;
+      markDirty();
+      renderGrid();
+    }
+
+    function insertCol() {
+      const sheet = getActiveSheet();
+      if (!sheet) return;
+      sheet.max_col = (sheet.max_col || 1) + 1;
+      markDirty();
+      renderGrid();
+    }
+
+    function deleteCurrentRow() {
+      const sheet = getActiveSheet();
+      if (!sheet || !sheet.cells) return;
+      const targetRow = state.activeCell.row;
+
+      // Rimuove celle della riga
+      for (let c = 1; c <= (sheet.max_col || 26); c++) {
+        delete sheet.cells[makeCoord(c, targetRow)];
+      }
+      markDirty();
+      renderGrid();
+    }
+
+    function deleteCurrentCol() {
+      const sheet = getActiveSheet();
+      if (!sheet || !sheet.cells) return;
+      const targetCol = state.activeCell.col;
+
+      for (let r = 1; r <= (sheet.max_row || 50); r++) {
+        delete sheet.cells[makeCoord(targetCol, r)];
+      }
+      markDirty();
+      renderGrid();
+    }
+
+    function addNewSheet() {
+      const count = state.sheets.length + 1;
+      const newSheet = {
+        name: `Foglio${count}`,
+        max_row: 30,
+        max_col: 15,
+        cells: {
+          "A1": { v: `Nuovo Foglio ${count}`, t: "s", bold: true }
+        },
+        col_widths: { "A": 18 }
+      };
+      state.sheets.push(newSheet);
+      state.activeSheetIndex = state.sheets.length - 1;
+      markDirty();
+      renderSheetTabs();
+      renderGrid();
+    }
+
+    /* ==========================================================================
+       CARICAMENTO E SALVATAGGIO BACKEND & NAVIGAZIONE CONDIVISA
+       ========================================================================== */
+    function getFallbackBasePath() {
+      const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+      const gwMatch = pathname.match(/^(\/gateway\/v\d+\/sidecars\/[^\/]+)/i);
+      if (gwMatch) return gwMatch[1] + '/';
+      const knownRe = /\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i;
+      let base = pathname.replace(knownRe, '/');
+      if (base === pathname && !base.endsWith('/')) {
+        const lastSlash = base.lastIndexOf('/');
+        const lastSeg = lastSlash >= 0 ? base.slice(lastSlash + 1) : base;
+        base = lastSeg.indexOf('.') !== -1 ? base.slice(0, lastSlash + 1) : (base + '/');
+      }
+      if (!base.startsWith('/')) base = '/' + base;
+      if (!base.endsWith('/')) base += '/';
+      return base;
+    }
+
+    function resolveSidecarUrlFallback(relPath) {
+      const raw = String(relPath == null ? '' : relPath);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      const rawOrigin = (window.location && window.location.origin) ? window.location.origin : '';
+      const origin = (rawOrigin && rawOrigin !== 'null') ? rawOrigin : '';
+      const basePath = getFallbackBasePath();
+      if (basePath !== '/' && raw.indexOf(basePath) === 0) return origin + raw;
+      return origin + basePath + raw.replace(/^\/+/, '');
+    }
+
+    function getApiUrl(relPath) {
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(relPath);
+      }
+      return resolveSidecarUrlFallback(relPath);
+    }
+
+    function getPageUrl(relPath) {
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+        return window.AntigravitySidecarNav.getPageUrl(relPath);
+      }
+      return resolveSidecarUrlFallback(relPath);
+    }
+
+    function normalizeDocPath(p) {
+      return String(p || '').replace(/\\/g, '/').trim().toLowerCase();
+    }
+
+    function isSameDocFile(a, b) {
+      const na = normalizeDocPath(a);
+      const nb = normalizeDocPath(b);
+      if (!na || !nb) return false;
+      if (na === nb) return true;
+      if (na.endsWith('/' + nb) || nb.endsWith('/' + na)) return true;
+      const ba = na.split('/').pop();
+      const bb = nb.split('/').pop();
+      return Boolean(ba && ba === bb);
+    }
+
+    function isSpreadsheetFile(name) {
+      const lower = String(name || '').toLowerCase();
+      return lower.endsWith('.xlsx') || lower.endsWith('.csv');
+    }
+
+    function resolveSheetIndex(sheetParam, sheets) {
+      if (!sheetParam || !Array.isArray(sheets) || sheets.length === 0) return 0;
+      const q = String(sheetParam).trim().toLowerCase();
+      if (!q) return 0;
+
+      // 1. Match esatto case-insensitive
+      const exactIdx = sheets.findIndex(s => String((s && (s.name || s.title)) || '').trim().toLowerCase() === q);
+      if (exactIdx !== -1) return exactIdx;
+
+      // 2. Fallback substring case-insensitive
+      const subIdx = sheets.findIndex(s => String((s && (s.name || s.title)) || '').trim().toLowerCase().includes(q));
+      if (subIdx !== -1) return subIdx;
+
+      // 3. Fallback indice 1-based
+      if (/^\d+$/.test(q)) {
+        const oneBased = parseInt(q, 10);
+        if (oneBased >= 1 && oneBased <= sheets.length) {
+          return oneBased - 1;
+        }
+      }
+      return 0;
+    }
+
+    function sheetContainsText(sheet, queryLower) {
+      if (!sheet || !sheet.cells || !queryLower) return false;
+      for (const cell of Object.values(sheet.cells)) {
+        if (!cell) continue;
+        const disp = formatCellDisplay(cell).toLowerCase();
+        if (disp && disp.includes(queryLower)) return true;
+        if (cell.v !== undefined && cell.v !== null && String(cell.v).toLowerCase().includes(queryLower)) return true;
+      }
+      return false;
+    }
+
+    function updateFindBanner() {
+      const banner = document.getElementById('findBanner');
+      const termEl = document.getElementById('findBannerTerm');
+      const countEl = document.getElementById('findBannerCount');
+      const btnPrev = document.getElementById('btnFindPrev');
+      const btnNext = document.getElementById('btnFindNext');
+      if (!banner) return;
+
+      if (!state.findTerm) {
+        banner.classList.remove('visible');
+        return;
+      }
+
+      const total = state.findMatches.length;
+      const current = total > 0 && state.findCurrentIndex >= 0 ? (state.findCurrentIndex + 1) : 0;
+      if (termEl) termEl.textContent = state.findTerm;
+      if (countEl) countEl.textContent = `(${current}/${total})`;
+      if (btnPrev) btnPrev.disabled = total <= 1;
+      if (btnNext) btnNext.disabled = total <= 1;
+      banner.classList.add('visible');
+    }
+
+    function focusFindMatch(idx) {
+      document.querySelectorAll('.excel-cell.search-highlight-current').forEach(el => {
+        el.classList.remove('search-highlight-current');
+      });
+      const total = state.findMatches.length;
+      if (total === 0) {
+        state.findCurrentIndex = -1;
+        updateFindBanner();
+        return;
+      }
+      const normalizedIdx = ((idx % total) + total) % total;
+      state.findCurrentIndex = normalizedIdx;
+      const targetEl = state.findMatches[normalizedIdx];
+      if (targetEl) {
+        targetEl.classList.add('search-highlight-current');
+        window.requestAnimationFrame(() => {
+          try {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+          } catch (_) {
+            targetEl.scrollIntoView();
+          }
+        });
+      }
+      updateFindBanner();
+    }
+
+    function applyFindQuery(findText, opts = {}) {
+      const term = String(findText == null ? '' : findText).trim();
+      const queryLower = term.toLowerCase();
+
+      document.querySelectorAll('.excel-cell.search-highlight, .excel-cell.search-highlight-current').forEach(el => {
+        el.classList.remove('search-highlight', 'search-highlight-current');
+      });
+
+      if (!term) {
+        state.findTerm = '';
+        state.searchQuery = '';
+        state.findMatches = [];
+        state.findCurrentIndex = -1;
+        updateFindBanner();
+        return;
+      }
+
+      state.findTerm = term;
+      state.searchQuery = term;
+
+      if (!opts.skipInputSync) {
+        const searchInput = document.getElementById('searchInput');
+        if (searchInput && searchInput.value !== term) {
+          searchInput.value = term;
+        }
+      }
+
+      let matches = Array.from(document.querySelectorAll('.excel-cell')).filter(el =>
+        el.textContent.toLowerCase().includes(queryLower)
+      );
+
+      if (matches.length === 0 && opts.autoSwitchSheet && Array.isArray(state.sheets) && state.sheets.length > 1) {
+        const foundIdx = state.sheets.findIndex((s, i) => i !== state.activeSheetIndex && sheetContainsText(s, queryLower));
+        if (foundIdx !== -1) {
+          state.activeSheetIndex = foundIdx;
+          renderSheetTabs();
+          renderGrid();
+          matches = Array.from(document.querySelectorAll('.excel-cell')).filter(el =>
+            el.textContent.toLowerCase().includes(queryLower)
+          );
+        }
+      }
+
+      matches.forEach(el => el.classList.add('search-highlight'));
+      state.findMatches = matches;
+
+      if (matches.length > 0) {
+        focusFindMatch(0);
+      } else {
+        state.findCurrentIndex = -1;
+        updateFindBanner();
+      }
+    }
+
+    function clearFindQuery(opts = {}) {
+      document.querySelectorAll('.excel-cell.search-highlight, .excel-cell.search-highlight-current').forEach(el => {
+        el.classList.remove('search-highlight', 'search-highlight-current');
+      });
+      state.findTerm = '';
+      state.searchQuery = '';
+      state.findMatches = [];
+      state.findCurrentIndex = -1;
+
+      if (!opts.skipInputSync) {
+        const searchInput = document.getElementById('searchInput');
+        if (searchInput) searchInput.value = '';
+      }
+
+      updateFindBanner();
+
+      if (!opts.keepUrl) {
+        try {
+          const url = new URL(window.location.href);
+          if (url.searchParams.has('find')) {
+            url.searchParams.delete('find');
+            window.history.replaceState({}, '', url);
+          }
+        } catch (_) {}
+      }
+    }
+
+    async function loadWorkbookData(data, explicitPath) {
+      if (typeof data === 'string') {
+        try { data = JSON.parse(data); } catch(e) {}
+      }
+
+      if (data && data.sheets && data.sheets.length > 0) {
+        const preserved = explicitPath || state.filepath || state.filename || data.filepath || data.filename;
+        if (preserved) {
+          state.filepath = preserved;
+          state.filename = preserved;
+        }
+        state.sheets = data.sheets;
+        state.csvDelimiter = data.csv_delimiter || null;
+        state.csvEncoding = data.csv_encoding || null;
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const sheetParam = urlParams.get('sheet');
+        const findParam = urlParams.get('find');
+        state.activeSheetIndex = sheetParam ? resolveSheetIndex(sheetParam, state.sheets) : 0;
+
+        state.isDirty = false;
+        state.isEditing = false;
+        state.activeEditorClose = null;
+        state.undoStack = [];
+        state.redoStack = [];
+
+        renderSheetTabs();
+        renderGrid();
+        markSaved();
+        updateUndoRedoButtons();
+
+        if (findParam && findParam.trim()) {
+          applyFindQuery(findParam.trim(), { autoSwitchSheet: !sheetParam });
+        }
+      }
+    }
+
+    /* ==========================================================================
+       GOOGLE SHEETS CLOUD ADAPTER (POLIMORFISMO view === 'gsheet')
+       ========================================================================== */
+    function extractGoogleSheetId(raw) {
+      if (!raw) return '';
+      const str = String(raw).trim();
+      const m = str.match(/\/d\/([a-zA-Z0-9-_]+)/);
+      return m ? m[1] : str;
+    }
+
+    function detectCloudGsheetContext() {
+      const params = new URLSearchParams(window.location.search);
+      const initCtx = (window.__AGY_INITIAL_CONTEXT && typeof window.__AGY_INITIAL_CONTEXT === 'object')
+        ? window.__AGY_INITIAL_CONTEXT
+        : {};
+      const gsheetParam = params.get('gsheet') || '';
+      const viewParam = params.get('view') || '';
+      const isGsheet = (initCtx.view === 'gsheet') || (viewParam === 'gsheet') || Boolean(gsheetParam);
+
+      if (!isGsheet) {
+        return { isCloudGsheet: false, gsheetId: '' };
+      }
+
+      const rawId = gsheetParam ||
+        initCtx.gsheetId ||
+        initCtx.sheetId ||
+        initCtx.id ||
+        params.get('id') ||
+        params.get('sheetId') ||
+        params.get('sheet') ||
+        initCtx.file ||
+        '';
+
+      return {
+        isCloudGsheet: true,
+        gsheetId: extractGoogleSheetId(rawId)
+      };
+    }
+
+    function normalizeGsheetSheet(raw, idx) {
+      const sheetObj = raw && typeof raw === 'object' ? raw : {};
+      const name = String(sheetObj.name || sheetObj.title || `Foglio${idx + 1}`);
+      const cells = {};
+      let maxRow = Number(sheetObj.max_row || sheetObj.rows || 1) || 1;
+      let maxCol = Number(sheetObj.max_col || sheetObj.cols || 1) || 1;
+
+      if (sheetObj.cells && typeof sheetObj.cells === 'object') {
+        for (const [rawCoord, cellVal] of Object.entries(sheetObj.cells)) {
+          const coord = String(rawCoord).toUpperCase().trim();
+          if (!/^[A-Z]+[0-9]+$/.test(coord)) continue;
+          const pos = splitCoord(coord);
+          if (pos.row > maxRow) maxRow = pos.row;
+          if (pos.col > maxCol) maxCol = pos.col;
+
+          if (cellVal && typeof cellVal === 'object') {
+            const normalized = { ...cellVal };
+            if (typeof normalized.color === 'string') {
+              normalized.color = normalized.color.replace(/^#/, '').toUpperCase();
+            }
+            if (typeof normalized.bg === 'string') {
+              normalized.bg = normalized.bg.replace(/^#/, '').toUpperCase();
+            }
+            if (!normalized.t) {
+              normalized.t = (typeof normalized.v === 'number') ? 'n' : (typeof normalized.v === 'boolean' ? 'b' : 's');
+            }
+            cells[coord] = normalized;
+          } else {
+            const s = cellVal !== undefined && cellVal !== null ? String(cellVal) : '';
+            if (s.startsWith('=')) {
+              cells[coord] = { v: s, f: s, t: 's' };
+            } else if (s !== '' && /^-?\d+(\.\d+)?$/.test(s)) {
+              cells[coord] = { v: parseFloat(s), t: 'n' };
+            } else {
+              cells[coord] = { v: s, t: 's' };
+            }
+          }
+        }
+      }
+
+      const matrix = sheetObj.data || sheetObj.values || sheetObj.rows;
+      const formulaMatrix = Array.isArray(sheetObj.formulas) ? sheetObj.formulas : null;
+      const styleMatrix = Array.isArray(sheetObj.styles) ? sheetObj.styles : null;
+
+      if (Array.isArray(matrix) && Object.keys(cells).length === 0) {
+        matrix.forEach((rowArr, rIdx) => {
+          if (!Array.isArray(rowArr)) return;
+          if (rIdx + 1 > maxRow) maxRow = rIdx + 1;
+          rowArr.forEach((val, cIdx) => {
+            if (cIdx + 1 > maxCol) maxCol = cIdx + 1;
+            const coord = makeCoord(cIdx + 1, rIdx + 1);
+            const fVal = (formulaMatrix && formulaMatrix[rIdx] && formulaMatrix[rIdx][cIdx]) ? String(formulaMatrix[rIdx][cIdx]) : '';
+            const stVal = (styleMatrix && styleMatrix[rIdx] && styleMatrix[rIdx][cIdx] && typeof styleMatrix[rIdx][cIdx] === 'object')
+              ? styleMatrix[rIdx][cIdx]
+              : {};
+
+            const hasVal = (val !== undefined && val !== null && val !== '') || Boolean(fVal);
+            const hasStyle = Object.keys(stVal).length > 0;
+            if (!hasVal && !hasStyle) return;
+
+            const entry = { ...stVal };
+            if (typeof entry.color === 'string') entry.color = entry.color.replace(/^#/, '').toUpperCase();
+            if (typeof entry.bg === 'string') entry.bg = entry.bg.replace(/^#/, '').toUpperCase();
+
+            const strVal = (val !== undefined && val !== null) ? String(val) : '';
+            if (fVal && fVal.startsWith('=')) {
+              entry.f = fVal;
+              entry.v = (val !== undefined && val !== null) ? val : fVal;
+              entry.t = typeof entry.v === 'number' ? 'n' : 's';
+            } else if (strVal.startsWith('=')) {
+              entry.f = strVal;
+              entry.v = strVal;
+              entry.t = 's';
+            } else if (typeof val === 'number' || (strVal !== '' && /^-?\d+(\.\d+)?$/.test(strVal))) {
+              entry.v = parseFloat(strVal);
+              entry.t = 'n';
+            } else if (typeof val === 'boolean') {
+              entry.v = val;
+              entry.t = 'b';
+            } else {
+              entry.v = strVal;
+              entry.t = 's';
+            }
+
+            cells[coord] = entry;
+          });
+        });
+      }
+
+      const colWidths = {};
+      if (sheetObj.col_widths && typeof sheetObj.col_widths === 'object' && Object.keys(sheetObj.col_widths).length > 0) {
+        for (const [k, w] of Object.entries(sheetObj.col_widths)) {
+          if (w) colWidths[String(k).toUpperCase()] = Number(w);
+        }
+      } else if (Array.isArray(sheetObj.colWidths)) {
+        sheetObj.colWidths.forEach((px, cIdx) => {
+          const numPx = Number(px);
+          if (!isNaN(numPx) && numPx > 0) {
+            colWidths[colIndexToLetter(cIdx + 1)] = Math.round((numPx / 8.2) * 10) / 10;
+          }
+        });
+      } else if (sheetObj.colWidths && typeof sheetObj.colWidths === 'object') {
+        for (const [k, val] of Object.entries(sheetObj.colWidths)) {
+          const numVal = Number(val);
+          if (isNaN(numVal) || numVal <= 0) continue;
+          const letter = /^\d+$/.test(k) ? colIndexToLetter(parseInt(k, 10) + 1) : String(k).toUpperCase();
+          colWidths[letter] = Math.round((numVal / 8.2) * 10) / 10;
+        }
+      }
+
+      return {
+        name,
+        title: sheetObj.title || name,
+        sheetId: sheetObj.sheetId !== undefined ? sheetObj.sheetId : sheetObj.gid,
+        gid: sheetObj.gid !== undefined ? sheetObj.gid : sheetObj.sheetId,
+        max_row: maxRow,
+        max_col: maxCol,
+        frozenRows: sheetObj.frozenRows || 0,
+        frozenCols: sheetObj.frozenCols || 0,
+        cells,
+        col_widths: colWidths,
+        show_gridlines: sheetObj.show_gridlines !== false
+      };
+    }
+
+    function applyCloudHeaderMetadata(title) {
+      const cleanTitle = String(title || state.gsheetTitle || state.gsheetId || 'Google Sheets').trim();
+      state.gsheetTitle = cleanTitle;
+
+      const titleEl = document.getElementById('cloudDocTitle');
+      if (titleEl) {
+        titleEl.textContent = cleanTitle;
+        titleEl.title = cleanTitle;
+      }
+
+      document.title = `${cleanTitle} - Google Sheets`;
+
+      if (typeof window.__AGY_UPDATE_CONTEXT === 'function') {
+        try {
+          window.__AGY_UPDATE_CONTEXT({ title: cleanTitle });
+        } catch (_) {}
+      }
+    }
+
+    function showCloudUpdateToast() {
+      const toast = document.getElementById('gsheetUpdateToast');
+      if (toast) toast.classList.add('open');
+    }
+
+    function hideCloudUpdateToast() {
+      const toast = document.getElementById('gsheetUpdateToast');
+      if (toast) toast.classList.remove('open');
+    }
+
+    function openConflictModal(message) {
+      const modal = document.getElementById('gsheetConflictModal');
+      const msgEl = document.getElementById('gsheetConflictMsg');
+      if (msgEl && message) {
+        msgEl.textContent = message;
+      }
+      if (modal) modal.classList.add('open');
+    }
+
+    function closeConflictModal() {
+      const modal = document.getElementById('gsheetConflictModal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function countNonEmptyCells(sheets) {
+      return (sheets || []).reduce((acc, s) => {
+        const cells = (s && s.cells) ? s.cells : {};
+        let count = 0;
+        for (const cell of Object.values(cells)) {
+          if (!cell) continue;
+          const v = cell.v;
+          const f = cell.f;
+          if ((v !== undefined && v !== null && String(v).trim() !== '') ||
+              (f !== undefined && f !== null && String(f).trim() !== '')) {
+            count++;
+          }
+        }
+        return acc + count;
+      }, 0);
+    }
+
+    function serializeSheetsForGsheetPush() {
+      return (state.sheets || []).map((s, idx) => {
+        let maxR = 1;
+        let maxC = 1;
+        const cellsOut = {};
+
+        for (const [rawCoord, cell] of Object.entries(s.cells || {})) {
+          const coord = String(rawCoord).toUpperCase();
+          cellsOut[coord] = cell;
+          if (cell && ((cell.v !== undefined && cell.v !== null && cell.v !== '') || cell.f)) {
+            const pos = splitCoord(coord);
+            if (pos.row > maxR) maxR = pos.row;
+            if (pos.col > maxC) maxC = pos.col;
+          }
+        }
+
+        const values = [];
+        for (let r = 1; r <= maxR; r++) {
+          const rowArr = [];
+          for (let c = 1; c <= maxC; c++) {
+            const cell = cellsOut[makeCoord(c, r)];
+            if (!cell) {
+              rowArr.push('');
+            } else if (cell.f && String(cell.f).startsWith('=')) {
+              rowArr.push(cell.f);
+            } else if (cell.v !== undefined && cell.v !== null) {
+              rowArr.push(cell.v);
+            } else {
+              rowArr.push('');
+            }
+          }
+          values.push(rowArr);
+        }
+
+        const sheetName = s.name || s.title || `Foglio${idx + 1}`;
+        return {
+          name: sheetName,
+          title: sheetName,
+          sheetId: s.sheetId,
+          gid: s.gid,
+          max_row: Math.max(s.max_row || 1, maxR),
+          max_col: Math.max(s.max_col || 1, maxC),
+          cells: cellsOut,
+          col_widths: s.col_widths || {},
+          values
+        };
+      });
+    }
+
+    function applyGsheetData(data) {
+      if (!data || typeof data !== 'object') return;
+      const resolvedId = data.id || data.sheetId || state.gsheetId;
+      if (resolvedId) state.gsheetId = resolvedId;
+      if (data.revisionId !== undefined || data.version !== undefined) {
+        state.currentRevisionId = String(data.revisionId !== undefined ? data.revisionId : data.version);
+      }
+      if (data.modifiedTime) {
+        state.gsheetModifiedTime = data.modifiedTime;
+      }
+
+      const rawSheets = Array.isArray(data.sheets) ? data.sheets : [];
+      const normalizedSheets = rawSheets.map((s, idx) => normalizeGsheetSheet(s, idx));
+      if (normalizedSheets.length > 0) {
+        loadWorkbookData({ sheets: normalizedSheets }, resolvedId);
+      } else {
+        state.sheets = [];
+        renderSheetTabs();
+        renderGrid();
+      }
+
+      const sheetTitle = data.title || data.name || data.fileName || resolvedId || 'Google Sheets';
+      applyCloudHeaderMetadata(sheetTitle);
+      hideCloudUpdateToast();
+    }
+
+    async function fetchGsheet(sheetId, opts = {}) {
+      const targetId = sheetId || state.gsheetId;
+      if (!targetId) {
+        markError("ID Google Sheet mancante");
+        return;
+      }
+      state.gsheetId = targetId;
+      if (!opts.silent) markSaving();
+
+      try {
+        const res = await fetch(getApiUrl('api/gsheet/pull?id=' + encodeURIComponent(targetId)), {
+          cache: 'no-store'
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        if (data.success === false || data.ok === false) {
+          throw new Error(data.error || 'Errore pull Google Sheets');
+        }
+        applyGsheetData(data);
+      } catch (err) {
+        console.warn("Errore caricamento Google Sheets:", err);
+        markError("Errore Cloud");
+        if (!state.sheets || state.sheets.length === 0) {
+          const table = document.getElementById('excelTable');
+          if (table) {
+            table.innerHTML = `<tr><td style="padding:24px;color:#991b1b;font-size:13px;">Impossibile caricare il Google Sheet (<code>${escapeHtml(targetId)}</code>): ${escapeHtml(err.message)}</td></tr>`;
+          }
+        }
+      }
+    }
+
+    async function saveGsheetToServer(force = false) {
+      if (!state.sheets || state.sheets.length === 0) {
+        alert("Salvataggio bloccato: nessun foglio presente!");
+        return;
+      }
+      if (countNonEmptyCells(state.sheets) === 0) {
+        alert("Salvataggio bloccato: 0 celle valorizzate per prevenire lo svuotamento del Google Sheet!");
+        return;
+      }
+
+      markSaving();
+
+      const payload = {
+        id: state.gsheetId,
+        sheets: serializeSheetsForGsheetPush(),
+        baseRevisionId: state.currentRevisionId || undefined
+      };
+      if (state.gsheetTitle) payload.title = state.gsheetTitle;
+      if (force) payload.force = true;
+
+      try {
+        const res = await fetch(getApiUrl('api/gsheet/push'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+
+        const resData = await res.json().catch(() => ({}));
+
+        if (res.status === 409 || resData.error === 'CONFLICT_DETECTED' || resData.code === 'CONFLICT_DETECTED') {
+          markError("Conflitto versione");
+          openConflictModal(
+            resData.message ||
+            "Il foglio su Google Sheets è stato aggiornato da un'altra sessione. Scegli se ricaricare l'ultima versione dal Cloud o forzare la sovrascrittura."
+          );
+          return;
+        }
+
+        if (!res.ok || resData.success === false || resData.ok === false) {
+          throw new Error(resData.error || `HTTP ${res.status}`);
+        }
+
+        if (resData.revisionId !== undefined || resData.version !== undefined) {
+          state.currentRevisionId = String(resData.revisionId !== undefined ? resData.revisionId : resData.version);
+        }
+        if (resData.modifiedTime) {
+          state.gsheetModifiedTime = resData.modifiedTime;
+        }
+        if (resData.title) {
+          applyCloudHeaderMetadata(resData.title);
+        }
+
+        hideCloudUpdateToast();
+        markSaved();
+      } catch (err) {
+        console.error("Errore salvataggio Google Sheets:", err);
+        markError("Errore salvataggio");
+        alert(`Errore durante il salvataggio su Google Sheets: ${err.message}`);
+      }
+    }
+
+    async function fetchFile(filename) {
+      const targetPath = filename || state.filepath || state.filename;
+      if (targetPath) {
+        state.filepath = targetPath;
+        state.filename = targetPath;
+      }
+      markSaving();
+      try {
+        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}`));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        loadWorkbookData(data, targetPath);
+      } catch (err) {
+        console.warn("Impossibile caricare da API, utilizzo fallback:", err);
+        markError("Offline");
+      }
+    }
+
+    async function saveWorkbookToServer() {
+      if (state.isCloudGsheet) {
+        return saveGsheetToServer(false);
+      }
+
+      // Commit eventuale editor inline o formulaBar prima del salvataggio
+      if (state.isEditing && state.activeEditorClose) {
+        state.activeEditorClose(true);
+      }
+      if (formulaBarSession) {
+        const fb = document.getElementById('formulaBar');
+        if (fb && fb.value !== formulaBarSession.initialVal) {
+          commitCellValue(fb.value, formulaBarSession.coord);
+        }
+        formulaBarSession = null;
+      }
+
+      // BLOCCO SALVAVITA CLIENT-SIDE: verifica non vuoto
+      if (!state.sheets || state.sheets.length === 0) {
+        alert("Salvataggio bloccato: nessun foglio di calcolo presente!");
+        return;
+      }
+      const totalCells = state.sheets.reduce((acc, s) => acc + Object.keys(s.cells || {}).length, 0);
+      if (totalCells === 0) {
+        alert("Salvataggio bloccato: 0 celle presenti per prevenire la corruzione del file!");
+        return;
+      }
+
+      markSaving();
+
+      const targetFile = state.filepath || state.filename;
+      const payload = {
+        file: targetFile,
+        sheets: state.sheets
+      };
+      if (state.csvDelimiter) payload.csv_delimiter = state.csvDelimiter;
+      if (state.csvEncoding) payload.csv_encoding = state.csvEncoding;
+
+      try {
+        const res = await fetch(getApiUrl('api/save-xlsx'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${res.status}`);
+        }
+
+        const resData = await res.json();
+        if (resData.success) {
+          markSaved();
+        } else {
+          throw new Error(resData.error || "Errore sconosciuto");
+        }
+      } catch (err) {
+        console.error("Errore salvataggio:", err);
+        markError("Errore salvataggio");
+        alert(`Errore durante il salvataggio: ${err.message}`);
+      }
+    }
+
+    // Caricamento lista file del workspace con <optgroup>
+    async function loadWorkspaceDocsList() {
+      const select = document.getElementById('docSelector');
+      const params = new URLSearchParams(window.location.search);
+      const urlFile = params.get('file') || params.get('xlsx') || '';
+      const targetName = urlFile || state.filepath || state.filename;
+
+      try {
+        let res = await fetch(getApiUrl('api/list-docs?meta=1'));
+        if (!res.ok) {
+          res = await fetch(getApiUrl('api/list-docs'));
+        }
+        if (res.ok) {
+          const raw = await res.json();
+          const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.files) ? raw.files : []);
+          const files = list.map(item => (typeof item === 'string' ? item : (item.path || item.fullPath || item.name))).filter(Boolean);
+          const xlsxFiles = files.filter(f => isSpreadsheetFile(f));
+          const otherFiles = files.filter(f => !isSpreadsheetFile(f));
+
+          let matched = xlsxFiles.find(f => normalizeDocPath(f) === normalizeDocPath(targetName))
+            || xlsxFiles.find(f => isSameDocFile(f, targetName));
+
+          if (matched && !targetName.includes('/') && !targetName.includes('\\')) {
+            state.filepath = matched;
+            state.filename = matched;
+          } else if (!matched && targetName) {
+            xlsxFiles.unshift(targetName);
+            matched = targetName;
+          }
+
+          let html = '';
+          if (xlsxFiles.length > 0) {
+            html += `<optgroup label="Fogli Excel / CSV">` +
+              xlsxFiles.map(f => `<option value="${escapeHtml(f)}" ${f === (matched || targetName) ? 'selected' : ''}>${escapeHtml(f)}</option>`).join('') +
+              `</optgroup>`;
+          }
+          if (otherFiles.length > 0) {
+            html += `<optgroup label="Altri formati (apri nel viewer dedicato)">` +
+              otherFiles.map(f => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join('') +
+              `</optgroup>`;
+          }
+          if (html) {
+            select.innerHTML = html;
+            if (matched || targetName) {
+              select.value = matched || targetName;
+            }
+            return;
+          }
+        }
+      } catch (_) {}
+
+      // Fallback
+      select.innerHTML = `<optgroup label="Fogli Excel / CSV"><option value="${escapeHtml(targetName)}" selected>${escapeHtml(targetName)}</option></optgroup>`;
+    }
+
+    async function browseNativeExcelFile() {
+      if (state.isDirty && !confirm("Ci sono modifiche non salvate. Vuoi abbandonarle?")) {
+        return;
+      }
+      try {
+        const res = await fetch(getApiUrl('api/browse-native'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filter: 'excel', extensions: ['.xlsx', '.csv'] })
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        if (data.cancelled) return;
+        const picked = data.path || data.filePath || data.file;
+        if (!picked) return;
+
+        if (isSpreadsheetFile(picked)) {
+          state.filepath = picked;
+          state.filename = picked;
+          window.history.replaceState({}, '', getPageUrl('?file=' + encodeURIComponent(picked)));
+          await loadWorkspaceDocsList();
+          await fetchFile(picked);
+        } else {
+          if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.openFile === 'function') {
+            window.AntigravitySidecarNav.openFile(picked);
+          } else {
+            window.location.href = getPageUrl('?file=' + encodeURIComponent(picked));
+          }
+        }
+      } catch (err) {
+        console.warn("Browse native non riuscito:", err);
+        alert("Impossibile aprire il selettore file di sistema: " + err.message);
+      }
+    }
+
+    // Connessione Live Hot-Reload SSE (condivisa con shared_nav.js)
+    function handleCloudChangedPayload(payload) {
+      if (!state.isCloudGsheet || !payload || typeof payload !== 'object') return;
+      const targetId = payload.id || payload.sheetId || '';
+      if (!targetId || targetId !== state.gsheetId) return;
+
+      const incomingRev = payload.revisionId !== undefined ? String(payload.revisionId) : '';
+      if (incomingRev && incomingRev === String(state.currentRevisionId || '')) {
+        return;
+      }
+
+      if (!state.isDirty) {
+        console.log("[GSHEET SSE] Nuova revisione su Google Sheets. Ricarico silenziosamente...");
+        fetchGsheet(state.gsheetId, { silent: true });
+      } else {
+        showCloudUpdateToast();
+      }
+    }
+
+    function initSSE() {
+      try {
+        const es = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+          ? window.AntigravitySidecarNav.getSse()
+          : new EventSource(getApiUrl('api/events'));
+        if (!es) return;
+
+        es.addEventListener('message', (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            if (data.event === 'cloud_changed') {
+              handleCloudChangedPayload(data);
+              return;
+            }
+            if (!state.isCloudGsheet) {
+              const activeTarget = state.filepath || state.filename;
+              if (data.event === 'file_changed' && data.file && isSpreadsheetFile(data.file)) {
+                if ((data.file === activeTarget || isSameDocFile(data.file, activeTarget)) && !state.isDirty) {
+                  console.log("[EXCEL SSE] File modificato su disco. Hot-reload...");
+                  fetchFile(activeTarget);
+                }
+              }
+            }
+          } catch (_) {}
+        });
+
+        es.addEventListener('cloud_changed', (e) => {
+          try {
+            const payload = JSON.parse(e.data);
+            handleCloudChangedPayload(payload);
+          } catch (_) {}
+        });
+      } catch (_) {}
+    }
+
+    /* ==========================================================================
+       SETUP INIZIALE & BINDING PULSANTI
+       ========================================================================== */
+    document.addEventListener('DOMContentLoaded', () => {
+      // Mouseup globale per selezione range (registrato una sola volta)
+      window.addEventListener('mouseup', () => {
+        state.isSelecting = false;
+      });
+
+      // Undo / Redo bindings
+      document.getElementById('btnUndo').addEventListener('click', undo);
+      document.getElementById('btnRedo').addEventListener('click', redo);
+
+      // Gestione sessione formulaBar (previeni race condition blur/click e no-op commit)
+      const formulaBarEl = document.getElementById('formulaBar');
+      if (formulaBarEl) {
+        formulaBarEl.addEventListener('focus', () => {
+          formulaBarSession = {
+            coord: state.activeCell.coord,
+            initialVal: formulaBarEl.value
+          };
+        });
+        formulaBarEl.addEventListener('blur', () => {
+          if (formulaBarSession) {
+            if (formulaBarEl.value !== formulaBarSession.initialVal) {
+              commitCellValue(formulaBarEl.value, formulaBarSession.coord);
+            }
+            formulaBarSession = null;
+          }
+        });
+      }
+
+      // Toolbar bindings
+      document.getElementById('btnBold').addEventListener('click', () => toggleCellStyle('bold'));
+      document.getElementById('btnItalic').addEventListener('click', () => toggleCellStyle('italic'));
+      document.getElementById('btnUnderline').addEventListener('click', () => toggleCellStyle('underline'));
+
+      document.getElementById('btnAlignLeft').addEventListener('click', () => setCellAlign('left'));
+      document.getElementById('btnAlignCenter').addEventListener('click', () => setCellAlign('center'));
+      document.getElementById('btnAlignRight').addEventListener('click', () => setCellAlign('right'));
+
+      document.getElementById('bgColorPicker').addEventListener('input', (e) => {
+        document.getElementById('bgIndicator').style.backgroundColor = e.target.value;
+        setCellColor('bg', e.target.value);
+      });
+      document.getElementById('textColorPicker').addEventListener('input', (e) => {
+        document.getElementById('textColorIndicator').style.backgroundColor = e.target.value;
+        setCellColor('color', e.target.value);
+      });
+
+      document.getElementById('btnFmtCurrency').addEventListener('click', () => setCellNumFormat('€ #,##0.00'));
+      document.getElementById('btnFmtPercent').addEventListener('click', () => setCellNumFormat('0.0%'));
+      document.getElementById('btnFmtNumber').addEventListener('click', () => setCellNumFormat('#,##0.00'));
+
+      const btnToggleGrid = document.getElementById('btnToggleGrid');
+      if (btnToggleGrid) {
+        btnToggleGrid.addEventListener('click', () => {
+          state.showGridlines = !state.showGridlines;
+          btnToggleGrid.classList.toggle('active', state.showGridlines);
+          renderGrid();
+        });
+      }
+
+      // Popover Menu Gestione Righe & Colonne
+      const btnTableOps = document.getElementById('btnTableOps');
+      const popoverTableOps = document.getElementById('popoverTableOps');
+
+      if (btnTableOps && popoverTableOps) {
+        btnTableOps.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const isOpen = popoverTableOps.style.display === 'block';
+          popoverTableOps.style.display = isOpen ? 'none' : 'block';
+        });
+
+        document.getElementById('popBtnAddRow').addEventListener('click', () => {
+          insertRow();
+          popoverTableOps.style.display = 'none';
+        });
+
+        document.getElementById('popBtnAddCol').addEventListener('click', () => {
+          insertCol();
+          popoverTableOps.style.display = 'none';
+        });
+
+        document.getElementById('popBtnDelRow').addEventListener('click', () => {
+          deleteCurrentRow();
+          popoverTableOps.style.display = 'none';
+        });
+
+        document.getElementById('popBtnDelCol').addEventListener('click', () => {
+          deleteCurrentCol();
+          popoverTableOps.style.display = 'none';
+        });
+
+        // Chiudi popover al clic all'esterno
+        document.addEventListener('click', (e) => {
+          if (!btnTableOps.contains(e.target) && !popoverTableOps.contains(e.target)) {
+            popoverTableOps.style.display = 'none';
+          }
+        });
+      }
+
+      document.getElementById('btnAddSheet').addEventListener('click', addNewSheet);
+
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get('embed') === '1') {
+        document.body.classList.add('embed-mode');
+      }
+
+      const cloudCtx = detectCloudGsheetContext();
+      state.isCloudGsheet = cloudCtx.isCloudGsheet;
+      state.gsheetId = cloudCtx.gsheetId;
+
+      const initialPath = urlParams.get('file') || urlParams.get('xlsx') || window.INITIAL_XLSX_FILENAME || state.filepath || state.filename;
+      if (!state.isCloudGsheet) {
+        state.filepath = initialPath;
+        state.filename = initialPath;
+      }
+
+      document.getElementById('btnHome')?.addEventListener('click', () => {
+        if (state.isDirty && !confirm("Ci sono modifiche non salvate. Vuoi abbandonarle?")) return;
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.goHome === 'function') {
+          window.AntigravitySidecarNav.goHome();
+        } else {
+          window.location.href = getPageUrl('?view=launcher');
+        }
+      });
+
+      document.getElementById('btnSplitView')?.addEventListener('click', () => {
+        if (state.isDirty && !confirm("Ci sono modifiche non salvate. Vuoi aprire Split-View senza salvare?")) return;
+        const target = state.filepath || state.filename || '';
+        window.location.href = getPageUrl('split?left=' + encodeURIComponent(target));
+      });
+
+      document.getElementById('btnBrowseNative')?.addEventListener('click', browseNativeExcelFile);
+
+      document.getElementById('btnSave').addEventListener('click', saveWorkbookToServer);
+      document.getElementById('btnReload').addEventListener('click', () => {
+        if (state.isCloudGsheet) {
+          fetchGsheet(state.gsheetId);
+        } else {
+          fetchFile(state.filepath || state.filename);
+        }
+      });
+
+      document.getElementById('btnToastReloadGsheet')?.addEventListener('click', () => {
+        hideCloudUpdateToast();
+        fetchGsheet(state.gsheetId);
+      });
+      document.getElementById('btnToastCloseGsheet')?.addEventListener('click', hideCloudUpdateToast);
+
+      document.getElementById('btnConflictCancel')?.addEventListener('click', closeConflictModal);
+      document.getElementById('btnConflictReload')?.addEventListener('click', () => {
+        closeConflictModal();
+        fetchGsheet(state.gsheetId);
+      });
+      document.getElementById('btnConflictForce')?.addEventListener('click', () => {
+        closeConflictModal();
+        saveGsheetToServer(true);
+      });
+
+      document.getElementById('docSelector').addEventListener('change', (e) => {
+        const nextVal = e.target.value;
+        if (!nextVal) return;
+        if (state.isDirty && !confirm("Ci sono modifiche non salvate. Vuoi abbandonarle?")) {
+          e.target.value = state.filepath || state.filename;
+          return;
+        }
+        if (isSpreadsheetFile(nextVal)) {
+          state.filepath = nextVal;
+          state.filename = nextVal;
+          window.history.replaceState({}, '', getPageUrl('?file=' + encodeURIComponent(nextVal)));
+          fetchFile(nextVal);
+        } else {
+          if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.openFile === 'function') {
+            window.AntigravitySidecarNav.openFile(nextVal);
+          } else {
+            window.location.href = getPageUrl('?file=' + encodeURIComponent(nextVal));
+          }
+        }
+      });
+
+      // Ricerca rapida celle & controlli bannerino deep-link
+      const searchInputEl = document.getElementById('searchInput');
+      if (searchInputEl) {
+        searchInputEl.addEventListener('input', (e) => {
+          const val = e.target.value.trim();
+          if (!val) {
+            clearFindQuery({ skipInputSync: true, keepUrl: true });
+            return;
+          }
+          applyFindQuery(val, { autoSwitchSheet: false, skipInputSync: true });
+        });
+        searchInputEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && state.findMatches.length > 0) {
+            e.preventDefault();
+            focusFindMatch(state.findCurrentIndex + (e.shiftKey ? -1 : 1));
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            clearFindQuery();
+          }
+        });
+      }
+
+      document.getElementById('btnFindPrev')?.addEventListener('click', () => {
+        if (state.findMatches.length > 0) focusFindMatch(state.findCurrentIndex - 1);
+      });
+      document.getElementById('btnFindNext')?.addEventListener('click', () => {
+        if (state.findMatches.length > 0) focusFindMatch(state.findCurrentIndex + 1);
+      });
+      document.getElementById('btnFindClear')?.addEventListener('click', () => {
+        clearFindQuery();
+      });
+
+      if (state.isCloudGsheet) {
+        const cloudBadge = document.getElementById('cloudModeBadge');
+        const cloudTitle = document.getElementById('cloudDocTitle');
+        const docSel = document.getElementById('docSelector');
+        const btnBrowse = document.getElementById('btnBrowseNative');
+        const btnSplit = document.getElementById('btnSplitView');
+        const btnReload = document.getElementById('btnReload');
+
+        if (cloudBadge) cloudBadge.style.display = 'inline-flex';
+        if (cloudTitle) cloudTitle.style.display = 'inline-block';
+        if (docSel) docSel.style.display = 'none';
+        if (btnBrowse) btnBrowse.style.display = 'none';
+        if (btnSplit) btnSplit.style.display = 'none';
+        if (btnReload) btnReload.title = 'Ricarica da Google Sheets';
+
+        applyCloudHeaderMetadata(
+          (window.__AGY_INITIAL_CONTEXT && window.__AGY_INITIAL_CONTEXT.title) ||
+          state.gsheetId ||
+          'Google Sheets'
+        );
+
+        if (window.INITIAL_GSHEET_DATA) {
+          applyGsheetData(window.INITIAL_GSHEET_DATA);
+        } else {
+          fetchGsheet(state.gsheetId);
+        }
+      } else {
+        // Iniezione iniziale o fetch locale (.xlsx / .csv)
+        if (window.INITIAL_XLSX_DATA) {
+          loadWorkbookData(window.INITIAL_XLSX_DATA, initialPath);
+        } else {
+          // Dati di default pronti all'uso per Preventivo_e_Budget_2026
+          const defaultData = {
+            filename: "Preventivo_e_Budget_2026.xlsx",
+            sheets: [
+              {
+                name: "Preventivo Servizi",
+                max_row: 11,
+                max_col: 5,
+                cells: {
+                  "A1": { v: "PREVENTIVO SERVIZI PROFESSIONALI 2026", t: "s", bold: true, color: "107C41" },
+                  "A2": { v: "Cliente: Studio Tecnico & Partners • Progetto: Piattaforma Back-Office Coworking", t: "s", italic: true, color: "555555" },
+                  "A3": { v: "Voce", t: "s", bold: true, align: "center", color: "FFFFFF", bg: "107C41" },
+                  "B3": { v: "Descrizione Attività", t: "s", bold: true, align: "left", color: "FFFFFF", bg: "107C41" },
+                  "C3": { v: "Tariffa Oraria", t: "s", bold: true, align: "right", color: "FFFFFF", bg: "107C41" },
+                  "D3": { v: "Ore Previste", t: "s", bold: true, align: "center", color: "FFFFFF", bg: "107C41" },
+                  "E3": { v: "Totale Parziale", t: "s", bold: true, align: "right", color: "FFFFFF", bg: "107C41" },
+                  "A4": { v: 1, t: "n", align: "center" },
+                  "B4": { v: "Consulenza Architetturale Cloud & Microservizi", t: "s" },
+                  "C4": { v: 85, t: "n", align: "right", num_format: "€ #,##0.00" },
+                  "D4": { v: 40, t: "n", align: "center", num_format: "#,##0" },
+                  "E4": { v: 3400, f: "=C4*D4", t: "s", bold: true, align: "right", num_format: "€ #,##0.00" },
+                  "A5": { v: 2, t: "n", align: "center", bg: "F2F8F4" },
+                  "B5": { v: "Sviluppo Modulo Frontend Fluent UI & SSE", t: "s", bg: "F2F8F4" },
+                  "C5": { v: 75, t: "n", align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "D5": { v: 65, t: "n", align: "center", bg: "F2F8F4", num_format: "#,##0" },
+                  "E5": { v: 4875, f: "=C5*D5", t: "s", bold: true, align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "A6": { v: 3, t: "n", align: "center" },
+                  "B6": { v: "Integrazione API REST & Sidecar Python", t: "s" },
+                  "C6": { v: 80, t: "n", align: "right", num_format: "€ #,##0.00" },
+                  "D6": { v: 50, t: "n", align: "center", num_format: "#,##0" },
+                  "E6": { v: 4000, f: "=C6*D6", t: "s", bold: true, align: "right", num_format: "€ #,##0.00" },
+                  "A7": { v: 4, t: "n", align: "center", bg: "F2F8F4" },
+                  "B7": { v: "Automazione Test E2E & Validazione Dati", t: "s", bg: "F2F8F4" },
+                  "C7": { v: 70, t: "n", align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "D7": { v: 30, t: "n", align: "center", bg: "F2F8F4", num_format: "#,##0" },
+                  "E7": { v: 2100, f: "=C7*D7", t: "s", bold: true, align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "A8": { v: 5, t: "n", align: "center" },
+                  "B8": { v: "Documentazione Tecnica & Handover", t: "s" },
+                  "C8": { v: 65, t: "n", align: "right", num_format: "€ #,##0.00" },
+                  "D8": { v: 15, t: "n", align: "center", num_format: "#,##0" },
+                  "E8": { v: 975, f: "=C8*D8", t: "s", bold: true, align: "right", num_format: "€ #,##0.00" },
+                  "B9": { v: "Totale Imponibile", t: "s", bold: true, align: "right" },
+                  "E9": { v: 15350, f: "=SUM(E4:E8)", t: "s", bold: true, align: "right", bg: "E2EFDA", num_format: "€ #,##0.00" },
+                  "B10": { v: "IVA (22%)", t: "s", align: "right" },
+                  "E10": { v: 3377, f: "=E9*0.22", t: "s", align: "right", num_format: "€ #,##0.00" },
+                  "B11": { v: "TOTALE COMPLESSIVO", t: "s", bold: true, align: "right", color: "107C41" },
+                  "E11": { v: 18727, f: "=E9+E10", t: "s", bold: true, align: "right", color: "107C41", bg: "E2EFDA", num_format: "€ #,##0.00" }
+                },
+                col_widths: { "A": 8, "B": 46, "C": 16, "D": 14, "E": 20 }
+              },
+              {
+                name: "Riepilogo Costi",
+                max_row: 9,
+                max_col: 5,
+                cells: {
+                  "A1": { v: "RIEPILOGO E MONITORAGGIO BUDGET 2026", t: "s", bold: true, color: "107C41" },
+                  "A2": { v: "Monitoraggio Avanzamento Spese di Progetto", t: "s", italic: true, color: "555555" },
+                  "A3": { v: "Categoria di Costo", t: "s", bold: true, color: "FFFFFF", bg: "107C41" },
+                  "B3": { v: "Budget Previsto", t: "s", bold: true, align: "right", color: "FFFFFF", bg: "107C41" },
+                  "C3": { v: "Spesa Effettiva", t: "s", bold: true, align: "right", color: "FFFFFF", bg: "107C41" },
+                  "D3": { v: "Scostamento", t: "s", bold: true, align: "right", color: "FFFFFF", bg: "107C41" },
+                  "E3": { v: "Incidenza %", t: "s", bold: true, align: "right", color: "FFFFFF", bg: "107C41" },
+                  "A4": { v: "Infrastruttura Server & Cloud", t: "s" },
+                  "B4": { v: 4500, t: "n", align: "right", num_format: "€ #,##0.00" },
+                  "C4": { v: 3950, t: "n", align: "right", num_format: "€ #,##0.00" },
+                  "D4": { v: 550, f: "=B4-C4", t: "s", bold: true, align: "right", num_format: "€ #,##0.00" },
+                  "E4": { v: 0.168, f: "=C4/C9", t: "s", align: "right", num_format: "0.0%" },
+                  "A5": { v: "Licenze Software & Tooling", t: "s", bg: "F2F8F4" },
+                  "B5": { v: 2200, t: "n", align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "C5": { v: 2150, t: "n", align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "D5": { v: 50, f: "=B5-C5", t: "s", bold: true, align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "E5": { v: 0.091, f: "=C5/C9", t: "s", align: "right", bg: "F2F8F4", num_format: "0.0%" },
+                  "A6": { v: "Sviluppo Moduli Core", t: "s" },
+                  "B6": { v: 12000, t: "n", align: "right", num_format: "€ #,##0.00" },
+                  "C6": { v: 11400, t: "n", align: "right", num_format: "€ #,##0.00" },
+                  "D6": { v: 600, f: "=B6-C6", t: "s", bold: true, align: "right", num_format: "€ #,##0.00" },
+                  "E6": { v: 0.485, f: "=C6/C9", t: "s", align: "right", num_format: "0.0%" },
+                  "A7": { v: "Quality Assurance & Test", t: "s", bg: "F2F8F4" },
+                  "B7": { v: 3000, t: "n", align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "C7": { v: 2800, t: "n", align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "D7": { v: 200, f: "=B7-C7", t: "s", bold: true, align: "right", bg: "F2F8F4", num_format: "€ #,##0.00" },
+                  "E7": { v: 0.119, f: "=C7/C9", t: "s", align: "right", bg: "F2F8F4", num_format: "0.0%" },
+                  "A8": { v: "Costi di Coordinamento & PM", t: "s" },
+                  "B8": { v: 3500, t: "n", align: "right", num_format: "€ #,##0.00" },
+                  "C8": { v: 3200, t: "n", align: "right", num_format: "€ #,##0.00" },
+                  "D8": { v: 300, f: "=B8-C8", t: "s", bold: true, align: "right", num_format: "€ #,##0.00" },
+                  "E8": { v: 0.136, f: "=C8/C9", t: "s", align: "right", num_format: "0.0%" },
+                  "A9": { v: "TOTALE GENERALE", t: "s", bold: true },
+                  "B9": { v: 25200, f: "=SUM(B4:B8)", t: "s", bold: true, align: "right", bg: "E2EFDA", num_format: "€ #,##0.00" },
+                  "C9": { v: 23500, f: "=SUM(C4:C8)", t: "s", bold: true, align: "right", bg: "E2EFDA", num_format: "€ #,##0.00" },
+                  "D9": { v: 1700, f: "=SUM(D4:D8)", t: "s", bold: true, align: "right", color: "107C41", bg: "E2EFDA", num_format: "€ #,##0.00" },
+                  "E9": { v: 1.0, f: "=SUM(E4:E8)", t: "s", bold: true, align: "right", bg: "E2EFDA", num_format: "0.0%" }
+                },
+                col_widths: { "A": 32, "B": 18, "C": 18, "D": 18, "E": 16 }
+              }
+            ]
+          };
+          loadWorkbookData(defaultData);
+        }
+
+        loadWorkspaceDocsList();
+      }
+
+      initSSE();
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initZoom === 'function') {
+        window.AntigravitySidecarNav.initZoom({
+          mount: '.excel-toolbar',
+          insertBefore: '.search-input-wrap',
+          target: '#excelTable',
+          theme: 'light',
+          min: 0.5,
+          max: 2.0,
+          step: 0.1
+        });
+      }
+    });
+  </script>
+</body>
+</html>

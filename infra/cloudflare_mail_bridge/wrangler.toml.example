@@ -1,0 +1,31 @@
+# =============================================================================
+# Cloudflare Mail Bridge v2.1.0 — Template wrangler.toml (Opzione 1A / Fase 2)
+# =============================================================================
+# 1. Copia questo file in `wrangler.toml` (ignorato da Git).
+# 2. Imposta `name` con lo slug univoco del cliente:
+#    - Fase 1A (Account CF Agevolatore): 1 Worker dedicato per cliente
+#    - Fase 2  (Account CF Cliente PMI): stesso file, deploy sull'account del cliente
+# 3. Configura il segreto di autenticazione (MAI nel file .toml!):
+#      npx wrangler secret put BRIDGE_SECRET
+#    (minimo 16 caratteri; consigliati 32+ caratteri random)
+# =============================================================================
+
+name = "mail-bridge-cliente-esempio"
+main = "worker.js"
+compatibility_date = "2025-05-01"
+
+[vars]
+# CSV opzionale di host IMAP/SMTP consentiti (supporta wildcard *.dominio.tld).
+# Esempio PMI + PEC Aruba:
+# ALLOWED_HOSTS = "mail.cliente.it,*.aruba.it,*.pec.it"
+ALLOWED_HOSTS = ""
+
+# Imposta a "false" per disabilitare completamente l'azione `smtp_send` (HTTP 403)
+# lasciando attive solo lettura/ricerca/bozze IMAP (Safe Drafts enforced a livello edge).
+ALLOW_SMTP_SEND = "true"
+
+# Opzionale (consigliato): KV Namespace per Presence Lease (PC vs Remoto) e sequenza preventivi.
+# Creazione una tantum: npx wrangler kv namespace create BRIDGE_STATE_KV
+# [[kv_namespaces]]
+# binding = "BRIDGE_STATE_KV"
+# id = "<KV_NAMESPACE_ID>"

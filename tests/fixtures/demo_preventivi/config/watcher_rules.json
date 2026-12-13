@@ -1,0 +1,205 @@
+{
+  "schema_version": "1.0",
+  "poll_interval_seconds": 300,
+  "max_wakeups_per_hour": 6,
+  "coalesce_batch_wakeup": true,
+  "doubtful_triage": {
+    "enabled": true,
+    "interval_minutes": 120
+  },
+  "memory_digest": {
+    "enabled": true,
+    "run_on_startup": true,
+    "daily_times": [
+      "13:15"
+    ],
+    "interval_minutes": 0,
+    "min_idle_minutes": 20,
+    "lookback_days": 7,
+    "daily_rollup_hour": 19,
+    "model": "flash",
+    "max_sessions_per_batch": 10,
+    "allowed_project_ids": [],
+    "enabled_since": "2026-12-03",
+    "max_consecutive_failures": 2,
+    "failure_cooldown_minutes": 360,
+    "git_autosync": false
+  },
+  "auto_procedures": {
+    "enabled": true,
+    "trigger_threshold": 3,
+    "builder_model": "pro",
+    "max_builds_per_day": 2
+  },
+  "quiet_hours": {
+    "enabled": false,
+    "start": "21:00",
+    "end": "07:30"
+  },
+  "presence": {
+    "ttl_sec": 600,
+    "heartbeat_sec": 480,
+    "local_email_paused": false
+  },
+  "scadenziario": {
+    "enabled": false,
+    "sources_path": "",
+    "rules_path": "",
+    "out_dir": "",
+    "sync_todo": false
+  },
+  "proactive": {
+    "preset": "assistant",
+    "model": "flash",
+    "catchup_max_hours": 48,
+    "max_proactive_toasts_per_day": 20,
+    "time_slots": {
+      "morning": "09:30",
+      "afternoon": "14:30",
+      "evening": "19:30"
+    },
+    "scheduled_tasks": {
+      "enabled": true,
+      "poll_seconds": 60,
+      "remote_telegram_fallback": true
+    },
+    "calendar": {
+      "enabled": true,
+      "calendar_ids": [
+        "primary"
+      ],
+      "poll_minutes": 15,
+      "meeting_aware_dnd": true,
+      "pre_meeting_briefing": false,
+      "briefing_lead_minutes": 45,
+      "briefing_only_known_context": true,
+      "briefing_ignore_patterns": [
+        "^lez\\b",
+        "^lezione\\b",
+        "corso salsa"
+      ],
+      "conflict_alerts": true,
+      "ai_tag_enabled": true
+    },
+    "daily_digest": {
+      "enabled": false,
+      "time": "09:45",
+      "include_calendar": true,
+      "include_todos": true,
+      "include_open_loops": true
+    },
+    "stale_followups": {
+      "enabled": false,
+      "stale_days": 5,
+      "prepare_draft": true,
+      "check_time": "10:00"
+    },
+    "keep_bidirectional": {
+      "enabled": false,
+      "interval_minutes": 15
+    }
+  },
+  "email": {
+    "account": "netsons_andrea",
+    "folder": "INBOX",
+    "max_fetch_per_poll": 25,
+    "check_imap_in_reply_to": true,
+    "ignore_noreply": true,
+    "ignore_auto_submitted": true,
+    "ignore_list_unsubscribe": true,
+    "block_cold_outreach": true,
+    "discard_foreign_non_rubrica": true,
+    "expected_languages": [
+      "it"
+    ],
+    "own_domains": [
+      "studio-demo.it"
+    ],
+    "blacklist_senders": [],
+    "check_server_spam_headers": true,
+    "block_esp_bulk_headers": true,
+    "block_failed_auth_headers": true,
+    "suspicious_cold_tlds": [
+      ".online",
+      ".xyz",
+      ".site",
+      ".click",
+      ".top",
+      ".buzz",
+      ".icu",
+      ".work",
+      ".digital",
+      ".agency"
+    ],
+    "online_spam_filters": {
+      "enabled": true,
+      "spamhaus_dbl_enabled": true,
+      "rdap_domain_age_enabled": true,
+      "rdap_min_age_days": 45,
+      "postmark_spamcheck_enabled": true,
+      "postmark_score_threshold": 4.5,
+      "timeout_seconds": 5.0
+    },
+    "default_non_matching_action": "triage_queue"
+  },
+  "wakeup": {
+    "preferred_backend": "agentapi",
+    "model": "flash",
+    "interactive_model": "gemini-4-neon-low",
+    "project": "bdefd519-a715-4af8-a4dd-80dd5ecb0750",
+    "mode": "auto",
+    "skip_permissions": true
+  },
+  "rules": [
+    {
+      "id": "richiesta_preventivo",
+      "name": "Richiesta di Preventivo / Offerta",
+      "enabled": true,
+      "priority": 10,
+      "source": "email",
+      "action": "notify_and_wakeup",
+      "match": {
+        "any_keywords": [
+          "preventivo",
+          "quotazione",
+          "offerta economica",
+          "stima costi",
+          "quanto costa",
+          "listino",
+          "pro-forma",
+          "proforma"
+        ],
+        "min_keyword_hits": 1
+      },
+      "prompt_template": "Leggi Skills/SKILL_PREVENTIVI_COWORKING.md e elabora la richiesta di preventivo rilevata dal watcher ({sender} — '{subject}', account={account}, uid={uid}, source_path={source_path}). Prepara specchietto, Pro-Forma PDF e bozza sicura (MAI inviare senza conferma)."
+    },
+    {
+      "id": "custom_esempio_procura",
+      "name": "Esempio Filtro Custom: Notifica Procura / Caso XY",
+      "enabled": false,
+      "priority": 15,
+      "source": "email",
+      "action": "notify_only",
+      "match": {
+        "any_keywords": [
+          "procura",
+          "caso xy"
+        ],
+        "min_keyword_hits": 1
+      },
+      "prompt_template": "Notifica prioritaria Procura/Caso XY da {sender}: '{subject}'."
+    },
+    {
+      "id": "vip_rubrica",
+      "name": "Email da Contatto in Rubrica",
+      "enabled": true,
+      "priority": 20,
+      "source": "email",
+      "action": "notify_only",
+      "match": {
+        "in_rubrica": true
+      },
+      "prompt_template": "Leggi Skills/SKILL_EMAIL_COWORKING.md e riepiloga l'email ricevuta dal contatto in rubrica {sender} ('{subject}', uid={uid})."
+    }
+  ]
+}

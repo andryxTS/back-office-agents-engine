@@ -1,0 +1,159 @@
+{
+  "schemaVersion": "1.0",
+  "profiles": {
+    "instagram_reels_9x16": {
+      "displayName": "Instagram Reels (9:16)",
+      "aspect": "9:16",
+      "safeBox": {
+        "top": 0.12,
+        "bottom": 0.24,
+        "left": 0.06,
+        "right": 0.18
+      },
+      "uiZones": [
+        {
+          "name": "top_bar",
+          "rect": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 0.12 },
+          "label": "Barra superiore / Camera"
+        },
+        {
+          "name": "right_actions",
+          "rect": { "x": 0.82, "y": 0.45, "w": 0.18, "h": 0.35 },
+          "label": "Pulsanti Like/Commenti/Share"
+        },
+        {
+          "name": "bottom_caption",
+          "rect": { "x": 0.0, "y": 0.76, "w": 1.0, "h": 0.24 },
+          "label": "Handle, Caption e Audio"
+        }
+      ]
+    },
+    "instagram_grid_3x4": {
+      "displayName": "Instagram Profile Grid Cover (3:4 in 9:16)",
+      "aspect": "9:16",
+      "safeBox": {
+        "top": 0.125,
+        "bottom": 0.125,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "gridCropBox": {
+        "top": 0.125,
+        "bottom": 0.125,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "innerSquareBox": {
+        "top": 0.21875,
+        "bottom": 0.21875,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "uiZones": [
+        {
+          "name": "grid_top_crop",
+          "rect": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 0.125 },
+          "label": "Tagliato in griglia 3:4"
+        },
+        {
+          "name": "grid_bottom_crop",
+          "rect": { "x": 0.0, "y": 0.875, "w": 1.0, "h": 0.125 },
+          "label": "Tagliato in griglia 3:4"
+        }
+      ]
+    },
+    "tiktok_9x16": {
+      "displayName": "TikTok (9:16)",
+      "aspect": "9:16",
+      "safeBox": {
+        "top": 0.13,
+        "bottom": 0.26,
+        "left": 0.06,
+        "right": 0.20
+      },
+      "uiZones": [
+        {
+          "name": "top_tabs",
+          "rect": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 0.13 },
+          "label": "Tab Seguiti / Per Te"
+        },
+        {
+          "name": "right_actions",
+          "rect": { "x": 0.80, "y": 0.42, "w": 0.20, "h": 0.36 },
+          "label": "Colonna Azioni TikTok"
+        },
+        {
+          "name": "bottom_meta",
+          "rect": { "x": 0.0, "y": 0.74, "w": 1.0, "h": 0.26 },
+          "label": "Caption, Musica e Barra Inferiore"
+        }
+      ]
+    },
+    "youtube_shorts_9x16": {
+      "displayName": "YouTube Shorts (9:16)",
+      "aspect": "9:16",
+      "safeBox": {
+        "top": 0.12,
+        "bottom": 0.23,
+        "left": 0.06,
+        "right": 0.18
+      },
+      "uiZones": [
+        {
+          "name": "top_bar",
+          "rect": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 0.12 },
+          "label": "Barra superiore Shorts"
+        },
+        {
+          "name": "right_actions",
+          "rect": { "x": 0.82, "y": 0.46, "w": 0.18, "h": 0.35 },
+          "label": "Azioni Shorts"
+        },
+        {
+          "name": "bottom_meta",
+          "rect": { "x": 0.0, "y": 0.77, "w": 1.0, "h": 0.23 },
+          "label": "Canale, Titolo e Audio"
+        }
+      ]
+    },
+    "youtube_16x9": {
+      "displayName": "YouTube Standard (16:9)",
+      "aspect": "16:9",
+      "safeBox": {
+        "top": 0.08,
+        "bottom": 0.12,
+        "left": 0.06,
+        "right": 0.06
+      },
+      "uiZones": [
+        {
+          "name": "bottom_player",
+          "rect": { "x": 0.0, "y": 0.88, "w": 1.0, "h": 0.12 },
+          "label": "Barra Player / Sottotitoli"
+        }
+      ]
+    },
+    "instagram_feed_4x5": {
+      "displayName": "Instagram Feed Portrait (4:5)",
+      "aspect": "4:5",
+      "safeBox": {
+        "top": 0.07,
+        "bottom": 0.08,
+        "left": 0.06,
+        "right": 0.06
+      },
+      "uiZones": []
+    },
+    "generic_1x1": {
+      "displayName": "Square Social (1:1)",
+      "aspect": "1:1",
+      "safeBox": {
+        "top": 0.07,
+        "bottom": 0.08,
+        "left": 0.06,
+        "right": 0.06
+      },
+      "uiZones": []
+    }
+  }
+}

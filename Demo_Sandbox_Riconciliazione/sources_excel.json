@@ -1,0 +1,106 @@
+{
+  "profile_name": "locale_excel",
+  "company": {
+    "name": "Nordica Servizi & Forniture S.r.l.",
+    "vat": "IT02468135790",
+    "iban": "IT79B0200812310000104567890",
+    "bic": "UNCRITM1XXX",
+    "email": "amministrazione@nordicaservizi.it",
+    "pec": "amministrazione@pec.nordicaservizi.it",
+    "address": "Viale dell'Industria 28, Udine",
+    "phone": "0432 901122"
+  },
+  "writeback": {
+    "type": "excel",
+    "path": "Profilo_1_Excel/Registro_Ordini_Fatture_2026.xlsx",
+    "sheet": "Fatture_Attive",
+    "match_col": "Numero Fattura",
+    "target_col": "Stato"
+  },
+  "sources": {
+    "counterparties": {
+      "type": "json",
+      "path": "Condivisi/anagrafiche.json"
+    },
+    "orders": {
+      "type": "excel",
+      "path": "Profilo_1_Excel/Registro_Ordini_Fatture_2026.xlsx",
+      "sheet": "Ordini",
+      "columns": {
+        "order_id": "Codice Ordine",
+        "direction": "Tipo",
+        "counterparty_name": "Cliente/Fornitore",
+        "order_date": "Data Ordine",
+        "delivery_date": "Data Consegna",
+        "amount_net": "Imponibile",
+        "amount_gross": "Totale Ivato",
+        "status": "Stato Lavoro",
+        "invoice_ref": "Rif. Fattura",
+        "notes": "Note"
+      }
+    },
+    "invoices": [
+      {
+        "type": "excel",
+        "path": "Profilo_1_Excel/Registro_Ordini_Fatture_2026.xlsx",
+        "sheet": "Fatture_Attive",
+        "default_direction": "attiva",
+        "columns": {
+          "doc_id": "Numero Fattura",
+          "counterparty_name": "Cliente",
+          "issue_date": "Data Emissione",
+          "due_date": "Scadenza",
+          "amount_gross": "Totale Ivato",
+          "order_ref": "Rif. Ordine",
+          "declared_status": "Stato"
+        }
+      },
+      {
+        "type": "excel",
+        "path": "Profilo_1_Excel/Registro_Ordini_Fatture_2026.xlsx",
+        "sheet": "Fatture_Passive",
+        "default_direction": "passiva",
+        "columns": {
+          "doc_id": "Numero Fattura",
+          "counterparty_name": "Fornitore",
+          "issue_date": "Data Emissione",
+          "due_date": "Scadenza",
+          "amount_gross": "Totale Ivato",
+          "order_ref": "Rif. Ordine",
+          "declared_status": "Stato",
+          "iban": "IBAN",
+          "bic": "BIC"
+        }
+      }
+    ],
+    "payments": {
+      "type": "bank_csv",
+      "path": "Condivisi/Estratto_Conto_Banca.csv",
+      "delimiter": ";",
+      "columns": {
+        "payment_id": "ID Movimento",
+        "value_date": "Data Valuta",
+        "counterparty_hint": "Controparte",
+        "amount": "Importo",
+        "description": "Causale"
+      }
+    },
+    "recurring_dues": {
+      "type": "excel",
+      "path": "Profilo_1_Excel/Registro_Ordini_Fatture_2026.xlsx",
+      "sheet": "Scadenze_Fisse",
+      "columns": {
+        "due_id": "Codice",
+        "title": "Descrizione",
+        "due_date": "Scadenza",
+        "amount": "Importo",
+        "category": "Categoria",
+        "status": "Stato"
+      }
+    },
+    "comm_history": {
+      "type": "eml_folder",
+      "path": "Condivisi/Storico_Comunicazioni"
+    }
+  }
+}

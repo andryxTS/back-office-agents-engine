@@ -1,0 +1,77 @@
+{
+  "meta": {
+    "schema_version": "2.0",
+    "updated_at": "",
+    "profile_slug": "",
+    "onboarding_status": "NON CONFIGURATO"
+  },
+  "anagrafica": {
+    "ragione_sociale": "[NON CONFIGURATO]",
+    "forma_giuridica": "[NON CONFIGURATO]",
+    "partita_iva": "[NON CONFIGURATO]",
+    "codice_fiscale": "[NON CONFIGURATO]",
+    "codice_sdi": "[NON CONFIGURATO]",
+    "regime_fiscale": "[NON CONFIGURATO]",
+    "sede_legale": "[NON CONFIGURATO]",
+    "rappresentante_legale": "[NON CONFIGURATO]",
+    "codici_ateco": []
+  },
+  "coordinate_bancarie": {
+    "iban_principali": [],
+    "altri_rapporti": []
+  },
+  "canali_comunicazione": {
+    "email_ordinaria": {
+      "tipo": "[NON CONFIGURATO]",
+      "indirizzo_primario": "[NON CONFIGURATO]",
+      "indirizzo_secondario": "[NON CONFIGURATO]",
+      "stato": "[NON CONFIGURATO]"
+    },
+    "pec": {
+      "indirizzo": "[NON CONFIGURATO]",
+      "provider": "[NON CONFIGURATO]",
+      "account_key": "[NON CONFIGURATO]",
+      "cartella_locale_eml": "[NON CONFIGURATO]",
+      "stato": "[NON CONFIGURATO]"
+    },
+    "calendario_primario": {
+      "tipo": "[NON CONFIGURATO]",
+      "account": "[NON CONFIGURATO]",
+      "stato": "[NON CONFIGURATO]"
+    },
+    "email_accounts": [],
+    "telegram": {
+      "bot_username": "[NON CONFIGURATO]",
+      "bot_token_env": "TELEGRAM_BOT_TOKEN",
+      "users_file": "user://config/telegram_users.json",
+      "percorso_inbox": "runtime://inbox_telegram",
+      "finestra_raggruppamento_sec": 180,
+      "strict_mode": false,
+      "stato": "[NON CONFIGURATO]"
+    }
+  },
+  "ecosistema_software": {
+    "gestionale": "[NON CONFIGURATO]",
+    "crm": "[NON CONFIGURATO]",
+    "home_banking": "[NON CONFIGURATO]",
+    "formati_preferiti": [
+      "FatturaPA_XML_1.2.2",
+      "SEPA_pain.001.001.03",
+      "XLSX",
+      "CSV"
+    ]
+  },
+  "archivi_e_integrazioni": {
+    "manifest_archivi": "user://archivi/manifest.json",
+    "rubrica_contatti": "user://archivi/rubrica_contatti.json",
+    "database_sqlite_primario": "user://data/archivio_backoffice.sqlite",
+    "bacheca_agenti": {
+      "backend": "gdrive",
+      "drive_folder_name": "BackOffice_Bacheca",
+      "drive_folder_id": "",
+      "local_folder_path": "",
+      "stato": "[NON CONFIGURATO]"
+    },
+    "work_sources": []
+  }
+}

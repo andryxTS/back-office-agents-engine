@@ -1,0 +1,4010 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Microsoft Word - Antigravity Document Editor</title>
+  <!-- SCRIPT ENGINE VENDOR INLINED PER ZERO 404 SOTTO PROXY -->
+  <script>
+    /*__JSZIP_CODE__*/
+  </script>
+  <script>
+    /*__DOCX_PREVIEW_CODE__*/
+  </script>
+  <script>
+    /*__DOCX_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <style>
+    :root {
+      --word-blue: #185abd;
+      --word-blue-hover: #104a9e;
+      --word-blue-dark: #0f3b7d;
+      --ribbon-bg: #f8fafc;
+      --ribbon-border: #e2e8f0;
+      --desk-bg: #1e293b;
+      --text-main: #1e293b;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --success: #10b981;
+      --warning: #f59e0b;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--desk-bg);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* 1. WORD TITLE BAR (30px ULTRA COMPATTA, ZERO OVERFLOW) */
+    .word-titlebar {
+      background: linear-gradient(135deg, var(--word-blue) 0%, var(--word-blue-dark) 100%);
+      color: #ffffff;
+      height: 30px;
+      min-height: 30px;
+      max-height: 30px;
+      padding: 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      z-index: 100;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+      overflow: hidden;
+      width: 100%;
+      flex-shrink: 0;
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+
+    .word-icon {
+      background-color: #ffffff;
+      color: var(--word-blue);
+      font-weight: 900;
+      font-size: 11px;
+      width: 18px;
+      height: 18px;
+      min-width: 18px;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+
+    /* UNICO CAMPO NOME FILE DEL WORKSPACE (ZERO DUPLICAZIONI) */
+    .doc-select-title {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 11.5px;
+      font-weight: 600;
+      height: 22px;
+      cursor: pointer;
+      flex: 0 1 240px;
+      min-width: 60px;
+      max-width: 260px;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      white-space: nowrap;
+      outline: none;
+    }
+
+    .doc-select-title option {
+      background-color: #1e293b;
+      color: #ffffff;
+    }
+
+    .doc-select-title optgroup {
+      background-color: #0f172a;
+      color: #94a3b8;
+      font-style: normal;
+      font-weight: 700;
+    }
+
+    .btn-top-pill {
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      text-decoration: none;
+      transition: background-color 0.15s ease;
+    }
+
+    .btn-top-pill:hover {
+      background-color: rgba(255, 255, 255, 0.25);
+    }
+
+    body.embed-mode .nav-hide-embed {
+      display: none !important;
+    }
+
+    /* BADGE STATO SALVATO: SEMPRE SU SINGOLA RIGA (ZERO A-CAPO) */
+    .save-status-badge {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 8px;
+      background-color: rgba(255, 255, 255, 0.18);
+      color: #e0f2fe;
+      white-space: nowrap !important;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      height: 18px;
+      line-height: 18px;
+      box-sizing: border-box;
+      transition: all 0.2s ease;
+    }
+
+    .save-status-badge.unsaved {
+      background-color: #fef08a;
+      color: #854d0e;
+      font-weight: 600;
+    }
+
+    .save-status-badge.saving {
+      background-color: #bfdbfe;
+      color: #1e40af;
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+
+    .btn-top-icon {
+      width: 24px;
+      height: 24px;
+      min-width: 24px;
+      border-radius: 3px;
+      background: transparent;
+      border: none;
+      color: #ffffff;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 0.15s ease;
+      text-decoration: none;
+      flex-shrink: 0;
+    }
+
+    .btn-top-icon:hover {
+      background-color: rgba(255, 255, 255, 0.22);
+    }
+
+    /* 2. WORD RIBBON TOOLBAR (RESPONSIVA MULTI-RIGA, ZERO SCROLLBAR ORIZZONTALE) */
+    .word-ribbon {
+      background-color: var(--ribbon-bg);
+      border-bottom: 1px solid var(--ribbon-border);
+      min-height: 34px;
+      height: auto;
+      padding: 4px 10px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 6px;
+      z-index: 90;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+      width: 100%;
+      overflow: visible;
+      box-sizing: border-box;
+      flex-shrink: 0;
+    }
+
+    .ribbon-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      border-right: 1px solid var(--ribbon-border);
+      padding-right: 4px;
+      margin-right: 2px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+
+    .ribbon-btn {
+      width: 24px;
+      height: 24px;
+      min-width: 24px;
+      padding: 0;
+      border-radius: 3px;
+      border: 1px solid transparent;
+      background: transparent;
+      cursor: pointer;
+      color: #334155;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.12s ease;
+      flex-shrink: 0;
+    }
+
+    .ribbon-btn:hover {
+      background-color: #e2e8f0;
+      color: #0f172a;
+    }
+
+    .ribbon-btn:active {
+      background-color: #cbd5e1;
+    }
+
+    /* STATO ATTIVO PULSANTI RIBBON & STRUMENTO GRIGLIA */
+    .btn-gridlines {
+      width: auto !important;
+      min-width: 24px;
+      padding: 0 6px !important;
+      gap: 3px;
+    }
+
+    .ribbon-btn.active,
+    .btn-gridlines.active {
+      background-color: #dbeafe !important;
+      color: #1d4ed8 !important;
+      border-color: #93c5fd !important;
+      font-weight: 600;
+    }
+
+    .ribbon-btn.active:hover,
+    .btn-gridlines.active:hover {
+      background-color: #bfdbfe !important;
+      color: #1e40af !important;
+    }
+
+    .btn-undo-redo {
+      width: auto !important;
+      min-width: 24px;
+      padding: 0 6px !important;
+      gap: 3px;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+
+    .ribbon-btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+
+    .ribbon-btn:disabled:hover {
+      background-color: transparent;
+      color: #334155;
+    }
+
+    /* CURSORI STILE OFFICE SU TOOLBAR, CONTROLLI E LINK */
+    .word-titlebar button,
+    .word-titlebar select,
+    .word-titlebar a,
+    .word-ribbon button,
+    .word-ribbon select,
+    .word-ribbon label,
+    .ribbon-btn,
+    .ribbon-select,
+    .btn-top-icon,
+    .btn-gridlines,
+    .more-tools-btn,
+    .doc-select-title,
+    #doc-selector,
+    #docSelector,
+    #more-tools-popover button,
+    #more-tools-popover select,
+    a {
+      cursor: pointer;
+    }
+
+    .ribbon-select {
+      background-color: #ffffff;
+      border: 1px solid #cbd5e1;
+      padding: 0 4px;
+      border-radius: 3px;
+      font-size: 11px;
+      height: 22px;
+      cursor: pointer;
+      color: #334155;
+      flex-shrink: 0;
+    }
+
+    .color-picker-wrapper {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .color-picker-input {
+      position: absolute;
+      opacity: 0;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+
+    /* PULSANTE "⋯" (MORE TOOLS GOOGLE DOCS STYLE) SEMPRE VISIBILE */
+    .more-tools-btn {
+      width: 26px;
+      height: 24px;
+      min-width: 26px;
+      border-radius: 3px;
+      background: #e2e8f0;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 13px;
+      margin-left: auto;
+      flex-shrink: 0;
+      transition: all 0.15s ease;
+      z-index: 95;
+    }
+
+    .more-tools-btn:hover, .more-tools-btn.active {
+      background-color: var(--word-blue);
+      color: #ffffff;
+      border-color: var(--word-blue);
+    }
+
+    /* STRUMENTI SEMPRE VISIBILI: IL WRAP MULTI-RIGA GESTISCE LO SPAZIO AUTOMATICAMENTE SENZA SCROLL */
+    .hide-md, .hide-sm, .hide-xs {
+      display: inline-flex !important;
+    }
+
+    /* POPOVER GOOGLE DOCS STYLE CON TUTTI GLI ALTRI STRUMENTI */
+    #more-tools-popover {
+      display: none;
+      position: absolute;
+      top: 64px;
+      right: 8px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.15);
+      z-index: 1000;
+      padding: 8px 10px;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 320px;
+      animation: popoverFadeIn 0.12s ease-out;
+    }
+
+    #more-tools-popover.open {
+      display: flex;
+    }
+
+    @keyframes popoverFadeIn {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .popover-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .popover-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #64748b;
+      margin-bottom: 2px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .popover-divider {
+      height: 1px;
+      background-color: #e2e8f0;
+      margin: 2px 0;
+    }
+
+    /* 3. DESK / WORKSPACE CONTAINER */
+    .word-workspace,
+    #word-workspace {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 10px 72px 10px;
+      background: radial-gradient(circle at top, #273449 0%, #0f172a 100%);
+      scroll-behavior: smooth;
+      box-sizing: border-box;
+      width: 100%;
+      cursor: default;
+    }
+
+    /* WORD A4 SHEET CONTAINER */
+    #document-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      width: 100%;
+      transform-origin: top center;
+      transition: transform 0.15s ease;
+      box-sizing: border-box;
+      cursor: default;
+    }
+
+    /* DOCX-PREVIEW WORD A4 OVERRIDES */
+    .docx-wrapper {
+      background: transparent !important;
+      padding: 0 !important;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      max-width: 100%;
+      cursor: default;
+    }
+
+    .docx-wrapper > section.docx {
+      background: #ffffff !important;
+      color: #111827 !important;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35) !important;
+      border-radius: 2px !important;
+      margin: 20px auto 30px auto !important;
+      position: relative !important;
+      box-sizing: border-box !important;
+      min-height: 1056px;
+      max-width: 816px !important;
+      outline: none !important;
+      cursor: default;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+    }
+
+    .docx-wrapper section.docx p,
+    .docx-wrapper section.docx td,
+    .docx-wrapper section.docx th,
+    .docx-wrapper section.docx span,
+    .docx-wrapper section.docx li,
+    .docx-wrapper section.docx h1,
+    .docx-wrapper section.docx h2,
+    .docx-wrapper section.docx h3,
+    .docx-wrapper section.docx h4,
+    .docx-wrapper section.docx h5,
+    .docx-wrapper section.docx h6,
+    .docx-wrapper section.docx blockquote {
+      cursor: text;
+    }
+
+    .docx-wrapper section.docx a,
+    .docx-wrapper section.docx input[type="checkbox"] {
+      cursor: pointer;
+    }
+
+    .docx-wrapper section.docx img {
+      cursor: default;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-user-drag: none;
+    }
+
+    /* OVERLAY SELEZIONE & RIDIMENSIONAMENTO IMMAGINI (ESTERNO A section.docx) */
+    #img-selection-overlay {
+      position: absolute;
+      display: none;
+      border: 2px solid #2563eb;
+      box-sizing: border-box;
+      pointer-events: none;
+      z-index: 80;
+    }
+
+    #img-selection-overlay.visible {
+      display: block;
+    }
+
+    .img-resize-handle {
+      position: absolute;
+      width: 9px;
+      height: 9px;
+      background: #ffffff;
+      border: 1.5px solid #2563eb;
+      border-radius: 1px;
+      pointer-events: auto;
+      box-sizing: border-box;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    }
+
+    .img-resize-handle[data-corner="nw"] { top: -5px; left: -5px; cursor: nwse-resize; }
+    .img-resize-handle[data-corner="ne"] { top: -5px; right: -5px; cursor: nesw-resize; }
+    .img-resize-handle[data-corner="sw"] { bottom: -5px; left: -5px; cursor: nesw-resize; }
+    .img-resize-handle[data-corner="se"] { bottom: -5px; right: -5px; cursor: nwse-resize; }
+
+    /* TABLE COL-RESIZE CURSORS (SENZA SPORCARE DOM section.docx) */
+    body.col-resize-hover,
+    body.col-resize-hover #word-workspace,
+    body.col-resize-hover section.docx,
+    body.col-resize-hover section.docx td,
+    body.col-resize-hover section.docx th,
+    body.col-resize-hover section.docx td *,
+    body.col-resize-hover section.docx th * {
+      cursor: col-resize !important;
+    }
+
+    body.col-resize-active {
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* HEADER / FOOTER VISUAL FEEDBACK & PROTEZIONE PAGE/NUMPAGES */
+    .docx-wrapper section.docx header,
+    .docx-wrapper section.docx footer {
+      position: relative;
+      transition: outline-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .docx-wrapper section.docx header:hover,
+    .docx-wrapper section.docx header:focus-within,
+    .docx-wrapper section.docx footer:hover,
+    .docx-wrapper section.docx footer:focus-within {
+      outline: 1px dashed #93c5fd;
+      outline-offset: 4px;
+      background-color: rgba(239, 246, 255, 0.22);
+    }
+
+    .docx-wrapper section.docx header:hover::before,
+    .docx-wrapper section.docx header:focus-within::before {
+      content: "Intestazione";
+      position: absolute;
+      top: -16px;
+      left: 0;
+      font-size: 9.5px;
+      font-weight: 600;
+      color: #2563eb;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 3px;
+      padding: 0 5px;
+      line-height: 14px;
+      pointer-events: none;
+      user-select: none;
+      z-index: 5;
+    }
+
+    .docx-wrapper section.docx footer:hover::before,
+    .docx-wrapper section.docx footer:focus-within::before {
+      content: "Piè di pagina";
+      position: absolute;
+      bottom: -16px;
+      left: 0;
+      font-size: 9.5px;
+      font-weight: 600;
+      color: #2563eb;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 3px;
+      padding: 0 5px;
+      line-height: 14px;
+      pointer-events: none;
+      user-select: none;
+      z-index: 5;
+    }
+
+    .docx-wrapper section.docx [contenteditable="false"].docx-page-num,
+    .docx-wrapper section.docx [contenteditable="false"].docx-num-pages,
+    .docx-wrapper section.docx [data-field="PAGE"][contenteditable="false"],
+    .docx-wrapper section.docx [data-field="NUMPAGES"][contenteditable="false"] {
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: default;
+    }
+
+    .docx-wrapper > section.docx::after {
+      content: attr(data-page-label);
+      position: absolute;
+      bottom: -22px;
+      right: 12px;
+      font-size: 10.5px;
+      color: #94a3b8;
+      font-weight: 500;
+    }
+
+    /* LINEA DIVISORIA SOTTO I CONTATTI (LARGHEZZA CONTENUTA ~260px COME IN WORD) */
+    .docx-wrapper p[style*="border-top"],
+    .docx-wrapper p[style*="border-bottom"],
+    .docx-wrapper p[style*="border-style: solid"],
+    .docx-wrapper p.contact-divider {
+      max-width: 260px !important;
+    }
+
+    /* REGOLE TABELLE E CELLE FEDELI A MICROSOFT WORD */
+    .docx-wrapper table {
+      border-collapse: collapse !important;
+      table-layout: fixed !important;
+      margin: 6pt 0 !important;
+      max-width: 100% !important;
+    }
+
+    .docx-wrapper tr {
+      page-break-inside: avoid;
+    }
+
+    .docx-wrapper td,
+    .docx-wrapper th {
+      vertical-align: top !important;
+      border-collapse: collapse !important;
+      hyphens: none !important;
+      -webkit-hyphens: none !important;
+      -ms-hyphens: none !important;
+      word-break: normal !important;
+      overflow-wrap: break-word !important;
+      box-sizing: border-box !important;
+    }
+
+    .docx-wrapper td p,
+    .docx-wrapper th p,
+    .docx-wrapper td span,
+    .docx-wrapper th span {
+      hyphens: none !important;
+      -webkit-hyphens: none !important;
+      -ms-hyphens: none !important;
+      word-break: normal !important;
+    }
+
+    /* LISTE PUNTATE E NUMERATE FEDELI A WORD / LIBREOFFICE */
+    .docx-wrapper p[class*="docx_list"],
+    .docx-wrapper p[class*="docx-num-"] {
+      margin-left: 24px !important;
+      text-indent: -24px !important;
+      padding-left: 0 !important;
+      margin-top: 0 !important;
+      margin-bottom: 3.5pt !important;
+      line-height: 1.25 !important;
+    }
+
+    .docx-wrapper p[class*="docx_list"]::before,
+    .docx-wrapper p[class*="docx-num-"]::before {
+      display: inline-block !important;
+      min-width: 24px !important;
+      text-indent: 0 !important;
+    }
+
+    .docx-wrapper p.docx_listbullet:not(:has(+ p.docx_listbullet)),
+    .docx-wrapper p.docx_listnumber:not(:has(+ p.docx_listnumber)) {
+      margin-bottom: 9pt !important;
+    }
+
+    .docx-wrapper ul,
+    .docx-wrapper ol {
+      margin-left: 24px !important;
+      padding-left: 0 !important;
+      margin-top: 0 !important;
+      margin-bottom: 9pt !important;
+    }
+
+    .docx-wrapper li {
+      margin-bottom: 3.5pt !important;
+      line-height: 1.25 !important;
+    }
+
+    /* MODALITÀ EMBED (SPLIT-VIEW): TOOLBAR COMPATTA SU SINGOLA RIGA E AUTO-FIT */
+    body.embed-mode .word-titlebar {
+      height: 28px;
+      min-height: 28px;
+      max-height: 28px;
+      padding: 0 6px;
+    }
+
+    body.embed-mode .doc-select-title {
+      max-width: 170px;
+      font-size: 11px;
+    }
+
+    body.embed-mode .word-ribbon {
+      flex-wrap: nowrap !important;
+      overflow-x: auto !important;
+      overflow-y: hidden !important;
+      scrollbar-width: none;
+      height: 30px !important;
+      min-height: 30px !important;
+      max-height: 30px !important;
+      padding: 2px 6px !important;
+      gap: 2px !important;
+    }
+
+    body.embed-mode .word-ribbon::-webkit-scrollbar {
+      display: none;
+    }
+
+    body.embed-mode .ribbon-group {
+      gap: 2px;
+      padding-right: 3px;
+      margin-right: 1px;
+      height: 22px;
+    }
+
+    body.embed-mode .ribbon-btn {
+      width: 22px;
+      height: 22px;
+      min-width: 22px;
+    }
+
+    body.embed-mode .ribbon-select {
+      height: 20px;
+      font-size: 10.5px;
+      max-width: 78px;
+    }
+
+    body.embed-mode .word-workspace {
+      padding: 12px 8px 72px 8px;
+    }
+
+    /* GESTIONE HEADER, IMMAGINI FLOTTANTI E DRAWING ANCORATI A DESTRA */
+    .docx-wrapper header {
+      position: relative !important;
+      overflow: visible !important;
+    }
+
+    .docx-wrapper header div[style*="float: left"],
+    .docx-wrapper header .docx-drawing,
+    .docx-wrapper header div:has(> img),
+    .docx-wrapper header div[style*="position: relative"] {
+      float: right !important;
+      margin-left: 16px !important;
+      margin-bottom: 8px !important;
+      clear: right !important;
+    }
+
+    /* PULIZIA INTERLINEA E PARAGRAFI */
+    .docx-wrapper p {
+      margin-block-start: 0;
+      margin-block-end: 0;
+    }
+
+    [contenteditable="true"] {
+      cursor: text;
+    }
+
+    [contenteditable="true"]:focus {
+      outline: none;
+    }
+
+    /* 4. WORD STATUS BAR (20px) */
+    .word-statusbar {
+      background-color: #f1f5f9;
+      border-top: 1px solid var(--ribbon-border);
+      height: 20px;
+      min-height: 20px;
+      max-height: 20px;
+      padding: 0 10px;
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      z-index: 80;
+      overflow: hidden;
+      width: 100%;
+      box-sizing: border-box;
+    }
+
+    .statusbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    .statusbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+
+    /* TOAST NOTIFICATION */
+    #toast {
+      position: fixed;
+      bottom: 28px;
+      left: 50%;
+      transform: translateX(-50%) translateY(100px);
+      background-color: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #3b82f6;
+      padding: 6px 16px;
+      border-radius: 20px;
+      font-size: 11.5px;
+      font-weight: 500;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      z-index: 2000;
+      transition: transform 0.22s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+      pointer-events: none;
+    }
+
+    #toast.show {
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* LOADING SPINNER */
+    .spinner {
+      border: 2.5px solid rgba(255, 255, 255, 0.15);
+      border-top: 2.5px solid #38bdf8;
+      border-radius: 50%;
+      width: 22px;
+      height: 22px;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+
+    .loading-overlay {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      color: #cbd5e1;
+      font-size: 13px;
+      margin-top: 80px;
+    }
+
+    /* 5. TABLE GRIDLINES STILE MICROSOFT WORD */
+    .show-gridlines .docx-wrapper td.docx-gridline,
+    .show-gridlines .docx-wrapper th.docx-gridline,
+    .show-gridlines .docx-gridline {
+      outline: 1px dashed rgba(148, 163, 184, 0.5) !important;
+      outline-offset: -1px !important;
+    }
+
+    /* Fallback immediato per tabelle/celle prive di bordo esplicito */
+    .show-gridlines .docx-wrapper td:not([style*="border"]),
+    .show-gridlines .docx-wrapper th:not([style*="border"]),
+    .show-gridlines .docx-wrapper td[style*="border: none"],
+    .show-gridlines .docx-wrapper td[style*="border:none"],
+    .show-gridlines .docx-wrapper td[style*="border: 0"],
+    .show-gridlines .docx-wrapper td[style*="border:0"],
+    .show-gridlines .docx-wrapper th[style*="border: none"],
+    .show-gridlines .docx-wrapper th[style*="border:none"],
+    .show-gridlines .docx-wrapper th[style*="border: 0"],
+    .show-gridlines .docx-wrapper th[style*="border:0"] {
+      outline: 1px dashed rgba(148, 163, 184, 0.5) !important;
+      outline-offset: -1px !important;
+    }
+
+    .show-gridlines .docx-wrapper td.has-visible-border,
+    .show-gridlines .docx-wrapper th.has-visible-border {
+      outline: none !important;
+    }
+
+    /* GOOGLE DOCS CLOUD MODE (POLIMORFICO) */
+    .gdoc-cloud-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.22);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      color: #ffffff;
+      font-size: 10.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .word-icon.gdoc-icon {
+      background-color: #ffffff;
+      color: #1a73e8;
+    }
+
+    /* GDOC STAGE & WRAPPER */
+    .docx-wrapper .gdoc-stage {
+      position: relative;
+      margin: 20px auto 30px auto;
+      display: flex;
+      justify-content: center;
+      width: fit-content;
+      max-width: 100%;
+    }
+
+    .docx-wrapper section.docx.gdoc-content,
+    .docx-wrapper > section.docx.gdoc-content {
+      background: #ffffff !important;
+      color: #111827 !important;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35) !important;
+      border-radius: 2px !important;
+      margin: 0 auto !important;
+      position: relative !important;
+      box-sizing: border-box !important;
+      width: var(--gdoc-page-width, 794px);
+      max-width: var(--gdoc-page-width, 794px) !important;
+      min-height: var(--gdoc-page-height, 1123px);
+      padding: var(--gdoc-page-padding, 52px 60px);
+      font-family: Arial, Calibri, "Segoe UI", sans-serif;
+      font-size: 11pt;
+      line-height: 1.5;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+      outline: none !important;
+      cursor: text;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+    }
+
+    @media (max-width: 720px) {
+      .docx-wrapper section.docx.gdoc-content,
+      .docx-wrapper > section.docx.gdoc-content {
+        padding: 30px 26px;
+      }
+    }
+
+    @media (max-width: 520px) {
+      .docx-wrapper section.docx.gdoc-content,
+      .docx-wrapper > section.docx.gdoc-content {
+        padding: 20px 16px;
+      }
+    }
+
+    /* HARD PAGE BREAK (Google Docs Cloud / push-gdoc) */
+    .gdoc-content .gdoc-hard-page-break,
+    .gdoc-content hr.gdoc-hard-page-break,
+    .gdoc-content hr[style*="page-break"] {
+      display: block !important;
+      position: relative;
+      border: none !important;
+      border-top: 2px dashed #94a3b8 !important;
+      height: 24px;
+      margin: 36px 0 24px 0;
+      padding: 0;
+      clear: both;
+      overflow: visible;
+      page-break-before: always !important;
+      break-before: page !important;
+      cursor: default;
+    }
+
+    .gdoc-content .gdoc-hard-page-break::after,
+    .gdoc-content hr.gdoc-hard-page-break::after,
+    .gdoc-content hr[style*="page-break"]::after {
+      content: "— Interruzione di pagina —";
+      position: absolute;
+      top: -11px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #ffffff;
+      padding: 0 12px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #64748b;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      pointer-events: none;
+      user-select: none;
+      white-space: nowrap;
+    }
+
+    /* AUTOMATIC A4 PAGE GUIDES OVERLAY (NON-EDITABILE) */
+    #gdoc-page-guides-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none !important;
+      user-select: none !important;
+      z-index: 5;
+      overflow: visible;
+    }
+
+    .gdoc-page-guide {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 0;
+      pointer-events: none !important;
+      user-select: none !important;
+      z-index: 6;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+    }
+
+    .gdoc-page-guide-line {
+      position: absolute;
+      left: -12px;
+      right: -12px;
+      top: 0;
+      border-top: 1px dashed rgba(100, 116, 139, 0.45);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      pointer-events: none !important;
+    }
+
+    .gdoc-page-guide-badge {
+      position: relative;
+      margin-right: 8px;
+      top: -9px;
+      background: #f8fafc;
+      color: #475569;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 1px 7px;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      text-transform: uppercase;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+      pointer-events: none !important;
+      user-select: none !important;
+      white-space: nowrap;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    }
+
+    @media print {
+      #gdoc-page-guides-overlay {
+        display: none !important;
+      }
+    }
+
+    .gdoc-remote-banner {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: #eff6ff;
+      border-bottom: 1px solid #93c5fd;
+      color: #1e3a8a;
+      padding: 5px 12px;
+      font-size: 11.5px;
+      font-weight: 600;
+      z-index: 88;
+      flex-shrink: 0;
+      width: 100%;
+    }
+
+    .gdoc-remote-banner.open {
+      display: flex;
+    }
+
+    .gdoc-banner-btn {
+      background: #1a73e8;
+      color: #ffffff;
+      border: none;
+      border-radius: 4px;
+      padding: 3px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .gdoc-banner-btn:hover {
+      background: #1557b0;
+    }
+
+    .gdoc-banner-close {
+      background: transparent;
+      border: none;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      padding: 0 4px;
+    }
+
+    .gdoc-conflict-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.58);
+      z-index: 3000;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .gdoc-conflict-overlay.open {
+      display: flex;
+    }
+
+    .gdoc-conflict-dialog {
+      background: #ffffff;
+      color: #0f172a;
+      border: 1px solid #cbd5e1;
+      border-top: 4px solid #f59e0b;
+      border-radius: 8px;
+      max-width: 460px;
+      width: 100%;
+      padding: 16px 18px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .gdoc-conflict-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #92400e;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .gdoc-conflict-desc {
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: #334155;
+    }
+
+    .gdoc-conflict-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .gdoc-btn-reload {
+      background: #1a73e8;
+      color: #ffffff;
+      border: none;
+      border-radius: 5px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .gdoc-btn-reload:hover {
+      background: #1557b0;
+    }
+
+    .gdoc-btn-force {
+      background: #dc2626;
+      color: #ffffff;
+      border: none;
+      border-radius: 5px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .gdoc-btn-force:hover {
+      background: #b91c1c;
+    }
+
+    .gdoc-btn-cancel {
+      background: #e2e8f0;
+      color: #334155;
+      border: none;
+      border-radius: 5px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .gdoc-btn-cancel:hover {
+      background: #cbd5e1;
+    }
+
+    /* PRINT */
+    @media print {
+      .word-titlebar, .word-ribbon, .word-statusbar, #toast, #more-tools-popover, .gdoc-remote-banner, .gdoc-conflict-overlay { display: none !important; }
+      .word-workspace { padding: 0 !important; background: transparent !important; }
+      .docx-wrapper > section.docx { box-shadow: none !important; margin: 0 !important; }
+
+      /* PROTEZIONE ASSOLUTA DI STAMPA (@media print): ZERO LINEE GUIDA GRIGLIA SU CARTA/PDF */
+      .show-gridlines .docx-wrapper td,
+      .show-gridlines .docx-wrapper th,
+      .show-gridlines .docx-wrapper td.docx-gridline,
+      .show-gridlines .docx-wrapper th.docx-gridline,
+      .docx-gridline {
+        outline: none !important;
+        box-shadow: none !important;
+      }
+    }
+  </style>
+</head>
+<body class="show-gridlines">
+
+  <!-- 1. WORD TITLE BAR (30px, ZERO REPETITIONS, ZERO 2-LINES BADGE) -->
+  <div class="word-titlebar">
+    <div class="titlebar-left">
+      <div id="word-icon" class="word-icon" title="Microsoft Word">W</div>
+
+      <span id="gdoc-cloud-badge" class="gdoc-cloud-badge" style="display:none;" title="Documento Google Docs sincronizzato nel Cloud">☁️ Google Docs</span>
+
+      <button type="button" id="btn-home" class="btn-top-pill nav-hide-embed" onclick="goHomePage()" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
+      
+      <!-- UNICO SELETTORE NOME DOCUMENTO NEL WORKSPACE -->
+      <select id="doc-selector" class="doc-select-title" onchange="switchDocument(this.value)" title="Documento attivo (fai clic per cambiare)">
+        <option value="">Caricamento...</option>
+      </select>
+
+      <button type="button" id="btn-split-view" class="btn-top-pill nav-hide-embed" onclick="openInSplitView()" title="Apri affiancato in Split-View">⇄ Split-View</button>
+
+      <!-- BADGE SALVATO: SEMPRE SU SINGOLA RIGA -->
+      <span id="save-status" class="save-status-badge">● Salvato</span>
+    </div>
+
+    <!-- AZIONI RAPIDE A DESTRA (SEMPRE VISIBILI, ZERO OVERFLOW) -->
+    <div class="titlebar-right">
+      <!-- SALVA (CTRL+S) -->
+      <button id="btn-save-doc" class="btn-top-icon" onclick="saveDocument()" title="Salva modifiche nel file .docx (Ctrl+S)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>
+        </svg>
+      </button>
+
+      <!-- APRI FILE -->
+      <button id="btn-open-local" class="btn-top-icon" onclick="triggerFileInput()" title="Apri file .docx dal tuo computer">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+        </svg>
+      </button>
+      <input type="file" id="file-input" accept=".docx" style="display: none;" onchange="handleFileSelect(event)">
+
+      <!-- APRI SU GOOGLE DOCS (SOLO MODALITA CLOUD) -->
+      <a id="btn-open-gdoc-web" href="#" target="_blank" rel="noopener" class="btn-top-icon" style="display: none;" title="Apri su Google Docs nel browser">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
+        </svg>
+      </a>
+
+      <!-- SCARICA DOCX -->
+      <a id="btn-download" href="#" class="btn-top-icon" download="Documento.docx" title="Scarica copia del file .docx">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+      </a>
+
+      <!-- STAMPA / SALVA PDF -->
+      <button class="btn-top-icon" onclick="window.print()" title="Stampa o salva in PDF A4 nativo">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- 2. WORD RIBBON MULTIFUNZIONE (32px ULTRA-COMPATTA) -->
+  <div class="word-ribbon">
+
+    <!-- ANNULLA / RIPRISTINA (UNDO / REDO) -->
+    <div class="ribbon-group">
+      <button id="btn-undo" class="ribbon-btn btn-undo-redo" onmousedown="event.preventDefault()" onclick="performUndo()" title="Annulla (Ctrl+Z)" disabled>
+        <span aria-hidden="true">↶</span>
+        <span>Annulla</span>
+      </button>
+      <button id="btn-redo" class="ribbon-btn btn-undo-redo" onmousedown="event.preventDefault()" onclick="performRedo()" title="Ripristina (Ctrl+Y)" disabled>
+        <span aria-hidden="true">↷</span>
+        <span>Ripristina</span>
+      </button>
+    </div>
+    
+    <!-- STILI PARAGRAFO (Nascosto su < 760px, disponibile in ⋯) -->
+    <div class="ribbon-group hide-md">
+      <select id="style-select" class="ribbon-select" onchange="applyParagraphStyle(this.value)" style="width: 76px;" title="Stile paragrafo">
+        <option value="Normal">Normale</option>
+        <option value="H1">Titolo 1</option>
+        <option value="H2">Titolo 2</option>
+        <option value="H3">Titolo 3</option>
+        <option value="Quote">Citazione</option>
+      </select>
+    </div>
+
+    <!-- FONT (Nascosto su < 620px, disponibile in ⋯) -->
+    <div class="ribbon-group hide-sm">
+      <select id="font-family-select" class="ribbon-select" onchange="applyFontFamily(this.value)" style="width: 82px;" title="Famiglia carattere">
+        <option value="Calibri" selected>Calibri</option>
+        <option value="Aptos">Aptos</option>
+        <option value="Segoe UI">Segoe UI</option>
+        <option value="Arial">Arial</option>
+        <option value="Times New Roman">Times New Roman</option>
+        <option value="Georgia">Georgia</option>
+        <option value="Consolas">Consolas</option>
+      </select>
+    </div>
+
+    <!-- DIMENSIONE CARATTERE (Nascosta su < 480px) -->
+    <div class="ribbon-group hide-xs">
+      <select id="font-size-select" class="ribbon-select" onchange="applyFontSize(this.value)" style="width: 38px;" title="Dimensione carattere">
+        <option value="1">9</option>
+        <option value="2">10</option>
+        <option value="3" selected>11</option>
+        <option value="4">12</option>
+        <option value="5">14</option>
+        <option value="6">18</option>
+        <option value="7">24</option>
+      </select>
+    </div>
+
+    <!-- FORMATTAZIONE BASE: B, I, U (SEMPRE VISIBILI), COLORE & EVIDENZIATORE -->
+    <div class="ribbon-group">
+      <!-- BOLD -->
+      <button class="ribbon-btn" data-cmd="bold" onmousedown="event.preventDefault()" onclick="execCmd('bold')" title="Grassetto (Ctrl+B)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/>
+        </svg>
+      </button>
+
+      <!-- ITALIC -->
+      <button class="ribbon-btn" data-cmd="italic" onmousedown="event.preventDefault()" onclick="execCmd('italic')" title="Corsivo (Ctrl+I)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="19" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="5" y2="20"/><line x1="15" y1="4" x2="9" y2="20"/>
+        </svg>
+      </button>
+
+      <!-- UNDERLINE -->
+      <button class="ribbon-btn" data-cmd="underline" onmousedown="event.preventDefault()" onclick="execCmd('underline')" title="Sottolineato (Ctrl+U)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 3v7a6 6 0 0 0 6 6 6 6 0 0 0 6-6V3"/><line x1="4" y1="21" x2="20" y2="21"/>
+        </svg>
+      </button>
+
+      <!-- COLORE TESTO -->
+      <label class="ribbon-btn color-picker-wrapper hide-xs" title="Colore testo">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M5 19L11.5 4h1L19 19"/><path d="M7.5 14h9"/><line x1="3" y1="22" x2="21" y2="22" stroke="#ef4444" stroke-width="3.5"/>
+        </svg>
+        <input type="color" class="color-picker-input" onchange="execCmd('foreColor', this.value)">
+      </label>
+
+      <!-- EVIDENZIATORE -->
+      <label class="ribbon-btn color-picker-wrapper hide-xs" title="Evidenziatore">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m9 11-6 6v3h3l6-6"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>
+        </svg>
+        <input type="color" class="color-picker-input" value="#fef08a" onchange="execCmd('hiliteColor', this.value)">
+      </label>
+    </div>
+
+    <!-- ALLINEAMENTI RAPIDI (SEMPRE NELLA TOOLBAR PRINCIPALE) -->
+    <div class="ribbon-group">
+      <!-- SINISTRA -->
+      <button class="ribbon-btn" data-cmd="justifyLeft" onmousedown="event.preventDefault()" onclick="execCmd('justifyLeft')" title="Allinea a sinistra">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="17" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="17" y1="18" x2="3" y2="18"/>
+        </svg>
+      </button>
+
+      <!-- CENTRO -->
+      <button class="ribbon-btn" data-cmd="justifyCenter" onmousedown="event.preventDefault()" onclick="execCmd('justifyCenter')" title="Centra">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="10" x2="6" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="18" y1="18" x2="6" y2="18"/>
+        </svg>
+      </button>
+
+      <!-- DESTRA -->
+      <button class="ribbon-btn" data-cmd="justifyRight" onmousedown="event.preventDefault()" onclick="execCmd('justifyRight')" title="Allinea a destra">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="21" y1="10" x2="7" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="21" y1="18" x2="7" y2="18"/>
+        </svg>
+      </button>
+
+      <!-- GIUSTIFICATO -->
+      <button class="ribbon-btn" data-cmd="justifyFull" onmousedown="event.preventDefault()" onclick="execCmd('justifyFull')" title="Giustificato">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="12" x2="3" y2="12"/><line x1="21" y1="18" x2="3" y2="18"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- ELENCO PUNTATO (SEMPRE NELLA TOOLBAR PRINCIPALE) -->
+    <div class="ribbon-group">
+      <button class="ribbon-btn" data-cmd="insertUnorderedList" onmousedown="event.preventDefault()" onclick="execCmd('insertUnorderedList')" title="Elenco puntato">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1.5" fill="currentColor"/><circle cx="3.5" cy="12" r="1.5" fill="currentColor"/><circle cx="3.5" cy="18" r="1.5" fill="currentColor"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- ZOOM DOCUMENTO (SEMPRE NELLA TOOLBAR PRINCIPALE) -->
+    <div class="ribbon-group">
+      <!-- ZOOM OUT -->
+      <button class="ribbon-btn" onclick="adjustZoom(-0.1)" title="Zoom indietro (Ctrl -)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/>
+        </svg>
+      </button>
+      
+      <!-- ZOOM PERCENTUALE / RESET -->
+      <button id="zoom-level-btn" class="ribbon-btn" onclick="resetZoom()" style="width: auto; min-width: 32px; padding: 0 4px; font-size: 10px; font-weight: 600;" title="Ripristina zoom 100% (Ctrl 0)">100%</button>
+
+      <!-- ZOOM IN -->
+      <button class="ribbon-btn" onclick="adjustZoom(+0.1)" title="Zoom avanti (Ctrl +)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- STRUMENTO VISUALIZZA GRIGLIA (WORD TABLE GRIDLINES) -->
+    <div class="ribbon-group">
+      <button id="btn-toggle-gridlines" class="ribbon-btn btn-gridlines active" onclick="toggleTableGridlines()" title="Visualizza/Nascondi griglia tabella (stile Word)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/>
+          <line x1="3" y1="9" x2="21" y2="9" stroke-dasharray="3 3"/>
+          <line x1="3" y1="15" x2="21" y2="15" stroke-dasharray="3 3"/>
+          <line x1="9" y1="3" x2="9" y2="21" stroke-dasharray="3 3"/>
+          <line x1="15" y1="3" x2="15" y2="21" stroke-dasharray="3 3"/>
+        </svg>
+        <span class="btn-gridlines-text" style="font-size: 10.5px; font-weight: 600; margin-left: 3px;">Griglia</span>
+      </button>
+    </div>
+
+    <!-- PULSANTE "⋯" (ALTRI STRUMENTI - GOOGLE DOCS STYLE, SEMPRE VISIBILE) -->
+    <button id="more-tools-btn" class="more-tools-btn" onclick="toggleMoreTools(event)" title="Altri strumenti (Tabelle, interruzioni, elenchi avanzati)">
+      ⋯
+    </button>
+
+  </div>
+
+  <!-- POPOVER GOOGLE DOCS STYLE FLOTTANTE -->
+  <div id="more-tools-popover">
+    
+    <!-- SEZIONE FORMATTAZIONE AVANZATA -->
+    <div class="popover-label">Formattazione & Stile</div>
+    <div class="popover-row">
+      <!-- Selettori per schermi piccoli -->
+      <select id="popover-style-select" class="ribbon-select" onchange="applyParagraphStyle(this.value)" style="width: 80px;" title="Stile paragrafo">
+        <option value="Normal">Normale</option>
+        <option value="H1">Titolo 1</option>
+        <option value="H2">Titolo 2</option>
+        <option value="H3">Titolo 3</option>
+        <option value="Quote">Citazione</option>
+      </select>
+
+      <select id="popover-font-select" class="ribbon-select" onchange="applyFontFamily(this.value)" style="width: 90px;" title="Famiglia carattere">
+        <option value="Calibri" selected>Calibri</option>
+        <option value="Aptos">Aptos</option>
+        <option value="Segoe UI">Segoe UI</option>
+        <option value="Arial">Arial</option>
+        <option value="Times New Roman">Times New Roman</option>
+        <option value="Georgia">Georgia</option>
+        <option value="Consolas">Consolas</option>
+      </select>
+
+      <!-- BARRATO -->
+      <button class="ribbon-btn" data-cmd="strikeThrough" onmousedown="event.preventDefault()" onclick="execCmd('strikeThrough')" title="Barrato">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" y1="12" x2="20" y2="12"/>
+        </svg>
+      </button>
+
+      <!-- ELENCO NUMERATO -->
+      <button class="ribbon-btn" data-cmd="insertOrderedList" onmousedown="event.preventDefault()" onclick="execCmd('insertOrderedList')" title="Elenco numerato">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>
+        </svg>
+      </button>
+
+      <!-- CHECKBOX INTERATTIVA -->
+      <button class="ribbon-btn" onclick="insertCheckbox()" title="Checkbox interattiva">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="popover-divider"></div>
+
+    <!-- SEZIONE TABELLE & STRUTTURA -->
+    <div class="popover-label">Tabelle & Interruzioni</div>
+    <div class="popover-row">
+      <!-- VISUALIZZA GRIGLIA -->
+      <button id="popover-gridlines-btn" class="ribbon-btn active" onclick="toggleTableGridlines()" title="Visualizza/Nascondi griglia tabella (stile Word)" style="width: auto; padding: 0 6px; gap: 4px;">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/>
+          <line x1="3" y1="9" x2="21" y2="9" stroke-dasharray="3 3"/>
+          <line x1="3" y1="15" x2="21" y2="15" stroke-dasharray="3 3"/>
+          <line x1="9" y1="3" x2="9" y2="21" stroke-dasharray="3 3"/>
+          <line x1="15" y1="3" x2="15" y2="21" stroke-dasharray="3 3"/>
+        </svg>
+        <span style="font-size: 11px; font-weight: 600;">Griglia</span>
+      </button>
+
+      <!-- INSERISCI TABELLA -->
+      <button class="ribbon-btn" onclick="insertTable()" title="Inserisci tabella (3x2)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/>
+        </svg>
+      </button>
+
+      <!-- AGGIUNGI RIGA TABELLA -->
+      <button class="ribbon-btn" onclick="insertTableRow()" title="Aggiungi riga tabella">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="11" x2="21" y2="11"/><line x1="12" y1="14" x2="12" y2="18"/><line x1="10" y1="16" x2="14" y2="16"/>
+        </svg>
+      </button>
+
+      <!-- INTERRUZIONE DI PAGINA -->
+      <button class="ribbon-btn" onclick="insertPageBreak()" title="Interruzione di pagina (Ctrl+Enter)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="4" y1="13" x2="20" y2="13" stroke-dasharray="2 2"/>
+        </svg>
+      </button>
+
+      <!-- LINEA DIVISORIA -->
+      <button class="ribbon-btn" onclick="execCmd('insertHorizontalRule')" title="Linea divisoria orizzontale">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="3" y1="12" x2="21" y2="12"/>
+        </svg>
+      </button>
+    </div>
+
+  </div>
+
+  <!-- BANNER NON DISTRUTTIVO AGGIORNAMENTO REMOTO GOOGLE DOCS -->
+  <div id="gdoc-remote-banner" class="gdoc-remote-banner" role="status" aria-live="polite">
+    <span id="gdoc-remote-banner-msg">☁️ Nuova versione su Google Docs disponibile.</span>
+    <button type="button" class="gdoc-banner-btn" onclick="applyRemoteGdocUpdate()">Aggiorna ora</button>
+    <button type="button" class="gdoc-banner-close" onclick="dismissRemoteGdocBanner()" title="Nascondi avviso">✕</button>
+  </div>
+
+  <!-- 3. WORD WORKSPACE / FOGLIO A4 -->
+  <div class="word-workspace" id="word-workspace">
+    <div id="loading" class="loading-overlay">
+      <div class="spinner"></div>
+      <div id="loading-text">Caricamento impaginazione Microsoft Word A4...</div>
+    </div>
+    <div id="document-container"></div>
+    <div id="img-selection-overlay" aria-hidden="true">
+      <div class="img-resize-handle" data-corner="nw"></div>
+      <div class="img-resize-handle" data-corner="ne"></div>
+      <div class="img-resize-handle" data-corner="sw"></div>
+      <div class="img-resize-handle" data-corner="se"></div>
+    </div>
+  </div>
+
+  <!-- 4. WORD STATUS BAR (20px) -->
+  <div class="word-statusbar">
+    <div class="statusbar-left">
+      <span id="status-page-info">Pagina 1 di 1</span>
+      <span id="status-word-count">0 parole</span>
+      <span id="status-layout-mode" style="color: #10b981;">● Layout A4</span>
+    </div>
+    <div class="statusbar-right">
+      <span>Modifica Diretta</span>
+      <span>• Ctrl+S</span>
+    </div>
+  </div>
+
+  <!-- MODALE CONFLITTO REVISIONE GOOGLE DOCS (HTTP 409 CONFLICT_DETECTED) -->
+  <div id="gdoc-conflict-modal" class="gdoc-conflict-overlay" role="dialog" aria-modal="true" aria-labelledby="gdoc-conflict-heading">
+    <div class="gdoc-conflict-dialog">
+      <div id="gdoc-conflict-heading" class="gdoc-conflict-title">⚠️ Conflitto di versione su Google Docs</div>
+      <div id="gdoc-conflict-desc" class="gdoc-conflict-desc">
+        Il documento su Google Docs è stato modificato nel Cloud da un'altra sessione mentre stavi lavorando qui. Puoi ricaricare l'ultima versione remota oppure forzare il salvataggio delle tue modifiche locali.
+      </div>
+      <div class="gdoc-conflict-actions">
+        <button type="button" class="gdoc-btn-cancel" onclick="closeGdocConflictModal()">Annulla</button>
+        <button type="button" class="gdoc-btn-reload" onclick="resolveGdocConflictReload()">🔄 Ricarica versione remota</button>
+        <button type="button" class="gdoc-btn-force" onclick="resolveGdocConflictForce()">⚠️ Forza salvataggio</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast">
+    <span id="toast-icon">✓</span>
+    <span id="toast-msg">Documento sincronizzato</span>
+  </div>
+
+  <script>
+    let currentZoom = 1.0;
+    let isEmbedMode = new URLSearchParams(window.location.search).get("embed") === "1";
+    let userOverrodeZoom = false;
+    let currentDocxFilename = "Meeting_Prep_Lez_Anthony_2026-11-04.docx";
+    let isGdocMode = false;
+    let currentGdocId = "";
+    let currentRevisionId = "";
+    let currentGdocTitle = "";
+    let currentGdocWebViewLink = "";
+    let currentGdocPageStyle = null;
+    let gdocTotalPages = 1;
+    let gdocGuidesRaf = null;
+    let gdocResizeObserver = null;
+    let gdocPresenceInterval = null;
+    let isDirty = false;
+    let rawDocxBuffer = null;
+    let undoStack = [];
+    let redoStack = [];
+    let currentSnapshot = null;
+    let savedSnapshot = null;
+    let historyDebounceTimer = null;
+    let isRestoringHistory = false;
+    const MAX_HISTORY_STEPS = 100;
+
+    function captureDocSnapshot() {
+      const sections = document.querySelectorAll("#document-container section.docx");
+      if (!sections || sections.length === 0) return null;
+      return Array.from(sections).map(sec => sec.innerHTML);
+    }
+
+    function snapshotsEqual(a, b) {
+      if (!a || !b || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+      }
+      return true;
+    }
+
+    function updateUndoRedoButtons() {
+      const btnUndo = document.getElementById("btn-undo");
+      const btnRedo = document.getElementById("btn-redo");
+      if (btnUndo) btnUndo.disabled = undoStack.length === 0;
+      if (btnRedo) btnRedo.disabled = redoStack.length === 0;
+    }
+
+    function resetHistory() {
+      if (historyDebounceTimer) {
+        clearTimeout(historyDebounceTimer);
+        historyDebounceTimer = null;
+      }
+      undoStack = [];
+      redoStack = [];
+      currentSnapshot = captureDocSnapshot();
+      savedSnapshot = currentSnapshot;
+      updateUndoRedoButtons();
+    }
+
+    function flushPendingHistory() {
+      if (historyDebounceTimer) {
+        clearTimeout(historyDebounceTimer);
+        historyDebounceTimer = null;
+        commitHistorySnapshot();
+      }
+    }
+
+    function commitHistorySnapshot() {
+      if (isRestoringHistory) return;
+      const nextSnapshot = captureDocSnapshot();
+      if (!nextSnapshot || snapshotsEqual(nextSnapshot, currentSnapshot)) return;
+      if (currentSnapshot !== null) {
+        undoStack.push(currentSnapshot);
+        if (undoStack.length > MAX_HISTORY_STEPS) {
+          undoStack.shift();
+        }
+      }
+      currentSnapshot = nextSnapshot;
+      redoStack = [];
+      updateUndoRedoButtons();
+    }
+
+    function scheduleHistoryCommit() {
+      if (isRestoringHistory) return;
+      if (historyDebounceTimer) clearTimeout(historyDebounceTimer);
+      historyDebounceTimer = setTimeout(() => {
+        historyDebounceTimer = null;
+        commitHistorySnapshot();
+      }, 350);
+    }
+
+    function restoreDocSnapshot(snapshot) {
+      if (!snapshot) return;
+      const container = document.getElementById("document-container");
+      const sections = container ? container.querySelectorAll("section.docx") : [];
+      if (!sections || sections.length === 0) return;
+
+      isRestoringHistory = true;
+      try {
+        clearImageSelection();
+        sections.forEach((sec, idx) => {
+          if (snapshot[idx] !== undefined) {
+            sec.innerHTML = snapshot[idx];
+          }
+        });
+        tagTableGridlines(container);
+        applyTableGridlinesState();
+        enhanceRenderedElements(container);
+        updateWordCount();
+        updateRibbonFromSelection();
+        if (isGdocMode) scheduleGdocPageGuidesUpdate();
+        currentSnapshot = snapshot;
+        setSaveStatus(snapshotsEqual(snapshot, savedSnapshot) ? "saved" : "unsaved");
+      } finally {
+        isRestoringHistory = false;
+        updateUndoRedoButtons();
+      }
+    }
+
+    function performUndo() {
+      flushPendingHistory();
+      if (undoStack.length === 0) return;
+      if (currentSnapshot !== null) {
+        redoStack.push(currentSnapshot);
+      }
+      const prevSnapshot = undoStack.pop();
+      restoreDocSnapshot(prevSnapshot);
+    }
+
+    function performRedo() {
+      flushPendingHistory();
+      if (redoStack.length === 0) return;
+      if (currentSnapshot !== null) {
+        undoStack.push(currentSnapshot);
+      }
+      const nextSnapshot = redoStack.pop();
+      restoreDocSnapshot(nextSnapshot);
+    }
+
+    // POPOVER GOOGLE DOCS STYLE TOGGLE
+    function toggleMoreTools(e) {
+      if (e) e.stopPropagation();
+      const popover = document.getElementById("more-tools-popover");
+      const btn = document.getElementById("more-tools-btn");
+      popover.classList.toggle("open");
+      btn.classList.toggle("active", popover.classList.contains("open"));
+    }
+
+    // CHIUDI POPOVER CLICCANDO FUORI O CON ESC
+    window.addEventListener("click", (e) => {
+      const popover = document.getElementById("more-tools-popover");
+      const btn = document.getElementById("more-tools-btn");
+      if (popover && popover.classList.contains("open") && !popover.contains(e.target) && e.target !== btn) {
+        popover.classList.remove("open");
+        btn.classList.remove("active");
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        const popover = document.getElementById("more-tools-popover");
+        const btn = document.getElementById("more-tools-btn");
+        if (popover && popover.classList.contains("open")) {
+          popover.classList.remove("open");
+          btn.classList.remove("active");
+        }
+      }
+    });
+
+    // HELPER PERCORSI RELATIVI AL PROXY DEL GATEWAY (STANDARD W3C URL RESOLUTION)
+    function getFallbackBasePath() {
+      const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+      const gwMatch = pathname.match(/^(\/gateway\/v\d+\/sidecars\/[^\/]+)/i);
+      if (gwMatch) return gwMatch[1] + '/';
+      const knownRe = /\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i;
+      let base = pathname.replace(knownRe, '/');
+      if (base === pathname && !base.endsWith('/')) {
+        const lastSlash = base.lastIndexOf('/');
+        const lastSeg = lastSlash >= 0 ? base.slice(lastSlash + 1) : base;
+        base = lastSeg.indexOf('.') !== -1 ? base.slice(0, lastSlash + 1) : (base + '/');
+      }
+      if (!base.startsWith('/')) base = '/' + base;
+      if (!base.endsWith('/')) base += '/';
+      return base;
+    }
+
+    function resolveSidecarUrlFallback(relPath) {
+      const raw = String(relPath == null ? '' : relPath);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      const rawOrigin = (window.location && window.location.origin) ? window.location.origin : '';
+      const origin = (rawOrigin && rawOrigin !== 'null') ? rawOrigin : '';
+      const basePath = getFallbackBasePath();
+      if (basePath !== '/' && raw.indexOf(basePath) === 0) return origin + raw;
+      return origin + basePath + raw.replace(/^\/+/, '');
+    }
+
+    function getApiUrl(relPath) {
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(relPath);
+      }
+      return resolveSidecarUrlFallback(relPath);
+    }
+
+    function getPageUrl(relPath) {
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+        return window.AntigravitySidecarNav.getPageUrl(relPath);
+      }
+      return resolveSidecarUrlFallback(relPath);
+    }
+
+    function normalizeDocPath(p) {
+      return String(p || '').replace(/\\/g, '/').trim().toLowerCase();
+    }
+
+    function getDocBasename(p) {
+      return String(p || '').replace(/\\/g, '/').split('/').pop();
+    }
+
+    function isSameDocFile(a, b) {
+      const na = normalizeDocPath(a);
+      const nb = normalizeDocPath(b);
+      if (!na || !nb) return false;
+      if (na === nb) return true;
+      if (na.endsWith('/' + nb) || nb.endsWith('/' + na)) return true;
+      const ba = na.split('/').pop();
+      const bb = nb.split('/').pop();
+      return Boolean(ba && ba === bb);
+    }
+
+    function goHomePage() {
+      if (isDirty && !confirm("Ci sono modifiche non salvate. Vuoi abbandonarle?")) return;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.goHome === 'function') {
+        window.AntigravitySidecarNav.goHome();
+      } else {
+        window.location.href = getPageUrl('?view=launcher');
+      }
+    }
+
+    function openInSplitView() {
+      if (isDirty && !confirm("Ci sono modifiche non salvate. Vuoi aprire Split-View senza salvare?")) return;
+      const target = isGdocMode ? ('gdoc:' + currentGdocId) : (currentDocxFilename || '');
+      window.location.href = getPageUrl('split?left=' + encodeURIComponent(target));
+    }
+
+    function showToast(msg, icon = "✓", duration = 2500) {
+      const toast = document.getElementById("toast");
+      document.getElementById("toast-msg").innerText = msg;
+      document.getElementById("toast-icon").innerText = icon;
+      toast.classList.add("show");
+      if (window._toastTimer) clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => toast.classList.remove("show"), duration);
+    }
+
+    function setSaveStatus(status) {
+      const badge = document.getElementById("save-status");
+      badge.className = "save-status-badge";
+      if (status === "saved") {
+        badge.innerText = "● Salvato";
+        badge.classList.remove("unsaved", "saving");
+        isDirty = false;
+      } else if (status === "unsaved") {
+        badge.innerText = "● Modificato";
+        badge.classList.add("unsaved");
+        isDirty = true;
+      } else if (status === "saving") {
+        badge.innerText = "● Salvataggio...";
+        badge.classList.add("saving");
+      }
+    }
+
+    // ZOOM & AUTO-FIT EMBED
+    function computeEmbedAutoFitZoom() {
+      const workspace = document.getElementById("word-workspace");
+      if (!workspace) return 1.0;
+      const firstPage = document.querySelector("#document-container section.docx");
+      const pageWidth = firstPage ? firstPage.offsetWidth : 816;
+      const availWidth = Math.max(240, workspace.clientWidth - 28);
+      if (pageWidth <= 0) return 1.0;
+      return Math.min(1.0, Math.max(0.35, Math.floor((availWidth / pageWidth) * 100) / 100));
+    }
+
+    function adjustZoom(delta) {
+      userOverrodeZoom = true;
+      currentZoom = Math.max(0.35, Math.min(2.5, Math.round((currentZoom + delta) * 100) / 100));
+      applyZoom();
+    }
+
+    function resetZoom() {
+      if (isEmbedMode) {
+        userOverrodeZoom = false;
+        currentZoom = computeEmbedAutoFitZoom();
+      } else {
+        currentZoom = 1.0;
+      }
+      applyZoom();
+    }
+
+    function applyZoom() {
+      const container = document.getElementById("document-container");
+      const wrapper = container ? container.querySelector(".docx-wrapper") : null;
+      if (wrapper) {
+        container.style.transform = "";
+        wrapper.style.zoom = String(currentZoom);
+      } else if (container) {
+        container.style.transform = `scale(${currentZoom})`;
+      }
+      const zoomBtn = document.getElementById("zoom-level-btn");
+      if (zoomBtn) {
+        zoomBtn.innerText = `${Math.round(currentZoom * 100)}%`;
+      }
+      updateImageSelectionOverlay();
+      if (isGdocMode) {
+        scheduleGdocPageGuidesUpdate();
+      }
+    }
+
+    if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initZoom === 'function') {
+      window.AntigravitySidecarNav.initZoom({
+        min: 0.35,
+        max: 2.5,
+        step: 0.1,
+        wheelStep: 0.1,
+        getZoom: () => currentZoom,
+        setZoom: (z) => {
+          userOverrodeZoom = true;
+          currentZoom = Math.max(0.35, Math.min(2.5, Math.round(z * 100) / 100));
+          applyZoom();
+        },
+        resetZoom: () => resetZoom()
+      });
+    }
+
+    // TABLE GRIDLINES (STILE MICROSOFT WORD)
+    function getGridlinesPreference() {
+      const val = localStorage.getItem('word_preview_gridlines');
+      return val === null ? true : val === 'true';
+    }
+
+    function setGridlinesPreference(active) {
+      try {
+        localStorage.setItem('word_preview_gridlines', active ? 'true' : 'false');
+      } catch (_) {}
+    }
+
+    function toggleTableGridlines() {
+      const isCurrentlyActive = document.body.classList.contains("show-gridlines");
+      const newState = !isCurrentlyActive;
+      setGridlinesPreference(newState);
+      applyTableGridlinesState(newState);
+      showToast(newState ? "Griglia tabella: Attivata" : "Griglia tabella: Disattivata", newState ? "✓" : "✕");
+    }
+
+    function applyTableGridlinesState(enabled = getGridlinesPreference()) {
+      const docContainer = document.getElementById("document-container");
+      const ribbonBtn = document.getElementById("btn-toggle-gridlines");
+      const popoverBtn = document.getElementById("popover-gridlines-btn");
+
+      if (enabled) {
+        document.body.classList.add("show-gridlines");
+        if (docContainer) docContainer.classList.add("show-gridlines");
+        if (ribbonBtn) ribbonBtn.classList.add("active");
+        if (popoverBtn) popoverBtn.classList.add("active");
+      } else {
+        document.body.classList.remove("show-gridlines");
+        if (docContainer) docContainer.classList.remove("show-gridlines");
+        if (ribbonBtn) ribbonBtn.classList.remove("active");
+        if (popoverBtn) popoverBtn.classList.remove("active");
+      }
+
+      if (docContainer) {
+        tagTableGridlines(docContainer);
+      }
+    }
+
+    function tagTableGridlines(container) {
+      if (!container) container = document.getElementById("document-container");
+      if (!container) return;
+      const tables = container.querySelectorAll("section.docx table");
+      tables.forEach(table => {
+        const cells = table.querySelectorAll("td, th");
+        cells.forEach(cell => {
+          const cs = window.getComputedStyle(cell);
+          const hasBorder = (
+            (cs.borderTopStyle && cs.borderTopStyle !== 'none' && cs.borderTopStyle !== 'hidden' && parseFloat(cs.borderTopWidth) > 0 && cs.borderTopColor !== 'transparent' && cs.borderTopColor !== 'rgba(0, 0, 0, 0)') ||
+            (cs.borderBottomStyle && cs.borderBottomStyle !== 'none' && cs.borderBottomStyle !== 'hidden' && parseFloat(cs.borderBottomWidth) > 0 && cs.borderBottomColor !== 'transparent' && cs.borderBottomColor !== 'rgba(0, 0, 0, 0)') ||
+            (cs.borderLeftStyle && cs.borderLeftStyle !== 'none' && cs.borderLeftStyle !== 'hidden' && parseFloat(cs.borderLeftWidth) > 0 && cs.borderLeftColor !== 'transparent' && cs.borderLeftColor !== 'rgba(0, 0, 0, 0)') ||
+            (cs.borderRightStyle && cs.borderRightStyle !== 'none' && cs.borderRightStyle !== 'hidden' && parseFloat(cs.borderRightWidth) > 0 && cs.borderRightColor !== 'transparent' && cs.borderRightColor !== 'rgba(0, 0, 0, 0)')
+          );
+          if (!hasBorder) {
+            cell.classList.add("docx-gridline");
+            cell.classList.remove("has-visible-border");
+          } else {
+            cell.classList.add("has-visible-border");
+            cell.classList.remove("docx-gridline");
+          }
+        });
+      });
+    }
+
+    // COMANDI DI FORMATTAZIONE TESTO NATIVI
+    function execCmd(command, value = null) {
+      flushPendingHistory();
+      document.execCommand(command, false, value);
+      setSaveStatus("unsaved");
+      updateWordCount();
+      commitHistorySnapshot();
+      updateRibbonFromSelection();
+    }
+
+    function applyParagraphStyle(style) {
+      flushPendingHistory();
+      if (style === "H1") document.execCommand('formatBlock', false, '<h1>');
+      else if (style === "H2") document.execCommand('formatBlock', false, '<h2>');
+      else if (style === "H3") document.execCommand('formatBlock', false, '<h3>');
+      else if (style === "Quote") document.execCommand('formatBlock', false, '<blockquote>');
+      else document.execCommand('formatBlock', false, '<p>');
+      
+      // Sincronizza i select
+      const s1 = document.getElementById("style-select");
+      const s2 = document.getElementById("popover-style-select");
+      if (s1) s1.value = style;
+      if (s2) s2.value = style;
+
+      setSaveStatus("unsaved");
+      commitHistorySnapshot();
+    }
+
+    function applyFontFamily(font) {
+      flushPendingHistory();
+      document.execCommand('fontName', false, font);
+      const f1 = document.getElementById("font-family-select");
+      const f2 = document.getElementById("popover-font-select");
+      if (f1) f1.value = font;
+      if (f2) f2.value = font;
+
+      setSaveStatus("unsaved");
+      commitHistorySnapshot();
+    }
+
+    function applyFontSize(sizeIdx) {
+      flushPendingHistory();
+      document.execCommand('fontSize', false, sizeIdx);
+      setSaveStatus("unsaved");
+      commitHistorySnapshot();
+    }
+
+    function insertCheckbox() {
+      flushPendingHistory();
+      const checkboxHtml = '&nbsp;<input type="checkbox" style="transform: scale(1.15); margin: 0 4px; vertical-align: middle;">&nbsp;';
+      document.execCommand('insertHTML', false, checkboxHtml);
+      setSaveStatus("unsaved");
+      commitHistorySnapshot();
+    }
+
+    function insertPageBreak() {
+      flushPendingHistory();
+      if (isGdocMode) {
+        const pbHtml = '<hr class="gdoc-hard-page-break" style="page-break-before: always;">';
+        document.execCommand('insertHTML', false, pbHtml);
+        scheduleGdocPageGuidesUpdate();
+      } else {
+        const pbHtml = '<div style="page-break-after: always; height: 1px; border-bottom: 2px dashed #94a3b8; margin: 20px 0;"></div>';
+        document.execCommand('insertHTML', false, pbHtml);
+      }
+      setSaveStatus("unsaved");
+      commitHistorySnapshot();
+    }
+
+    function insertTable() {
+      flushPendingHistory();
+      const tableHtml = `
+        <table style="width: 100%; border-collapse: collapse; margin: 14px 0; border: 1px solid #cbd5e1;">
+          <thead>
+            <tr style="background-color: #1e3a8a; color: #ffffff;">
+              <th style="border: 1px solid #cbd5e1; padding: 6px; text-align: left;">Colonna 1</th>
+              <th style="border: 1px solid #cbd5e1; padding: 6px; text-align: left;">Colonna 2</th>
+              <th style="border: 1px solid #cbd5e1; padding: 6px; text-align: left;">Colonna 3</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td style="border: 1px solid #cbd5e1; padding: 6px;">Dato 1</td>
+              <td style="border: 1px solid #cbd5e1; padding: 6px;">Dato 2</td>
+              <td style="border: 1px solid #cbd5e1; padding: 6px;">Dato 3</td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+      document.execCommand('insertHTML', false, tableHtml);
+      tagTableGridlines(document.getElementById("document-container"));
+      applyTableGridlinesState();
+      setSaveStatus("unsaved");
+      commitHistorySnapshot();
+    }
+
+    function insertTableRow() {
+      const sel = window.getSelection();
+      let node = sel.anchorNode;
+      let table = null;
+      while (node) {
+        if (node.nodeName === 'TABLE') { table = node; break; }
+        node = node.parentNode;
+      }
+      if (!table) {
+        table = document.querySelector("#document-container table:last-of-type");
+      }
+      if (table) {
+        flushPendingHistory();
+        const cols = table.rows[0] ? table.rows[0].cells.length : 2;
+        const newRow = table.insertRow(-1);
+        for (let i = 0; i < cols; i++) {
+          const cell = newRow.insertCell(i);
+          cell.style.border = "1px solid #cbd5e1";
+          cell.style.padding = "6px";
+          cell.innerHTML = "Nuovo elemento";
+        }
+        tagTableGridlines(document.getElementById("document-container"));
+        applyTableGridlinesState();
+        setSaveStatus("unsaved");
+        showToast("Riga tabella aggiunta");
+        commitHistorySnapshot();
+      } else {
+        alert("Fai clic dentro una tabella per aggiungere una riga.");
+      }
+    }
+
+    // STATISTICHE DOCUMENTO
+    function updateWordCount() {
+      const container = document.getElementById("document-container");
+      const text = container.innerText || "";
+      const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+      document.getElementById("status-word-count").innerText = `${words} parole`;
+
+      if (isGdocMode && typeof gdocTotalPages === "number" && gdocTotalPages > 0) {
+        document.getElementById("status-page-info").innerText = `Pagina 1 di ${gdocTotalPages}`;
+      } else {
+        const pages = container.querySelectorAll("section.docx").length || 1;
+        document.getElementById("status-page-info").innerText = `Pagina 1 di ${pages}`;
+      }
+    }
+
+    // RENDER GENERICO DI UN ARRAY BUFFER DOCX TRAMITE docx-preview
+    async function renderDocxBuffer(buffer, filename) {
+      if (isGdocMode) {
+        isGdocMode = false;
+        clearGdocCss();
+        if (gdocResizeObserver) {
+          try { gdocResizeObserver.disconnect(); } catch (_) {}
+          gdocResizeObserver = null;
+        }
+        if (gdocPresenceInterval) {
+          clearInterval(gdocPresenceInterval);
+          gdocPresenceInterval = null;
+        }
+        if (gdocGuidesRaf) {
+          cancelAnimationFrame(gdocGuidesRaf);
+          gdocGuidesRaf = null;
+        }
+      }
+      clearImageSelection();
+      const loading = document.getElementById("loading");
+      const container = document.getElementById("document-container");
+      loading.style.display = "flex";
+      container.innerHTML = "";
+
+      if (filename) {
+        currentDocxFilename = filename;
+        const sel = document.getElementById("doc-selector");
+        if (sel) {
+          const exactOpt = Array.from(sel.options).find(o => o.value === filename);
+          if (exactOpt) {
+            sel.value = filename;
+          } else {
+            const fuzzyOpt = Array.from(sel.options).find(o => isSameDocFile(o.value, filename));
+            if (fuzzyOpt) sel.value = fuzzyOpt.value;
+          }
+        }
+        const btnDl = document.getElementById("btn-download");
+        if (btnDl) {
+          btnDl.download = getDocBasename(filename) || "Documento.docx";
+          try {
+            btnDl.href = URL.createObjectURL(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }));
+          } catch (_) {}
+        }
+      }
+
+      try {
+        rawDocxBuffer = buffer;
+
+        // Controllo preventivo bidiVisual nell'XML del documento
+        let hasBidiVisual = false;
+        try {
+          if (window.JSZip) {
+            const zip = await JSZip.loadAsync(buffer);
+            const docXml = await zip.file("word/document.xml")?.async("text");
+            if (docXml && (docXml.includes("<w:bidiVisual") || docXml.includes("bidiVisual"))) {
+              hasBidiVisual = true;
+            }
+          }
+        } catch (e) {
+          console.warn("[WORD SIDEBAR] Errore verifica bidiVisual:", e);
+        }
+
+        await docx.renderAsync(buffer, container, null, {
+          inWrapper: true,
+          breakPages: true,
+          ignoreWidth: false,
+          ignoreHeight: false,
+          ignoreFonts: false,
+          renderHeaders: true,
+          renderFooters: true,
+          renderFootnotes: true,
+          renderComments: true,
+          experimental: true,
+          useBase64URL: true,
+          trimXmlDeclaration: true,
+          ignoreLastRenderedPageBreak: true,
+          className: "docx"
+        });
+
+        // 1. NORMALIZZAZIONE TABELLE (BIDI-VISUAL / 2-COLUMN CV LAYOUT & SINCRONIZZAZIONE GEOMETRICA WORD)
+        const tables = container.querySelectorAll("section.docx table");
+        tables.forEach(table => {
+          // Forza sempre il table-layout: fixed per rispettare fedelmente le colonne Word
+          table.style.setProperty("table-layout", "fixed", "important");
+
+          let shouldInvert = hasBidiVisual;
+          if (!shouldInvert) {
+            // Euristica avanzata: se tabella a 2 colonne in cui la seconda cella contiene etichette
+            const rows = table.querySelectorAll("tr");
+            if (rows.length >= 2) {
+              let labelCol1Hits = 0;
+              rows.forEach(r => {
+                const cells = r.querySelectorAll("td, th");
+                if (cells.length === 2) {
+                  const t1 = cells[1].innerText.trim();
+                  const t0 = cells[0].innerText.trim();
+                  if (t1.endsWith(":") || (t1.length > 0 && t1.length < 35 && t0.length > 40)) {
+                    labelCol1Hits++;
+                  }
+                }
+              });
+              if (labelCol1Hits >= 2) shouldInvert = true;
+            }
+          }
+
+          if (shouldInvert) {
+            table.classList.add("bidi-normalized");
+            // 1a. Inverti le celle in ciascuna riga
+            table.querySelectorAll("tr").forEach(row => {
+              const cells = Array.from(row.children);
+              if (cells.length > 1) {
+                cells.reverse().forEach(cell => row.appendChild(cell));
+              }
+            });
+            // 1b. Inverti specularmente anche i <col> del <colgroup> per mantenere la corrispondenza geometrica
+            const colgroup = table.querySelector("colgroup");
+            if (colgroup) {
+              const cols = Array.from(colgroup.querySelectorAll("col"));
+              if (cols.length > 1) {
+                cols.reverse().forEach(col => colgroup.appendChild(col));
+              }
+            }
+          }
+
+          // 1c. Sincronizzazione millimetrica larghezze <col> con la prima riga di celle
+          const firstRow = table.querySelector("tr");
+          let colgroup = table.querySelector("colgroup");
+          if (firstRow) {
+            const cells = Array.from(firstRow.querySelectorAll("td, th"));
+            if (!colgroup && cells.length > 0) {
+              colgroup = document.createElement("colgroup");
+              cells.forEach(() => colgroup.appendChild(document.createElement("col")));
+              table.insertBefore(colgroup, table.firstChild);
+            }
+            if (colgroup) {
+              const cols = Array.from(colgroup.querySelectorAll("col"));
+              if (cols.length === cells.length) {
+                cols.forEach((col, idx) => {
+                  const cellW = cells[idx].style.width;
+                  if (cellW) {
+                    col.style.width = cellW;
+                  }
+                });
+              }
+            }
+          }
+        });
+
+        // 2. POSIZIONAMENTO FOTO PROFILO / IMMAGINI ANCORATE IN HEADER
+        const headerImgs = container.querySelectorAll("section.docx header img, section.docx header div[style*='float'], section.docx header .docx-drawing");
+        headerImgs.forEach(el => {
+          el.style.float = "right";
+          el.style.marginLeft = "16px";
+          el.style.marginBottom = "8px";
+          el.style.clear = "right";
+        });
+
+        // 3. LINEA DIVISORIA SOTTO I CONTATTI (MAX-WIDTH 260px COME IN WORD)
+        const borderPars = container.querySelectorAll("section.docx p");
+        borderPars.forEach(p => {
+          const s = p.getAttribute("style") || "";
+          if (p.style.borderTop || p.style.borderBottom || s.includes("border-top") || s.includes("border-bottom") || (s.includes("border-style") && !s.includes("border-style: none"))) {
+            p.classList.add("contact-divider");
+            p.style.maxWidth = "260px";
+          }
+        });
+
+        // 4. IDENTIFICAZIONE E TAGGING TABLE GRIDLINES (WORD STYLE)
+        tagTableGridlines(container);
+        applyTableGridlinesState();
+
+        const sections = container.querySelectorAll("section.docx");
+        populatePageNumberFields(sections);
+        enhanceRenderedElements(container);
+        sections.forEach((sec, idx) => {
+          sec.setAttribute("data-page-label", `Pagina ${idx + 1} di ${sections.length}`);
+          sec.contentEditable = "true";
+          sec.spellcheck = true;
+          sec.addEventListener("input", () => {
+            if (isRestoringHistory) return;
+            setSaveStatus("unsaved");
+            updateWordCount();
+            scheduleHistoryCommit();
+          });
+        });
+
+        loading.style.display = "none";
+        setSaveStatus("saved");
+        updateWordCount();
+        resetHistory();
+        if (isEmbedMode && !userOverrodeZoom) {
+          currentZoom = computeEmbedAutoFitZoom();
+        }
+        applyZoom();
+
+      } catch (err) {
+        console.error("Errore rendering DOCX:", err);
+        loading.innerHTML = `<div style="color: #ef4444; padding: 20px; text-align: center;">⚠️ Errore nel rendering: ${err.message}</div>`;
+      }
+    }
+
+    function renderDocxFromBase64(base64Str, filename) {
+      const binaryString = atob(base64Str);
+      const len = binaryString.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) bytes[i] = binaryString.charCodeAt(i);
+      return renderDocxBuffer(bytes.buffer, filename);
+    }
+
+    // CARICAMENTO VIA FETCH (SOLO PER PASSAGGIO FILE DIVERSO)
+    async function fetchAndRenderDocx(filename) {
+      const loading = document.getElementById("loading");
+      loading.style.display = "flex";
+
+      const url = getApiUrl(`api/docx?file=${encodeURIComponent(filename || currentDocxFilename)}&t=${Date.now()}`);
+      try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const buffer = await response.arrayBuffer();
+        await renderDocxBuffer(buffer, filename || currentDocxFilename);
+      } catch (err) {
+        console.warn("Fetch fallback:", err.message);
+        if (rawDocxBuffer) {
+          await renderDocxBuffer(rawDocxBuffer, filename);
+        } else {
+          loading.innerHTML = `
+            <div style="color: #ef4444; padding: 20px; text-align: center;">
+              ⚠️ Impossibile caricare il documento: ${err.message}
+              <div style="margin-top: 10px;">
+                <button class="btn-top-icon" style="background:#3b82f6; padding: 4px 10px; width:auto;" onclick="fetchAndRenderDocx('${filename || currentDocxFilename}')">Riprova</button>
+              </div>
+            </div>`;
+        }
+      }
+    }
+
+    // =========================================================================
+    // MODALITÀ POLIMORFICA GOOGLE DOCS CLOUD (view === 'gdoc')
+    // =========================================================================
+    function extractGdocIdFromValue(raw) {
+      if (!raw) return "";
+      const s = String(raw).trim();
+      const urlMatch = s.match(/\/document\/d\/([a-zA-Z0-9-_]+)/) || s.match(/\/d\/([a-zA-Z0-9-_]+)/);
+      if (urlMatch && urlMatch[1]) return urlMatch[1];
+      return s;
+    }
+
+    function detectGdocContext() {
+      const params = new URLSearchParams(window.location.search);
+      const initCtx = (window.__AGY_INITIAL_CONTEXT && typeof window.__AGY_INITIAL_CONTEXT === "object")
+        ? window.__AGY_INITIAL_CONTEXT
+        : {};
+      const gdocQuery = params.get("gdoc");
+      const viewParam = params.get("view") || "";
+      const ctxView = initCtx.view || "";
+      const isCloudView = Boolean(gdocQuery) || viewParam === "gdoc" || ctxView === "gdoc";
+      if (!isCloudView) {
+        return { isGdoc: false, gdocId: "" };
+      }
+      const rawId = gdocQuery
+        || params.get("id")
+        || params.get("doc")
+        || params.get("file")
+        || initCtx.id
+        || initCtx.docId
+        || initCtx.gdoc
+        || initCtx.file
+        || "";
+      return {
+        isGdoc: true,
+        gdocId: extractGdocIdFromValue(rawId)
+      };
+    }
+
+    function splitCssSelectors(selectorGroup) {
+      const result = [];
+      let current = "";
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      let quote = "";
+      for (let i = 0; i < selectorGroup.length; i++) {
+        const ch = selectorGroup[i];
+        if (quote) {
+          current += ch;
+          if (ch === "\\" && i + 1 < selectorGroup.length) {
+            current += selectorGroup[++i];
+          } else if (ch === quote) {
+            quote = "";
+          }
+          continue;
+        }
+        if (ch === "'" || ch === '"') {
+          quote = ch;
+          current += ch;
+        } else if (ch === "(") {
+          parenDepth++;
+          current += ch;
+        } else if (ch === ")") {
+          if (parenDepth > 0) parenDepth--;
+          current += ch;
+        } else if (ch === "[") {
+          bracketDepth++;
+          current += ch;
+        } else if (ch === "]") {
+          if (bracketDepth > 0) bracketDepth--;
+          current += ch;
+        } else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+          result.push(current.trim());
+          current = "";
+        } else {
+          current += ch;
+        }
+      }
+      if (current.trim()) result.push(current.trim());
+      return result;
+    }
+
+    function stripCssComments(cssText) {
+      let out = "";
+      let quote = "";
+      for (let i = 0; i < cssText.length; i++) {
+        const ch = cssText[i];
+        if (quote) {
+          out += ch;
+          if (ch === "\\" && i + 1 < cssText.length) {
+            out += cssText[++i];
+          } else if (ch === quote) {
+            quote = "";
+          }
+          continue;
+        }
+        if (ch === "'" || ch === '"') {
+          quote = ch;
+          out += ch;
+        } else if (ch === "/" && cssText[i + 1] === "*") {
+          const endIdx = cssText.indexOf("*/", i + 2);
+          if (endIdx === -1) break;
+          i = endIdx + 1;
+        } else {
+          out += ch;
+        }
+      }
+      return out;
+    }
+
+    function scopeGdocCss(rawCss, scopeSelector = "#document-container .gdoc-content") {
+      if (!rawCss || typeof rawCss !== "string") return "";
+      const css = stripCssComments(rawCss);
+      let output = "";
+      let i = 0;
+      const len = css.length;
+
+      while (i < len) {
+        while (i < len && /\s/.test(css[i])) i++;
+        if (i >= len) break;
+
+        let header = "";
+        let quote = "";
+        let foundBrace = false;
+        while (i < len) {
+          const ch = css[i];
+          if (quote) {
+            header += ch;
+            if (ch === "\\" && i + 1 < len) {
+              header += css[++i];
+            } else if (ch === quote) {
+              quote = "";
+            }
+            i++;
+            continue;
+          }
+          if (ch === "'" || ch === '"') {
+            quote = ch;
+            header += ch;
+            i++;
+          } else if (ch === ";") {
+            header = "";
+            i++;
+            break;
+          } else if (ch === "{") {
+            foundBrace = true;
+            i++;
+            break;
+          } else {
+            header += ch;
+            i++;
+          }
+        }
+
+        if (!foundBrace) continue;
+
+        let depth = 1;
+        const bodyStart = i;
+        quote = "";
+        while (i < len && depth > 0) {
+          const ch = css[i];
+          if (quote) {
+            if (ch === "\\" && i + 1 < len) {
+              i += 2;
+              continue;
+            }
+            if (ch === quote) quote = "";
+          } else {
+            if (ch === "'" || ch === '"') quote = ch;
+            else if (ch === "{") depth++;
+            else if (ch === "}") depth--;
+          }
+          i++;
+        }
+
+        const body = css.slice(bodyStart, depth === 0 ? i - 1 : i);
+        const trimmedHeader = header.trim();
+        if (!trimmedHeader) continue;
+
+        if (trimmedHeader.startsWith("@")) {
+          const lower = trimmedHeader.toLowerCase();
+          if (lower.startsWith("@media") || lower.startsWith("@supports") || lower.startsWith("@layer")) {
+            const innerScoped = scopeGdocCss(body, scopeSelector);
+            if (innerScoped.trim()) {
+              output += `${trimmedHeader} {\n${innerScoped}\n}\n`;
+            }
+          } else if (lower.startsWith("@font-face") || lower.includes("keyframes")) {
+            output += `${trimmedHeader} {${body}}\n`;
+          }
+          continue;
+        }
+
+        const selectors = splitCssSelectors(trimmedHeader);
+        const scopedSelectors = [];
+        for (const sel of selectors) {
+          if (!sel) continue;
+          if (/^(?:html|body|:root)(?:\.doc-content)?$/i.test(sel)) {
+            continue;
+          }
+          if (/^(?:html\s*(?:>\s*)?)?(?:body|:root)(?:[.\s>+~:\[#]|$)/i.test(sel)) {
+            scopedSelectors.push(sel.replace(/^(?:html\s*(?:>\s*)?)?(?:body|:root)(?:\.doc-content)?/i, scopeSelector));
+          } else if (sel.startsWith(scopeSelector)) {
+            scopedSelectors.push(sel);
+          } else {
+            scopedSelectors.push(`${scopeSelector} ${sel}`);
+          }
+        }
+
+        if (scopedSelectors.length > 0) {
+          output += `${scopedSelectors.join(", ")} {${body}}\n`;
+        }
+      }
+
+      return output;
+    }
+
+    function applyGdocCss(rawCss) {
+      let styleEl = document.getElementById("gdocDynamicCss");
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = "gdocDynamicCss";
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = scopeGdocCss(rawCss || "", "#document-container .gdoc-content");
+    }
+
+    function clearGdocCss() {
+      const styleEl = document.getElementById("gdocDynamicCss");
+      if (styleEl) styleEl.textContent = "";
+    }
+
+    function extractGdocHtmlParts(data) {
+      let cssText = typeof data.css === "string" ? data.css : "";
+      let bodyHtml = typeof data.bodyHtml === "string"
+        ? data.bodyHtml
+        : (data.html || data.content || data.body || "");
+
+      if (bodyHtml && (bodyHtml.includes("<style") || !cssText)) {
+        try {
+          const tpl = document.createElement("template");
+          tpl.innerHTML = bodyHtml;
+          const styleNodes = tpl.content.querySelectorAll("style");
+          if (styleNodes.length > 0) {
+            if (!cssText) {
+              cssText = Array.from(styleNodes).map(s => s.textContent || "").join("\n");
+            }
+            styleNodes.forEach(s => s.remove());
+            const cloudWrap = tpl.content.querySelector(".gdoc-cloud-content");
+            bodyHtml = cloudWrap ? cloudWrap.innerHTML : tpl.innerHTML;
+          }
+        } catch (_) {}
+      }
+
+      return { bodyHtml, cssText };
+    }
+
+    function updateGdocHeaderUI(title, webViewLink) {
+      const cleanTitle = title || currentGdocTitle || currentGdocId || "Google Docs";
+      currentGdocTitle = cleanTitle;
+      if (webViewLink) currentGdocWebViewLink = webViewLink;
+
+      const wordIcon = document.getElementById("word-icon");
+      if (wordIcon) {
+        wordIcon.textContent = "G";
+        wordIcon.title = "Google Docs Cloud";
+        wordIcon.classList.add("gdoc-icon");
+      }
+
+      const cloudBadge = document.getElementById("gdoc-cloud-badge");
+      if (cloudBadge) {
+        cloudBadge.style.display = "inline-flex";
+      }
+
+      const sel = document.getElementById("doc-selector");
+      if (sel) {
+        const gdocVal = `gdoc:${currentGdocId}`;
+        let opt = Array.from(sel.options).find(o => o.value === gdocVal);
+        if (!opt) {
+          let grp = sel.querySelector('optgroup[data-gdoc-group="1"]');
+          if (!grp) {
+            grp = document.createElement("optgroup");
+            grp.label = "☁️ Google Docs Cloud";
+            grp.setAttribute("data-gdoc-group", "1");
+            sel.insertBefore(grp, sel.firstChild);
+          }
+          opt = document.createElement("option");
+          opt.value = gdocVal;
+          grp.appendChild(opt);
+        }
+        opt.textContent = `☁️ ${cleanTitle}`;
+        opt.selected = true;
+        sel.value = gdocVal;
+        sel.title = `Google Docs attivo: ${cleanTitle}`;
+      }
+
+      const btnSave = document.getElementById("btn-save-doc");
+      if (btnSave) {
+        btnSave.title = "Salva modifiche su Google Docs (Ctrl+S)";
+      }
+
+      const btnDownload = document.getElementById("btn-download");
+      if (btnDownload) {
+        btnDownload.style.display = "none";
+      }
+
+      const btnWeb = document.getElementById("btn-open-gdoc-web");
+      if (btnWeb && currentGdocId) {
+        btnWeb.href = currentGdocWebViewLink || `https://docs.google.com/document/d/${encodeURIComponent(currentGdocId)}/edit`;
+        btnWeb.style.display = "inline-flex";
+      }
+
+      const layoutMode = document.getElementById("status-layout-mode");
+      if (layoutMode) {
+        layoutMode.style.color = "#2563eb";
+        layoutMode.textContent = "☁️ Google Docs Cloud";
+      }
+
+      document.title = `${cleanTitle} - Google Docs`;
+      if (typeof window.__AGY_UPDATE_CONTEXT === "function") {
+        window.__AGY_UPDATE_CONTEXT({
+          view: "gdoc",
+          docId: currentGdocId,
+          file: currentGdocId,
+          isCloud: true,
+          title: cleanTitle
+        });
+      }
+    }
+
+    function showRemoteGdocBanner(msg) {
+      const banner = document.getElementById("gdoc-remote-banner");
+      const msgEl = document.getElementById("gdoc-remote-banner-msg");
+      if (msgEl && msg) msgEl.textContent = msg;
+      if (banner) banner.classList.add("open");
+    }
+
+    function dismissRemoteGdocBanner() {
+      const banner = document.getElementById("gdoc-remote-banner");
+      if (banner) banner.classList.remove("open");
+    }
+
+    function applyRemoteGdocUpdate() {
+      dismissRemoteGdocBanner();
+      pullGdoc(currentGdocId, { force: true });
+    }
+
+    function openGdocConflictModal() {
+      const modal = document.getElementById("gdoc-conflict-modal");
+      if (modal) modal.classList.add("open");
+    }
+
+    function closeGdocConflictModal() {
+      const modal = document.getElementById("gdoc-conflict-modal");
+      if (modal) modal.classList.remove("open");
+    }
+
+    function resolveGdocConflictReload() {
+      closeGdocConflictModal();
+      pullGdoc(currentGdocId, { force: true });
+    }
+
+    function resolveGdocConflictForce() {
+      closeGdocConflictModal();
+      saveGdocDocument({ force: true });
+    }
+
+    function applyGdocPageStyle(pageEl, pageStyle) {
+      if (!pageEl) return;
+      const style = pageStyle && typeof pageStyle === "object" ? pageStyle : {};
+      currentGdocPageStyle = style;
+
+      const width = Math.max(300, Math.round(Number(style.widthPx) || 794));
+      const height = Math.max(400, Math.round(Number(style.heightPx) || 1123));
+
+      const top = (style.marginTopPx !== undefined && style.marginTopPx !== null) ? Math.round(Number(style.marginTopPx)) : 52;
+      const right = (style.marginRightPx !== undefined && style.marginRightPx !== null) ? Math.round(Number(style.marginRightPx)) : 60;
+      const bottom = (style.marginBottomPx !== undefined && style.marginBottomPx !== null) ? Math.round(Number(style.marginBottomPx)) : 52;
+      const left = (style.marginLeftPx !== undefined && style.marginLeftPx !== null) ? Math.round(Number(style.marginLeftPx)) : 60;
+
+      pageEl.style.setProperty("--gdoc-page-width", `${width}px`);
+      pageEl.style.setProperty("--gdoc-page-height", `${height}px`);
+      pageEl.style.setProperty("--gdoc-page-padding", `${top}px ${right}px ${bottom}px ${left}px`);
+
+      pageEl.style.width = `${width}px`;
+      pageEl.style.maxWidth = `${width}px`;
+      pageEl.style.minHeight = `${height}px`;
+      pageEl.style.padding = `${top}px ${right}px ${bottom}px ${left}px`;
+    }
+
+    function scheduleGdocPageGuidesUpdate() {
+      if (!isGdocMode) return;
+      if (gdocGuidesRaf) {
+        cancelAnimationFrame(gdocGuidesRaf);
+      }
+      gdocGuidesRaf = requestAnimationFrame(() => {
+        gdocGuidesRaf = null;
+        updateGdocPageGuides();
+      });
+    }
+
+    function updateGdocPageGuides() {
+      if (!isGdocMode) return;
+      const editorEl = document.getElementById("gdoc-editor-page");
+      const overlayEl = document.getElementById("gdoc-page-guides-overlay");
+      if (!editorEl || !overlayEl) return;
+
+      const editorRect = editorEl.getBoundingClientRect();
+      const zoomFactor = currentZoom || 1;
+      const totalHeight = editorEl.offsetHeight || (editorRect.height / zoomFactor);
+      const pageHeight = (currentGdocPageStyle && Number(currentGdocPageStyle.heightPx)) || 1123;
+
+      const hardBreakEls = Array.from(editorEl.querySelectorAll(".gdoc-hard-page-break, hr[style*='page-break']"));
+      const hardBreaks = [];
+      hardBreakEls.forEach(hb => {
+        const hbRect = hb.getBoundingClientRect();
+        const y = (hbRect.top - editorRect.top) / zoomFactor;
+        const h = hbRect.height ? (hbRect.height / zoomFactor) : 24;
+        if (y > 0 && y < totalHeight) {
+          hardBreaks.push({ y, bottom: y + h, el: hb });
+        }
+      });
+      hardBreaks.sort((a, b) => a.y - b.y);
+
+      const guides = [];
+      let pageNum = 1;
+      let currentBaseY = 0;
+      let hbIdx = 0;
+
+      while (currentBaseY < totalHeight) {
+        const nextAutoY = currentBaseY + pageHeight;
+
+        while (hbIdx < hardBreaks.length && hardBreaks[hbIdx].y <= currentBaseY + 1) {
+          hbIdx++;
+        }
+
+        if (hbIdx < hardBreaks.length && hardBreaks[hbIdx].y < nextAutoY) {
+          const hb = hardBreaks[hbIdx];
+          pageNum++;
+          currentBaseY = hb.bottom;
+          hbIdx++;
+        } else {
+          if (nextAutoY < totalHeight - 20) {
+            pageNum++;
+            const tooCloseToHard = hardBreaks.some(hb => Math.abs(hb.y - nextAutoY) < 24);
+            if (!tooCloseToHard) {
+              guides.push({ y: Math.round(nextAutoY), pageNum });
+            }
+            currentBaseY = nextAutoY;
+          } else {
+            break;
+          }
+        }
+      }
+
+      gdocTotalPages = pageNum;
+      const statusPageInfo = document.getElementById("status-page-info");
+      if (statusPageInfo && isGdocMode) {
+        statusPageInfo.innerText = `Pagina 1 di ${gdocTotalPages}`;
+      }
+
+      overlayEl.innerHTML = guides.map(g => `
+        <div class="gdoc-page-guide" style="top: ${g.y}px;" aria-hidden="true">
+          <div class="gdoc-page-guide-line"></div>
+          <span class="gdoc-page-guide-badge">Pagina ${g.pageNum}</span>
+        </div>
+      `).join("");
+    }
+
+    function pingGdocPresence(action = "update") {
+      if (!isGdocMode || !currentGdocId) return;
+      const isVisible = typeof document !== "undefined" ? !document.hidden : true;
+      const isFocused = typeof document !== "undefined" && typeof document.hasFocus === "function" ? document.hasFocus() : true;
+
+      const patch = {
+        view: "gdoc",
+        docId: currentGdocId,
+        file: currentGdocId,
+        isCloud: true,
+        title: currentGdocTitle || "",
+        visible: isVisible,
+        focused: isFocused
+      };
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.sendPresence === "function") {
+        window.AntigravitySidecarNav.sendPresence(action, patch);
+      } else if (typeof window.__AGY_UPDATE_CONTEXT === "function") {
+        window.__AGY_UPDATE_CONTEXT(patch);
+      } else {
+        try {
+          fetch(getApiUrl("api/client-presence"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: action,
+              clientId: (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || ("gdoc-client-" + Date.now()),
+              ...patch,
+              timestamp: Date.now()
+            })
+          }).catch(() => {});
+        } catch (_) {}
+      }
+    }
+
+    function startGdocPresenceHeartbeat() {
+      if (gdocPresenceInterval) {
+        clearInterval(gdocPresenceInterval);
+      }
+      gdocPresenceInterval = setInterval(() => {
+        if (isGdocMode && currentGdocId && typeof document !== "undefined" && !document.hidden) {
+          pingGdocPresence("heartbeat");
+        }
+      }, 3500);
+    }
+
+    async function pullGdoc(gdocId = currentGdocId, options = {}) {
+      const targetId = extractGdocIdFromValue(gdocId || currentGdocId);
+      if (!targetId) {
+        const loading = document.getElementById("loading");
+        if (loading) {
+          loading.style.display = "flex";
+          loading.innerHTML = `<div style="color:#ef4444;padding:20px;text-align:center;">⚠️ ID documento Google Docs mancante nell'URL.</div>`;
+        }
+        return;
+      }
+
+      currentGdocId = targetId;
+      clearImageSelection();
+
+      const loading = document.getElementById("loading");
+      const loadingText = document.getElementById("loading-text");
+      const container = document.getElementById("document-container");
+
+      if (!options.silent && loading) {
+        if (loadingText) loadingText.textContent = "Caricamento documento Google Docs Cloud...";
+        loading.style.display = "flex";
+      }
+
+      try {
+        const qs = `id=${encodeURIComponent(targetId)}${options.force ? "&force=1" : ""}&t=${Date.now()}`;
+        const res = await fetch(getApiUrl(`api/gdoc/pull?${qs}`));
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success === false || data.ok === false) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+
+        if (data.docId || data.id) {
+          currentGdocId = data.docId || data.id;
+        }
+        currentRevisionId = data.revisionId || data.version || "";
+
+        const realTitle = data.title || data.fileName || data.name || "Documento Google Docs";
+        const { bodyHtml, cssText } = extractGdocHtmlParts(data);
+
+        applyGdocCss(cssText);
+
+        container.innerHTML = "";
+        const wrapper = document.createElement("div");
+        wrapper.className = "docx-wrapper";
+
+        const stage = document.createElement("div");
+        stage.className = "gdoc-stage";
+        stage.style.position = "relative";
+
+        const sec = document.createElement("section");
+        sec.id = "gdoc-editor-page";
+        sec.className = "docx gdoc-content";
+        sec.contentEditable = "true";
+        sec.spellcheck = true;
+        sec.setAttribute("data-page-label", "Google Docs A4");
+        sec.innerHTML = bodyHtml || "<p><br></p>";
+
+        const overlay = document.createElement("div");
+        overlay.id = "gdoc-page-guides-overlay";
+        overlay.setAttribute("aria-hidden", "true");
+        overlay.style.cssText = "position: absolute; inset: 0; pointer-events: none; user-select: none; z-index: 5;";
+
+        applyGdocPageStyle(sec, data.pageStyle);
+
+        sec.addEventListener("input", () => {
+          if (isRestoringHistory) return;
+          setSaveStatus("unsaved");
+          updateWordCount();
+          scheduleHistoryCommit();
+          scheduleGdocPageGuidesUpdate();
+        });
+
+        stage.appendChild(sec);
+        stage.appendChild(overlay);
+        wrapper.appendChild(stage);
+        container.appendChild(wrapper);
+
+        if (gdocResizeObserver) {
+          try { gdocResizeObserver.disconnect(); } catch (_) {}
+          gdocResizeObserver = null;
+        }
+        if (typeof ResizeObserver === "function") {
+          gdocResizeObserver = new ResizeObserver(() => {
+            scheduleGdocPageGuidesUpdate();
+          });
+          gdocResizeObserver.observe(sec);
+        }
+
+        tagTableGridlines(container);
+        applyTableGridlinesState();
+        enhanceRenderedElements(container);
+        updateGdocHeaderUI(realTitle, data.webViewLink || "");
+        pingGdocPresence("update");
+        startGdocPresenceHeartbeat();
+
+        if (loading) loading.style.display = "none";
+        dismissRemoteGdocBanner();
+        setSaveStatus("saved");
+        updateWordCount();
+        resetHistory();
+        if (isEmbedMode && !userOverrodeZoom) {
+          currentZoom = computeEmbedAutoFitZoom();
+        }
+        applyZoom();
+        scheduleGdocPageGuidesUpdate();
+
+        if (!options.silent) {
+          showToast(`Sincronizzato: ${realTitle}`, "☁️");
+        }
+      } catch (err) {
+        console.error("Errore pull Google Docs:", err);
+        if (!options.silent && loading) {
+          loading.style.display = "flex";
+          loading.innerHTML = `
+            <div style="color: #ef4444; padding: 20px; text-align: center;">
+              ⚠️ Impossibile caricare Google Docs: ${err.message}
+              <div style="margin-top: 10px;">
+                <button class="btn-top-icon" style="background:#3b82f6; padding: 4px 10px; width:auto;" onclick="pullGdoc('${targetId.replace(/'/g, "\\'")}', { force: true })">Riprova</button>
+              </div>
+            </div>`;
+        } else {
+          showToast(`Errore sync Google Docs: ${err.message}`, "⚠️", 3500);
+        }
+      }
+    }
+
+    async function saveGdocDocument(options = {}) {
+      const editorEl = document.getElementById("gdoc-editor-page") || document.querySelector("#document-container section.docx");
+      if (!editorEl) {
+        showToast("Nessun documento Google Docs caricato", "⚠️");
+        return;
+      }
+
+      const plainText = (editorEl.textContent || "").trim();
+      const hasRichMedia = Boolean(editorEl.querySelector("img, table, hr"));
+      if (plainText.length < 10 && !hasRichMedia) {
+        showToast("Blocco salvavita: almeno 10 caratteri richiesti per salvare su Google Docs!", "⚠️", 4500);
+        return;
+      }
+
+      setSaveStatus("saving");
+      showToast("Salvataggio su Google Docs Cloud...", "☁️");
+
+      const htmlPayload = editorEl.innerHTML;
+      const bodyPayload = {
+        id: currentGdocId,
+        bodyHtml: htmlPayload,
+        html: htmlPayload,
+        baseRevisionId: currentRevisionId
+      };
+      if (currentGdocTitle) {
+        bodyPayload.title = currentGdocTitle;
+      }
+      if (options.force) {
+        bodyPayload.force = true;
+      }
+
+      try {
+        const res = await fetch(getApiUrl("api/gdoc/push"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyPayload)
+        });
+
+        const data = await res.json().catch(() => ({}));
+
+        if (res.status === 409 || data.code === "CONFLICT_DETECTED" || data.error === "CONFLICT_DETECTED") {
+          setSaveStatus("unsaved");
+          showToast("Conflitto rilevato su Google Docs (409)", "⚠️", 4000);
+          openGdocConflictModal();
+          return;
+        }
+
+        if (!res.ok || data.success === false || data.ok === false) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+
+        if (data.revisionId) {
+          currentRevisionId = data.revisionId;
+        }
+        if (data.title) {
+          updateGdocHeaderUI(data.title, data.webViewLink || currentGdocWebViewLink);
+        }
+
+        flushPendingHistory();
+        savedSnapshot = captureDocSnapshot() || currentSnapshot;
+        setSaveStatus("saved");
+        dismissRemoteGdocBanner();
+        showToast(`Salvato su Google Docs: ${currentGdocTitle || currentGdocId}`, "☁️");
+      } catch (err) {
+        console.error("Errore salvataggio Google Docs:", err);
+        setSaveStatus("unsaved");
+        showToast("Errore salvataggio Cloud: " + err.message, "✕", 4000);
+      }
+    }
+
+    // SALVATAGGIO UNIVERSALE SUL FILE .docx SUL DISCO (O GOOGLE DOCS CLOUD)
+    async function saveDocument() {
+      if (isGdocMode) {
+        return saveGdocDocument();
+      }
+      setSaveStatus("saving");
+      showToast("Salvataggio nel file .docx...");
+
+      const container = document.getElementById("document-container");
+      const htmlContent = container.innerHTML;
+
+      try {
+        const res = await fetch(getApiUrl('api/save'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file: currentDocxFilename,
+            html: htmlContent
+          })
+        });
+
+        const data = await res.json();
+        if (data.success) {
+          flushPendingHistory();
+          savedSnapshot = captureDocSnapshot() || currentSnapshot;
+          setSaveStatus("saved");
+          showToast(`Salvato: ${currentDocxFilename}`);
+        } else {
+          setSaveStatus("unsaved");
+          showToast("Errore: " + (data.error || "errore"), "✕");
+        }
+      } catch (err) {
+        setSaveStatus("unsaved");
+        showToast("Errore di connessione: " + err.message, "✕");
+      }
+    }
+
+    // SCORCIATOIE DA TASTIERA GLOBALI (Ctrl+S, Ctrl+Z, Ctrl+Y, Ctrl+Enter)
+    window.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 's') {
+        e.preventDefault();
+        saveDocument();
+      } else if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        performUndo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        performRedo();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        insertPageBreak();
+      }
+    });
+
+    // CAMBIO DOCUMENTO DA MENU A TENDINA
+    function switchDocument(val) {
+      if (!val) return;
+      const sel = document.getElementById("doc-selector");
+      if (val.startsWith("gdoc:")) {
+        const nextId = val.slice(5);
+        if (nextId === currentGdocId) return;
+        if (isDirty && !confirm("Ci sono modifiche non salvate. Vuoi abbandonarle?")) {
+          if (sel) sel.value = `gdoc:${currentGdocId}`;
+          return;
+        }
+        window.location.href = getPageUrl('?view=gdoc&id=' + encodeURIComponent(nextId));
+        return;
+      }
+      if (isDirty && !confirm("Ci sono modifiche non salvate. Vuoi abbandonarle?")) {
+        if (sel) sel.value = isGdocMode ? `gdoc:${currentGdocId}` : currentDocxFilename;
+        return;
+      }
+      if (isGdocMode) {
+        window.location.href = getPageUrl('?file=' + encodeURIComponent(val));
+        return;
+      }
+      if (val.toLowerCase().endsWith('.docx')) {
+        currentDocxFilename = val;
+        window.history.replaceState({}, '', getPageUrl('?file=' + encodeURIComponent(val)));
+        fetchAndRenderDocx(val);
+      } else {
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.openFile === 'function') {
+          window.AntigravitySidecarNav.openFile(val);
+        } else {
+          window.location.href = getPageUrl('?file=' + encodeURIComponent(val));
+        }
+      }
+    }
+
+    // APERTURA FILE LOCALE
+    function triggerFileInput() {
+      document.getElementById("file-input").click();
+    }
+
+    async function handleFileSelect(e) {
+      const file = e.target.files[0];
+      if (file && file.name.endsWith('.docx')) {
+        isGdocMode = false;
+        clearGdocCss();
+        const cloudBadge = document.getElementById("gdoc-cloud-badge");
+        if (cloudBadge) cloudBadge.style.display = "none";
+        const buffer = await file.arrayBuffer();
+        showToast(`Apertura ${file.name}...`);
+        renderDocxBuffer(buffer, file.name);
+      }
+    }
+
+    // POPOLA ELENCO FILE DISPONIBILI NEL WORKSPACE CON OPTGROUP
+    async function loadWorkspaceFileList() {
+      try {
+        let res = await fetch(getApiUrl('api/list-docs?meta=1'));
+        if (!res.ok) {
+          res = await fetch(getApiUrl('api/list-docs'));
+        }
+        if (res.ok) {
+          const raw = await res.json();
+          const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.files) ? raw.files : []);
+          const files = list.map(item => (typeof item === 'string' ? item : (item.path || item.fullPath || item.name))).filter(Boolean);
+          const sel = document.getElementById("doc-selector");
+          if (sel) {
+            sel.innerHTML = "";
+
+            if (isGdocMode && currentGdocId) {
+              const grpCloud = document.createElement("optgroup");
+              grpCloud.label = "☁️ Google Docs Cloud";
+              grpCloud.setAttribute("data-gdoc-group", "1");
+              const optCloud = document.createElement("option");
+              optCloud.value = `gdoc:${currentGdocId}`;
+              optCloud.innerText = `☁️ ${currentGdocTitle || currentGdocId}`;
+              optCloud.selected = true;
+              grpCloud.appendChild(optCloud);
+              sel.appendChild(grpCloud);
+            }
+
+            const wordDocs = files.filter(f => f.toLowerCase().endsWith('.docx'));
+            const otherDocs = files.filter(f => !f.toLowerCase().endsWith('.docx'));
+
+            const matchedWord = wordDocs.find(f => normalizeDocPath(f) === normalizeDocPath(currentDocxFilename))
+              || wordDocs.find(f => isSameDocFile(f, currentDocxFilename));
+            if (matchedWord && !currentDocxFilename.includes('/') && !currentDocxFilename.includes('\\')) {
+              currentDocxFilename = matchedWord;
+            }
+            if (!isGdocMode && currentDocxFilename && currentDocxFilename.toLowerCase().endsWith('.docx') && !matchedWord) {
+              wordDocs.unshift(currentDocxFilename);
+            }
+
+            if (wordDocs.length > 0) {
+              const grpWord = document.createElement("optgroup");
+              grpWord.label = "Documenti Word (.docx)";
+              wordDocs.forEach(f => {
+                const opt = document.createElement("option");
+                opt.value = f;
+                opt.innerText = f;
+                if (!isGdocMode && (f === currentDocxFilename || f === matchedWord)) opt.selected = true;
+                grpWord.appendChild(opt);
+              });
+              sel.appendChild(grpWord);
+            }
+
+            if (otherDocs.length > 0) {
+              const grpOther = document.createElement("optgroup");
+              grpOther.label = "Altri formati (apri nel viewer dedicato)";
+              otherDocs.forEach(f => {
+                const opt = document.createElement("option");
+                opt.value = f;
+                opt.innerText = f;
+                grpOther.appendChild(opt);
+              });
+              sel.appendChild(grpOther);
+            }
+          }
+        }
+      } catch (e) {
+        console.warn("Impossibile elencare file workspace:", e);
+      }
+    }
+
+    // LIVE HOT-RELOAD VIA SSE (CONDIVISO CON shared_nav.js)
+    function handleIncomingSseEvent(rawPayload, forcedEventName = "") {
+      try {
+        const data = typeof rawPayload === "string" ? JSON.parse(rawPayload) : (rawPayload || {});
+        const evType = forcedEventName || data.event || data.type || "";
+
+        if (isGdocMode) {
+          if (evType === "cloud_changed") {
+            const payloadId = extractGdocIdFromValue(data.id || data.docId || "");
+            if (payloadId && payloadId === currentGdocId) {
+              if (data.revisionId && currentRevisionId && String(data.revisionId) === String(currentRevisionId)) {
+                return;
+              }
+              if (!isDirty) {
+                pullGdoc(currentGdocId, { silent: true, force: true });
+              } else {
+                showRemoteGdocBanner("☁️ Nuova versione su Google Docs disponibile.");
+              }
+            }
+          }
+          return;
+        }
+
+        if (evType === "file_changed" && (data.file === currentDocxFilename || isSameDocFile(data.file, currentDocxFilename))) {
+          if (!isDirty) {
+            showToast("Modifica esterna rilevata: aggiorno...");
+            fetchAndRenderDocx(currentDocxFilename);
+          }
+        }
+      } catch (e) {}
+    }
+
+    function initSSE() {
+      try {
+        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+          ? window.AntigravitySidecarNav.getSse()
+          : new EventSource(getApiUrl('api/events'));
+        if (sse) {
+          sse.addEventListener('message', (event) => {
+            handleIncomingSseEvent(event && event.data);
+          });
+          sse.addEventListener('cloud_changed', (event) => {
+            handleIncomingSseEvent(event && event.data, 'cloud_changed');
+          });
+        } else if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.onSse === 'function') {
+          window.AntigravitySidecarNav.onSse('file_changed', (data) => handleIncomingSseEvent(data, 'file_changed'));
+          window.AntigravitySidecarNav.onSse('cloud_changed', (data) => handleIncomingSseEvent(data, 'cloud_changed'));
+        }
+      } catch (e) {
+        console.warn("SSE offline:", e);
+      }
+    }
+
+    function protectPageFieldNode(el, fieldClass) {
+      if (!el) return;
+      if (fieldClass) el.classList.add(fieldClass);
+      el.contentEditable = "false";
+      el.setAttribute("contenteditable", "false");
+      el.style.userSelect = "none";
+      el.style.webkitUserSelect = "none";
+    }
+
+    function makeProtectedPageSpan(value, fieldType) {
+      const span = document.createElement("span");
+      span.className = fieldType === "NUMPAGES" ? "docx-num-pages" : "docx-page-num";
+      span.setAttribute("data-field", fieldType);
+      span.textContent = String(value);
+      protectPageFieldNode(span);
+      return span;
+    }
+
+    // POPOLAMENTO DINAMICO CAMPI PAGE / NUMPAGES IN HEADER E FOOTER
+    function populatePageNumberFields(sections) {
+      const totalPages = sections.length;
+      sections.forEach((sec, idx) => {
+        const pageNum = idx + 1;
+        const hfElements = sec.querySelectorAll("header, footer");
+        hfElements.forEach(hf => {
+          hf.querySelectorAll('[data-field="PAGE"], .docx-page-num').forEach(el => {
+            el.textContent = String(pageNum);
+            protectPageFieldNode(el, "docx-page-num");
+          });
+          hf.querySelectorAll('[data-field="NUMPAGES"], .docx-num-pages').forEach(el => {
+            el.textContent = String(totalPages);
+            protectPageFieldNode(el, "docx-num-pages");
+          });
+
+          const blocks = hf.querySelectorAll("p, td, th, div");
+          blocks.forEach(block => {
+            const spans = Array.from(block.querySelectorAll(":scope > span"));
+            for (let i = 0; i < spans.length; i++) {
+              const cur = spans[i];
+              const next = spans[i + 1];
+              if (cur.getAttribute("contenteditable") === "false" || (next && next.getAttribute("contenteditable") === "false")) {
+                continue;
+              }
+              const curTxt = cur.textContent || "";
+              const nextTxt = next ? (next.textContent || "") : "";
+
+              if (/(?:Pagina|Pag\.|Page)\s+$/i.test(curTxt) && next && /^\s*(?:di|of|\/)\s*$/i.test(nextTxt)) {
+                cur.textContent = curTxt;
+                cur.appendChild(makeProtectedPageSpan(pageNum, "PAGE"));
+                next.textContent = nextTxt.replace(/\s+$/, " ");
+                next.appendChild(makeProtectedPageSpan(totalPages, "NUMPAGES"));
+                i++;
+                continue;
+              }
+            }
+
+            const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, null);
+            const textMatches = [];
+            let node;
+            while ((node = walker.nextNode())) {
+              if (node.parentElement && node.parentElement.closest('[contenteditable="false"]')) continue;
+              const val = node.nodeValue || "";
+              if (/\b(Pagina|Pag\.|Page)\s{2,}(di|of|\/)(?:\s|$)/i.test(val)) {
+                textMatches.push(node);
+              }
+            }
+            textMatches.forEach(tNode => {
+              const val = tNode.nodeValue || "";
+              const regex = /\b(Pagina|Pag\.|Page)\s{2,}(di|of|\/)(\s*)/gi;
+              const frag = document.createDocumentFragment();
+              let lastIdx = 0;
+              let match;
+              while ((match = regex.exec(val)) !== null) {
+                if (match.index > lastIdx) {
+                  frag.appendChild(document.createTextNode(val.slice(lastIdx, match.index)));
+                }
+                const [, pWord, sepWord, trail] = match;
+                frag.appendChild(document.createTextNode(`${pWord} `));
+                frag.appendChild(makeProtectedPageSpan(pageNum, "PAGE"));
+                frag.appendChild(document.createTextNode(` ${sepWord} `));
+                frag.appendChild(makeProtectedPageSpan(totalPages, "NUMPAGES"));
+                if (trail && trail.length > 1) {
+                  frag.appendChild(document.createTextNode(trail.slice(1)));
+                }
+                lastIdx = regex.lastIndex;
+              }
+              if (lastIdx < val.length) {
+                frag.appendChild(document.createTextNode(val.slice(lastIdx)));
+              }
+              if (tNode.parentNode) {
+                tNode.parentNode.replaceChild(frag, tNode);
+              }
+            });
+          });
+        });
+      });
+    }
+
+    // =========================================================================
+    // MOTORE INTERAZIONE WYSIWYG STILE MICROSOFT WORD
+    // =========================================================================
+    let selectedDocImg = null;
+    let imgResizeDrag = null;
+    let tableColResizeState = null;
+    let ribbonSyncRaf = null;
+
+    function enhanceRenderedElements(container) {
+      if (!container) container = document.getElementById("document-container");
+      if (!container) return;
+
+      container.querySelectorAll("section.docx img").forEach(img => {
+        img.setAttribute("draggable", "false");
+        img.draggable = false;
+      });
+
+      container.querySelectorAll("section.docx a").forEach(a => {
+        a.setAttribute("title", "Ctrl+Click per aprire il collegamento");
+      });
+
+      container.querySelectorAll("section.docx td, section.docx th, section.docx p").forEach(el => {
+        if (
+          el.childNodes.length === 0 &&
+          !el.querySelector("img, input, hr, table, br")
+        ) {
+          el.appendChild(document.createElement("br"));
+        }
+      });
+    }
+
+    function updateImageSelectionOverlay() {
+      const overlay = document.getElementById("img-selection-overlay");
+      const workspace = document.getElementById("word-workspace");
+      if (!overlay || !workspace) return;
+      if (!selectedDocImg || !selectedDocImg.isConnected) {
+        overlay.classList.remove("visible");
+        selectedDocImg = null;
+        return;
+      }
+      const wsRect = workspace.getBoundingClientRect();
+      const imgRect = selectedDocImg.getBoundingClientRect();
+      const left = (imgRect.left - wsRect.left) + workspace.scrollLeft;
+      const top = (imgRect.top - wsRect.top) + workspace.scrollTop;
+      overlay.style.left = `${left}px`;
+      overlay.style.top = `${top}px`;
+      overlay.style.width = `${Math.max(12, imgRect.width)}px`;
+      overlay.style.height = `${Math.max(12, imgRect.height)}px`;
+      overlay.classList.add("visible");
+    }
+
+    function selectDocImage(img) {
+      if (!img || !img.closest("section.docx")) return;
+      selectedDocImg = img;
+      const sel = window.getSelection();
+      if (sel) sel.removeAllRanges();
+      updateImageSelectionOverlay();
+    }
+
+    function clearImageSelection() {
+      selectedDocImg = null;
+      const overlay = document.getElementById("img-selection-overlay");
+      if (overlay) overlay.classList.remove("visible");
+    }
+
+    function placeCaretInElement(targetEl, atEnd = false) {
+      if (!targetEl) return;
+      const sec = targetEl.closest("section.docx");
+      if (sec && document.activeElement !== sec) {
+        sec.focus({ preventScroll: true });
+      }
+      const firstBlock = targetEl.matches("td, th")
+        ? (targetEl.querySelector("p, h1, h2, h3, h4, h5, h6, div") || targetEl)
+        : targetEl;
+
+      if (firstBlock.childNodes.length === 0) {
+        firstBlock.appendChild(document.createElement("br"));
+      }
+
+      const sel = window.getSelection();
+      if (!sel) return;
+      const range = document.createRange();
+      const walker = document.createTreeWalker(firstBlock, NodeFilter.SHOW_TEXT, null);
+      let textNode = null;
+      let n;
+      while ((n = walker.nextNode())) {
+        textNode = n;
+        if (!atEnd) break;
+      }
+      if (textNode) {
+        const offset = atEnd ? (textNode.nodeValue ? textNode.nodeValue.length : 0) : 0;
+        range.setStart(textNode, offset);
+        range.collapse(true);
+      } else {
+        range.setStart(firstBlock, 0);
+        range.collapse(true);
+      }
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+
+    function getCellLogicalColIndex(cell) {
+      const row = cell.parentElement;
+      if (!row) return 0;
+      let idx = 0;
+      for (const sibling of row.children) {
+        if (sibling === cell) {
+          return idx + ((cell.colSpan || 1) - 1);
+        }
+        idx += (sibling.colSpan || 1);
+      }
+      return idx;
+    }
+
+    function ensureTableColgroup(table) {
+      const firstRow = table.querySelector("tr");
+      if (!firstRow) return [];
+      const firstCells = Array.from(firstRow.querySelectorAll(":scope > td, :scope > th"));
+      const totalCols = firstCells.reduce((sum, c) => sum + (c.colSpan || 1), 0);
+      let colgroup = table.querySelector(":scope > colgroup");
+      if (!colgroup && totalCols > 0) {
+        colgroup = document.createElement("colgroup");
+        for (let i = 0; i < totalCols; i++) {
+          colgroup.appendChild(document.createElement("col"));
+        }
+        table.insertBefore(colgroup, table.firstChild);
+      }
+      return colgroup ? Array.from(colgroup.querySelectorAll("col")) : [];
+    }
+
+    function updateRibbonFromSelection() {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const anchor = sel.anchorNode;
+      if (!anchor) return;
+      const anchorEl = anchor.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor;
+      const sec = anchorEl ? anchorEl.closest("#document-container section.docx") : null;
+      if (!sec) return;
+
+      const cmds = [
+        "bold", "italic", "underline", "strikeThrough",
+        "justifyLeft", "justifyCenter", "justifyRight", "justifyFull",
+        "insertUnorderedList", "insertOrderedList"
+      ];
+      const cmdStates = {};
+      cmds.forEach(cmd => {
+        let active = false;
+        try { active = document.queryCommandState(cmd); } catch (_) {}
+        cmdStates[cmd] = active;
+      });
+
+      const blockEl = anchorEl.closest("p, h1, h2, h3, h4, h5, h6, blockquote, li, td, th");
+      if (!cmdStates.justifyLeft && !cmdStates.justifyCenter && !cmdStates.justifyRight && !cmdStates.justifyFull && blockEl) {
+        const align = window.getComputedStyle(blockEl).textAlign;
+        if (align === "center") cmdStates.justifyCenter = true;
+        else if (align === "right" || align === "end") cmdStates.justifyRight = true;
+        else if (align === "justify") cmdStates.justifyFull = true;
+        else cmdStates.justifyLeft = true;
+      }
+
+      document.querySelectorAll(".ribbon-btn[data-cmd]").forEach(btn => {
+        const cmd = btn.getAttribute("data-cmd");
+        btn.classList.toggle("active", Boolean(cmdStates[cmd]));
+      });
+
+      const styleBlock = anchorEl.closest("h1, h2, h3, blockquote, p");
+      let styleVal = "Normal";
+      if (styleBlock) {
+        const tag = styleBlock.tagName;
+        if (tag === "H1" || tag === "H2" || tag === "H3") styleVal = tag;
+        else if (tag === "BLOCKQUOTE") styleVal = "Quote";
+      }
+      const s1 = document.getElementById("style-select");
+      const s2 = document.getElementById("popover-style-select");
+      if (s1 && s1.value !== styleVal) s1.value = styleVal;
+      if (s2 && s2.value !== styleVal) s2.value = styleVal;
+
+      let fontVal = "";
+      try { fontVal = document.queryCommandValue("fontName") || ""; } catch (_) {}
+      if (!fontVal && anchorEl) {
+        fontVal = window.getComputedStyle(anchorEl).fontFamily || "";
+      }
+      const primaryFont = fontVal.split(",")[0].replace(/['"]/g, "").trim().toLowerCase();
+      const f1 = document.getElementById("font-family-select");
+      const f2 = document.getElementById("popover-font-select");
+      if (f1 && primaryFont) {
+        const matchedOpt = Array.from(f1.options).find(o => o.value.toLowerCase() === primaryFont);
+        if (matchedOpt) {
+          f1.value = matchedOpt.value;
+          if (f2) f2.value = matchedOpt.value;
+        }
+      }
+
+      const sizeSelect = document.getElementById("font-size-select");
+      if (sizeSelect) {
+        let sizeIdx = "";
+        try { sizeIdx = String(document.queryCommandValue("fontSize") || ""); } catch (_) {}
+        if (!["1", "2", "3", "4", "5", "6", "7"].includes(sizeIdx) && anchorEl) {
+          const px = parseFloat(window.getComputedStyle(anchorEl).fontSize) || 14.67;
+          const pt = px * 0.75;
+          const ptMap = [
+            { idx: "1", pt: 9 },
+            { idx: "2", pt: 10 },
+            { idx: "3", pt: 11 },
+            { idx: "4", pt: 12 },
+            { idx: "5", pt: 14 },
+            { idx: "6", pt: 18 },
+            { idx: "7", pt: 24 }
+          ];
+          let best = ptMap[2];
+          let bestDiff = Infinity;
+          ptMap.forEach(item => {
+            const diff = Math.abs(pt - item.pt);
+            if (diff < bestDiff) {
+              bestDiff = diff;
+              best = item;
+            }
+          });
+          sizeIdx = best.idx;
+        }
+        if (sizeIdx && sizeSelect.value !== sizeIdx) {
+          sizeSelect.value = sizeIdx;
+        }
+      }
+    }
+
+    function initWysiwygInteractions() {
+      const container = document.getElementById("document-container");
+      const workspace = document.getElementById("word-workspace");
+      const overlay = document.getElementById("img-selection-overlay");
+      if (!container || !workspace) return;
+
+      // 1. Selezione immagini, link Ctrl+Click, click su celle/paragrafi vuoti
+      container.addEventListener("click", (e) => {
+        const link = e.target.closest("section.docx a");
+        if (link) {
+          e.preventDefault();
+          if (e.ctrlKey || e.metaKey) {
+            const rawHref = link.getAttribute("href");
+            if (rawHref && rawHref !== "#") {
+              window.open(link.href, "_blank", "noopener,noreferrer");
+            }
+          }
+          clearImageSelection();
+          return;
+        }
+
+        const img = e.target.closest("section.docx img");
+        if (img) {
+          e.preventDefault();
+          e.stopPropagation();
+          selectDocImage(img);
+          return;
+        }
+
+        clearImageSelection();
+
+        const emptyTarget = e.target.closest("section.docx td, section.docx th, section.docx p");
+        if (emptyTarget && !emptyTarget.textContent.trim() && !emptyTarget.querySelector("img, input, table")) {
+          placeCaretInElement(emptyTarget);
+        }
+      });
+
+      container.addEventListener("dragstart", (e) => {
+        if (e.target && e.target.closest("section.docx img")) {
+          e.preventDefault();
+        }
+      });
+
+      // Deselezione immagine cliccando sul desk esterno
+      workspace.addEventListener("click", (e) => {
+        if (!e.target.closest("section.docx img") && !e.target.closest("#img-selection-overlay")) {
+          clearImageSelection();
+        }
+      });
+
+      workspace.addEventListener("scroll", () => {
+        if (selectedDocImg) updateImageSelectionOverlay();
+      }, { passive: true });
+
+      window.addEventListener("resize", () => {
+        if (selectedDocImg) updateImageSelectionOverlay();
+      });
+
+      // 2. Maniglie resize immagine
+      if (overlay) {
+        overlay.querySelectorAll(".img-resize-handle").forEach(handle => {
+          handle.addEventListener("mousedown", (e) => {
+            if (!selectedDocImg) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const zoomFactor = currentZoom || 1;
+            const rect = selectedDocImg.getBoundingClientRect();
+            const cssW = selectedDocImg.offsetWidth || (rect.width / zoomFactor);
+            const cssH = selectedDocImg.offsetHeight || (rect.height / zoomFactor);
+            imgResizeDrag = {
+              corner: handle.getAttribute("data-corner"),
+              startX: e.clientX,
+              startCssW: cssW,
+              startCssH: cssH,
+              aspect: cssH > 0 ? (cssW / cssH) : 1,
+              zoomFactor,
+              changed: false
+            };
+          });
+        });
+      }
+
+      // 3. Hover & Drag resize colonne tabelle
+      container.addEventListener("mousemove", (e) => {
+        if (tableColResizeState || imgResizeDrag) return;
+        const cell = e.target.closest("section.docx td, section.docx th");
+        if (!cell) {
+          document.body.classList.remove("col-resize-hover");
+          return;
+        }
+        const rect = cell.getBoundingClientRect();
+        const nearRightEdge = Math.abs(rect.right - e.clientX) <= 5;
+        document.body.classList.toggle("col-resize-hover", nearRightEdge);
+      });
+
+      container.addEventListener("mouseleave", () => {
+        if (!tableColResizeState) {
+          document.body.classList.remove("col-resize-hover");
+        }
+      });
+
+      container.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        const cell = e.target.closest("section.docx td, section.docx th");
+        if (!cell) return;
+        const rect = cell.getBoundingClientRect();
+        if (Math.abs(rect.right - e.clientX) > 5) return;
+
+        const table = cell.closest("table");
+        if (!table) return;
+
+        e.preventDefault();
+        clearImageSelection();
+
+        const cols = ensureTableColgroup(table);
+        const colIdx = getCellLogicalColIndex(cell);
+        const zoomFactor = currentZoom || 1;
+        const startWidth = rect.width / zoomFactor;
+
+        tableColResizeState = {
+          table,
+          cols,
+          colIdx,
+          startX: e.clientX,
+          startWidth,
+          lastWidth: Math.round(startWidth),
+          zoomFactor
+        };
+        document.body.classList.add("col-resize-hover", "col-resize-active");
+      });
+
+      window.addEventListener("mousemove", (e) => {
+        if (imgResizeDrag && selectedDocImg) {
+          const dx = e.clientX - imgResizeDrag.startX;
+          const dir = (imgResizeDrag.corner === "ne" || imgResizeDrag.corner === "se") ? 1 : -1;
+          const newW = Math.max(24, Math.round(imgResizeDrag.startCssW + (dx * dir) / imgResizeDrag.zoomFactor));
+          const newH = Math.max(24, Math.round(newW / imgResizeDrag.aspect));
+          if (newW !== Math.round(imgResizeDrag.startCssW)) {
+            imgResizeDrag.changed = true;
+          }
+          selectedDocImg.style.width = `${newW}px`;
+          selectedDocImg.style.height = `${newH}px`;
+          updateImageSelectionOverlay();
+          return;
+        }
+
+        if (tableColResizeState) {
+          const st = tableColResizeState;
+          const dx = (e.clientX - st.startX) / st.zoomFactor;
+          const newW = Math.max(30, Math.round(st.startWidth + dx));
+          st.lastWidth = newW;
+          if (st.cols[st.colIdx]) {
+            st.cols[st.colIdx].style.width = `${newW}px`;
+          }
+          st.table.querySelectorAll("tr").forEach(row => {
+            let logicalIdx = 0;
+            for (const c of row.children) {
+              const span = c.colSpan || 1;
+              if (span === 1 && logicalIdx === st.colIdx) {
+                c.style.width = `${newW}px`;
+                break;
+              }
+              logicalIdx += span;
+            }
+          });
+        }
+      });
+
+      window.addEventListener("mouseup", () => {
+        if (imgResizeDrag) {
+          const wasChanged = imgResizeDrag.changed;
+          imgResizeDrag = null;
+          if (wasChanged) {
+            flushPendingHistory();
+            setSaveStatus("unsaved");
+            commitHistorySnapshot();
+          }
+          updateImageSelectionOverlay();
+        }
+        if (tableColResizeState) {
+          const wasChanged = tableColResizeState.lastWidth !== Math.round(tableColResizeState.startWidth);
+          tableColResizeState = null;
+          document.body.classList.remove("col-resize-hover", "col-resize-active");
+          if (wasChanged) {
+            flushPendingHistory();
+            setSaveStatus("unsaved");
+            commitHistorySnapshot();
+          }
+        }
+      });
+
+      // 4. Tastiera: Delete/Backspace immagine, Escape, Tab/Shift+Tab in tabelle e liste
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          clearImageSelection();
+          return;
+        }
+
+        if (selectedDocImg && (e.key === "Delete" || e.key === "Backspace")) {
+          const activeTag = document.activeElement ? document.activeElement.tagName : "";
+          if (activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA") return;
+          e.preventDefault();
+          flushPendingHistory();
+          const sec = selectedDocImg.closest("section.docx");
+          selectedDocImg.remove();
+          clearImageSelection();
+          setSaveStatus("unsaved");
+          updateWordCount();
+          commitHistorySnapshot();
+          if (sec) sec.focus({ preventScroll: true });
+          return;
+        }
+
+        if (e.key === "Tab") {
+          const sel = window.getSelection();
+          if (!sel || sel.rangeCount === 0) return;
+          const anchor = sel.anchorNode;
+          const anchorEl = anchor ? (anchor.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor) : null;
+          if (!anchorEl || !anchorEl.closest("#document-container section.docx")) return;
+
+          const cell = anchorEl.closest("td, th");
+          if (cell) {
+            e.preventDefault();
+            const table = cell.closest("table");
+            if (!table) return;
+            const cells = Array.from(table.querySelectorAll("td, th")).filter(c => c.closest("table") === table);
+            const idx = cells.indexOf(cell);
+            if (idx === -1) return;
+            const targetCell = e.shiftKey ? cells[idx - 1] : cells[idx + 1];
+            if (targetCell) {
+              placeCaretInElement(targetCell);
+            }
+            return;
+          }
+
+          const listItem = anchorEl.closest("li");
+          if (listItem) {
+            e.preventDefault();
+            execCmd(e.shiftKey ? "outdent" : "indent");
+          }
+        }
+      });
+
+      // 5. Sync Ribbon in tempo reale su selectionchange (rAF throttled)
+      document.addEventListener("selectionchange", () => {
+        if (ribbonSyncRaf) cancelAnimationFrame(ribbonSyncRaf);
+        ribbonSyncRaf = requestAnimationFrame(() => {
+          ribbonSyncRaf = null;
+          updateRibbonFromSelection();
+        });
+      });
+    }
+
+    // AVVIO APPLICAZIONE: RENDERING ISTANTANEO IN MEMORIA!
+    window.addEventListener("DOMContentLoaded", () => {
+      if (isEmbedMode) {
+        document.body.classList.add("embed-mode");
+        const workspace = document.getElementById("word-workspace");
+        if (workspace && window.ResizeObserver) {
+          let resizeRaf = null;
+          const ro = new ResizeObserver(() => {
+            if (resizeRaf) cancelAnimationFrame(resizeRaf);
+            resizeRaf = requestAnimationFrame(() => {
+              if (!userOverrodeZoom && document.querySelector("#document-container section.docx")) {
+                const nextZoom = computeEmbedAutoFitZoom();
+                if (Math.abs(nextZoom - currentZoom) >= 0.01) {
+                  currentZoom = nextZoom;
+                  applyZoom();
+                }
+              }
+            });
+          });
+          ro.observe(workspace);
+        }
+        window.addEventListener("message", (ev) => {
+          if (ev.data && ev.data.type === "split-pane-resized" && !userOverrodeZoom) {
+            if (document.querySelector("#document-container section.docx")) {
+              currentZoom = computeEmbedAutoFitZoom();
+              applyZoom();
+            }
+          }
+        });
+      }
+      applyTableGridlinesState();
+      const gdocCtx = detectGdocContext();
+      if (gdocCtx.isGdoc) {
+        isGdocMode = true;
+        currentGdocId = gdocCtx.gdocId;
+        updateGdocHeaderUI("Caricamento Google Docs...", "");
+        console.log("[GDOC APP] Avvio modalità polimorfica Google Docs Cloud:", currentGdocId);
+        pullGdoc(currentGdocId);
+      } else {
+        const params = new URLSearchParams(window.location.search);
+        const queryFile = params.get("file") || params.get("docx");
+        if (queryFile) {
+          currentDocxFilename = queryFile;
+        } else if (window.INITIAL_DOCX_FILENAME) {
+          currentDocxFilename = window.INITIAL_DOCX_FILENAME;
+        }
+
+        if (window.INITIAL_DOCX_BASE64 && window.INITIAL_DOCX_BASE64.length > 500 && (!queryFile || isSameDocFile(queryFile, window.INITIAL_DOCX_FILENAME))) {
+          console.log("[WORD APP] Rendering immediato da buffer inlined in memoria...");
+          const filename = currentDocxFilename || window.INITIAL_DOCX_FILENAME;
+          renderDocxFromBase64(window.INITIAL_DOCX_BASE64, filename);
+        } else {
+          console.log("[WORD APP] Fetch fallback per file:", currentDocxFilename);
+          fetchAndRenderDocx(currentDocxFilename);
+        }
+      }
+
+      window.addEventListener("focus", () => {
+        if (isGdocMode && currentGdocId) {
+          pingGdocPresence("update");
+        }
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (isGdocMode && currentGdocId && !document.hidden) {
+          pingGdocPresence("update");
+        }
+      });
+
+      window.addEventListener("resize", () => {
+        if (isGdocMode) {
+          scheduleGdocPageGuidesUpdate();
+        }
+      });
+
+      loadWorkspaceFileList();
+      initSSE();
+      initWysiwygInteractions();
+    });
+  </script>
+</body>
+</html>

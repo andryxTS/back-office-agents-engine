@@ -1,0 +1,54 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Dott.ssa Elisa Predonzani (Studio Trea)
+N:Predonzani;Elisa;;Dott.ssa;
+ORG:Studio Trea
+TITLE:Commercialista & Consulente Fiscale Fiduciario
+EMAIL;TYPE=WORK:e.predonzani@studiotrea.net
+ROLE:Consulente Fiscale e Contabile
+ADR;TYPE=WORK:;;Trieste;TS;34100;Italia
+NOTE:Commercialista di riferimento per Studio / Attività Andrea Sergon. Gestione contabilità, modello Redditi, F24, adempimenti P.IVA (Ateco 62.10.00 e 85.52.01)
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+FN:Mario Rossi
+N:Rossi;Mario;;;
+ORG:Termoidraulica Rossi S.r.l.
+TITLE:Titolare & Responsabile Tecnico
+TEL;TYPE=CELL,VOICE:+39 340 1234567
+EMAIL;TYPE=WORK:mario.rossi@termoidraulicarossi.it
+EMAIL;TYPE=PEC:termoidraulicarossi@pec.it
+ADR;TYPE=WORK:;;Via Roma 45;Padova;PD;35100;Italia
+X-PIVA:01234567891
+NOTE:P.IVA: 01234567891 - Referente generale contratti e cantieri
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+FN:Dott. Luigi Bianchi
+N:Bianchi;Luigi;;Dott.;
+ORG:Studio Commerciale Bianchi & Associati
+TITLE:Commercialista & Revisore Legale
+TEL;TYPE=WORK,VOICE:049 887766
+TEL;TYPE=CELL,VOICE:+39 348 7654321
+EMAIL;TYPE=WORK:luigi.bianchi@studiobianchi.it
+EMAIL;TYPE=PEC:luigi.bianchi@pec.it
+ADR;TYPE=WORK:;;Corso del Popolo 12;Padova;PD;35121;Italia
+X-CF:BNCLGU70A01G224X
+NOTE:C.F.: BNCLGU70A01G224X - Consulente fiscale e contabile aziendale
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+FN:Studio Tecnico Verdi (Ing. Marco Verdi)
+N:Verdi;Marco;;Ing.;
+ORG:Studio Tecnico Ingegneria Verdi
+TITLE:Ingegnere Termotecnico & Progettista
+TEL;TYPE=WORK,VOICE:049 998877
+EMAIL;TYPE=WORK:marco.verdi@studiotecnicoverdi.it
+EMAIL;TYPE=PEC:studiotecnicoverdi@pec.it
+ADR;TYPE=WORK:;;Via Trieste 80;Vicenza;VI;36100;Italia
+X-PIVA:09876543210
+NOTE:P.IVA: 09876543210 - Progettazione impianti di climatizzazione e relazioni Legge 10
+END:VCARD

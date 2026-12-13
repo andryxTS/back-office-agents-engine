@@ -1,0 +1,112 @@
+BEGIN:VCARD
+VERSION:3.0
+N:Capocantiere;Marco;;;
+FN:Marco Capocantiere
+ORG:Termoidraulica Rossi S.r.l.
+TITLE:Capocantiere Responsabile Impianti
+TEL;TYPE=CELL,VOICE:+39 338 9911223
+EMAIL;TYPE=WORK:marco.cantiere@termoidraulicarossi.it
+NOTE:Referente cantiere Villa Bianchi e cantieri Padova Nord
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+N:Forniture;IdroMarket;;;S.r.l.
+FN:IdroMarket Forniture S.r.l.
+ORG:IdroMarket Forniture S.r.l.
+TITLE:Fornitore Materiale Idraulico & Caldaie
+TEL;TYPE=WORK,VOICE:049 778899
+EMAIL;TYPE=WORK:ordini@idromarket.it
+EMAIL;TYPE=X-PEC:idromarket@pec.it
+ADR;TYPE=WORK:;;Via Industria 8;Padova;PD;35127;Italia
+NOTE:P.IVA: 01234567890 - Fornitore principale termoidraulica
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+N:Bianchi;Dott.ssa Laura;;;
+FN:Condominio Parco Verde (Dott.ssa Bianchi)
+ORG:Condominio Parco Verde
+TITLE:Amministratore Condominiale
+TEL;TYPE=WORK,VOICE:049 665544
+EMAIL;TYPE=WORK:studio.bianchi@condomini.it
+EMAIL;TYPE=X-PEC:bianchi@pec.it
+ADR;TYPE=WORK:;;Via dei Prati 15;Padova;PD;35100;Italia
+NOTE:Cod. Fiscale: 94002233445 - Cliente VIP Storico con franchigia 15 giorni
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+N:Rinaldi;Ing. Franco;;;
+FN:Edilizia Moderna Srl (Ing. Rinaldi)
+ORG:Edilizia Moderna Srl
+TITLE:Direttore Tecnico
+TEL;TYPE=WORK,VOICE:049 554433
+EMAIL;TYPE=WORK:amministrazione@ediliziamoderna.it
+EMAIL;TYPE=X-PEC:ediliziamoderna@pec.it
+ADR;TYPE=WORK:;;Viale Europa 100;Padova;PD;35100;Italia
+NOTE:P.IVA: 03322114455 - Cliente Standard (insoluto oltre 30gg con mora 2%)
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+N:Brambilla;Sig. Roberto;;;
+FN:Impresa Fallimentare Snc
+ORG:Impresa Fallimentare Snc
+TITLE:Titolare
+TEL;TYPE=WORK,VOICE:049 443322
+EMAIL;TYPE=WORK:info@impresafallimentare.it
+EMAIL;TYPE=X-PEC:impresafallimentare@pec.it
+ADR;TYPE=WORK:;;Via Sottoriva 3;Padova;PD;35100;Italia
+NOTE:P.IVA: 05522334411 - Categoria RISCHIO: insoluto > 90gg, blocco forniture e diffida PEC
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+N:Commerciale;Ufficio;;;
+FN:ElettroCablaggi Srl
+ORG:ElettroCablaggi Srl
+TITLE:Fornitore Quadri Elettrici e Cablaggi
+TEL;TYPE=WORK,VOICE:049 332211
+EMAIL;TYPE=WORK:fatture@elettrocablaggi.it
+EMAIL;TYPE=X-PEC:elettrocablaggisrl@pec.it
+ADR;TYPE=WORK:;;Via Elettronica 4;Padova;PD;35127;Italia
+NOTE:P.IVA: 03333333333 - Fornitore approvato distinta SEPA
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+N:Vendite;Ufficio;;;
+FN:Tubi & Raccordi SpA
+ORG:Tubi & Raccordi SpA
+TITLE:Fornitore Raccorderia e Tubazioni Rame/Multistrato
+TEL;TYPE=WORK,VOICE:049 221100
+EMAIL;TYPE=WORK:vendite@tubiraccordi.it
+EMAIL;TYPE=X-PEC:tubiraccordispa@pec.it
+ADR;TYPE=WORK:;;Via Metalmeccanica 12;Padova;PD;35127;Italia
+NOTE:P.IVA: 04444444444 - Fornitore approvato distinta SEPA
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+N:Protocollo Generale;Comune di Padova;;;
+FN:Comune di Padova - Protocollo Generale
+ORG:Comune di Padova
+TITLE:Settore LL.PP. e Manutenzione Edifici Scolastici
+TEL;TYPE=WORK,VOICE:049 8205111
+EMAIL;TYPE=X-PEC:protocollo@pec.comune.padova.it
+ADR;TYPE=WORK:;;Via del Municipio 1;Padova;PD;35122;Italia
+NOTE:Stazione Appaltante Gara Impianto Scuola De Amicis
+END:VCARD
+
+BEGIN:VCARD
+VERSION:3.0
+N:Polizze;Ufficio Sinistri e;;;
+FN:Assicurazioni Italiane S.p.A.
+ORG:Assicurazioni Italiane S.p.A.
+TITLE:Compagnia Assicuratrice Polizze RC Impresa
+TEL;TYPE=WORK,VOICE:02 889911
+EMAIL;TYPE=X-PEC:polizze@pec.assicurazioniitaliane.it
+ADR;TYPE=WORK:;;Corso Italia 50;Milano;MI;20122;Italia
+NOTE:Polizza RC n. 88392 oggetto di disdetta formale
+END:VCARD

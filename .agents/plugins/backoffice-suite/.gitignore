@@ -1,0 +1,9 @@
+node_modules/
+*.log
+_tmp_*
+
+# Mantieni i bundle self-contained tracciati per deployment zero-install sui PC clienti
+!dist/
+!dist/*.html
+!dist/desk.html
+!dist/reconciliation.html

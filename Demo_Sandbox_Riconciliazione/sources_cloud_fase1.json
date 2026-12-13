@@ -1,0 +1,86 @@
+{
+  "profile_name": "cloud_gsheets_xml_fase1",
+  "company": {
+    "name": "Nordica Servizi & Forniture S.r.l.",
+    "vat": "IT02468135790",
+    "iban": "IT79B0200812310000104567890",
+    "bic": "UNCRITM1XXX",
+    "email": "amministrazione@nordicaservizi.it",
+    "pec": "amministrazione@pec.nordicaservizi.it",
+    "address": "Viale dell'Industria 28, Udine",
+    "phone": "0432 901122"
+  },
+  "writeback": {
+    "type": "google_sheets",
+    "spreadsheet_id": "1j0xBItVDY4cEar4cFwvHB0mF-BdyV2O8vOb-ajQqBTc",
+    "sheet": "Stato_Fatture_fase1",
+    "match_col": "Numero Fattura",
+    "target_col": "Stato"
+  },
+  "sources": {
+    "counterparties": {
+      "type": "json",
+      "path": "Condivisi/anagrafiche.json"
+    },
+    "orders": {
+      "type": "google_sheets",
+      "spreadsheet_id": "1j0xBItVDY4cEar4cFwvHB0mF-BdyV2O8vOb-ajQqBTc",
+      "range": "Ordini_fase1!A1:J50",
+      "columns": {
+        "order_id": "Codice Ordine",
+        "direction": "Tipo",
+        "counterparty_name": "Cliente/Fornitore",
+        "order_date": "Data Ordine",
+        "delivery_date": "Data Consegna",
+        "amount_net": "Imponibile",
+        "amount_gross": "Totale Ivato",
+        "status": "Stato Lavoro",
+        "invoice_ref": "Rif. Fattura",
+        "notes": "Note"
+      }
+    },
+    "invoices": {
+      "type": "fatturapa_folder",
+      "path": "Profilo_2_Cloud_XML/Fatture_XML_fase1",
+      "direction_rules": {
+        "my_vat": "IT02468135790"
+      },
+      "status_overlay": {
+        "type": "google_sheets",
+        "spreadsheet_id": "1j0xBItVDY4cEar4cFwvHB0mF-BdyV2O8vOb-ajQqBTc",
+        "range": "Stato_Fatture_fase1!A1:E50",
+        "doc_col": "Numero Fattura",
+        "status_col": "Stato"
+      }
+    },
+    "payments": {
+      "type": "bank_csv",
+      "path": "Condivisi/Estratto_Conto_Banca_fase1.csv",
+      "delimiter": ";",
+      "columns": {
+        "payment_id": "ID Movimento",
+        "value_date": "Data Valuta",
+        "counterparty_hint": "Controparte",
+        "amount": "Importo",
+        "description": "Causale"
+      }
+    },
+    "recurring_dues": {
+      "type": "google_sheets",
+      "spreadsheet_id": "1j0xBItVDY4cEar4cFwvHB0mF-BdyV2O8vOb-ajQqBTc",
+      "range": "Scadenze_Fisse!A1:F30",
+      "columns": {
+        "due_id": "Codice",
+        "title": "Descrizione",
+        "due_date": "Scadenza",
+        "amount": "Importo",
+        "category": "Categoria",
+        "status": "Stato"
+      }
+    },
+    "comm_history": {
+      "type": "eml_folder",
+      "path": "Condivisi/Storico_Comunicazioni_fase1"
+    }
+  }
+}

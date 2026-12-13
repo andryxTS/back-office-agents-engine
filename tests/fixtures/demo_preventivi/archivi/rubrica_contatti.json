@@ -1,0 +1,93 @@
+{
+  "schema_version": "1.0",
+  "archive_type": "rubrica_contatti",
+  "updated_at": "2026-11-24T12:07:35",
+  "items": [
+    {
+      "id": "cnt_studio_trea_dott_ssa_elisa_predo",
+      "tipo": "azienda",
+      "nome_display": "Studio Trea — Dott.ssa Elisa Predonzani",
+      "ragione_sociale": "Studio Trea",
+      "nome": "Elisa",
+      "cognome": "Predonzani",
+      "ruoli": [
+        "consulente"
+      ],
+      "email": [
+        "e.predonzani@studiotrea.net"
+      ],
+      "pec": "",
+      "telefoni": [],
+      "indirizzo": "",
+      "partita_iva": "",
+      "codice_fiscale": "",
+      "codice_sdi": "",
+      "iban": "",
+      "condizioni_pagamento_gg": null,
+      "tag": [
+        "commercialista",
+        "fiscale"
+      ],
+      "note": "Consulente fiscale e contabile fiduciario per gestione P.IVA, modello Redditi e F24",
+      "attivo": true
+    },
+    {
+      "id": "cnt_demo_officina_furlan",
+      "tipo": "azienda",
+      "nome_display": "Officina Meccanica Furlan S.r.l.",
+      "ragione_sociale": "Officina Meccanica Furlan S.r.l.",
+      "nome": "Mario",
+      "cognome": "Furlan",
+      "ruoli": [
+        "cliente"
+      ],
+      "email": [
+        "mario.furlan@officinafurlan-demo.it"
+      ],
+      "pec": "",
+      "telefoni": [],
+      "indirizzo": "Via dell'Industria 14, Monfalcone (GO)",
+      "partita_iva": "",
+      "codice_fiscale": "",
+      "codice_sdi": "",
+      "iban": "",
+      "condizioni_pagamento_gg": 30,
+      "tag": [
+        "demo",
+        "preventivi_demo",
+        "cliente_storico"
+      ],
+      "note": "Cliente storico demo: tono confidenziale (si dà del tu), pagamento concordato 30gg D.F.",
+      "attivo": true
+    },
+    {
+      "id": "cnt_demo_edilizia_carso",
+      "tipo": "azienda",
+      "nome_display": "Edilizia Carso S.n.c.",
+      "ragione_sociale": "Edilizia Carso S.n.c.",
+      "nome": "Luca",
+      "cognome": "Bianchi",
+      "ruoli": [
+        "cliente"
+      ],
+      "email": [
+        "info@ediliziacarso-demo.it"
+      ],
+      "pec": "",
+      "telefoni": [],
+      "indirizzo": "Località Prosecco 88, Trieste (TS)",
+      "partita_iva": "",
+      "codice_fiscale": "",
+      "codice_sdi": "",
+      "iban": "",
+      "condizioni_pagamento_gg": 0,
+      "tag": [
+        "demo",
+        "preventivi_demo",
+        "insoluto"
+      ],
+      "note": "Demo alert insoluti: fattura precedente scaduta da 48 giorni — richiedere pagamento anticipato.",
+      "attivo": true
+    }
+  ]
+}

@@ -1,0 +1,118 @@
+{
+  "schema_version": "1.0",
+  "last_updated": "2026-11-11T10:00:00",
+  "onboarding_status": "COMPLETO",
+  "anagrafica": {
+    "ragione_sociale": "Termoidraulica Rossi S.r.l.",
+    "partita_iva": "02468135792",
+    "codice_fiscale": "02468135792",
+    "codice_destinatario_sdi": "M5UXCR1",
+    "regime_fiscale": "RF01",
+    "sede_legale": "Via dell'Artigianato 14, 35127 Padova (PD)",
+    "rappresentante_legale": "Mario Rossi",
+    "telefono": "049 8877665",
+    "email_amministrazione": "amministrazione@termoidraulicarossi.it",
+    "pec": "amm@pec.termoidraulicarossi.it",
+    "iban_principale": "IT60X0542811101000000123456",
+    "bic_swift": "BPPIITRRXXX",
+    "iban_principali": [
+      {
+        "etichetta": "Conto Operativo Ordinario",
+        "iban": "IT60X0542811101000000123456",
+        "banca": "Banca Popolare di Milano - Filiale Padova Est",
+        "bic": "BPPIITRRXXX"
+      }
+    ]
+  },
+  "canali_comunicazione": {
+    "email_ordinaria": {
+      "tipo": "imap_smtp",
+      "indirizzo_primario": "amministrazione@termoidraulicarossi.it",
+      "stato": "CONFIGURATO"
+    },
+    "pec": {
+      "indirizzo": "amm@pec.termoidraulicarossi.it",
+      "provider": "Aruba PEC",
+      "account_key": "termoidraulica_pec",
+      "cartella_locale_eml": "PEC_Archivio",
+      "stato": "CONFIGURATO"
+    },
+    "calendario_primario": {
+      "tipo": "google_calendar",
+      "account": "amministrazione@termoidraulicarossi.it",
+      "stato": "CONFIGURATO"
+    }
+  },
+  "fonti_dati_percorsi": {
+    "rubrica": {
+      "tipo": "vcard",
+      "percorso_file_vcf_o_csv": "Rubrica_Aziendale_Rossi.vcf",
+      "stato": "CONFIGURATO"
+    },
+    "rubrica_contatti": {
+      "tipo": "vcard",
+      "percorso_file_vcf_o_csv": "Rubrica_Aziendale_Rossi.vcf",
+      "stato": "CONFIGURATO"
+    },
+    "nas_archivio": {
+      "percorso_radice": "Documenti",
+      "indice_fts_attivo": true,
+      "stato": "CONFIGURATO"
+    },
+    "archivio_nas_aziendale": {
+      "percorso_radice": "Documenti",
+      "indice_fts_attivo": true,
+      "stato": "CONFIGURATO"
+    },
+    "scansioni_inbox": {
+      "percorso": "Documenti",
+      "stato": "CONFIGURATO"
+    },
+    "cartella_scansioni_multifunzione": {
+      "percorso": "Documenti",
+      "stato": "CONFIGURATO"
+    },
+    "cassetto_telegram": {
+      "percorso_inbox": "Inbox_Telegram",
+      "finestra_raggruppamento_sec": 180,
+      "stato": "CONFIGURATO"
+    },
+    "telegram_cassetto": {
+      "percorso_inbox": "Inbox_Telegram",
+      "finestra_raggruppamento_sec": 180,
+      "stato": "CONFIGURATO"
+    },
+    "database_sqlite_primario": {
+      "percorso": "termoidraulica.sqlite",
+      "stato": "CONFIGURATO"
+    },
+    "sqlite_db": {
+      "percorso": "termoidraulica.sqlite",
+      "stato": "CONFIGURATO"
+    },
+    "cartella_fatture_ricevute": {
+      "percorso": "Fatture_Ricevute",
+      "stato": "CONFIGURATO"
+    },
+    "archivio_pec": {
+      "percorso": "PEC_Archivio",
+      "stato": "CONFIGURATO"
+    }
+  },
+  "ecosistema_software": {
+    "gestionale": "Zucchetti / Gestionale PMI",
+    "software_fatturazione_gestionale": "Zucchetti / Gestionale PMI",
+    "tracciati_preferiti": [
+      "FatturaPA_XML_1.2.2",
+      "SEPA_pain.001.001.03",
+      "XLSX",
+      "CSV"
+    ],
+    "formato_fatture": [
+      "FatturaPA_XML_1.2.2",
+      "SEPA_pain.001.001.03",
+      "XLSX",
+      "CSV"
+    ]
+  }
+}

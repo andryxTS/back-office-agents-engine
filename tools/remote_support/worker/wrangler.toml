@@ -1,0 +1,11 @@
+name = "backoffice-remote-support"
+main = "src/index.js"
+compatibility_date = "2025-04-01"
+
+[[durable_objects.bindings]]
+name = "SESSIONS"
+class_name = "SupportSessionDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SupportSessionDO"]

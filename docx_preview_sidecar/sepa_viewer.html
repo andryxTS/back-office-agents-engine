@@ -1,0 +1,1864 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SEPA Payment Order Studio - pain.001.001.03</title>
+  <!-- Iniezione dati iniziali per rendering istantaneo a latenza zero dal server :3016 -->
+  <script>
+    /*__SEPA_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <style>
+    :root {
+      --sepa-emerald: #065f46;
+      --sepa-emerald-dark: #064e3b;
+      --sepa-emerald-light: #047857;
+      --sepa-gold: #f59e0b;
+      --sepa-gold-dark: #b45309;
+      --ribbon-bg: #f8fafc;
+      --ribbon-border: #e2e8f0;
+      --desk-bg: #1e293b;
+      --paper-bg: #ffffff;
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --border-color: #cbd5e1;
+      --border-light: #e2e8f0;
+      --success-green: #059669;
+      --success-bg: #ecfdf5;
+      --success-border: #a7f3d0;
+      --danger-red: #dc2626;
+      --danger-bg: #fef2f2;
+      --danger-border: #fecaca;
+      --warning-amber: #d97706;
+      --warning-bg: #fffbeb;
+      --warning-border: #fde68a;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--desk-bg);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      margin: 0;
+      padding: 0;
+    }
+
+    /* ==========================================================================
+       1. TOP TITLEBAR (32px COMPATTA, ZERO OVERFLOW)
+       ========================================================================== */
+    .sepa-titlebar {
+      flex-shrink: 0;
+      background: linear-gradient(135deg, var(--sepa-emerald) 0%, var(--sepa-emerald-dark) 100%);
+      color: #ffffff;
+      height: 32px;
+      min-height: 32px;
+      max-height: 32px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 100;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+      overflow: hidden;
+      width: 100%;
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+
+    .sepa-icon {
+      background-color: #ffffff;
+      color: var(--sepa-emerald);
+      font-weight: 900;
+      font-size: 11px;
+      width: 24px;
+      height: 20px;
+      min-width: 24px;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      letter-spacing: -0.5px;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+    }
+
+    .app-brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+      letter-spacing: 0.3px;
+    }
+
+    .title-sep {
+      color: rgba(255, 255, 255, 0.4);
+      font-size: 12px;
+    }
+
+    .doc-select-title {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      max-width: 260px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      outline: none;
+      cursor: pointer;
+    }
+    .doc-select-title option {
+      background: #0f172a;
+      color: #ffffff;
+    }
+
+    .titlebar-center {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* BADGE RIASSUNTIVI NEL RIBBON */
+    .summary-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      letter-spacing: 0.2px;
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+    .summary-chip.gold {
+      background: rgba(245, 158, 11, 0.2);
+      color: #fde68a;
+      border-color: #f59e0b;
+    }
+    .summary-chip.success {
+      background: #064e3b;
+      color: #6ee7b7;
+      border-color: #10b981;
+    }
+    .summary-chip.danger {
+      background: #7f1d1d;
+      color: #fca5a5;
+      border-color: #ef4444;
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn-action {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 3px 10px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+      text-decoration: none;
+    }
+    .btn-action:hover {
+      background: rgba(255, 255, 255, 0.25);
+      border-color: rgba(255, 255, 255, 0.5);
+    }
+
+    .sse-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      color: #cbd5e1;
+      margin-left: 4px;
+    }
+    .sse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: #94a3b8;
+    }
+    .sse-dot.connected {
+      background-color: #10b981;
+      box-shadow: 0 0 6px #10b981;
+    }
+
+    /* ==========================================================================
+       2. WORKSPACE DESK & FOGLIO A4
+       ========================================================================== */
+    .sepa-desk {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      overflow-x: auto;
+      padding: 24px 16px 72px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      background-color: var(--desk-bg);
+      position: relative;
+    }
+
+    /* FOGLIO A4 DISTINTA BANCARIA */
+    .sepa-sheet-a4 {
+      flex: 0 0 auto;
+      width: 210mm;
+      height: auto;
+      min-height: 297mm;
+      max-width: 880px;
+      background-color: var(--paper-bg);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0,0,0,0.1);
+      border-radius: 3px;
+      padding: 16mm 16mm 20mm;
+      margin: 0 auto;
+      position: relative;
+      color: var(--text-main);
+      box-sizing: border-box;
+    }
+
+    /* BANNER NOTIFICA / QUADRATURA */
+    .alert-box {
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .alert-box.danger {
+      background-color: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: #991b1b;
+    }
+    .alert-box.warning {
+      background-color: var(--warning-bg);
+      border: 1px solid var(--warning-border);
+      color: #92400e;
+    }
+    .alert-box.success {
+      background-color: var(--success-bg);
+      border: 1px solid var(--success-border);
+      color: #065f46;
+    }
+
+    /* ==========================================================================
+       3. SEZIONI STRUTTURALI DELLA DISTINTA SEPA
+       ========================================================================== */
+    .sepa-header {
+      border-bottom: 2px solid var(--sepa-emerald);
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+    }
+
+    .sepa-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .sepa-badge-iso {
+      background: var(--sepa-emerald);
+      color: #ffffff;
+      font-size: 10.5px;
+      font-weight: 800;
+      padding: 4px 8px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+    }
+    .sepa-title-main {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--sepa-emerald);
+      line-height: 1.2;
+    }
+    .sepa-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .sepa-meta-card {
+      text-align: right;
+      background: #f8fafc;
+      border: 1px solid var(--border-light);
+      border-radius: 6px;
+      padding: 8px 14px;
+    }
+    .msg-id-pill {
+      font-family: monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+    .cre-date {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* CARD ORDINANTE & CONTO DI ADDEBITO */
+    .debtor-card {
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      overflow: hidden;
+      margin-bottom: 16px;
+      background: #ffffff;
+    }
+    .debtor-header {
+      background: #f1f5f9;
+      border-bottom: 1px solid var(--border-light);
+      padding: 6px 12px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--sepa-emerald);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .debtor-body {
+      padding: 10px 14px;
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .debtor-name {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-main);
+      margin-bottom: 4px;
+    }
+    .meta-row {
+      display: flex;
+      margin-bottom: 3px;
+    }
+    .meta-lbl {
+      color: var(--text-muted);
+      width: 100px;
+      flex-shrink: 0;
+      font-size: 11.5px;
+    }
+    .meta-val {
+      font-weight: 500;
+      color: var(--text-main);
+    }
+
+    .iban-box-inner {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 6px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 4px;
+    }
+    .iban-formatted {
+      font-family: "Courier New", Courier, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      color: #0f172a;
+    }
+    .btn-copy-mini {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      padding: 2px 6px;
+      border-radius: 3px;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-copy-mini:hover {
+      background: #f1f5f9;
+    }
+
+    /* CARD QUADRATURA DI TESORERIA */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .kpi-card {
+      background: #f8fafc;
+      border: 1px solid var(--border-light);
+      border-radius: 6px;
+      padding: 8px 10px;
+      text-align: center;
+    }
+    .kpi-card.highlight {
+      border: 2px solid var(--sepa-emerald);
+      background: #f0fdf4;
+    }
+    .kpi-lbl {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      font-weight: 600;
+      letter-spacing: 0.3px;
+      margin-bottom: 2px;
+    }
+    .kpi-val {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: var(--text-main);
+    }
+    .kpi-val.emerald {
+      color: var(--sepa-emerald);
+    }
+    .kpi-val.gold {
+      color: var(--sepa-gold-dark);
+    }
+
+    /* TABELLA DISPOSIZIONI BONIFICI */
+    .table-container {
+      margin-bottom: 18px;
+      overflow-x: auto;
+    }
+    .sepa-table {
+      width: 100%;
+      table-layout: fixed;
+      border-collapse: collapse;
+      font-size: 11px;
+      border: 1px solid var(--border-color);
+    }
+    .sepa-table th {
+      background: #f1f5f9;
+      color: var(--sepa-emerald);
+      font-weight: 700;
+      text-align: left;
+      padding: 6px 5px;
+      border-bottom: 1px solid var(--border-color);
+      border-right: 1px solid var(--border-light);
+      white-space: normal;
+      line-height: 1.2;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: 10.5px;
+    }
+    .sepa-table th.num, .sepa-table td.num {
+      text-align: right;
+    }
+    .sepa-table th.center, .sepa-table td.center {
+      text-align: center;
+    }
+    .sepa-table td {
+      padding: 7px 5px;
+      border-bottom: 1px solid var(--border-light);
+      border-right: 1px solid var(--border-light);
+      vertical-align: top;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+    }
+    .sepa-table tr:nth-child(even) {
+      background-color: #fafafa;
+    }
+    .sepa-table tr:hover {
+      background-color: #f0fdf4;
+    }
+    .sepa-table tbody tr.sepa-find-match {
+      background-color: #fef08a !important;
+    }
+    .sepa-table tbody tr.sepa-find-current {
+      background-color: #fde047 !important;
+      outline: 2px solid #d97706 !important;
+      outline-offset: -2px;
+    }
+
+    /* BANNERINO COMPATTO DEEP-LINK / RICERCA */
+    .sepa-find-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 5px 12px;
+      background: #fefce8;
+      border-bottom: 1px solid #facc15;
+      color: #713f12;
+      font-size: 11.5px;
+      flex-shrink: 0;
+      position: sticky;
+      top: 0;
+      z-index: 95;
+      width: 100%;
+    }
+    .sepa-find-banner.visible {
+      display: flex;
+    }
+    .sepa-find-info {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sepa-find-term {
+      font-weight: 700;
+      color: #854d0e;
+      max-width: 280px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      display: inline-block;
+      vertical-align: bottom;
+    }
+    .sepa-find-count {
+      font-weight: 600;
+      color: #a16207;
+      font-variant-numeric: tabular-nums;
+    }
+    .sepa-find-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .sepa-find-btn {
+      background: #ffffff;
+      border: 1px solid #eab308;
+      color: #713f12;
+      border-radius: 3px;
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      transition: background 0.12s;
+    }
+    .sepa-find-btn:hover:not(:disabled) {
+      background: #fef08a;
+    }
+    .sepa-find-btn:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .sepa-find-btn.clear-btn {
+      border-color: #d97706;
+      background: #fffbeb;
+    }
+    .sepa-find-btn.clear-btn:hover {
+      background: #fde68a;
+    }
+
+    .creditor-name {
+      font-weight: 700;
+      color: var(--text-main);
+      margin-bottom: 2px;
+      line-height: 1.25;
+    }
+    .creditor-address {
+      font-size: 10px;
+      color: var(--text-muted);
+      line-height: 1.25;
+    }
+    .iban-cell {
+      font-family: "Courier New", Courier, monospace;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #0f172a;
+      letter-spacing: 0.2px;
+      line-height: 1.3;
+      word-break: break-all;
+    }
+    .bic-tag {
+      font-family: monospace;
+      font-size: 10px;
+      color: #64748b;
+      background: #f1f5f9;
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid #e2e8f0;
+      display: inline-block;
+      margin-top: 2px;
+    }
+    .e2e-id {
+      font-family: monospace;
+      font-size: 10.5px;
+      color: #0284c7;
+      display: block;
+      margin-bottom: 2px;
+    }
+    .remittance-text {
+      color: var(--text-main);
+      font-size: 11px;
+      line-height: 1.35;
+    }
+
+    /* BADGE STATO IBAN */
+    .iban-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 6px;
+      border-radius: 10px;
+      font-size: 10.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .iban-status-pill.valid {
+      background: #ecfdf5;
+      color: #065f46;
+      border: 1px solid #a7f3d0;
+    }
+    .iban-status-pill.invalid {
+      background: #fef2f2;
+      color: #991b1b;
+      border: 1px solid #fecaca;
+    }
+
+    /* FOOTER FIRMA E QUADRATURA */
+    .audit-footer {
+      border-top: 1px dashed var(--border-color);
+      padding-top: 10px;
+      margin-top: 12px;
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* TOAST NOTIFICA */
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      right: 18px;
+      background: #0f172a;
+      color: #ffffff;
+      padding: 8px 16px;
+      border-radius: 6px;
+      font-size: 12px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+      z-index: 1000;
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 0.2s, transform 0.2s;
+      pointer-events: none;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* SPINNER OVERLAY */
+    .loading-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(30, 41, 59, 0.8);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      color: #ffffff;
+      font-size: 13px;
+      gap: 12px;
+    }
+    .spinner {
+      width: 36px;
+      height: 36px;
+      border: 3px solid rgba(255, 255, 255, 0.2);
+      border-top-color: #34d399;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* ==========================================================================
+       4. EMBED MODE (SPLIT-VIEW) & MEDIA PRINT (REPORT TESORERIA BANCARIA)
+       ========================================================================== */
+    body.embed-mode .sepa-titlebar {
+      display: none !important;
+    }
+    body.embed-mode .sepa-desk {
+      padding: 8px 8px 72px;
+      overflow-x: hidden;
+    }
+    body.embed-mode .sepa-sheet-a4 {
+      width: 100%;
+      max-width: 100%;
+      min-height: auto;
+      padding: 12px 14px;
+    }
+
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 12mm;
+      }
+      body {
+        background: #ffffff !important;
+        height: auto !important;
+        overflow: visible !important;
+        display: block !important;
+      }
+      .sepa-titlebar, .sepa-find-banner, .btn-action, .btn-copy-mini, .toast, .loading-overlay {
+        display: none !important;
+      }
+      .sepa-desk {
+        display: block !important;
+        height: auto !important;
+        padding: 0 !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+      }
+      .sepa-sheet-a4 {
+        box-shadow: none !important;
+        border: none !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-height: auto !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .table-container {
+        overflow: visible !important;
+      }
+      .sepa-table thead {
+        display: table-header-group;
+      }
+      .sepa-table tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .debtor-card, .kpi-grid, .audit-footer {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+    }
+
+    /* Office-style Cursors */
+    button, a[href], select, [role="button"],
+    .btn-action, .btn-copy-mini, .doc-select-title, .iban-cell {
+      cursor: pointer;
+    }
+    button:disabled {
+      cursor: not-allowed;
+    }
+    input, textarea {
+      cursor: text;
+    }
+    .sepa-table td, .debtor-card, .kpi-grid, .audit-footer {
+      cursor: text;
+    }
+    .sepa-table .iban-cell {
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- TOP TITLEBAR RIBBON (32px COMPATTA) -->
+  <header class="sepa-titlebar">
+    <div class="titlebar-left">
+      <div class="sepa-icon" title="SEPA Credit Transfer">€</div>
+      <span class="app-brand">SEPA Studio</span>
+      <span class="title-sep">/</span>
+      <select id="doc-selector" class="doc-select-title" onchange="onFileChange(this.value)" title="Seleziona distinta da visualizzare">
+        <option value="">Caricamento distinte...</option>
+      </select>
+    </div>
+
+    <div class="titlebar-center">
+      <!-- BADGE TOTALE DISTINTA -->
+      <div id="badge-total" class="summary-chip gold" title="Importo Totale Disposto">
+        <span>💰 Totale: € 0,00</span>
+      </div>
+
+      <!-- BADGE NUMERO BONIFICI -->
+      <div id="badge-count" class="summary-chip" title="Numero Bonifici Disposti">
+        <span>📋 0 Disposizioni</span>
+      </div>
+
+      <!-- BADGE QUADRATURA CTRLSUM -->
+      <div id="badge-ctrlsum" class="summary-chip success" title="Stato Quadratura CtrlSum">
+        <span>🟢 CtrlSum OK</span>
+      </div>
+
+      <!-- BADGE VALIDAZIONE IBAN -->
+      <div id="badge-ibans" class="summary-chip success" title="Stato Validazione Formale IBAN">
+        <span>🟢 IBAN Validi</span>
+      </div>
+    </div>
+
+    <div class="titlebar-right">
+      <button type="button" class="btn-action" onclick="goHomePage()" title="Torna alla Home Suite (Launcher)">
+        <span>🏠 Home</span>
+      </button>
+      <button class="btn-action" onclick="window.print()" title="Stampa Report Distinta per Tesoreria">
+        <span>🖨️ Stampa Report</span>
+      </button>
+      <button class="btn-action" onclick="triggerFileInput()" title="Apri file XML SEPA pain.001 dal disco">
+        <span>📂 Apri...</span>
+      </button>
+      <input type="file" id="local-file-input" style="display:none;" accept=".xml" onchange="handleLocalFile(event)">
+      
+      <div class="sse-indicator" title="Connessione Live SSE al Server :3016">
+        <span id="sse-dot" class="sse-dot"></span>
+        <span>Live SSE</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- BANNERINO COMPATTO RICERCA / DEEP-LINK -->
+  <div id="sepaFindBanner" class="sepa-find-banner" role="status" aria-live="polite">
+    <div class="sepa-find-info">
+      <span>🔍 Evidenziato:</span>
+      <span id="sepaFindTerm" class="sepa-find-term"></span>
+      <span id="sepaFindCount" class="sepa-find-count">(0/0)</span>
+    </div>
+    <div class="sepa-find-actions">
+      <button type="button" id="btnSepaFindPrev" class="sepa-find-btn" title="Risultato precedente">◀</button>
+      <button type="button" id="btnSepaFindNext" class="sepa-find-btn" title="Risultato successivo">▶ Successivo</button>
+      <button type="button" id="btnSepaFindClear" class="sepa-find-btn clear-btn" title="Pulisci evidenziazione">✕ Pulisci</button>
+    </div>
+  </div>
+
+  <!-- WORKSPACE DESK CENTRATO -->
+  <main class="sepa-desk" id="desk-container">
+    
+    <!-- SPINNER OVERLAY -->
+    <div id="loading-overlay" class="loading-overlay" style="display:none;">
+      <div class="spinner"></div>
+      <span id="loading-text">Elaborazione Distinta Bancaria SEPA...</span>
+    </div>
+
+    <!-- FOGLIO A4 DISTINTA BANCARIA -->
+    <article class="sepa-sheet-a4" id="sheet-a4">
+      
+      <!-- BANNER DISCREPANZA OPZIONALE -->
+      <div id="alert-container"></div>
+
+      <!-- INTESTAZIONE DISTINTA -->
+      <header class="sepa-header">
+        <div class="sepa-brand">
+          <span class="sepa-badge-iso">ISO 20022 • pain.001.001.03</span>
+          <div>
+            <h1 class="sepa-title-main">DISTINTA DISPOSIZIONI BONIFICI SEPA</h1>
+            <div class="sepa-sub">Customer Credit Transfer Initiation • Servizio: SEPA Credit Transfer (SCT)</div>
+          </div>
+        </div>
+
+        <div class="sepa-meta-card">
+          <div class="msg-id-pill" id="meta-msg-id">MSG-20261111-001</div>
+          <div class="cre-date">Creazione: <strong id="meta-cre-dt">11/11/2026 10:30</strong></div>
+        </div>
+      </header>
+
+      <!-- KPI METRICHE QUADRATURA DI TESORERIA -->
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Numero Disposizioni</div>
+          <div class="kpi-val" id="kpi-txs-count">2</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Data Esecuzione</div>
+          <div class="kpi-val" id="kpi-exec-date">15/11/2026</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">CtrlSum Dichiarato</div>
+          <div class="kpi-val gold" id="kpi-ctrlsum">€ 2.450,00</div>
+        </div>
+        <div class="kpi-card highlight">
+          <div class="kpi-lbl">Totale Disposto Calcolato</div>
+          <div class="kpi-val emerald" id="kpi-total-calc">€ 2.450,00</div>
+        </div>
+      </section>
+
+      <!-- DATI ORDINANTE & CONTO DI ADDEBITO -->
+      <section class="debtor-card">
+        <div class="debtor-header">
+          <span>Ordinante & Conto di Addebito (Debitore)</span>
+          <span class="code-tag" id="pmt-method-badge">TRF • Addebito Unico</span>
+        </div>
+        <div class="debtor-body">
+          <div>
+            <div class="debtor-name" id="debtor-name">Termoidraulica Rossi S.r.l.</div>
+            <div class="meta-row">
+              <span class="meta-lbl">PmtInf ID:</span>
+              <span class="meta-val" id="debtor-pmt-id">PMT-20261111-001</span>
+            </div>
+            <div class="meta-row" id="row-ultmt-dbtr" style="display:none;">
+              <span class="meta-lbl">Debitore Finale:</span>
+              <span class="meta-val" id="debtor-ultmt-dbtr"></span>
+            </div>
+            <div class="meta-row" id="row-svc-lvl" style="display:none;">
+              <span class="meta-lbl">Servizio (SvcLvl):</span>
+              <span class="meta-val" id="debtor-svc-lvl"></span>
+            </div>
+            <div class="meta-row" id="row-chrg-br">
+              <span class="meta-lbl">Ripart. Spese:</span>
+              <span class="meta-val" id="debtor-chrg-br">SLEV (Standard Spese Condivise SEPA)</span>
+            </div>
+          </div>
+
+          <div>
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">CONTO CORRENTE DI ADDEBITO:</span>
+            <div class="iban-box-inner">
+              <span class="iban-formatted" id="debtor-iban">IT60 X054 2811 1010 0000 0123 456</span>
+              <button class="btn-copy-mini" onclick="copyDebtorIban()" title="Copia IBAN Ordinante">📋</button>
+            </div>
+            <div class="meta-row" style="margin-top: 6px;">
+              <span class="meta-lbl">Banca / BIC:</span>
+              <span class="meta-val" id="debtor-bic">BPPIITRRXXX - Banca Popolare di Milano</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TABELLA DISPOSIZIONI BONIFICI -->
+      <section class="table-container">
+        <table class="sepa-table" id="transactions-table">
+          <thead>
+            <tr>
+              <th class="center" style="width: 24px;">#</th>
+              <th style="width: 21%;">Beneficiario</th>
+              <th style="width: 21%;">IBAN Accreditato</th>
+              <th style="width: 74px;">BIC</th>
+              <th class="num" style="width: 78px;">Importo (€)</th>
+              <th>Causale / EndToEndId</th>
+              <th class="center" style="width: 80px;">Validazione</th>
+            </tr>
+          </thead>
+          <tbody id="transactions-tbody">
+            <!-- Righe popolate dinamicamente -->
+          </tbody>
+        </table>
+      </section>
+
+      <!-- FOOTER AUDIT E FIRMA TESORERIA -->
+      <footer class="audit-footer">
+        <div id="footer-sepa-audit">
+          <span>Quadratura Bancaria: <strong style="color:var(--success-green);" id="audit-match-text">CtrlSum Coincidente al 100%</strong></span>
+        </div>
+        <div id="footer-sepa-ibans">
+          <span>Verifica Formale IBAN: <strong style="color:var(--success-green);" id="audit-iban-text">Tutti gli IBAN Corretti (ISO 7064 & CIN ABI)</strong></span>
+        </div>
+      </footer>
+
+    </article>
+  </main>
+
+  <!-- TOAST NOTIFICHE -->
+  <div id="toast" class="toast"></div>
+
+  <!-- SCRIPT LOGICA, PARSER XML & VALIDATORE IBAN SEPA -->
+  <script>
+    // HELPER URL GATEWAY-SAFE
+    const _KNOWN_ROUTE_SUFFIX_RE = /\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i;
+    const _GATEWAY_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/[^\/]+)/i;
+
+    function _fallbackBasePath() {
+      const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+      const gwMatch = pathname.match(_GATEWAY_PREFIX_RE);
+      if (gwMatch) return gwMatch[1] + '/';
+      let base = pathname.replace(_KNOWN_ROUTE_SUFFIX_RE, '/');
+      if (base === pathname && !base.endsWith('/')) {
+        const lastSlash = base.lastIndexOf('/');
+        const lastSeg = lastSlash >= 0 ? base.slice(lastSlash + 1) : base;
+        base = lastSeg.includes('.') ? base.slice(0, lastSlash + 1) : (base + '/');
+      }
+      if (!base.startsWith('/')) base = '/' + base;
+      if (!base.endsWith('/')) base += '/';
+      return base;
+    }
+
+    function _resolveSidecarUrl(relPath) {
+      const raw = String(relPath == null ? '' : relPath);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      const origin = (window.location && window.location.origin) ? window.location.origin : '';
+      const basePath = _fallbackBasePath();
+      if (basePath !== '/' && raw.indexOf(basePath) === 0) return origin + raw;
+      return origin + basePath + raw.replace(/^\/+/, '');
+    }
+
+    function getApiUrl(p) {
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(p);
+      }
+      return _resolveSidecarUrl(p);
+    }
+
+    function getPageUrl(p) {
+      if (window.AntigravitySidecarNav) {
+        if (typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+          return window.AntigravitySidecarNav.getPageUrl(p);
+        }
+        if (typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+          return window.AntigravitySidecarNav.getApiUrl(p);
+        }
+      }
+      return _resolveSidecarUrl(p);
+    }
+
+    function goHomePage() {
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.goHome === 'function') {
+        window.AntigravitySidecarNav.goHome();
+      } else {
+        window.location.href = getPageUrl('?view=launcher');
+      }
+    }
+
+    // STATO APPLICATIVO
+    let currentSepaFilename = "";
+    let currentSepaData = null;
+    let rawDebtorIban = "";
+    let sepaFindMatches = [];
+    let sepaFindCurrentIndex = -1;
+    let sepaFindTerm = "";
+
+    // FORMATTAZIONE EURO
+    function formatEuro(val) {
+      if (val === undefined || val === null || isNaN(val)) return "€ 0,00";
+      const num = Number(val);
+      return "€ " + num.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    // FORMATTAZIONE DATA YYYY-MM-DD -> DD/MM/YYYY
+    function formatDateIt(dateStr) {
+      if (!dateStr) return "-";
+      const parts = dateStr.split('T')[0].split('-');
+      if (parts.length === 3) {
+        return `${parts[2]}/${parts[1]}/${parts[0]}`;
+      }
+      return dateStr;
+    }
+
+    // FORMATTAZIONE IBAN A GRUPPI DI 4
+    function formatIban(ibanStr) {
+      if (!ibanStr) return "-";
+      const clean = ibanStr.replace(/\s+/g, '').toUpperCase();
+      return clean.replace(/(.{4})/g, '$1 ').trim();
+    }
+
+    // GESTIONE TOAST
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      if (!t) return;
+      t.textContent = msg;
+      t.classList.add("show");
+      setTimeout(() => t.classList.remove("show"), 2800);
+    }
+
+    function copyDebtorIban() {
+      if (!rawDebtorIban) return;
+      navigator.clipboard.writeText(rawDebtorIban).then(() => {
+        showToast("IBAN ordinante copiato!");
+      }).catch(() => {
+        showToast("IBAN: " + rawDebtorIban);
+      });
+    }
+
+    function copyCreditorIban(iban) {
+      const clean = iban.replace(/\s+/g, '').toUpperCase();
+      navigator.clipboard.writeText(clean).then(() => {
+        showToast("IBAN beneficiario copiato!");
+      }).catch(() => {
+        showToast("IBAN: " + clean);
+      });
+    }
+
+    // =========================================================================
+    // VALIDATORE CLIENT-SIDE IBAN (ISO 7064 MODULO 97 + CIN ABI ITALIANO)
+    // =========================================================================
+    function validateIbanClient(rawIban) {
+      if (!rawIban) return { valid: false, error: "IBAN vuoto" };
+      const iban = rawIban.replace(/\s+/g, '').toUpperCase();
+
+      // Controllo Regex Base
+      if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) {
+        return { valid: false, error: "Formato alfanumerico o lunghezza non valida" };
+      }
+
+      const country = iban.substring(0, 2);
+
+      // Lunghezze standard SEPA
+      const lengths = {
+        IT: 27, DE: 22, FR: 27, ES: 24, NL: 18, BE: 16, AT: 20, CH: 21,
+        PT: 25, GB: 22, IE: 22, LU: 20, PL: 28, SE: 24, NO: 15, DK: 18
+      };
+      if (lengths[country] && iban.length !== lengths[country]) {
+        return { valid: false, error: `Lunghezza per ${country} errata: attesi ${lengths[country]} caratteri, trovati ${iban.length}` };
+      }
+
+      // Verifica ISO 7064 Modulo 97
+      const rearranged = iban.substring(4) + iban.substring(0, 4);
+      let numericStr = "";
+      for (let i = 0; i < rearranged.length; i++) {
+        const code = rearranged.charCodeAt(i);
+        if (code >= 65 && code <= 90) {
+          numericStr += (code - 55).toString();
+        } else {
+          numericStr += rearranged[i];
+        }
+      }
+
+      // Modulo 97 sicuro con BigInt
+      try {
+        const mod = BigInt(numericStr) % 97n;
+        if (mod !== 1n) {
+          return { valid: false, error: "Check-digit Modulo 97 errato" };
+        }
+      } catch (e) {
+        // Fallback modulo chunking
+        let remainder = 0;
+        for (let i = 0; i < numericStr.length; i += 7) {
+          const chunk = remainder.toString() + numericStr.substr(i, 7);
+          remainder = parseInt(chunk, 10) % 97;
+        }
+        if (remainder !== 1) {
+          return { valid: false, error: "Check-digit Modulo 97 errato" };
+        }
+      }
+
+      // Controllo CIN Italiano per conti IT
+      if (country === "IT" && iban.length === 27) {
+        const declaredCin = iban[4];
+        const bban = iban.substring(5); // 22 caratteri: ABI(5) + CAB(5) + Conto(12)
+
+        const oddTable = {
+          '0': 1, '1': 0, '2': 5, '3': 7, '4': 9, '5': 13, '6': 15, '7': 17, '8': 19, '9': 21,
+          'A': 1, 'B': 0, 'C': 5, 'D': 7, 'E': 9, 'F': 13, 'G': 15, 'H': 17, 'I': 19, 'J': 21,
+          'K': 2, 'L': 4, 'M': 18, 'N': 20, 'O': 11, 'P': 3, 'Q': 6, 'R': 8, 'S': 12, 'T': 14,
+          'U': 16, 'V': 10, 'W': 22, 'X': 25, 'Y': 24, 'Z': 23
+        };
+
+        const evenTable = {
+          '0': 0, '1': 1, '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9,
+          'A': 0, 'B': 1, 'C': 2, 'D': 3, 'E': 4, 'F': 5, 'G': 6, 'H': 7, 'I': 8, 'J': 9,
+          'K': 10, 'L': 11, 'M': 12, 'N': 13, 'O': 14, 'P': 15, 'Q': 16, 'R': 17, 'S': 18, 'T': 19,
+          'U': 20, 'V': 21, 'W': 22, 'X': 23, 'Y': 24, 'Z': 25
+        };
+
+        let sum = 0;
+        for (let i = 0; i < bban.length; i++) {
+          const char = bban[i];
+          if (i % 2 === 0) { // Posizione dispari (1°, 3°, ...)
+            sum += (oddTable[char] !== undefined) ? oddTable[char] : 0;
+          } else { // Posizione pari (2°, 4°, ...)
+            sum += (evenTable[char] !== undefined) ? evenTable[char] : 0;
+          }
+        }
+        const calcCin = String.fromCharCode(65 + (sum % 26));
+        if (calcCin !== declaredCin) {
+          return { valid: false, error: `Carattere CIN errato: atteso ${calcCin}, dichiarato ${declaredCin}` };
+        }
+      }
+
+      return { valid: true, error: null };
+    }
+
+    // =========================================================================
+    // RENDERING DISTINTA SEPA SUL FOGLIO A4
+    // =========================================================================
+    const CHRG_BR_DESC = {
+      SLEV: "SLEV (Standard Spese Condivise SEPA)",
+      SHAR: "SHAR (Spese Condivise)",
+      DEBT: "DEBT (Spese a carico Ordinante)",
+      CRED: "CRED (Spese a carico Beneficiario)"
+    };
+
+    function renderSepa(data, filename) {
+      currentSepaData = data;
+      if (filename) currentSepaFilename = filename;
+
+      // Supporto unificato per schema annidato (sepa_validators.py / fallbackParseSepa) e schema piatto (mock)
+      const hdr = data.header || {};
+      const dbtr = data.debtor || {};
+      const quad = data.quadratura || data.validation || {};
+
+      // 1. INTESTAZIONE MESSAGGIO
+      const msgId = hdr.msg_id || data.msg_id || "MSG-GENERIC";
+      const creDtTm = hdr.creation_datetime || data.created_at || "";
+      document.getElementById("meta-msg-id").textContent = msgId;
+      document.getElementById("meta-cre-dt").textContent = creDtTm ? creDtTm.replace('T', ' ').substring(0, 16) : "-";
+
+      // 2. DATI ORDINANTE & METADATI PMTINF
+      const debtorName = dbtr.debtor_name || data.debtor_name || hdr.initiating_party || data.initiating_party || "Azienda Ordinante";
+      document.getElementById("debtor-name").textContent = debtorName;
+      document.getElementById("debtor-pmt-id").textContent = dbtr.pmt_inf_id || data.pmt_inf_id || msgId || "-";
+
+      const pmtMtd = dbtr.pmt_mtd || data.payment_method || "TRF";
+      const svcLvl = dbtr.svc_lvl || data.svc_lvl || "";
+      const chrgBr = dbtr.chrg_br || data.chrg_br || "";
+      const ultmtDbtr = dbtr.ultmt_dbtr || data.ultmt_dbtr || "";
+
+      document.getElementById("pmt-method-badge").textContent = svcLvl ? `${pmtMtd} • ${svcLvl}` : `${pmtMtd} • Addebito Unico`;
+
+      const rowUltmt = document.getElementById("row-ultmt-dbtr");
+      if (ultmtDbtr) {
+        rowUltmt.style.display = "flex";
+        document.getElementById("debtor-ultmt-dbtr").textContent = ultmtDbtr;
+      } else {
+        rowUltmt.style.display = "none";
+      }
+
+      const rowSvc = document.getElementById("row-svc-lvl");
+      if (svcLvl) {
+        rowSvc.style.display = "flex";
+        document.getElementById("debtor-svc-lvl").textContent = svcLvl === "SEPA" ? "SEPA (SEPA Credit Transfer)" : svcLvl;
+      } else {
+        rowSvc.style.display = "none";
+      }
+
+      const rowChrg = document.getElementById("row-chrg-br");
+      if (chrgBr) {
+        rowChrg.style.display = "flex";
+        document.getElementById("debtor-chrg-br").textContent = CHRG_BR_DESC[chrgBr] || chrgBr;
+      } else {
+        rowChrg.style.display = "none";
+      }
+
+      rawDebtorIban = (dbtr.debtor_iban || data.debtor_iban || "").replace(/\s+/g, '').toUpperCase();
+      document.getElementById("debtor-iban").textContent = formatIban(rawDebtorIban);
+      
+      const bic = dbtr.debtor_bic || data.debtor_bic || "-";
+      document.getElementById("debtor-bic").textContent = bic;
+
+      // 3. TRANSAZIONI & CALCOLI DI QUADRATURA
+      const txs = data.transactions || [];
+      const tbody = document.getElementById("transactions-tbody");
+      tbody.innerHTML = "";
+
+      let calculatedTotal = 0;
+      let invalidIbansCount = 0;
+
+      txs.forEach((t, idx) => {
+        const tr = document.createElement("tr");
+        const num = t.index || (idx + 1);
+        const credName = t.creditor_name || t.beneficiary || "Beneficiario";
+        const credAddr = t.creditor_address || "";
+        const rawIban = (t.creditor_iban || t.iban || "").replace(/\s+/g, '').toUpperCase();
+        const txBic = t.creditor_bic || t.bic || "-";
+        const amount = Number(t.amount || 0);
+        calculatedTotal += amount;
+        const e2e = t.end_to_end_id || `E2E-${num}`;
+        const remittance = t.remittance_info || t.causale || "-";
+
+        // Validazione IBAN (usa esito backend se presente, altrimenti validatore client-side)
+        let validation;
+        if (typeof t.iban_valid === "boolean") {
+          validation = { valid: t.iban_valid, error: t.iban_error || null };
+        } else if (t.iban_validation) {
+          validation = t.iban_validation;
+        } else {
+          validation = validateIbanClient(rawIban);
+        }
+        const isIbanValid = validation.valid;
+        if (!isIbanValid) invalidIbansCount++;
+
+        tr.innerHTML = `
+          <td class="center" style="font-weight:600; color:var(--text-muted);">${num}</td>
+          <td>
+            <div class="creditor-name">${escapeHtml(credName)}</div>
+            ${credAddr ? `<div class="creditor-address">${escapeHtml(credAddr)}</div>` : ''}
+          </td>
+          <td>
+            <div class="iban-cell" title="Clicca per copiare" onclick="copyCreditorIban('${rawIban}')" style="cursor:pointer;">${formatIban(rawIban)}</div>
+          </td>
+          <td><span class="bic-tag">${escapeHtml(txBic)}</span></td>
+          <td class="num" style="font-weight:700; color:var(--sepa-emerald);">${formatEuro(amount)}</td>
+          <td>
+            <span class="e2e-id">${escapeHtml(e2e)}</span>
+            <span class="remittance-text">${escapeHtml(remittance)}</span>
+          </td>
+          <td class="center">
+            <span class="iban-status-pill ${isIbanValid ? 'valid' : 'invalid'}" title="${escapeHtml(isIbanValid ? 'IBAN Corretto (ISO 7064 & CIN ABI)' : (validation.error || 'Errore IBAN'))}">
+              ${isIbanValid ? '✓ Valido' : '✗ Errore'}
+            </span>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      // 4. METRICHE & CTRLSUM
+      const declaredCtrlSum = (hdr.declared_ctrl_sum !== undefined)
+        ? Number(hdr.declared_ctrl_sum)
+        : ((quad.declared_ctrl_sum !== undefined)
+          ? Number(quad.declared_ctrl_sum)
+          : ((data.ctrl_sum !== undefined) ? Number(data.ctrl_sum) : calculatedTotal));
+      const execDate = dbtr.reqd_execution_date || data.execution_date || new Date().toISOString().split('T')[0];
+
+      document.getElementById("kpi-txs-count").textContent = txs.length;
+      document.getElementById("kpi-exec-date").textContent = formatDateIt(execDate);
+      document.getElementById("kpi-ctrlsum").textContent = formatEuro(declaredCtrlSum);
+      document.getElementById("kpi-total-calc").textContent = formatEuro(calculatedTotal);
+
+      // Aggiorna Badge Ribbon
+      document.getElementById("badge-total").innerHTML = `<span>💰 Totale: ${formatEuro(calculatedTotal)}</span>`;
+      document.getElementById("badge-count").innerHTML = `<span>📋 ${txs.length} Bonifici</span>`;
+
+      // 5. VERIFICA QUADRATURA CTRLSUM
+      const badgeCtrlsum = document.getElementById("badge-ctrlsum");
+      const alertContainer = document.getElementById("alert-container");
+      alertContainer.innerHTML = "";
+
+      if (data.xml_sanitized) {
+        alertContainer.innerHTML += `
+          <div class="alert-box warning" style="background:#eff6ff; border-color:#bfdbfe; color:#1e40af;">
+            <span style="font-size:15px;">ℹ️</span>
+            <div>
+              <strong>XML auto-sanitizzato:</strong> rilevati caratteri <code>&amp;</code> non escaped nel file sorgente, convertiti automaticamente per la visualizzazione.
+            </div>
+          </div>
+        `;
+      }
+
+      if (dbtr.debtor_iban_valid === false) {
+        alertContainer.innerHTML += `
+          <div class="alert-box warning">
+            <span style="font-size:16px;">⚠️</span>
+            <div>
+              <strong>IBAN Ordinante Non Conforme:</strong> ${escapeHtml(dbtr.debtor_iban_error || "Verifica CIN ABI / Modulo 97 fallita sull'IBAN di addebito.")}
+            </div>
+          </div>
+        `;
+      }
+
+      const diffSum = Math.abs(calculatedTotal - declaredCtrlSum);
+      const sumMatch = diffSum < 0.01;
+
+      if (sumMatch) {
+        badgeCtrlsum.className = "summary-chip success";
+        badgeCtrlsum.innerHTML = `<span>🟢 CtrlSum OK</span>`;
+        document.getElementById("audit-match-text").textContent = "CtrlSum Coincidente al 100%";
+        document.getElementById("audit-match-text").style.color = "var(--success-green)";
+      } else {
+        badgeCtrlsum.className = "summary-chip danger";
+        badgeCtrlsum.innerHTML = `<span>🔴 Squadratura (€ ${diffSum.toFixed(2)})</span>`;
+        document.getElementById("audit-match-text").textContent = `Squadratura Rilevata (Diff: ${formatEuro(diffSum)})`;
+        document.getElementById("audit-match-text").style.color = "var(--danger-red)";
+
+        alertContainer.innerHTML += `
+          <div class="alert-box danger">
+            <span style="font-size:16px;">⚠️</span>
+            <div>
+              <strong>Attenzione: Squadratura CtrlSum Rilevata</strong><br>
+              La somma degli importi delle singole disposizioni (${formatEuro(calculatedTotal)}) non coincide con il CtrlSum dichiarato nella testata della distinta (${formatEuro(declaredCtrlSum)}). La banca rifiuterà il file XML!
+            </div>
+          </div>
+        `;
+      }
+
+      // 6. VERIFICA IBAN COMPLESSIVA
+      const badgeIbans = document.getElementById("badge-ibans");
+      if (invalidIbansCount === 0) {
+        badgeIbans.className = "summary-chip success";
+        badgeIbans.innerHTML = `<span>🟢 Tutti gli IBAN Validi</span>`;
+        document.getElementById("audit-iban-text").textContent = `Tutti i ${txs.length} IBAN Corretti (ISO 7064 & CIN ABI)`;
+        document.getElementById("audit-iban-text").style.color = "var(--success-green)";
+      } else {
+        badgeIbans.className = "summary-chip danger";
+        badgeIbans.innerHTML = `<span>🔴 ${invalidIbansCount} IBAN Errati</span>`;
+        document.getElementById("audit-iban-text").textContent = `${invalidIbansCount} IBAN con anomalie matematiche o formali`;
+        document.getElementById("audit-iban-text").style.color = "var(--danger-red)";
+
+        alertContainer.innerHTML += `
+          <div class="alert-box warning">
+            <span style="font-size:16px;">⚠️</span>
+            <div>
+              <strong>Attenzione: IBAN Non Conformi Rilevati</strong><br>
+              ${invalidIbansCount} IBAN beneficiario non supera la verifica di controllo formale Modulo 97 o CIN ABI. Controllare le righe evidenziate in rosso prima di trasmettere il flusso all'home banking.
+            </div>
+          </div>
+        `;
+      }
+
+      // 7. DEEP-LINK HIGHLIGHT (&find=)
+      const findParam = new URLSearchParams(window.location.search).get("find");
+      if (findParam && findParam.trim()) {
+        applySepaFind(findParam.trim());
+      } else if (sepaFindTerm) {
+        applySepaFind(sepaFindTerm);
+      } else {
+        clearSepaFind({ keepUrl: true });
+      }
+    }
+
+    function normalizeSepaFindText(str) {
+      return String(str || "").replace(/\s+/g, " ").trim().toLowerCase();
+    }
+
+    function updateSepaFindBanner() {
+      const banner = document.getElementById("sepaFindBanner");
+      const termEl = document.getElementById("sepaFindTerm");
+      const countEl = document.getElementById("sepaFindCount");
+      const btnPrev = document.getElementById("btnSepaFindPrev");
+      const btnNext = document.getElementById("btnSepaFindNext");
+      if (!banner) return;
+
+      if (!sepaFindTerm) {
+        banner.classList.remove("visible");
+        return;
+      }
+
+      const total = sepaFindMatches.length;
+      const current = total > 0 && sepaFindCurrentIndex >= 0 ? (sepaFindCurrentIndex + 1) : 0;
+      if (termEl) termEl.textContent = sepaFindTerm;
+      if (countEl) countEl.textContent = `(${current}/${total})`;
+      if (btnPrev) btnPrev.disabled = total <= 1;
+      if (btnNext) btnNext.disabled = total <= 1;
+      banner.classList.add("visible");
+    }
+
+    function focusSepaFindMatch(idx) {
+      document.querySelectorAll("#transactions-tbody tr.sepa-find-current").forEach(r => {
+        r.classList.remove("sepa-find-current");
+      });
+      const total = sepaFindMatches.length;
+      if (total === 0) {
+        sepaFindCurrentIndex = -1;
+        updateSepaFindBanner();
+        return;
+      }
+      const normalizedIdx = ((idx % total) + total) % total;
+      sepaFindCurrentIndex = normalizedIdx;
+      const row = sepaFindMatches[normalizedIdx];
+      if (row) {
+        row.classList.add("sepa-find-current");
+        window.requestAnimationFrame(() => {
+          try {
+            row.scrollIntoView({ behavior: "smooth", block: "center" });
+          } catch (_) {
+            row.scrollIntoView();
+          }
+        });
+      }
+      updateSepaFindBanner();
+    }
+
+    function applySepaFind(term) {
+      const cleanTerm = String(term == null ? "" : term).trim();
+      const normQuery = normalizeSepaFindText(cleanTerm);
+      const compactQuery = normQuery.replace(/\s+/g, "");
+
+      document.querySelectorAll("#transactions-tbody tr.sepa-find-match, #transactions-tbody tr.sepa-find-current").forEach(r => {
+        r.classList.remove("sepa-find-match", "sepa-find-current");
+      });
+
+      if (!normQuery) {
+        sepaFindTerm = "";
+        sepaFindMatches = [];
+        sepaFindCurrentIndex = -1;
+        updateSepaFindBanner();
+        return;
+      }
+
+      sepaFindTerm = cleanTerm;
+      const rows = Array.from(document.querySelectorAll("#transactions-tbody tr"));
+      const matches = rows.filter(tr => {
+        const normRow = normalizeSepaFindText(tr.textContent);
+        if (normRow.includes(normQuery)) return true;
+        if (compactQuery.length >= 4 && normRow.replace(/\s+/g, "").includes(compactQuery)) return true;
+        return false;
+      });
+
+      matches.forEach(tr => tr.classList.add("sepa-find-match"));
+      sepaFindMatches = matches;
+
+      if (matches.length > 0) {
+        focusSepaFindMatch(0);
+      } else {
+        sepaFindCurrentIndex = -1;
+        updateSepaFindBanner();
+      }
+    }
+
+    function clearSepaFind(opts = {}) {
+      document.querySelectorAll("#transactions-tbody tr.sepa-find-match, #transactions-tbody tr.sepa-find-current").forEach(r => {
+        r.classList.remove("sepa-find-match", "sepa-find-current");
+      });
+      sepaFindTerm = "";
+      sepaFindMatches = [];
+      sepaFindCurrentIndex = -1;
+      updateSepaFindBanner();
+
+      if (!opts.keepUrl) {
+        try {
+          const url = new URL(window.location.href);
+          if (url.searchParams.has("find")) {
+            url.searchParams.delete("find");
+            window.history.replaceState({}, "", url);
+          }
+        } catch (_) {}
+      }
+    }
+
+    function escapeHtml(text) {
+      if (!text) return "";
+      return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    // FETCH DATI DISTINTA SEPA DA API :3016
+    async function fetchAndRenderSepa(filename) {
+      if (!filename) return;
+      currentSepaFilename = filename;
+      const overlay = document.getElementById("loading-overlay");
+      overlay.style.display = "flex";
+      document.getElementById("loading-text").textContent = `Caricamento ${filename}...`;
+
+      try {
+        const res = await fetch(getApiUrl(`api/sepa-data?file=${encodeURIComponent(filename)}`));
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        }
+        const data = await res.json();
+        if (data && (data.transactions || data.msg_id || data.success)) {
+          renderSepa(data, filename);
+          showToast(`Distinta caricata: ${filename}`);
+        } else {
+          throw new Error(data.error || "Formato dati SEPA non riconosciuto");
+        }
+      } catch (err) {
+        console.warn("[SEPA] Impossibile caricare da API, fallback su mock realistico:", err);
+        showToast("Caricato mock di test (" + err.message + ")");
+        renderSepa(getMockSepa(), filename || "distinta_bonifici_sepa.xml");
+      } finally {
+        overlay.style.display = "none";
+      }
+    }
+
+    // APERTURA FILE LOCALE VIA INPUT
+    function triggerFileInput() {
+      document.getElementById("local-file-input").click();
+    }
+
+    function handleLocalFile(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(evt) {
+        let content = evt.target.result;
+        try {
+          const parser = new DOMParser();
+          let xmlDoc = parser.parseFromString(content, "text/xml");
+          let sanitized = false;
+          if (xmlDoc.getElementsByTagName("parsererror").length > 0) {
+            const fixed = content.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, "&amp;");
+            const retryDoc = parser.parseFromString(fixed, "text/xml");
+            if (retryDoc.getElementsByTagName("parsererror").length === 0) {
+              xmlDoc = retryDoc;
+              sanitized = true;
+            }
+          }
+          const parsedData = parseClientXmlSepa(xmlDoc, file.name, sanitized);
+          renderSepa(parsedData, file.name);
+          showToast(`Aperto: ${file.name}`);
+        } catch(err) {
+          showToast("Errore lettura file XML: " + err.message);
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    // PARSER XML CLIENT-SIDE PER FILE PAIN.001 NATIVI
+    function parseClientXmlSepa(xml, filename, sanitized = false) {
+      function getVal(parent, tagName) {
+        if (!parent) return "";
+        const el = parent.getElementsByTagName(tagName)[0];
+        return el ? el.textContent.trim() : "";
+      }
+
+      const grpHdr = xml.getElementsByTagName("GrpHdr")[0] || xml;
+      const pmtInf = xml.getElementsByTagName("PmtInf")[0] || xml;
+      const dbtr = pmtInf.getElementsByTagName("Dbtr")[0] || pmtInf;
+      const dbtrAcct = pmtInf.getElementsByTagName("DbtrAcct")[0] || pmtInf;
+      const dbtrAgt = pmtInf.getElementsByTagName("DbtrAgt")[0] || pmtInf;
+      const pmtTpInf = pmtInf.getElementsByTagName("PmtTpInf")[0];
+      const svcLvlNode = pmtTpInf ? pmtTpInf.getElementsByTagName("SvcLvl")[0] : null;
+      const ultmtDbtrNode = pmtInf.getElementsByTagName("UltmtDbtr")[0];
+
+      const txs = [];
+      const cdtNodes = xml.getElementsByTagName("CdtTrfTxInf");
+      for (let i = 0; i < cdtNodes.length; i++) {
+        const node = cdtNodes[i];
+        const amtNode = node.getElementsByTagName("Amt")[0] || node;
+        const instdAmt = amtNode.getElementsByTagName("InstdAmt")[0];
+        const amtVal = instdAmt ? parseFloat(instdAmt.textContent.trim()) : 0.0;
+        const cdtr = node.getElementsByTagName("Cdtr")[0] || node;
+        const pstlAdr = cdtr.getElementsByTagName("PstlAdr")[0];
+        let credAddr = "";
+        if (pstlAdr) {
+          const street = [getVal(pstlAdr, "StrtNm"), getVal(pstlAdr, "BldgNb")].filter(Boolean).join(" ");
+          const city = [getVal(pstlAdr, "PstCd"), getVal(pstlAdr, "TwnNm")].filter(Boolean).join(" ");
+          const ctry = getVal(pstlAdr, "Ctry");
+          credAddr = [street, city].filter(Boolean).join(", ");
+          if (ctry) credAddr = credAddr ? `${credAddr} (${ctry})` : ctry;
+        }
+        const cdtrAcct = node.getElementsByTagName("CdtrAcct")[0] || node;
+        const cdtrAgt = node.getElementsByTagName("CdtrAgt")[0] || node;
+        const rmtInf = node.getElementsByTagName("RmtInf")[0] || node;
+
+        const iban = getVal(cdtrAcct, "IBAN");
+        txs.push({
+          index: i + 1,
+          end_to_end_id: getVal(node, "EndToEndId") || `TX-${i+1}`,
+          amount: amtVal,
+          currency: instdAmt ? (instdAmt.getAttribute("Ccy") || "EUR") : "EUR",
+          creditor_name: getVal(cdtr, "Nm") || "Beneficiario",
+          creditor_address: credAddr || null,
+          creditor_iban: iban,
+          creditor_bic: getVal(cdtrAgt, "BIC") || "-",
+          remittance_info: getVal(rmtInf, "Ustrd") || "-"
+        });
+      }
+
+      return {
+        success: true,
+        filename: filename,
+        xml_sanitized: sanitized,
+        msg_id: getVal(grpHdr, "MsgId") || "MSG-SEPA",
+        created_at: getVal(grpHdr, "CreDtTm") || new Date().toISOString(),
+        initiating_party: getVal(grpHdr, "Nm") || "Ordinante",
+        debtor_name: getVal(dbtr, "Nm") || getVal(grpHdr, "Nm") || "Ordinante",
+        debtor_iban: getVal(dbtrAcct, "IBAN") || "",
+        debtor_bic: getVal(dbtrAgt, "BIC") || "",
+        pmt_inf_id: getVal(pmtInf, "PmtInfId") || "",
+        payment_method: getVal(pmtInf, "PmtMtd") || "TRF",
+        svc_lvl: getVal(svcLvlNode, "Cd") || "",
+        chrg_br: getVal(pmtInf, "ChrgBr") || "",
+        ultmt_dbtr: getVal(ultmtDbtrNode, "Nm") || "",
+        execution_date: getVal(pmtInf, "ReqdExctnDt") || new Date().toISOString().split('T')[0],
+        ctrl_sum: parseFloat(getVal(grpHdr, "CtrlSum")) || parseFloat(getVal(pmtInf, "CtrlSum")) || 0.0,
+        transactions_count: parseInt(getVal(grpHdr, "NbOfTxs")) || txs.length,
+        transactions: txs
+      };
+    }
+
+    // ELENCO DISTINTE NEL WORKSPACE
+    async function loadWorkspaceFileList() {
+      try {
+        const res = await fetch(getApiUrl('api/list-docs'));
+        if (res.ok) {
+          const files = await res.json();
+          const sel = document.getElementById("doc-selector");
+          if (sel) {
+            sel.innerHTML = "";
+            const sepaFiles = files.filter(f => f.endsWith('.xml') && (f.includes('sepa') || f.includes('pain') || f.includes('bonific')));
+            const list = sepaFiles.length > 0 ? sepaFiles : ["distinta_bonifici_sepa.xml", "distinta_fornitori_novembre.xml"];
+            list.forEach(f => {
+              const opt = document.createElement("option");
+              opt.value = f;
+              opt.textContent = f;
+              if (f === currentSepaFilename) opt.selected = true;
+              sel.appendChild(opt);
+            });
+          }
+        }
+      } catch (e) {
+        console.warn("Elenco distinte workspace non disponibile:", e);
+      }
+    }
+
+    function onFileChange(filename) {
+      if (!filename) return;
+      const params = new URLSearchParams(window.location.search);
+      params.set("file", filename);
+      params.set("view", "sepa");
+      window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+      fetchAndRenderSepa(filename);
+    }
+
+    // LIVE HOT-RELOAD SSE (condiviso con shared_nav.js)
+    function initSSE() {
+      try {
+        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+          ? window.AntigravitySidecarNav.getSse()
+          : new EventSource(getApiUrl('api/events'));
+        const dot = document.getElementById("sse-dot");
+        if (sse.readyState === EventSource.OPEN && dot) dot.classList.add("connected");
+        sse.addEventListener('open', () => {
+          if (dot) dot.classList.add("connected");
+        });
+        sse.addEventListener('error', () => {
+          if (dot) dot.classList.remove("connected");
+        });
+        sse.addEventListener('message', (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            const curBase = String(currentSepaFilename || '').replace(/\\/g, '/').split('/').pop();
+            const evBase = String(data.file || '').replace(/\\/g, '/').split('/').pop();
+            if (data.event === "file_changed" && (data.file === currentSepaFilename || (curBase && curBase === evBase))) {
+              showToast("Modifica esterna distinta rilevata: aggiorno...");
+              fetchAndRenderSepa(currentSepaFilename);
+            }
+          } catch(e) {}
+        });
+      } catch (e) {
+        console.warn("SSE offline:", e);
+      }
+    }
+
+    // MOCK DIMOSTRATIVO PREDEFINITO REALISTICO
+    function getMockSepa() {
+      return {
+        success: true,
+        filename: "distinta_bonifici_sepa.xml",
+        msg_id: "MSG-20261111-001",
+        created_at: "2026-11-11T10:30:00",
+        initiating_party: "Termoidraulica Rossi S.r.l.",
+        debtor_name: "Termoidraulica Rossi S.r.l.",
+        debtor_iban: "IT60X0542811101000000123456",
+        debtor_bic: "BPPIITRRXXX",
+        pmt_inf_id: "PMT-20261111-001",
+        execution_date: "2026-11-15",
+        payment_method: "TRF",
+        batch_booking: true,
+        transactions_count: 2,
+        ctrl_sum: 2450.00,
+        transactions: [
+          {
+            index: 1,
+            end_to_end_id: "E2E-FATT-2026-418",
+            amount: 1805.60,
+            currency: "EUR",
+            creditor_name: "IdroMarket Forniture S.r.l.",
+            creditor_iban: "IT60X0542811101000000123456",
+            creditor_bic: "BPPIITRRXXX",
+            remittance_info: "Saldo Fattura 2026/418 al netto nota credito diff. prezzo",
+            iban_validation: {
+              valid: true,
+              iban_normalized: "IT60X0542811101000000123456",
+              country: "IT",
+              cin_ok: true,
+              mod97_ok: true
+            }
+          },
+          {
+            index: 2,
+            end_to_end_id: "E2E-RACC-2026-092",
+            amount: 644.40,
+            currency: "EUR",
+            creditor_name: "Raccordi e Valvole Milano S.p.A.",
+            creditor_iban: "IT98A0306909606100000012345",
+            creditor_bic: "BCITITMMXXX",
+            remittance_info: "Acconto fornitura valvole termostatiche cantiere Bergamo",
+            iban_validation: {
+              valid: true,
+              iban_normalized: "IT98A0306909606100000012345",
+              country: "IT",
+              cin_ok: true,
+              mod97_ok: true
+            }
+          }
+        ],
+        validation: {
+          all_checks_passed: true,
+          calculated_sum: 2450.00,
+          ctrl_sum: 2450.00,
+          sum_match: true,
+          invalid_ibans_count: 0
+        }
+      };
+    }
+
+    // AVVIO APPLICAZIONE
+    window.addEventListener("DOMContentLoaded", () => {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("embed") === "1") {
+        document.body.classList.add("embed-mode");
+      }
+      const queryFile = params.get("file");
+
+      if (queryFile) {
+        currentSepaFilename = queryFile;
+      } else if (window.INITIAL_SEPA_FILENAME) {
+        currentSepaFilename = window.INITIAL_SEPA_FILENAME;
+      } else {
+        currentSepaFilename = "distinta_bonifici_sepa.xml";
+      }
+
+      if (window.INITIAL_SEPA_DATA && (!queryFile || queryFile === window.INITIAL_SEPA_FILENAME)) {
+        console.log("[SEPA] Rendering immediato da dati inlined in memoria...");
+        renderSepa(window.INITIAL_SEPA_DATA, currentSepaFilename);
+      } else if (queryFile) {
+        console.log("[SEPA] Fetch da API per file:", queryFile);
+        fetchAndRenderSepa(queryFile);
+      } else {
+        console.log("[SEPA] Caricamento mock dimostrativo predefinito...");
+        renderSepa(getMockSepa(), currentSepaFilename);
+      }
+
+      document.getElementById("btnSepaFindPrev")?.addEventListener("click", () => {
+        if (sepaFindMatches.length > 0) focusSepaFindMatch(sepaFindCurrentIndex - 1);
+      });
+      document.getElementById("btnSepaFindNext")?.addEventListener("click", () => {
+        if (sepaFindMatches.length > 0) focusSepaFindMatch(sepaFindCurrentIndex + 1);
+      });
+      document.getElementById("btnSepaFindClear")?.addEventListener("click", () => {
+        clearSepaFind();
+      });
+
+      loadWorkspaceFileList();
+      initSSE();
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initZoom === 'function') {
+        window.AntigravitySidecarNav.initZoom({
+          mount: '.sepa-titlebar .titlebar-right',
+          insertBefore: '.sse-indicator',
+          target: '.desk-container',
+          theme: 'dark',
+          min: 0.5,
+          max: 2.0,
+          step: 0.1
+        });
+      }
+    });
+  </script>
+</body>
+</html>

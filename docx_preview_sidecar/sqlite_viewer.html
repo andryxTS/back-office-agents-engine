@@ -1,0 +1,2163 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SQLite Studio Live Grid - Unified Back-Office Suite</title>
+  <script>
+    /* Iniezione dati iniziale a 0ms */
+    /*__SQLITE_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <style>
+    :root {
+      --sql-primary: #003b57;
+      --sql-primary-hover: #002b40;
+      --sql-primary-light: #e0f2fe;
+      --sql-accent: #0284c7;
+      --sql-accent-hover: #0369a1;
+      --sql-bg: #f8fafc;
+      --sql-surface: #ffffff;
+      --sql-border: #e2e8f0;
+      --sql-border-focus: #38bdf8;
+      --sql-text: #0f172a;
+      --sql-text-muted: #64748b;
+      --sql-header-bg: #f1f5f9;
+      --sql-row-hover: #f8fafc;
+      --sql-row-selected: #e0f2fe;
+      --sql-row-dirty: #fffbeb;
+      --sql-row-new: #f0fdf4;
+      --sql-row-deleted: #fef2f2;
+      --sql-success: #16a34a;
+      --sql-warning: #d97706;
+      --sql-danger: #dc2626;
+      --badge-pk-bg: #fef3c7;
+      --badge-pk-text: #b45309;
+      --badge-type-bg: #e2e8f0;
+      --badge-type-text: #475569;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--sql-bg);
+      color: var(--sql-text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      margin: 0;
+      font-size: 13px;
+    }
+
+    /* ==========================================================================
+       1. TOP TITLEBAR & RIBBON (34px)
+       ========================================================================== */
+    .titlebar {
+      background: linear-gradient(135deg, var(--sql-primary) 0%, #002233 100%);
+      color: #ffffff;
+      height: 34px;
+      min-height: 34px;
+      max-height: 34px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 100;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+      flex-shrink: 0;
+    }
+
+    body.embed-mode .titlebar {
+      height: 30px;
+      min-height: 30px;
+      padding: 0 6px;
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .app-logo {
+      background: linear-gradient(135deg, #38bdf8 0%, #0284c7 100%);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 10px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+      flex-shrink: 0;
+    }
+
+    .app-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #f0f9ff;
+      white-space: nowrap;
+      letter-spacing: 0.2px;
+    }
+
+    .file-select {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 500;
+      height: 24px;
+      cursor: pointer;
+      outline: none;
+      max-width: 240px;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+
+    .file-select:hover, .file-select:focus {
+      background: rgba(255, 255, 255, 0.25);
+      border-color: rgba(255, 255, 255, 0.4);
+    }
+
+    .file-select option {
+      background-color: #0f172a;
+      color: #ffffff;
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn-top-home {
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      color: #ffffff;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease;
+    }
+
+    .btn-top-home:hover {
+      background: rgba(255, 255, 255, 0.25);
+    }
+
+    body.embed-mode .nav-hide-embed {
+      display: none !important;
+    }
+
+    .sse-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.12);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+    }
+
+    .sse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: #94a3b8;
+      transition: background-color 0.3s;
+    }
+
+    .sse-dot.online {
+      background-color: #22c55e;
+      box-shadow: 0 0 6px rgba(34, 197, 94, 0.6);
+    }
+
+    /* ==========================================================================
+       2. TAB STRIP & ACTIONS BAR (38px)
+       ========================================================================== */
+    .controls-bar {
+      background-color: #ffffff;
+      border-bottom: 1px solid var(--sql-border);
+      height: 38px;
+      min-height: 38px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .table-tabs-container {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      white-space: nowrap;
+      height: 100%;
+      scrollbar-width: thin;
+      flex: 1 1 auto;
+      padding-top: 3px;
+    }
+
+    .table-tabs-container::-webkit-scrollbar {
+      height: 3px;
+    }
+    .table-tabs-container::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 3px;
+    }
+
+    .table-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--sql-text-muted);
+      background-color: #f1f5f9;
+      border: 1px solid var(--sql-border);
+      border-bottom: none;
+      border-radius: 5px 5px 0 0;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.15s ease;
+      height: 30px;
+    }
+
+    .table-tab:hover {
+      background-color: #e2e8f0;
+      color: var(--sql-text);
+    }
+
+    .table-tab.active {
+      background-color: #ffffff;
+      color: var(--sql-accent);
+      font-weight: 600;
+      border-top: 2px solid var(--sql-accent);
+      border-bottom: 1px solid #ffffff;
+      margin-bottom: -1px;
+    }
+
+    .table-count-badge {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 8px;
+      background-color: rgba(0, 0, 0, 0.08);
+      color: inherit;
+      font-weight: 600;
+    }
+
+    .table-tab.active .table-count-badge {
+      background-color: var(--sql-primary-light);
+      color: var(--sql-accent);
+    }
+
+    .actions-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .search-box {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-input {
+      width: 190px;
+      height: 26px;
+      padding: 0 24px 0 24px;
+      border: 1px solid var(--sql-border);
+      border-radius: 4px;
+      font-size: 11.5px;
+      color: var(--sql-text);
+      background-color: #f8fafc;
+      outline: none;
+      transition: all 0.2s;
+    }
+
+    .search-input:focus {
+      background-color: #ffffff;
+      border-color: var(--sql-accent);
+      box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.15);
+      width: 230px;
+    }
+
+    .search-icon {
+      position: absolute;
+      left: 7px;
+      width: 12px;
+      height: 12px;
+      color: #94a3b8;
+      pointer-events: none;
+    }
+
+    .search-clear {
+      position: absolute;
+      right: 6px;
+      width: 14px;
+      height: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #94a3b8;
+      cursor: pointer;
+      font-size: 11px;
+      border-radius: 50%;
+      display: none;
+    }
+
+    .search-clear:hover {
+      color: #475569;
+      background-color: #e2e8f0;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid transparent;
+      outline: none;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .btn-primary {
+      background-color: var(--sql-accent);
+      color: #ffffff;
+      border-color: var(--sql-accent);
+    }
+    .btn-primary:hover:not(:disabled) {
+      background-color: var(--sql-accent-hover);
+    }
+
+    .btn-save {
+      background-color: #10b981;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .btn-save:hover:not(:disabled) {
+      background-color: #059669;
+      box-shadow: 0 1px 3px rgba(16, 185, 129, 0.3);
+    }
+
+    .btn-save.dirty {
+      background-color: #f59e0b;
+      color: #ffffff;
+      animation: pulseSave 2s infinite;
+    }
+    .btn-save.dirty:hover:not(:disabled) {
+      background-color: #d97706;
+    }
+
+    @keyframes pulseSave {
+      0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4); }
+      70% { box-shadow: 0 0 0 5px rgba(245, 158, 11, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+    }
+
+    .btn-outline {
+      background-color: #ffffff;
+      color: var(--sql-text);
+      border-color: var(--sql-border);
+    }
+    .btn-outline:hover:not(:disabled) {
+      background-color: #f1f5f9;
+      border-color: #cbd5e1;
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      pointer-events: none;
+    }
+
+    .btn-badge {
+      background: rgba(0, 0, 0, 0.18);
+      color: #ffffff;
+      border-radius: 8px;
+      padding: 0 5px;
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    /* ==========================================================================
+       3. NOTIFICATION & REVISION BANNER
+       ========================================================================== */
+    .sync-banner {
+      background-color: #fef3c7;
+      border-bottom: 1px solid #f59e0b;
+      color: #92400e;
+      padding: 4px 12px;
+      font-size: 11.5px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+
+    .sync-banner-actions {
+      display: flex;
+      gap: 6px;
+    }
+
+    /* ==========================================================================
+       4. DATA GRID CONTAINER & TABLE VIEW
+       ========================================================================== */
+    .grid-container {
+      flex: 1 1 auto;
+      overflow: auto;
+      background-color: var(--sql-surface);
+      position: relative;
+      padding-bottom: 72px;
+    }
+
+    .sqlite-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 12px;
+      text-align: left;
+    }
+
+    .sqlite-table th {
+      background-color: var(--sql-header-bg);
+      color: var(--sql-text);
+      font-weight: 600;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--sql-border);
+      border-right: 1px solid var(--sql-border);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .th-content {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .th-info {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .col-name {
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .col-type {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 4px;
+      border-radius: 3px;
+      background-color: var(--badge-type-bg);
+      color: var(--badge-type-text);
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+
+    .col-pk {
+      font-size: 9.5px;
+      padding: 1px 4px;
+      border-radius: 3px;
+      background-color: var(--badge-pk-bg);
+      color: var(--badge-pk-text);
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .sort-indicator {
+      font-size: 10px;
+      color: #94a3b8;
+    }
+    .sort-indicator.active {
+      color: var(--sql-accent);
+      font-weight: 800;
+    }
+
+    .sqlite-table td {
+      padding: 5px 8px;
+      border-bottom: 1px solid var(--sql-border);
+      border-right: 1px solid var(--sql-border);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 320px;
+      position: relative;
+    }
+
+    .sqlite-table tr:hover td {
+      background-color: var(--sql-row-hover);
+    }
+
+    /* Special row statuses */
+    tr.row-dirty td {
+      background-color: var(--sql-row-dirty) !important;
+    }
+    tr.row-new td {
+      background-color: var(--sql-row-new) !important;
+    }
+    tr.row-deleted td {
+      background-color: var(--sql-row-deleted) !important;
+      text-decoration: line-through;
+      color: #94a3b8;
+    }
+
+    /* Colonna indice riga / azioni */
+    .row-idx {
+      width: 38px;
+      min-width: 38px;
+      max-width: 38px;
+      text-align: center;
+      background-color: #f8fafc;
+      color: #94a3b8;
+      font-size: 10.5px;
+      font-family: monospace;
+      user-select: none;
+      position: sticky;
+      left: 0;
+      z-index: 5;
+      border-right: 1px solid var(--sql-border);
+    }
+
+    .th-idx {
+      width: 38px;
+      min-width: 38px;
+      max-width: 38px;
+      text-align: center;
+      position: sticky;
+      left: 0;
+      z-index: 15;
+    }
+
+    .row-actions {
+      width: 44px;
+      min-width: 44px;
+      max-width: 44px;
+      text-align: center;
+      position: sticky;
+      right: 0;
+      background-color: #ffffff;
+      border-left: 1px solid var(--sql-border);
+      z-index: 5;
+    }
+    .th-actions {
+      width: 44px;
+      min-width: 44px;
+      max-width: 44px;
+      position: sticky;
+      right: 0;
+      z-index: 15;
+      text-align: center;
+      border-left: 1px solid var(--sql-border);
+    }
+
+    .btn-row-action {
+      background: none;
+      border: none;
+      color: #94a3b8;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 3px;
+      font-size: 12px;
+      transition: all 0.15s;
+    }
+    .btn-row-action:hover {
+      color: var(--sql-danger);
+      background-color: #fee2e2;
+    }
+    tr.row-deleted .btn-row-action {
+      color: var(--sql-accent);
+    }
+    tr.row-deleted .btn-row-action:hover {
+      background-color: #e0f2fe;
+    }
+
+    /* Editable cell styling */
+    td.cell-editable {
+      cursor: text;
+    }
+    td.cell-dirty {
+      background-color: #fef9c3 !important;
+    }
+    td.cell-dirty::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      border-top: 5px solid #eab308;
+      border-right: 5px solid transparent;
+      width: 0;
+      height: 0;
+    }
+
+    .cell-input {
+      width: 100%;
+      height: 100%;
+      border: none;
+      background: transparent;
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+      outline: 2px solid var(--sql-accent);
+      padding: 3px 6px;
+      margin: -4px -7px;
+      border-radius: 2px;
+      box-shadow: 0 0 4px rgba(2, 132, 199, 0.4);
+    }
+
+    /* Status Badges */
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 7px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+    }
+    .status-badge.success {
+      background-color: #dcfce7;
+      color: #15803d;
+      border: 1px solid #bbf7d0;
+    }
+    .status-badge.warning {
+      background-color: #fef3c7;
+      color: #b45309;
+      border: 1px solid #fde68a;
+    }
+    .status-badge.danger {
+      background-color: #fee2e2;
+      color: #b91c1c;
+      border: 1px solid #fecaca;
+    }
+    .status-badge.muted {
+      background-color: #f1f5f9;
+      color: #475569;
+      border: 1px solid #e2e8f0;
+    }
+
+    /* Currency formatting */
+    .val-currency {
+      font-family: "Segoe UI Mono", "Cascadia Code", Consolas, monospace;
+      font-weight: 600;
+      text-align: right;
+      color: #047857;
+    }
+
+    /* Boolean Checkbox switch */
+    .bool-switch {
+      display: inline-flex;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+    }
+    .bool-switch input {
+      display: none;
+    }
+    .switch-track {
+      width: 28px;
+      height: 16px;
+      background-color: #cbd5e1;
+      border-radius: 10px;
+      position: relative;
+      transition: background-color 0.2s;
+    }
+    .switch-thumb {
+      width: 12px;
+      height: 12px;
+      background-color: #ffffff;
+      border-radius: 50%;
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      transition: transform 0.2s;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+    }
+    .bool-switch input:checked + .switch-track {
+      background-color: #10b981;
+    }
+    .bool-switch input:checked + .switch-track .switch-thumb {
+      transform: translateX(12px);
+    }
+
+    /* Empty state */
+    .empty-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 60px 20px;
+      color: var(--sql-text-muted);
+      text-align: center;
+    }
+    .empty-icon {
+      font-size: 32px;
+      margin-bottom: 10px;
+      opacity: 0.6;
+    }
+
+    /* ==========================================================================
+       5. FOOTER STATUS BAR (24px)
+       ========================================================================== */
+    .statusbar {
+      background-color: #ffffff;
+      border-top: 1px solid var(--sql-border);
+      height: 24px;
+      min-height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      font-size: 11px;
+      color: var(--sql-text-muted);
+      flex-shrink: 0;
+      user-select: none;
+    }
+
+    .statusbar-left, .statusbar-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .status-stat {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .status-stat strong {
+      color: var(--sql-text);
+    }
+
+    /* ==========================================================================
+       6. TOAST NOTIFICATIONS
+       ========================================================================== */
+    .toast-container {
+      position: fixed;
+      bottom: 30px;
+      right: 20px;
+      z-index: 10000;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .toast {
+      padding: 8px 14px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      animation: toastIn 0.25s ease-out;
+      transition: opacity 0.2s;
+    }
+
+    .toast-success { background-color: #059669; }
+    .toast-warning { background-color: #d97706; }
+    .toast-danger { background-color: #dc2626; }
+    .toast-info { background-color: #0284c7; }
+
+    @keyframes toastIn {
+      from { transform: translateY(15px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+
+    /* Office-style Cursors */
+    button, a[href], select, [role="button"],
+    .file-select, .table-tab, .search-clear, .btn, .th-content, .btn-row-action, .bool-switch {
+      cursor: pointer;
+    }
+    .btn:disabled, button:disabled {
+      cursor: not-allowed;
+    }
+    input, textarea, .search-input, .cell-input, td.cell-editable {
+      cursor: text;
+    }
+    td:not(.cell-editable) {
+      cursor: default;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 1. TOP TITLEBAR -->
+  <header class="titlebar">
+    <div class="titlebar-left">
+      <div class="app-logo">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+          <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+          <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+        </svg>
+        <span>SQLITE</span>
+      </div>
+      <span class="app-title">Live Grid Studio</span>
+      <select id="fileSelect" class="file-select" title="Seleziona database SQLite">
+        <option value="">Caricamento database...</option>
+      </select>
+    </div>
+
+    <div class="titlebar-right">
+      <button type="button" id="btnTopHome" class="btn-top-home nav-hide-embed" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
+      <div class="sse-badge">
+        <span id="sseDot" class="sse-dot"></span>
+        <span id="sseLabel">Live SSE</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- 2. CONTROLS BAR: TAB STRIP & ACTIONS -->
+  <div class="controls-bar">
+    <!-- Schede Tabelle Database -->
+    <div id="tableTabs" class="table-tabs-container">
+      <!-- Popolate dinamicamente in JS -->
+    </div>
+
+    <!-- Azioni & Filtro Ricerca -->
+    <div class="actions-group">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input type="text" id="searchFilter" class="search-input" placeholder="Cerca in tutte le colonne...">
+        <span id="searchClear" class="search-clear" title="Cancella filtro">&times;</span>
+      </div>
+
+      <button id="btnUndo" class="btn btn-outline" disabled title="Annulla ultima modifica (Ctrl+Z)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M3 7v6h6"></path>
+          <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path>
+        </svg>
+        <span>Annulla</span>
+      </button>
+
+      <button id="btnRedo" class="btn btn-outline" disabled title="Ripristina modifica annullata (Ctrl+Y)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 7v6h-6"></path>
+          <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"></path>
+        </svg>
+        <span>Ripristina</span>
+      </button>
+
+      <button id="btnNewRow" class="btn btn-outline" title="Aggiungi una nuova riga in cima">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+        <span>Nuova Riga</span>
+      </button>
+
+      <button id="btnSave" class="btn btn-save" disabled title="Salva le modifiche sul database (Ctrl+S)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+          <polyline points="17 21 17 13 7 13 7 21"></polyline>
+          <polyline points="7 3 7 8 15 8"></polyline>
+        </svg>
+        <span>Salva</span>
+        <span id="dirtyBadge" class="btn-badge" style="display: none;">0</span>
+      </button>
+
+      <button id="btnReload" class="btn btn-outline" title="Ricarica i dati dal server">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="23 4 23 10 17 10"></polyline>
+          <polyline points="1 20 1 14 7 14"></polyline>
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+        </svg>
+      </button>
+
+      <button id="btnExportCsv" class="btn btn-outline" title="Esporta tabella corrente in formato CSV">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        <span>CSV</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 3. SYNC BANNER (Notifica Modifica Concorrente su Disco) -->
+  <div id="syncBanner" class="sync-banner">
+    <div id="syncBannerMsg">⚠️ Il file database è stato aggiornato sul disco da un processo esterno.</div>
+    <div class="sync-banner-actions">
+      <button id="btnSyncReload" class="btn btn-primary" style="height: 22px; font-size: 11px;">Aggiorna Dati</button>
+      <button id="btnSyncDismiss" class="btn btn-outline" style="height: 22px; font-size: 11px;">Ignora</button>
+    </div>
+  </div>
+
+  <!-- 4. DATA GRID -->
+  <main class="grid-container" id="gridContainer">
+    <table class="sqlite-table" id="dataTable">
+      <thead id="tableHead">
+        <!-- Generato dinamicamente -->
+      </thead>
+      <tbody id="tableBody">
+        <!-- Generato dinamicamente -->
+      </tbody>
+    </table>
+    <div id="emptyState" class="empty-state" style="display: none;">
+      <div class="empty-icon">🗄️</div>
+      <div id="emptyMessage" style="font-weight: 500;">Nessun record trovato</div>
+    </div>
+  </main>
+
+  <!-- 5. FOOTER STATUS BAR -->
+  <footer class="statusbar">
+    <div class="statusbar-left">
+      <span class="status-stat">Tabella: <strong id="statTable">-</strong></span>
+      <span class="status-stat">Visualizzati: <strong id="statFiltered">0</strong> / <strong id="statTotal">0</strong> record</span>
+      <span class="status-stat" id="statPkContainer">PK: <strong id="statPk">-</strong></span>
+    </div>
+    <div class="statusbar-right">
+      <span class="status-stat" id="statTotals" style="display: none;"></span>
+      <span class="status-stat" id="statLastSync">Sincronizzato</span>
+    </div>
+  </footer>
+
+  <!-- 6. TOAST CONTAINER -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <!-- ==========================================================================
+       7. LOGICA APPLICATIVA CLIENT-SIDE (VANILLA JS REATTIVO)
+       ========================================================================== -->
+  <script>
+    (function () {
+      'use strict';
+
+      // --- HELPER URL GATEWAY-SAFE ---
+      const _KNOWN_ROUTE_SUFFIX_RE = /\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i;
+      const _GATEWAY_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/[^\/]+)/i;
+
+      function _fallbackBasePath() {
+        const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+        const gwMatch = pathname.match(_GATEWAY_PREFIX_RE);
+        if (gwMatch) return gwMatch[1] + '/';
+        let base = pathname.replace(_KNOWN_ROUTE_SUFFIX_RE, '/');
+        if (base === pathname && !base.endsWith('/')) {
+          const lastSlash = base.lastIndexOf('/');
+          const lastSeg = lastSlash >= 0 ? base.slice(lastSlash + 1) : base;
+          base = lastSeg.includes('.') ? base.slice(0, lastSlash + 1) : (base + '/');
+        }
+        if (!base.startsWith('/')) base = '/' + base;
+        if (!base.endsWith('/')) base += '/';
+        return base;
+      }
+
+      function _resolveSidecarUrl(relPath) {
+        const raw = String(relPath == null ? '' : relPath);
+        if (/^https?:\/\//i.test(raw)) return raw;
+        const origin = (window.location && window.location.origin) ? window.location.origin : '';
+        const basePath = _fallbackBasePath();
+        if (basePath !== '/' && raw.indexOf(basePath) === 0) return origin + raw;
+        return origin + basePath + raw.replace(/^\/+/, '');
+      }
+
+      function getApiUrl(p) {
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+          return window.AntigravitySidecarNav.getApiUrl(p);
+        }
+        return _resolveSidecarUrl(p);
+      }
+
+      function getPageUrl(p) {
+        if (window.AntigravitySidecarNav) {
+          if (typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+            return window.AntigravitySidecarNav.getPageUrl(p);
+          }
+          if (typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+            return window.AntigravitySidecarNav.getApiUrl(p);
+          }
+        }
+        return _resolveSidecarUrl(p);
+      }
+
+      // --- STATO APPLICATIVO ---
+      const state = {
+        currentFile: '',
+        currentTable: '',
+        tablesData: {},       // Struttura normalizzata delle tabelle
+        tableNames: [],
+        columns: [],          // [{ name, type, pk, notnull, dflt_value }]
+        rowsBaseline: [],     // Copia profonda originale immutata
+        rowsCurrent: [],      // Righe attuali con modifiche e nuove
+        dirtyRows: new Set(), // Set di indici riga modificati
+        newRows: new Set(),   // Set di indici nuove righe
+        deletedRows: new Set(),// Set di indici righe marcate da eliminare
+        undoStack: [],        // Stack cronologia per Annulla (Ctrl+Z)
+        redoStack: [],        // Stack cronologia per Ripristina (Ctrl+Y)
+        sortCol: null,
+        sortAsc: true,
+        filterText: '',
+        isSaving: false,
+        pendingExternalChange: false
+      };
+
+      // Riferimenti DOM
+      const dom = {
+        fileSelect: document.getElementById('fileSelect'),
+        tableTabs: document.getElementById('tableTabs'),
+        searchFilter: document.getElementById('searchFilter'),
+        searchClear: document.getElementById('searchClear'),
+        btnUndo: document.getElementById('btnUndo'),
+        btnRedo: document.getElementById('btnRedo'),
+        btnNewRow: document.getElementById('btnNewRow'),
+        btnSave: document.getElementById('btnSave'),
+        dirtyBadge: document.getElementById('dirtyBadge'),
+        btnReload: document.getElementById('btnReload'),
+        btnExportCsv: document.getElementById('btnExportCsv'),
+        syncBanner: document.getElementById('syncBanner'),
+        syncBannerMsg: document.getElementById('syncBannerMsg'),
+        btnSyncReload: document.getElementById('btnSyncReload'),
+        btnSyncDismiss: document.getElementById('btnSyncDismiss'),
+        tableHead: document.getElementById('tableHead'),
+        tableBody: document.getElementById('tableBody'),
+        emptyState: document.getElementById('emptyState'),
+        emptyMessage: document.getElementById('emptyMessage'),
+        statTable: document.getElementById('statTable'),
+        statFiltered: document.getElementById('statFiltered'),
+        statTotal: document.getElementById('statTotal'),
+        statPk: document.getElementById('statPk'),
+        statPkContainer: document.getElementById('statPkContainer'),
+        statTotals: document.getElementById('statTotals'),
+        statLastSync: document.getElementById('statLastSync'),
+        sseDot: document.getElementById('sseDot'),
+        sseLabel: document.getElementById('sseLabel'),
+        toastContainer: document.getElementById('toastContainer')
+      };
+
+      // Modalità embed detection
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get('embed') === '1') {
+        document.body.classList.add('embed-mode');
+      }
+
+      // --- GESTIONE NOTIFICHE TOAST ---
+      function showToast(message, type = 'info', duration = 3200) {
+        const toast = document.createElement('div');
+        toast.className = `toast toast-${type}`;
+        
+        let icon = 'ℹ️';
+        if (type === 'success') icon = '✓';
+        if (type === 'warning') icon = '⚠️';
+        if (type === 'danger') icon = '✕';
+
+        toast.innerHTML = `<span>${icon}</span> <span>${message}</span>`;
+        dom.toastContainer.appendChild(toast);
+
+        setTimeout(() => {
+          toast.style.opacity = '0';
+          setTimeout(() => {
+            if (toast.parentNode) toast.parentNode.removeChild(toast);
+          }, 250);
+        }, duration);
+      }
+
+      // --- INIZIALIZZAZIONE & CARICAMENTO DATI ---
+      async function init() {
+        bindEvents();
+        setupSSE();
+
+        // 1. Legge parametri URL
+        const requestedFile = urlParams.get('file');
+        const requestedTable = urlParams.get('table');
+
+        // 2. Verifica se sono presenti dati inline a 0ms
+        if (window.INITIAL_SQLITE_DATA) {
+          state.currentFile = requestedFile || window.INITIAL_SQLITE_FILENAME || 'database.sqlite';
+          parseDatabaseData(window.INITIAL_SQLITE_DATA, requestedTable);
+          loadFileList(state.currentFile);
+        } else {
+          // Fetch dati via API REST
+          await loadFileList(requestedFile);
+          await loadTableData(state.currentFile, requestedTable);
+        }
+      }
+
+      // Popola la lista file
+      async function loadFileList(preselectFile) {
+        try {
+          const res = await fetch(getApiUrl('api/list-docs'));
+          if (res.ok) {
+            const files = await res.json();
+            const sqliteFiles = files.filter(f => f.endsWith('.sqlite') || f.endsWith('.db'));
+            populateFileDropdown(sqliteFiles.length > 0 ? sqliteFiles : ['archivio_backoffice.sqlite'], preselectFile);
+          } else {
+            populateFileDropdown(['archivio_backoffice.sqlite'], preselectFile);
+          }
+        } catch (e) {
+          populateFileDropdown(['archivio_backoffice.sqlite'], preselectFile);
+        }
+      }
+
+      function populateFileDropdown(files, preselect) {
+        dom.fileSelect.innerHTML = '';
+        files.forEach(f => {
+          const opt = document.createElement('option');
+          opt.value = f;
+          opt.textContent = f;
+          dom.fileSelect.appendChild(opt);
+        });
+
+        if (preselect && files.includes(preselect)) {
+          dom.fileSelect.value = preselect;
+          state.currentFile = preselect;
+        } else if (files.length > 0) {
+          dom.fileSelect.value = files[0];
+          state.currentFile = files[0];
+        }
+      }
+
+      // Caricamento asincrono dati database
+      async function loadTableData(filename, targetTable) {
+        if (!filename) return;
+        state.currentFile = filename;
+
+        try {
+          dom.emptyState.style.display = 'flex';
+          dom.emptyMessage.textContent = 'Caricamento dati SQLite...';
+          dom.tableBody.innerHTML = '';
+
+          let url = getApiUrl(`api/sqlite-data?file=${encodeURIComponent(filename)}`);
+          if (targetTable) url += `&table=${encodeURIComponent(targetTable)}`;
+
+          const res = await fetch(url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}: Impossibile caricare il database`);
+
+          const data = await res.json();
+          parseDatabaseData(data, targetTable);
+          dom.statLastSync.textContent = 'Aggiornato ' + new Date().toLocaleTimeString();
+        } catch (err) {
+          console.error('[SQLITE VIEWER] Errore caricamento:', err);
+          showToast(`Errore: ${err.message}`, 'danger', 5000);
+          dom.emptyState.style.display = 'flex';
+          dom.emptyMessage.textContent = `Errore di caricamento: ${err.message}`;
+        }
+      }
+
+      // Normalizzazione dei dati del database
+      function parseDatabaseData(data, preferredTable) {
+        state.tablesData = {};
+        state.tableNames = [];
+
+        // Supporta formato { tables: { nome_tabella: { columns, rows, row_count } } }
+        if (data.tables && typeof data.tables === 'object' && !Array.isArray(data.tables)) {
+          state.tablesData = data.tables;
+          state.tableNames = Object.keys(data.tables);
+        }
+        // Supporta formato { tables: [ { name, columns, rows, row_count } ] }
+        else if (data.tables && Array.isArray(data.tables)) {
+          data.tables.forEach(t => {
+            const name = t.name || t.table || 'tabella';
+            state.tablesData[name] = t;
+            state.tableNames.push(name);
+          });
+        }
+        // Supporta singolo oggetto tabella { table: "...", columns: [...], rows: [...] }
+        else if (data.table && data.columns) {
+          const name = data.table;
+          state.tablesData[name] = data;
+          state.tableNames = [name];
+        }
+
+        // Se nessuna tabella è trovata
+        if (state.tableNames.length === 0) {
+          dom.emptyState.style.display = 'flex';
+          dom.emptyMessage.textContent = 'Nessuna tabella presente nel database.';
+          dom.tableTabs.innerHTML = '';
+          return;
+        }
+
+        // Scelta tabella attiva
+        if (preferredTable && state.tableNames.includes(preferredTable)) {
+          state.currentTable = preferredTable;
+        } else {
+          state.currentTable = state.tableNames[0];
+        }
+
+        renderTableTabs();
+        selectActiveTable(state.currentTable);
+      }
+
+      // Render delle tab delle tabelle
+      function renderTableTabs() {
+        dom.tableTabs.innerHTML = '';
+        state.tableNames.forEach(tName => {
+          const tab = document.createElement('div');
+          tab.className = `table-tab ${tName === state.currentTable ? 'active' : ''}`;
+          tab.dataset.table = tName;
+
+          const tInfo = state.tablesData[tName] || {};
+          const rowCount = tInfo.row_count !== undefined 
+            ? tInfo.row_count 
+            : (Array.isArray(tInfo.rows) ? tInfo.rows.length : 0);
+
+          tab.innerHTML = `
+            <span>${escapeHtml(tName)}</span>
+            <span class="table-count-badge">${rowCount}</span>
+          `;
+
+          tab.addEventListener('click', () => {
+            if (state.dirtyRows.size > 0 || state.newRows.size > 0 || state.deletedRows.size > 0) {
+              if (!confirm('Ci sono modifiche non salvate nella tabella corrente. Vuoi cambiare tabella perdendo le modifiche non salvate?')) {
+                return;
+              }
+            }
+            selectActiveTable(tName);
+          });
+
+          dom.tableTabs.appendChild(tab);
+        });
+      }
+
+      // Selezione e visualizzazione tabella attiva
+      function selectActiveTable(tName) {
+        state.currentTable = tName;
+
+        // Aggiorna classi tab
+        document.querySelectorAll('.table-tab').forEach(el => {
+          el.classList.toggle('active', el.dataset.table === tName);
+        });
+
+        // Aggiorna URL senza reload
+        const newUrl = new URL(window.location);
+        newUrl.searchParams.set('file', state.currentFile);
+        newUrl.searchParams.set('table', tName);
+        window.history.replaceState({}, '', newUrl);
+
+        // Estrae schema colonne e righe
+        const tData = state.tablesData[tName] || {};
+        state.columns = normalizeColumns(tData.columns || []);
+        
+        // Reset stato modifiche
+        state.dirtyRows.clear();
+        state.newRows.clear();
+        state.deletedRows.clear();
+        state.undoStack = [];
+        state.redoStack = [];
+        updateDirtyState();
+        updateUndoRedoButtons();
+
+        // Normalizza righe
+        const rawRows = Array.isArray(tData.rows) ? tData.rows : [];
+        state.rowsBaseline = JSON.parse(JSON.stringify(rawRows));
+        state.rowsCurrent = JSON.parse(JSON.stringify(rawRows));
+
+        state.sortCol = null;
+        state.sortAsc = true;
+        state.filterText = dom.searchFilter.value.trim().toLowerCase();
+
+        renderGrid();
+      }
+
+      function normalizeColumns(cols) {
+        if (!cols || cols.length === 0) return [];
+        return cols.map(c => {
+          if (typeof c === 'string') {
+            return { name: c, type: 'TEXT', pk: 0, notnull: 0 };
+          }
+          return {
+            name: c.name || c.column_name || 'col',
+            type: (c.type || 'TEXT').toUpperCase(),
+            pk: Boolean(c.pk || c.is_pk || c.primary_key),
+            notnull: Boolean(c.notnull),
+            dflt_value: c.dflt_value
+          };
+        });
+      }
+
+      // --- RENDERING DELLA GRIGLIA DATI ---
+      function renderGrid() {
+        dom.tableHead.innerHTML = '';
+        dom.tableBody.innerHTML = '';
+
+        if (state.columns.length === 0) {
+          dom.emptyState.style.display = 'flex';
+          dom.emptyMessage.textContent = 'Schema colonne non disponibile per questa tabella.';
+          return;
+        }
+
+        // 1. Costruzione HEADER
+        const trHead = document.createElement('tr');
+        
+        // Colonna Indice
+        const thIdx = document.createElement('th');
+        thIdx.className = 'th-idx';
+        thIdx.textContent = '#';
+        trHead.appendChild(thIdx);
+
+        // Colonne Dati
+        state.columns.forEach(col => {
+          const th = document.createElement('th');
+          th.dataset.col = col.name;
+
+          const sortChar = state.sortCol === col.name ? (state.sortAsc ? '▲' : '▼') : '⇅';
+          const sortActive = state.sortCol === col.name ? 'active' : '';
+
+          th.innerHTML = `
+            <div class="th-content">
+              <div class="th-info">
+                <span class="col-name">${escapeHtml(col.name)}</span>
+                ${col.pk ? '<span class="col-pk" title="Primary Key">🔑 PK</span>' : ''}
+                <span class="col-type">${escapeHtml(col.type)}</span>
+              </div>
+              <span class="sort-indicator ${sortActive}">${sortChar}</span>
+            </div>
+          `;
+
+          th.addEventListener('click', () => {
+            handleSort(col.name);
+          });
+
+          trHead.appendChild(th);
+        });
+
+        // Colonna Azioni
+        const thActions = document.createElement('th');
+        thActions.className = 'th-actions';
+        thActions.innerHTML = '<span>⚙</span>';
+        trHead.appendChild(thActions);
+
+        dom.tableHead.appendChild(trHead);
+
+        // 2. Filtro e Ordinamento Righe
+        let displayIndices = [];
+        for (let i = 0; i < state.rowsCurrent.length; i++) {
+          const row = state.rowsCurrent[i];
+          if (rowMatchesFilter(row, state.filterText)) {
+            displayIndices.push(i);
+          }
+        }
+
+        if (state.sortCol) {
+          const colInfo = state.columns.find(c => c.name === state.sortCol);
+          const isNumeric = colInfo && ['INTEGER', 'REAL', 'NUMERIC', 'FLOAT'].some(t => colInfo.type.includes(t));
+
+          displayIndices.sort((aIdx, bIdx) => {
+            const valA = getRowValue(state.rowsCurrent[aIdx], state.sortCol);
+            const valB = getRowValue(state.rowsCurrent[bIdx], state.sortCol);
+
+            if (valA == null && valB == null) return 0;
+            if (valA == null) return 1;
+            if (valB == null) return -1;
+
+            if (isNumeric) {
+              const numA = parseFloat(valA);
+              const numB = parseFloat(valB);
+              if (!isNaN(numA) && !isNaN(numB)) {
+                return state.sortAsc ? numA - numB : numB - numA;
+              }
+            }
+
+            const strA = String(valA).toLowerCase();
+            const strB = String(valB).toLowerCase();
+            return state.sortAsc ? strA.localeCompare(strB) : strB.localeCompare(strA);
+          });
+        }
+
+        // 3. Costruzione BODY RIGHE
+        if (displayIndices.length === 0) {
+          dom.emptyState.style.display = 'flex';
+          dom.emptyMessage.textContent = state.filterText 
+            ? 'Nessun record corrisponde al filtro di ricerca.' 
+            : 'Nessun record presente in questa tabella.';
+        } else {
+          dom.emptyState.style.display = 'none';
+
+          displayIndices.forEach((rowIdx, seqNum) => {
+            const rowData = state.rowsCurrent[rowIdx];
+            const isNew = state.newRows.has(rowIdx);
+            const isDirty = state.dirtyRows.has(rowIdx);
+            const isDeleted = state.deletedRows.has(rowIdx);
+
+            const tr = document.createElement('tr');
+            tr.dataset.rowIdx = rowIdx;
+            if (isDeleted) tr.classList.add('row-deleted');
+            else if (isNew) tr.classList.add('row-new');
+            else if (isDirty) tr.classList.add('row-dirty');
+
+            // Cella Indice
+            const tdIdx = document.createElement('td');
+            tdIdx.className = 'row-idx';
+            tdIdx.textContent = seqNum + 1;
+            tr.appendChild(tdIdx);
+
+            // Celle Dati
+            state.columns.forEach(col => {
+              const td = document.createElement('td');
+              td.className = 'cell-editable';
+              td.dataset.col = col.name;
+              td.dataset.rowIdx = rowIdx;
+
+              const val = getRowValue(rowData, col.name);
+              const originalVal = state.rowsBaseline[rowIdx] ? getRowValue(state.rowsBaseline[rowIdx], col.name) : undefined;
+              const isCellDirty = !isNew && originalVal !== undefined && String(originalVal) !== String(val);
+
+              if (isCellDirty) {
+                td.classList.add('cell-dirty');
+              }
+
+              // Rendering differenziato per tipi di dato speciali
+              renderCellContent(td, col, val, rowIdx);
+
+              // Evento click per editing
+              if (!isDeleted) {
+                td.addEventListener('dblclick', () => startCellEdit(td, col, rowIdx));
+              }
+
+              tr.appendChild(td);
+            });
+
+            // Cella Azione (Elimina / Ripristina)
+            const tdAction = document.createElement('td');
+            tdAction.className = 'row-actions';
+            
+            const btnDel = document.createElement('button');
+            btnDel.className = 'btn-row-action';
+            btnDel.title = isDeleted ? 'Ripristina riga' : 'Elimina riga';
+            btnDel.innerHTML = isDeleted ? '↺' : '🗑';
+            btnDel.addEventListener('click', (e) => {
+              e.stopPropagation();
+              toggleRowDeleted(rowIdx);
+            });
+            tdAction.appendChild(btnDel);
+
+            tr.appendChild(tdAction);
+            dom.tableBody.appendChild(tr);
+          });
+        }
+
+        // 4. Aggiorna Barra di Stato
+        updateStatusBar(displayIndices.length);
+      }
+
+      function getRowValue(row, colName) {
+        if (!row) return null;
+        if (Array.isArray(row)) {
+          const colIdx = state.columns.findIndex(c => c.name === colName);
+          return colIdx !== -1 ? row[colIdx] : null;
+        }
+        return row[colName] !== undefined ? row[colName] : null;
+      }
+
+      function createSnapshot() {
+        return {
+          rowsBaseline: JSON.parse(JSON.stringify(state.rowsBaseline)),
+          rowsCurrent: JSON.parse(JSON.stringify(state.rowsCurrent)),
+          dirtyRows: Array.from(state.dirtyRows),
+          newRows: Array.from(state.newRows),
+          deletedRows: Array.from(state.deletedRows)
+        };
+      }
+
+      function pushUndoSnapshot() {
+        state.undoStack.push(createSnapshot());
+        if (state.undoStack.length > 50) state.undoStack.shift();
+        state.redoStack = [];
+        updateUndoRedoButtons();
+      }
+
+      function restoreSnapshot(snap) {
+        state.rowsBaseline = JSON.parse(JSON.stringify(snap.rowsBaseline));
+        state.rowsCurrent = JSON.parse(JSON.stringify(snap.rowsCurrent));
+        state.dirtyRows = new Set(snap.dirtyRows);
+        state.newRows = new Set(snap.newRows);
+        state.deletedRows = new Set(snap.deletedRows);
+        updateDirtyState();
+        updateUndoRedoButtons();
+        renderGrid();
+      }
+
+      function updateUndoRedoButtons() {
+        if (dom.btnUndo) dom.btnUndo.disabled = state.undoStack.length === 0;
+        if (dom.btnRedo) dom.btnRedo.disabled = state.redoStack.length === 0;
+      }
+
+      function undo() {
+        if (state.undoStack.length === 0) return;
+        state.redoStack.push(createSnapshot());
+        const prev = state.undoStack.pop();
+        restoreSnapshot(prev);
+        showToast('Modifica annullata.', 'info', 1500);
+      }
+
+      function redo() {
+        if (state.redoStack.length === 0) return;
+        state.undoStack.push(createSnapshot());
+        const next = state.redoStack.pop();
+        restoreSnapshot(next);
+        showToast('Modifica ripristinata.', 'info', 1500);
+      }
+
+      function setRowValue(rowIdx, colName, value) {
+        const row = state.rowsCurrent[rowIdx];
+        if (!row) return;
+
+        const prevVal = getRowValue(row, colName);
+        if (prevVal === value) return;
+
+        pushUndoSnapshot();
+
+        if (Array.isArray(row)) {
+          const colIdx = state.columns.findIndex(c => c.name === colName);
+          if (colIdx !== -1) row[colIdx] = value;
+        } else {
+          row[colName] = value;
+        }
+
+        // Verifica se diversa da baseline
+        if (!state.newRows.has(rowIdx)) {
+          const baselineVal = state.rowsBaseline[rowIdx] ? getRowValue(state.rowsBaseline[rowIdx], colName) : null;
+          if (String(baselineVal) !== String(value)) {
+            state.dirtyRows.add(rowIdx);
+          }
+        }
+        updateDirtyState();
+      }
+
+      // Rendering avanzato cella (Badge, Euro, Booleani)
+      function renderCellContent(td, col, val, rowIdx) {
+        td.innerHTML = '';
+        const colLower = col.name.toLowerCase();
+
+        // 1. Colonne Booleane o 0/1 (es. fattura_emessa, attivo, is_active)
+        if (col.type === 'BOOLEAN' || colLower.startsWith('is_') || colLower === 'fattura_emessa' || colLower === 'attivo') {
+          const isChecked = val === 1 || val === true || val === '1' || val === 'true';
+          const label = document.createElement('label');
+          label.className = 'bool-switch';
+          label.innerHTML = `
+            <input type="checkbox" ${isChecked ? 'checked' : ''}>
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          `;
+          label.querySelector('input').addEventListener('change', (e) => {
+            const newVal = e.target.checked ? 1 : 0;
+            setRowValue(rowIdx, col.name, newVal);
+            renderGrid();
+          });
+          td.appendChild(label);
+          return;
+        }
+
+        // 2. Colonne di STATO (Badge colorati standard)
+        if (colLower.includes('stato') || colLower.includes('status')) {
+          const strVal = String(val || '').trim().toUpperCase();
+          if (strVal) {
+            const badge = document.createElement('span');
+            badge.className = 'status-badge';
+            
+            if (['PAGATO', 'OK', 'SALDATO', 'CONFERMATO', 'ATTIVO', 'CHIUSO', 'EVASO'].includes(strVal)) {
+              badge.classList.add('success');
+            } else if (['IN SCADENZA', 'DA_SMISTARE', 'IN CORSO', 'SOSPESO', 'ATTESA', 'PENDING'].includes(strVal)) {
+              badge.classList.add('warning');
+            } else if (['INSOLUTO', 'SCADUTO', 'CONTESTATO', 'ERRORE', 'NON PAGATO', 'RIFIUTATO'].includes(strVal)) {
+              badge.classList.add('danger');
+            } else {
+              badge.classList.add('muted');
+            }
+
+            badge.textContent = strVal;
+            td.appendChild(badge);
+            return;
+          }
+        }
+
+        // 3. Formattazione EURO / Valuta
+        if (colLower.includes('eur') || colLower.includes('importo') || colLower.includes('prezzo') || colLower.includes('tariffa') || colLower.includes('totale')) {
+          const num = parseFloat(val);
+          if (!isNaN(num)) {
+            td.className += ' val-currency';
+            td.textContent = formatCurrency(num);
+            return;
+          }
+        }
+
+        // 4. Default testo / null
+        if (val === null || val === undefined) {
+          td.innerHTML = '<span style="color: #94a3b8; font-style: italic;">NULL</span>';
+        } else {
+          td.textContent = String(val);
+        }
+      }
+
+      function formatCurrency(val) {
+        return new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' }).format(val);
+      }
+
+      function escapeHtml(text) {
+        if (!text) return "";
+        return String(text)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
+      }
+
+      // --- EDITING INLINE DELLE CELLE ---
+      function startCellEdit(td, col, rowIdx) {
+        if (td.querySelector('.cell-input')) return; // Già in edit
+
+        const currentVal = getRowValue(state.rowsCurrent[rowIdx], col.name);
+        const originalHtml = td.innerHTML;
+        td.innerHTML = '';
+
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'cell-input';
+        input.value = currentVal === null || currentVal === undefined ? '' : currentVal;
+
+        td.appendChild(input);
+        input.focus();
+        input.select();
+
+        let committed = false;
+
+        function commit() {
+          if (committed) return;
+          committed = true;
+          const newValStr = input.value.trim();
+          let parsedVal = newValStr;
+
+          // Se colonna numerica
+          if (col.type.includes('INT')) {
+            if (newValStr === '') parsedVal = null;
+            else {
+              const n = parseInt(newValStr, 10);
+              parsedVal = isNaN(n) ? newValStr : n;
+            }
+          } else if (col.type.includes('REAL') || col.type.includes('NUMERIC') || col.type.includes('FLOAT')) {
+            if (newValStr === '') parsedVal = null;
+            else {
+              const n = parseFloat(newValStr.replace(',', '.'));
+              parsedVal = isNaN(n) ? newValStr : n;
+            }
+          }
+
+          setRowValue(rowIdx, col.name, parsedVal);
+          renderGrid();
+        }
+
+        function cancel() {
+          if (committed) return;
+          committed = true;
+          td.innerHTML = originalHtml;
+        }
+
+        input.addEventListener('blur', commit);
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commit();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            cancel();
+          }
+        });
+      }
+
+      // Inserimento Nuova Riga
+      function addNewRow() {
+        pushUndoSnapshot();
+
+        const newRowObj = {};
+        state.columns.forEach(c => {
+          if (c.pk && c.type.includes('INT')) {
+            // Calcola ID massimo o lascia null se autoincrement
+            newRowObj[c.name] = null;
+          } else {
+            newRowObj[c.name] = c.dflt_value !== undefined ? c.dflt_value : '';
+          }
+        });
+
+        // Inserisce in cima
+        state.rowsCurrent.unshift(newRowObj);
+        state.rowsBaseline.unshift(null); // non esisteva prima
+        
+        // Riassegna gli indici nei set
+        const updatedNewRows = new Set();
+        state.newRows.forEach(idx => updatedNewRows.add(idx + 1));
+        updatedNewRows.add(0);
+        state.newRows = updatedNewRows;
+
+        const updatedDirtyRows = new Set();
+        state.dirtyRows.forEach(idx => updatedDirtyRows.add(idx + 1));
+        state.dirtyRows = updatedDirtyRows;
+
+        const updatedDeletedRows = new Set();
+        state.deletedRows.forEach(idx => updatedDeletedRows.add(idx + 1));
+        state.deletedRows = updatedDeletedRows;
+
+        updateDirtyState();
+        renderGrid();
+
+        // Focus sul primo campo della nuova riga
+        setTimeout(() => {
+          const firstTd = dom.tableBody.querySelector('tr[data-row-idx="0"] td.cell-editable');
+          if (firstTd) {
+            firstTd.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+          }
+        }, 50);
+
+        showToast('Nuova riga inserita in cima. Premi Ctrl+S per salvare.', 'info', 2500);
+      }
+
+      // Marcatura Riga da Eliminare
+      function toggleRowDeleted(rowIdx) {
+        pushUndoSnapshot();
+
+        if (state.newRows.has(rowIdx)) {
+          // Riga appena inserita: la rimuove direttamente dall'array
+          state.rowsCurrent.splice(rowIdx, 1);
+          state.rowsBaseline.splice(rowIdx, 1);
+          state.newRows.delete(rowIdx);
+          showToast('Riga nuova annullata.', 'info', 2000);
+        } else {
+          if (state.deletedRows.has(rowIdx)) {
+            state.deletedRows.delete(rowIdx);
+            showToast('Eliminazione annullata.', 'info', 2000);
+          } else {
+            state.deletedRows.add(rowIdx);
+            showToast('Riga marcata per eliminazione. Premi Ctrl+S per confermare.', 'warning', 2500);
+          }
+        }
+        updateDirtyState();
+        renderGrid();
+      }
+
+      // Gestione Ordinamento
+      function handleSort(colName) {
+        if (state.sortCol === colName) {
+          if (state.sortAsc) {
+            state.sortAsc = false;
+          } else {
+            state.sortCol = null;
+            state.sortAsc = true;
+          }
+        } else {
+          state.sortCol = colName;
+          state.sortAsc = true;
+        }
+        renderGrid();
+      }
+
+      // Verifica corrispondenza filtro
+      function rowMatchesFilter(row, filter) {
+        if (!filter) return true;
+        for (const col of state.columns) {
+          const val = getRowValue(row, col.name);
+          if (val !== null && val !== undefined) {
+            if (String(val).toLowerCase().includes(filter)) {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+
+      // Aggiornamento stato pulsante Salva
+      function updateDirtyState() {
+        const totalChanges = state.dirtyRows.size + state.newRows.size + state.deletedRows.size;
+        if (totalChanges > 0) {
+          dom.btnSave.disabled = false;
+          dom.btnSave.classList.add('dirty');
+          dom.dirtyBadge.style.display = 'inline-block';
+          dom.dirtyBadge.textContent = totalChanges;
+        } else {
+          dom.btnSave.disabled = true;
+          dom.btnSave.classList.remove('dirty');
+          dom.dirtyBadge.style.display = 'none';
+          dom.dirtyBadge.textContent = '0';
+        }
+      }
+
+      // Aggiornamento statistiche footer
+      function updateStatusBar(filteredCount) {
+        dom.statTable.textContent = state.currentTable || '-';
+        dom.statFiltered.textContent = filteredCount;
+        dom.statTotal.textContent = state.rowsCurrent.length - state.deletedRows.size;
+
+        const pkCol = state.columns.find(c => c.pk);
+        if (pkCol) {
+          dom.statPkContainer.style.display = 'inline-flex';
+          dom.statPk.textContent = pkCol.name;
+        } else {
+          dom.statPkContainer.style.display = 'none';
+        }
+
+        // Calcolo totale su colonne valuta se presenti
+        const currencyCol = state.columns.find(c => {
+          const n = c.name.toLowerCase();
+          return n.includes('eur') || n.includes('importo') || n.includes('prezzo') || n.includes('tariffa');
+        });
+
+        if (currencyCol) {
+          let sum = 0;
+          let count = 0;
+          state.rowsCurrent.forEach((r, idx) => {
+            if (!state.deletedRows.has(idx)) {
+              const val = parseFloat(getRowValue(r, currencyCol.name));
+              if (!isNaN(val)) {
+                sum += val;
+                count++;
+              }
+            }
+          });
+          dom.statTotals.style.display = 'inline-flex';
+          dom.statTotals.innerHTML = `Somma <strong>${currencyCol.name}</strong>: <strong>${formatCurrency(sum)}</strong>`;
+        } else {
+          dom.statTotals.style.display = 'none';
+        }
+      }
+
+      // --- SALVATAGGIO DEI DATI (POST /api/sqlite-save) ---
+      async function saveChanges() {
+        if (state.isSaving) return;
+        const totalChanges = state.dirtyRows.size + state.newRows.size + state.deletedRows.size;
+        if (totalChanges === 0) return;
+
+        state.isSaving = true;
+        dom.btnSave.disabled = true;
+        dom.btnSave.textContent = 'Salvataggio...';
+
+        try {
+          const pkCol = state.columns.find(c => c.pk) || state.columns[0];
+          const pkName = pkCol ? pkCol.name : 'id';
+
+          // 1. Raccoglie le righe inserite
+          const inserted = [];
+          state.newRows.forEach(idx => {
+            if (!state.deletedRows.has(idx)) {
+              inserted.push(state.rowsCurrent[idx]);
+            }
+          });
+
+          // 2. Raccoglie le righe modificate
+          const updated = [];
+          state.dirtyRows.forEach(idx => {
+            if (!state.newRows.has(idx) && !state.deletedRows.has(idx)) {
+              updated.push(state.rowsCurrent[idx]);
+            }
+          });
+
+          // 3. Raccoglie gli identificatori delle righe eliminate
+          const deleted = [];
+          state.deletedRows.forEach(idx => {
+            if (!state.newRows.has(idx)) {
+              const pkVal = getRowValue(state.rowsCurrent[idx], pkName);
+              if (pkVal !== null && pkVal !== undefined) {
+                deleted.push(pkVal);
+              }
+            }
+          });
+
+          // 4. Tutte le righe attive (per compatibilità con motori che salvano l'intera tabella)
+          const activeRows = state.rowsCurrent.filter((_, idx) => !state.deletedRows.has(idx));
+
+          // BLOCCO SALVAVITA CLIENT-SIDE: verifica di non svuotare a zero una tabella originariamente popolata
+          if (state.rowsBaseline.length > 0 && activeRows.length === 0) {
+            if (!confirm('ATTENZIONE (BLOCCO SALVAVITA): Stai per eliminare TUTTI i record della tabella! Sei assolutamente certo di voler procedere?')) {
+              state.isSaving = false;
+              updateDirtyState();
+              dom.btnSave.innerHTML = `
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                  <polyline points="17 21 17 13 7 13 7 21"></polyline>
+                  <polyline points="7 3 7 8 15 8"></polyline>
+                </svg>
+                <span>Salva</span>
+                <span id="dirtyBadge" class="btn-badge">${totalChanges}</span>
+              `;
+              return;
+            }
+          }
+
+          const payload = {
+            file: state.currentFile,
+            table: state.currentTable,
+            rows: activeRows,
+            changes: {
+              updated: updated,
+              inserted: inserted,
+              deleted: deleted
+            }
+          };
+
+          const res = await fetch(getApiUrl('api/sqlite-save'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          const result = await res.json();
+          if (!res.ok || result.success === false) {
+            throw new Error(result.error || `Errore HTTP ${res.status}`);
+          }
+
+          showToast('Modifiche salvate con successo nel database!', 'success', 3000);
+
+          // Ricarica la tabella per consolidare PK auto-incrementate
+          await loadTableData(state.currentFile, state.currentTable);
+
+        } catch (err) {
+          console.error('[SQLITE SAVE] Errore:', err);
+          showToast(`Errore durante il salvataggio: ${err.message}`, 'danger', 6000);
+        } finally {
+          state.isSaving = false;
+          dom.btnSave.innerHTML = `
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+              <polyline points="17 21 17 13 7 13 7 21"></polyline>
+              <polyline points="7 3 7 8 15 8"></polyline>
+            </svg>
+            <span>Salva</span>
+            <span id="dirtyBadge" class="btn-badge" style="display: none;">0</span>
+          `;
+          updateDirtyState();
+        }
+      }
+
+      // Esportazione CSV
+      function exportCsv() {
+        if (state.columns.length === 0) return;
+
+        const headers = state.columns.map(c => `"${c.name.replace(/"/g, '""')}"`).join(';');
+        const lines = [headers];
+
+        state.rowsCurrent.forEach((row, idx) => {
+          if (!state.deletedRows.has(idx)) {
+            const line = state.columns.map(c => {
+              const val = getRowValue(row, c.name);
+              if (val === null || val === undefined) return '""';
+              return `"${String(val).replace(/"/g, '""')}"`;
+            }).join(';');
+            lines.push(line);
+          }
+        });
+
+        const csvContent = '\uFEFF' + lines.join('\r\n');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${state.currentTable}_${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+
+        showToast('Tabella esportata in CSV.', 'success', 2000);
+      }
+
+      // --- LIVE HOT-RELOAD SSE (condiviso con shared_nav.js) ---
+      function setupSSE() {
+        try {
+          const evtSource = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+            ? window.AntigravitySidecarNav.getSse()
+            : new EventSource(getApiUrl('api/events'));
+
+          if (evtSource.readyState === EventSource.OPEN) {
+            dom.sseDot.classList.add('online');
+            dom.sseLabel.textContent = 'Live SSE';
+          }
+
+          evtSource.addEventListener('open', () => {
+            dom.sseDot.classList.add('online');
+            dom.sseLabel.textContent = 'Live SSE';
+          });
+
+          evtSource.addEventListener('error', () => {
+            dom.sseDot.classList.remove('online');
+            dom.sseLabel.textContent = 'SSE Disconnesso';
+          });
+
+          evtSource.addEventListener('message', (e) => {
+            try {
+              const data = JSON.parse(e.data);
+              if (data.event === 'file_changed' && data.file) {
+                // Se il file modificato corrisponde a quello aperto
+                if (data.file === state.currentFile || data.file.endsWith(state.currentFile) || state.currentFile.endsWith(data.file)) {
+                  console.log('[SSE] Ricevuta modifica concorrente per:', data.file);
+
+                  const totalChanges = state.dirtyRows.size + state.newRows.size + state.deletedRows.size;
+                  if (totalChanges > 0) {
+                    // Ha modifiche non salvate: mostra banner di avviso
+                    dom.syncBanner.style.display = 'flex';
+                    dom.syncBannerMsg.textContent = `⚠️ Il database '${data.file}' è stato modificato su disco da un agente o processo esterno. Hai ${totalChanges} modifiche non salvate.`;
+                  } else {
+                    // Nessuna modifica in sospeso: aggiornamento silenzioso
+                    showToast(`Database aggiornato dall'agente. Ricaricamento dati...`, 'info', 2000);
+                    loadTableData(state.currentFile, state.currentTable);
+                  }
+                }
+              }
+            } catch (err) {
+              console.warn('[SSE] Errore parse evento:', err);
+            }
+          });
+        } catch (e) {
+          console.warn('[SSE] EventSource non disponibile:', e);
+        }
+      }
+
+      // --- BINDING DEGLI EVENTI ---
+      function bindEvents() {
+        // Cambio file SQLite
+        dom.fileSelect.addEventListener('change', () => {
+          const selected = dom.fileSelect.value;
+          if (selected && selected !== state.currentFile) {
+            loadTableData(selected);
+          }
+        });
+
+        // Ricerca con debounce
+        let searchTimer = null;
+        dom.searchFilter.addEventListener('input', () => {
+          const val = dom.searchFilter.value;
+          dom.searchClear.style.display = val ? 'flex' : 'none';
+
+          if (searchTimer) clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => {
+            state.filterText = val.trim().toLowerCase();
+            renderGrid();
+          }, 150);
+        });
+
+        dom.searchClear.addEventListener('click', () => {
+          dom.searchFilter.value = '';
+          dom.searchClear.style.display = 'none';
+          state.filterText = '';
+          renderGrid();
+          dom.searchFilter.focus();
+        });
+
+        // Pulsante Home
+        document.getElementById('btnTopHome')?.addEventListener('click', () => {
+          if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.goHome === 'function') {
+            window.AntigravitySidecarNav.goHome();
+          } else {
+            window.location.href = getPageUrl('?view=launcher');
+          }
+        });
+
+        // Pulsanti barra azioni
+        dom.btnUndo.addEventListener('click', undo);
+        dom.btnRedo.addEventListener('click', redo);
+        dom.btnNewRow.addEventListener('click', addNewRow);
+        dom.btnSave.addEventListener('click', saveChanges);
+        dom.btnReload.addEventListener('click', () => {
+          loadTableData(state.currentFile, state.currentTable);
+        });
+        dom.btnExportCsv.addEventListener('click', exportCsv);
+
+        // Banner sincronizzazione
+        dom.btnSyncReload.addEventListener('click', () => {
+          dom.syncBanner.style.display = 'none';
+          loadTableData(state.currentFile, state.currentTable);
+        });
+        dom.btnSyncDismiss.addEventListener('click', () => {
+          dom.syncBanner.style.display = 'none';
+        });
+
+        // Scorciatoie da tastiera globali (Ctrl+S, Ctrl+Z, Ctrl+Y)
+        window.addEventListener('keydown', (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+            e.preventDefault();
+            if (!dom.btnSave.disabled) {
+              saveChanges();
+            }
+          } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+            const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
+            const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable);
+            if (!isInput) {
+              const key = e.key.toLowerCase();
+              if (key === 'z' && !e.shiftKey) {
+                e.preventDefault();
+                undo();
+              } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+                e.preventDefault();
+                redo();
+              }
+            }
+          }
+        });
+      }
+
+      // Avvio applicazione al caricamento del DOM
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initZoom === 'function') {
+        window.AntigravitySidecarNav.initZoom({
+          mount: '.controls-bar .actions-group',
+          target: () => document.querySelector('#gridContainer table') || document.getElementById('gridContainer'),
+          theme: 'light',
+          min: 0.5,
+          max: 2.0,
+          step: 0.1
+        });
+      }
+
+    })();
+  </script>
+</body>
+</html>

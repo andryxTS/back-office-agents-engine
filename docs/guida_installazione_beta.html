@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Playbook Installazione Beta — Back-Office Agents Suite</title>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #2563eb;
+      --accent-dark: #1e40af;
+      --accent-soft: #eff6ff;
+      --ok: #16a34a;
+      --ok-soft: #dcfce7;
+      --warn: #d97706;
+      --warn-soft: #fef3c7;
+      --purple: #7c3aed;
+      --purple-soft: #f3e8ff;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    header {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #2563eb 100%);
+      color: #fff;
+      padding: 36px 24px 28px;
+    }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      background: rgba(255,255,255,0.16);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    .hero-sub { margin: 0; color: #dbeafe; max-width: 680px; font-size: 15px; }
+    .progress-card {
+      background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.22);
+      border-radius: 12px;
+      padding: 14px 18px;
+      min-width: 260px;
+    }
+    .progress-label { display: flex; justify-content: space-between; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+    .progress-track { height: 10px; background: rgba(255,255,255,0.22); border-radius: 999px; overflow: hidden; }
+    .progress-fill { height: 100%; background: #4ade80; width: 0%; transition: width 0.25s ease; }
+    .progress-actions { margin-top: 10px; display: flex; gap: 8px; }
+    .btn-ghost {
+      background: rgba(255,255,255,0.16);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.3);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-ghost:hover { background: rgba(255,255,255,0.26); }
+
+    main { padding: 26px 0 60px; }
+    .section-title {
+      font-size: 19px;
+      font-weight: 700;
+      margin: 28px 0 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .map-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .map-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: 0 2px 6px rgba(15,23,42,0.04);
+      position: relative;
+      overflow: hidden;
+    }
+    .map-card::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 4px;
+      background: var(--accent);
+    }
+    .map-card.phase2::before { background: var(--ok); }
+    .map-card.phase3::before { background: var(--purple); }
+    .phase-tag {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 3px 9px;
+      border-radius: 999px;
+      display: inline-block;
+      margin-bottom: 8px;
+    }
+    .tag-blue { background: var(--accent-soft); color: var(--accent); }
+    .tag-green { background: var(--ok-soft); color: var(--ok); }
+    .tag-purple { background: var(--purple-soft); color: var(--purple); }
+    .tag-warn { background: var(--warn-soft); color: var(--warn); }
+    .map-card h3 { margin: 4px 0 6px; font-size: 16px; }
+    .map-card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 4px rgba(15,23,42,0.03);
+    }
+    .check-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 12px 10px;
+      border-radius: 10px;
+      border-bottom: 1px solid #f1f5f9;
+      transition: background 0.15s;
+    }
+    .check-item:last-child { border-bottom: none; }
+    .check-item:hover { background: #f8fafc; }
+    .check-item input[type="checkbox"] {
+      width: 19px;
+      height: 19px;
+      margin-top: 2px;
+      accent-color: var(--ok);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .check-item.done .check-title {
+      text-decoration: line-through;
+      color: #94a3b8;
+    }
+    .check-body { flex: 1; }
+    .check-title { font-weight: 600; font-size: 14.5px; }
+    .check-desc { font-size: 13px; color: var(--muted); margin-top: 3px; }
+    .copy-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+    code.snippet {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .prompt-pill {
+      background: #f8fafc;
+      color: #0f172a;
+      border: 1px solid #cbd5e1;
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-style: italic;
+    }
+    .zero-term-banner {
+      background: var(--ok-soft);
+      border: 1px solid #86efac;
+      color: #14532d;
+      border-radius: 12px;
+      padding: 13px 16px;
+      font-size: 13.5px;
+      margin-bottom: 16px;
+    }
+    a.link-pill {
+      color: var(--accent-dark);
+      font-weight: 600;
+      text-decoration: none;
+      background: var(--accent-soft);
+      border: 1px solid #bfdbfe;
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12px;
+    }
+    a.link-pill:hover { background: #dbeafe; }
+    .btn-copy {
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+      border: 1px solid #bfdbfe;
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-copy:hover { background: #dbeafe; }
+    .btn-copy.copied { background: var(--ok-soft); color: var(--ok); border-color: #86efac; }
+
+    .split-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    .split-table th, .split-table td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+    .split-table th { background: #f8fafc; font-weight: 700; }
+
+    details.faq {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 10px;
+    }
+    details.faq summary {
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 14px;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    details.faq summary::after { content: "+"; font-size: 18px; color: var(--accent); font-weight: 700; }
+    details.faq[open] summary::after { content: "−"; }
+    details.faq p { margin: 10px 0 2px; font-size: 13.5px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container">
+      <div class="hero-top">
+        <div>
+          <span class="eyebrow">Playbook Manutentore · Rollout Beta</span>
+          <h1>Guida Interattiva di Installazione PC Beta</h1>
+          <p class="hero-sub">Schema mentale completo, checklist salvata in automatico e pulsanti pronti in 1 clic: <strong>zero terminale</strong> — prima lavora l'Installer grafico (doppio clic), poi prende il controllo l'agente Antigravity.</p>
+        </div>
+        <div class="progress-card">
+          <div class="progress-label">
+            <span>Avanzamento PC Corrente</span>
+            <span id="progText">0 / 13</span>
+          </div>
+          <div class="progress-track"><div id="progFill" class="progress-fill"></div></div>
+          <div class="progress-actions">
+            <button class="btn-ghost" onclick="resetForNewPc()">Reset per Nuovo PC Amico</button>
+            <button class="btn-ghost" onclick="resetAll()">Reset Tutto</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="section-title">1. Schema Mentale — Le 3 Fasi</div>
+    <div class="map-grid">
+      <div class="map-card">
+        <span class="phase-tag tag-blue">Fase A · Stasera (~5 min)</span>
+        <h3>Prepara Release &amp; Chiavetta USB</h3>
+        <p>Pubblica il branch <strong>release</strong> su GitHub e copia sulla chiavetta solo <strong>2 elementi</strong> (~50 KB): <code>Installa_BackOffice.cmd</code> + cartella <code>installer/</code>.</p>
+      </div>
+      <div class="map-card phase2">
+        <span class="phase-tag tag-green">Fase B · Domani (~10 min)</span>
+        <h3>Installer GUI sul PC Amico</h3>
+        <p>Zero terminale: prerequisiti automatici in 1 clic (incluso Google Drive), clone HTTPS pubblico <code>release</code> (zero chiavi SSH Engine), scaffold utente, dipendenze e integrazioni Windows.</p>
+      </div>
+      <div class="map-card phase3">
+        <span class="phase-tag tag-purple">Fase C · Domani (~10 min)</span>
+        <h3>Prima Chat in Antigravity</h3>
+        <p>Agganci i 2 workspace, incolli il prompt di onboarding e lasci che l'agente configuri profilo (<code>SYS-000</code>), Drive Mirror (<code>SYS-007</code>), OAuth, Email/PEC e Telegram.</p>
+      </div>
+    </div>
+
+    <div class="section-title">2. Checklist Stasera (Sul tuo PC Manutentore — Zero Terminale)</div>
+    <div class="card">
+      <label class="check-item" data-group="tonight">
+        <input type="checkbox" id="c1" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Commit, Push su <code>main</code> e Pubblica su <code>release</code> (via Antigravity)</div>
+          <div class="check-desc">Non aprire nessun terminale: scrivi questa richiesta in chat ad Antigravity sul tuo PC Manutentore e gestisce tutto lui in autonomia (dry-run + pubblicazione su <code>release</code>).</div>
+          <div class="copy-bar">
+            <span class="prompt-pill">"Fai commit e push su main, poi pubblica la release e il mirror pubblico su GitHub per i PC beta-tester (SYS-005: publish --public-mirror)."</span>
+            <button type="button" class="btn-copy" onclick="copyText(this, 'Fai commit e push su main, poi pubblica la release e il mirror pubblico su GitHub per i PC beta-tester (SYS-005: publish --public-mirror).')">Copia messaggio per Antigravity</button>
+          </div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="tonight">
+        <input type="checkbox" id="c2" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Prepara la chiavetta USB (~50 KB, via Antigravity o Esplora Risorse)</div>
+          <div class="check-desc">Inserisci la chiavetta e chiedilo direttamente ad Antigravity in chat (oppure trascina manualmente in Esplora Risorse <code>Installa_BackOffice.cmd</code> + la cartella <code>installer\</code> dentro <code>BackOffice_Installer\</code>).</div>
+          <div class="copy-bar">
+            <span class="prompt-pill">"Prepara la cartella BackOffice_Installer sulla chiavetta USB inserita copiando Installa_BackOffice.cmd, la cartella installer/ e le due guide HTML in docs/."</span>
+            <button type="button" class="btn-copy" onclick="copyText(this, 'Prepara la cartella BackOffice_Installer sulla chiavetta USB inserita copiando Installa_BackOffice.cmd, la cartella installer/ e le due guide HTML in docs/.')">Copia messaggio per Antigravity</button>
+          </div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="tonight">
+        <input type="checkbox" id="c3" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Verifica il mirror pubblico <code>andryxTS/back-office-agents-engine</code></div>
+          <div class="check-desc">Con l'architettura Open-Core il PC amico clona e aggiorna l'Engine via HTTPS pubblico senza alcuna chiave SSH lato manutentore.</div>
+          <div class="copy-bar">
+            <a class="link-pill" href="https://github.com/andryxTS/back-office-agents-engine" target="_blank" rel="noopener">Apri Mirror Engine Pubblico</a>
+            <button type="button" class="btn-copy" onclick="copyText(this, 'https://github.com/andryxTS/back-office-agents-engine.git')">Copia URL HTTPS</button>
+          </div>
+        </div>
+      </label>
+    </div>
+
+    <div class="section-title">3. Checklist Domani — Infrastruttura GUI (Su ogni PC Amico)</div>
+    <div class="card">
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c4" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Installa Antigravity 2.0 + attiva "Run in background"</div>
+          <div class="check-desc">Fai login con l'account dell'amico, poi apri <strong>Settings &rarr; App Settings</strong> e attiva <strong>Run in background</strong> (serve per Tray Icon e Centro Notifiche).</div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c5" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Copia <code>BackOffice_Installer\</code> dalla USB e fai doppio clic su <code>Installa_BackOffice.cmd</code></div>
+          <div class="check-desc">Doppio clic puro: si apre subito la finestra grafica in Edge con tutti i semafori live, senza nessuna finestra nera di terminale. (Se vuoi fare una prova simulata sul tuo PC prima di domani, chiedilo direttamente ad Antigravity in chat).</div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c6" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Step 1 GUI: Installa tutti i prerequisiti in 1 clic + Login Google Drive for Desktop</div>
+          <div class="check-desc">Clicca il pulsante unico <strong>Installa Tutti i Prerequisiti Mancanti</strong> (oppure i singoli bottoni <em>Installa</em> su Git, Python 3.12, Node LTS, AHK v2, Chrome e <strong>Google Drive for Desktop</strong>). Poi apri Google Drive for Desktop e fai login con l'account Google dell'amico così monta le cartelle sincronizzate.</div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c7" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Step 2 GUI: Verifica URL Engine Pubblico HTTPS (nessuna chiave SSH richiesta)</div>
+          <div class="check-desc">L'Installer precompila automaticamente <code>https://github.com/andryxTS/back-office-agents-engine.git</code> su branch <code>release</code> (nessun login GitHub del manutentore richiesto).</div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c8" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Step 2 GUI: Inserisci Slug amico (es. <code>mario</code>) e clona Engine + Repo Utente</div>
+          <div class="check-desc">Verifica branch <code>release</code> e clicca <strong>Clona Engine / Crea Repo Utente &amp; Percorsi</strong>.</div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c9" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Step 3 GUI: Dipendenze Python, Playwright JS &amp; Modello Memoria ONNX</div>
+          <div class="check-desc">Clicca <strong>Installa Dipendenze, Playwright &amp; Modello Memoria</strong> e attendi il completamento (~2-3 min).</div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c10" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Step 4 GUI: Integrazioni Windows + Auto-Update Clienti (<code>release</code>)</div>
+          <div class="check-desc">Clicca <strong>Configura Integrazioni Windows</strong> (regole globali, servizio anteprima documenti, AHK Dock, Tray, Menu Contestuale / Invia a) e poi <strong>Attiva Auto-Update Engine (Solo PC Cliente)</strong>.</div>
+        </div>
+      </label>
+    </div>
+
+    <div class="section-title">4. Checklist Domani — Prima Chat in Antigravity</div>
+    <div class="card">
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c11" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Step 5 GUI: Health Check + Apri Antigravity + Aggancia i 2 Workspace</div>
+          <div class="check-desc">In Antigravity aggiungi al progetto le 2 cartelle dentro <code>C:\Users\&lt;utente&gt;\BackOffice\</code>: <code>back-office-agents-suite</code> e <code>back-office-utente-&lt;slug&gt;</code>.</div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c12" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Incolla il Prompt di Onboarding nella Prima Chat</div>
+          <div class="check-desc">L'agente guiderà in modo conversazionale: Profilo Azienda (<code>SYS-000</code>), <strong>Google Drive Mirror (<code>SYS-007</code>)</strong>, OAuth Google su <code>ChromeBackOffice :9223</code>, Email/PEC nel Vault e opzionali (Telegram, WhatsApp QR, Backup GitHub 3h).</div>
+          <div class="copy-bar">
+            <button type="button" class="btn-copy" onclick="copyOnboardingPrompt(this)">Copia Prompt Onboarding Prima Chat</button>
+          </div>
+        </div>
+      </label>
+
+      <label class="check-item" data-group="pc">
+        <input type="checkbox" id="c13" onchange="saveState()" />
+        <div class="check-body">
+          <div class="check-title">Smoke Test Finale + Apri Nuova Chat Pulita</div>
+          <div class="check-desc">Verifica apertura documento in anteprima, una ricerca memoria e una bozza email sicura (senza invio). Poi clicca <strong>+ New Conversation</strong> per iniziare il lavoro reale.</div>
+        </div>
+      </label>
+    </div>
+
+    <div class="section-title">5. Divisione dei Compiti — Chi fa Cosa</div>
+    <div class="zero-term-banner">
+      <strong>Regola Zero Terminale:</strong> sul tuo PC Manutentore comandi tutto via chat Antigravity; sul PC Amico usi solo doppio clic sull'Installer grafico e poi la Prima Chat di Antigravity. Non devi mai digitare comandi a mano.
+    </div>
+    <div class="card" style="padding:0; overflow:hidden;">
+      <table class="split-table">
+        <thead>
+          <tr>
+            <th style="width:28%;">Area</th>
+            <th style="width:36%;">Installer GUI (<code>Installa_BackOffice.cmd</code>)</th>
+            <th style="width:36%;">Prima Chat Antigravity (<code>SKILL_ONBOARDING_PRIMA_CHAT.md</code>)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Software &amp; Runtime</strong></td>
+            <td>Git, Python 3.12, Node LTS, AHK v2, Chrome, Google Drive for Desktop, Antigravity check.</td>
+            <td>Solo verifica rapida automatica eseguita dall'agente.</td>
+          </tr>
+          <tr>
+            <td><strong>Repository &amp; Update</strong></td>
+            <td>Clone HTTPS pubblico Engine <code>release</code>, Scaffold Repo Utente, Auto-Update giornaliero Engine.</td>
+            <td>Eventuale Repo GitHub privato dell'utente + Auto-Sync backup ogni 3 ore.</td>
+          </tr>
+          <tr>
+            <td><strong>File &amp; Cloud</strong></td>
+            <td>Installa Google Drive for Desktop + Servizio Anteprima Documenti + Menu Contestuale.</td>
+            <td>Aggancio cartelle sincronizzate <strong>Drive Mirror (<code>SYS-007</code>)</strong> e OAuth Docs/Sheets/Calendar.</td>
+          </tr>
+          <tr>
+            <td><strong>Account &amp; Canali</strong></td>
+            <td>Nessuna password richiesta nell'installer.</td>
+            <td>Profilo <code>SYS-000</code>, Vault cifrato Email/PEC, Bot Telegram, QR WhatsApp/Telegram Web, Plugin opzionali.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section-title">6. Troubleshooting Lampo ("Cosa fare se...")</div>
+    <details class="faq">
+      <summary>winget non è presente o non risponde su un PC Windows vecchio</summary>
+      <p>Apri il Microsoft Store sul PC amico e aggiorna <strong>App Installer</strong> (Programma di installazione app). In alternativa puoi scaricare manualmente i 2-3 installer mancanti e poi cliccare <em>Aggiorna Stato</em> nell'Installer GUI.</p>
+    </details>
+    <details class="faq">
+      <summary>Il Menu Contestuale Windows 11 fallisce (mancano permessi Admin o Developer Mode)</summary>
+      <p>Nessun problema: l'Installer GUI attiva automaticamente il fallback zero-admin <strong>"Invia a &rarr; Aprilo in Antigravity"</strong> (funziona su ogni Windows 10/11 senza privilegi di amministratore).</p>
+    </details>
+    <details class="faq">
+      <summary>Antigravity non si nasconde nella Tray Icon al riavvio</summary>
+      <p>Verifica nello Step 4 che la voce <em>Antigravity "Run in background"</em> sia verde. Se è gialla, apri Antigravity &rarr; <strong>Settings &rarr; App Settings</strong> e attiva <strong>Run in background</strong>.</p>
+    </details>
+    <details class="faq">
+      <summary>Il download del motore Engine nello Step 2 dice "Permission denied (publickey)"</summary>
+      <p>Controlla di aver salvato la chiave pubblica generata su quel PC dentro <strong>GitHub &rarr; Settings &rarr; Deploy keys</strong> (pulsante <em>Apri GitHub Deploy Keys</em> nello Step 2) e non modificare il campo <em>URL Repo Engine</em> già precompilato in automatico dall'Installer.</p>
+    </details>
+  </main>
+
+  <script>
+    const STORAGE_KEY = 'bo_beta_install_checklist_v1';
+    const ONBOARDING_PROMPT =
+      "Ciao! Ho appena completato l'installazione Windows di Back-Office Agents tramite l'Installer GUI. " +
+      "Leggi Skills/SKILL_ONBOARDING_PRIMA_CHAT.md e guidami passo passo nella configurazione del mio profilo aziendale, " +
+      "Google Drive Mirror (SYS-007), account email/Google/Telegram e verifica finale.";
+
+    function updateProgress() {
+      const boxes = Array.from(document.querySelectorAll('input[type="checkbox"]'));
+      let done = 0;
+      boxes.forEach((cb) => {
+        const row = cb.closest('.check-item');
+        if (cb.checked) {
+          done++;
+          if (row) row.classList.add('done');
+        } else if (row) {
+          row.classList.remove('done');
+        }
+      });
+      const pct = boxes.length ? Math.round((done / boxes.length) * 100) : 0;
+      document.getElementById('progText').textContent = `${done} / ${boxes.length} (${pct}%)`;
+      document.getElementById('progFill').style.width = `${pct}%`;
+    }
+
+    function saveState() {
+      const state = {};
+      document.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        state[cb.id] = cb.checked;
+      });
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+      updateProgress();
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const state = JSON.parse(raw);
+          Object.keys(state).forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.checked = !!state[id];
+          });
+        }
+      } catch (e) {}
+      updateProgress();
+    }
+
+    function resetForNewPc() {
+      document.querySelectorAll('.check-item[data-group="pc"] input[type="checkbox"]').forEach((cb) => {
+        cb.checked = false;
+      });
+      saveState();
+    }
+
+    function resetAll() {
+      document.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = false;
+      });
+      saveState();
+    }
+
+    async function copyText(btn, text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = 'Copiato!';
+        btn.classList.add('copied');
+        setTimeout(() => { btn.textContent = orig; btn.classList.remove('copied'); }, 1600);
+      } catch (e) {
+        alert('Copia manuale:\n' + text);
+      }
+    }
+
+    function copyOnboardingPrompt(btn) {
+      copyText(btn, ONBOARDING_PROMPT);
+    }
+
+    loadState();
+  </script>
+</body>
+</html>

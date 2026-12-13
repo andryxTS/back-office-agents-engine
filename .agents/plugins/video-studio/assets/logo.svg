@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Video &amp; Audio Studio">
+  <defs>
+    <linearGradient id="vs-bg" x1="8" y1="8" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B5CF6"/>
+      <stop offset="52%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#DB2777"/>
+    </linearGradient>
+  </defs>
+  <!-- Bright saturated squircle (pops on both dark and light themes) -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#vs-bg)" stroke="#F5D0FE" stroke-opacity="0.45" stroke-width="2"/>
+  <!-- Large bold rounded Play triangle -->
+  <path d="M29 39 Q25 36.8 25 41.5 V86.5 Q25 91.2 29 89 L66 66.5 Q70 64 66 61.5 Z" fill="#FFFFFF"/>
+  <!-- 3 bold thick audio equalizer bars -->
+  <g fill="#FFFFFF">
+    <rect x="72" y="50" width="9" height="28" rx="4.5"/>
+    <rect x="85" y="38" width="9" height="52" rx="4.5"/>
+    <rect x="98" y="48" width="9" height="32" rx="4.5"/>
+  </g>
+</svg>

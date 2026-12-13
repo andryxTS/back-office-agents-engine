@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0",
+  "company": "Nordica Servizi & Forniture S.r.l.",
+  "rules": {
+    "tolerance_eur": 2.00,
+    "unbilled_order_days": 10,
+    "vip_grace_days": 15,
+    "mora_after_days": 30,
+    "mora_pct": 2.0,
+    "grave_overdue_days": 60,
+    "cooldown_days": 7,
+    "supplier_price_tolerance_eur": 5.00,
+    "cashflow_horizons_days": [7, 15, 30]
+  }
+}

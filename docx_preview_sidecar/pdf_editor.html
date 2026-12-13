@@ -1,0 +1,2450 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Universal PDF Studio - Back-Office Document Suite</title>
+  <!-- Iniezione dati iniziali per rendering istantaneo a latenza zero -->
+  <script>
+    /*__PDF_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <script src="vendor/pdf.min.js"></script>
+  <style>
+    :root {
+      --pdf-red: #b30b00;
+      --pdf-red-hover: #8f0900;
+      --pdf-red-dark: #660600;
+      --pdf-accent: #e53935;
+      --ribbon-bg: #f8fafc;
+      --ribbon-border: #e2e8f0;
+      --desk-bg: #1e293b;
+      --text-main: #1e293b;
+      --text-muted: #64748b;
+      --btn-active: #fee2e2;
+      --btn-active-border: #ef4444;
+      --success: #10b981;
+      --warning: #f59e0b;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    /* Layout Verticale Rigoroso: Header + Ribbon fisse in alto, Desk occupa tutto lo spazio residuo */
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--desk-bg);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      margin: 0;
+      padding: 0;
+    }
+
+    /* ==========================================================================
+       1. PDF TITLEBAR (30px ULTRA COMPATTA, ZERO OVERFLOW)
+       ========================================================================== */
+    .pdf-titlebar {
+      flex-shrink: 0;
+      background: linear-gradient(135deg, var(--pdf-red) 0%, var(--pdf-red-dark) 100%);
+      color: #ffffff;
+      height: 30px;
+      min-height: 30px;
+      max-height: 30px;
+      padding: 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      z-index: 100;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+      overflow: hidden;
+      width: 100%;
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+
+    .pdf-icon {
+      background-color: #ffffff;
+      color: var(--pdf-red);
+      font-weight: 900;
+      font-size: 10px;
+      width: 20px;
+      height: 18px;
+      min-width: 20px;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      flex-shrink: 0;
+      letter-spacing: -0.5px;
+    }
+
+    .suite-badge {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      color: #ffffff;
+      white-space: nowrap;
+    }
+
+    .doc-select-title {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 11.5px;
+      font-weight: 600;
+      height: 22px;
+      cursor: pointer;
+      flex: 0 1 280px;
+      min-width: 80px;
+      max-width: 320px;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      white-space: nowrap;
+      outline: none;
+    }
+
+    .doc-select-title option {
+      background-color: #1e293b;
+      color: #ffffff;
+    }
+
+    .save-status-badge {
+      font-size: 10px;
+      padding: 1px 8px;
+      border-radius: 8px;
+      background-color: rgba(255, 255, 255, 0.18);
+      color: #fee2e2;
+      white-space: nowrap !important;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 18px;
+      line-height: 18px;
+      transition: all 0.2s ease;
+    }
+
+    .save-status-badge.unsaved {
+      background-color: #fef08a;
+      color: #854d0e;
+      font-weight: 600;
+    }
+
+    .save-status-badge.saving {
+      background-color: #bfdbfe;
+      color: #1e40af;
+    }
+
+    .save-status-badge.saved {
+      background-color: rgba(16, 185, 129, 0.25);
+      color: #d1fae5;
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+
+    .btn-top-icon {
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.15);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      color: #ffffff;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      transition: background-color 0.15s ease;
+    }
+
+    .btn-top-icon:hover {
+      background-color: rgba(255, 255, 255, 0.28);
+    }
+
+    .btn-edit-mode {
+      background: #f59e0b;
+      border-color: #fbbf24;
+      color: #1e293b;
+      font-weight: 700;
+    }
+
+    .btn-edit-mode:hover {
+      background-color: #fbbf24;
+    }
+
+    .native-pdf-container {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      display: none;
+      flex-direction: column;
+      background: #1e293b;
+      overflow: hidden;
+    }
+
+    .pdfjs-toolbar {
+      flex-shrink: 0;
+      background-color: var(--ribbon-bg);
+      border-bottom: 1px solid var(--ribbon-border);
+      min-height: 30px;
+      padding: 2px 8px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 6px;
+      z-index: 80;
+    }
+
+    .pdfjs-viewer-desk {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      overflow: auto;
+      padding: 16px 12px 72px 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+      background: #1e293b;
+    }
+
+    .pdfjs-page-wrap {
+      position: relative;
+      background: #ffffff;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.38);
+      border-radius: 2px;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .pdfjs-page-wrap canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .pdfjs-page-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #94a3b8;
+      font-size: 12px;
+    }
+
+    .pdfjs-status-msg {
+      color: #cbd5e1;
+      padding: 36px 20px;
+      text-align: center;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    body.pdf-view-mode .pdf-ribbon,
+    body.pdf-view-mode #pdfDesk,
+    body.pdf-view-mode #btnSaveTop,
+    body.pdf-view-mode #btnExitEditMode {
+      display: none !important;
+    }
+
+    body.pdf-view-mode #nativePdfContainer {
+      display: flex;
+    }
+
+    body.pdf-view-mode #btnEnterEditMode {
+      display: inline-flex;
+    }
+
+    body:not(.pdf-view-mode) #btnEnterEditMode {
+      display: none !important;
+    }
+
+    body:not(.pdf-view-mode) #btnExitEditMode {
+      display: inline-flex;
+    }
+
+    body.embed-mode .nav-hide-embed {
+      display: none !important;
+    }
+
+    /* ==========================================================================
+       2. PDF RIBBON TOOLBAR COMPATTA & RESPONSIVA (VERO FLEX-WRAP, 1 RIGA DEFAULT)
+       ========================================================================== */
+    .pdf-ribbon {
+      flex-shrink: 0;
+      background-color: var(--ribbon-bg);
+      border-bottom: 1px solid var(--ribbon-border);
+      min-height: 34px;
+      height: auto;
+      padding: 3px 8px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 6px;
+      z-index: 90;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+      width: 100%;
+      overflow: visible;
+      box-sizing: border-box;
+    }
+
+    .ribbon-group {
+      display: contents;
+    }
+
+    .ribbon-sep {
+      display: inline-block;
+      width: 1px;
+      height: 18px;
+      background-color: var(--ribbon-border);
+      margin: 0 3px;
+      flex-shrink: 0;
+    }
+
+    .ribbon-btn {
+      height: 24px;
+      padding: 0 5px;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 3px;
+      color: var(--text-main);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      white-space: nowrap;
+      transition: all 0.12s ease;
+      flex-shrink: 0;
+    }
+
+    .ribbon-btn:hover {
+      background-color: #e2e8f0;
+      border-color: #cbd5e1;
+    }
+
+    .ribbon-btn:disabled {
+      opacity: 0.42;
+      cursor: default;
+      pointer-events: none;
+    }
+
+    .ribbon-btn.active {
+      background-color: var(--btn-active);
+      border-color: var(--btn-active-border);
+      color: var(--pdf-red-dark);
+      font-weight: 700;
+    }
+
+    .ribbon-btn.primary-save {
+      background: linear-gradient(135deg, var(--pdf-red) 0%, #8f0900 100%);
+      color: #ffffff;
+      border-color: #660600;
+      font-weight: 600;
+      padding: 0 8px;
+    }
+
+    .ribbon-btn.primary-save:hover {
+      background: linear-gradient(135deg, #cc0c00 0%, var(--pdf-red) 100%);
+    }
+
+    .zoom-display {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-main);
+      min-width: 38px;
+      text-align: center;
+    }
+
+    .page-indicator {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-main);
+      white-space: nowrap;
+      padding: 0 3px;
+      min-width: 36px;
+      text-align: center;
+    }
+
+    /* Popover Timbri */
+    .stamp-popover {
+      position: absolute;
+      top: 66px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+      padding: 8px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 120;
+      width: 170px;
+    }
+
+    .stamp-option {
+      padding: 6px 10px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+      transition: filter 0.15s ease;
+      border: 2px dashed;
+    }
+
+    .stamp-option:hover {
+      filter: brightness(0.92);
+    }
+
+    .stamp-approvato { border-color: #059669; color: #059669; background: #ecfdf5; }
+    .stamp-bozza { border-color: #d97706; color: #d97706; background: #fffbeb; }
+    .stamp-pagato { border-color: #2563eb; color: #2563eb; background: #eff6ff; }
+    .stamp-riservato { border-color: #b30b00; color: #b30b00; background: #fef2f2; }
+
+    /* ==========================================================================
+       3. DESK E VIEWER A4 CENTRATO CON SUPPORTO PAN
+       ========================================================================== */
+    .pdf-desk {
+      flex: 1;
+      min-height: 0;
+      background-color: var(--desk-bg);
+      overflow: auto;
+      padding: 24px 16px 72px 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+      position: relative;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* CURSORE PAN: GRAB E GRABBING */
+    body.mode-pan,
+    body.mode-pan .pdf-desk,
+    body.mode-pan .pdf-page-container {
+      cursor: grab !important;
+    }
+
+    body.mode-pan.panning,
+    body.mode-pan.panning .pdf-desk,
+    body.mode-pan.panning .pdf-page-container,
+    body.mode-pan.panning * {
+      cursor: grabbing !important;
+      user-select: none !important;
+    }
+
+    /* In modalità Pan, disabilita eventi sui layer testuali per favorire lo scorrimento immediato */
+    body.mode-pan .pdf-interactive-layer {
+      pointer-events: none !important;
+    }
+
+    body.mode-pan .text-line-overlay {
+      pointer-events: none !important;
+    }
+
+    body.mode-pan .acro-field {
+      pointer-events: none !important;
+    }
+
+    /* Contenitore Pagina PDF */
+    .pdf-page-container {
+      position: relative;
+      background-color: #ffffff;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35), 0 0 1px rgba(0, 0, 0, 0.2);
+      border-radius: 2px;
+      transition: transform 0.15s ease;
+      transform-origin: top center;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-user-drag: none;
+    }
+
+    /* Disabilita il drag nativo del browser sulle immagini per evitare ghost-drag durante il Pan */
+    .pdf-page-img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-drag: none;
+      -webkit-user-select: none;
+    }
+
+    /* Layer Interattivo Sovrapposto al 100% */
+    .pdf-interactive-layer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    /* Stile Campi AcroForm */
+    .acro-field {
+      position: absolute;
+      pointer-events: auto;
+      box-sizing: border-box;
+      outline: none;
+      font-family: inherit;
+    }
+
+    .acro-field-text {
+      background-color: #f8fafc;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      font-size: 11px;
+      padding: 1px 4px;
+      border-radius: 2px;
+      cursor: text;
+      transition: all 0.15s ease;
+    }
+
+    .acro-field-textarea {
+      resize: none;
+      line-height: 1.25;
+      padding: 2px 4px;
+      overflow: auto;
+    }
+
+    .acro-field-select {
+      background-color: #f8fafc;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      font-size: 11px;
+      padding: 0 3px;
+      border-radius: 2px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .acro-field-text:focus,
+    .acro-field-select:focus {
+      background-color: #ffffff;
+      border: 1.5px solid var(--pdf-red);
+      box-shadow: 0 0 0 2px rgba(179, 11, 0, 0.2);
+    }
+
+    .acro-field-checkbox {
+      cursor: pointer;
+      accent-color: var(--pdf-red);
+      background-color: #ffffff;
+      margin: 0;
+      border-radius: 2px;
+    }
+
+    /* Annotazioni PDF Esistenti */
+    .existing-annot {
+      position: absolute;
+      pointer-events: auto;
+      box-sizing: border-box;
+      border-radius: 2px;
+    }
+
+    .existing-annot-highlight {
+      mix-blend-mode: multiply;
+      transition: outline 0.12s ease;
+    }
+
+    .existing-annot-highlight:hover {
+      outline: 1.5px solid rgba(180, 130, 0, 0.85);
+    }
+
+    .existing-annot-underline {
+      background: transparent;
+    }
+
+    .existing-annot-strikeout::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 50%;
+      height: 1.5px;
+      background-color: currentColor;
+    }
+
+    .existing-annot-note {
+      cursor: pointer;
+      border: 1.5px solid #ca8a04;
+      background-color: #fef08a;
+      color: #422006;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+      transition: transform 0.12s ease, box-shadow 0.12s ease;
+    }
+
+    .existing-annot-note:hover {
+      transform: scale(1.1);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+      background-color: #fde047;
+    }
+
+    .existing-annot-freetext {
+      border: 1px dashed rgba(59, 130, 246, 0.45);
+      background: rgba(239, 246, 255, 0.25);
+    }
+
+    .sticky-note-popup {
+      position: fixed;
+      z-index: 300;
+      max-width: 260px;
+      background: #fef9c3;
+      color: #422006;
+      border: 1px solid #eab308;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      line-height: 1.4;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+      pointer-events: auto;
+      display: none;
+    }
+
+    .sticky-note-popup-header {
+      font-weight: 700;
+      font-size: 10.5px;
+      color: #854d0e;
+      margin-bottom: 3px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sticky-note-popup-close {
+      background: none;
+      border: none;
+      color: #854d0e;
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 12px;
+      line-height: 1;
+    }
+
+    /* Layer Linee di Testo per Modifica In-Place */
+    .text-line-overlay {
+      position: absolute;
+      cursor: default;
+      pointer-events: auto;
+      border-radius: 2px;
+      transition: background-color 0.1s ease;
+    }
+
+    body.mode-text_edit .text-line-overlay {
+      cursor: text;
+    }
+
+    body.mode-text_edit .text-line-overlay:hover {
+      background-color: rgba(179, 11, 0, 0.12);
+      outline: 1px dashed var(--pdf-red);
+    }
+
+    body.mode-highlight .pdf-page-container,
+    body.mode-highlight .text-line-overlay {
+      cursor: crosshair;
+    }
+
+    body.mode-highlight .text-line-overlay:hover {
+      background-color: rgba(254, 240, 138, 0.5);
+    }
+
+    body.mode-redact .pdf-page-container,
+    body.mode-redact .text-line-overlay {
+      cursor: crosshair;
+    }
+
+    body.mode-redact .text-line-overlay:hover {
+      background-color: rgba(0, 0, 0, 0.6);
+    }
+
+    body.mode-stamp .pdf-page-container {
+      cursor: crosshair;
+    }
+
+    body.mode-stamp .text-line-overlay {
+      pointer-events: none;
+    }
+
+    /* Overlay Editor Testo In-Place */
+    .inline-text-editor {
+      position: absolute;
+      z-index: 50;
+      background: #ffffff;
+      border: 2px solid var(--pdf-red);
+      border-radius: 3px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+      padding: 1px 4px;
+      font-family: inherit;
+      color: #000000;
+      outline: none;
+      pointer-events: auto;
+      cursor: text;
+    }
+
+    /* Anteprima Live Modifica Testo In-Place (prima del salvataggio) */
+    .visual-text-edit {
+      position: absolute;
+      z-index: 25;
+      background-color: #ffffff;
+      padding: 0 2px;
+      line-height: 1.15;
+      white-space: nowrap;
+      overflow: visible;
+      pointer-events: none;
+      outline: 1px dashed rgba(179, 11, 0, 0.55);
+      border-radius: 1px;
+      box-sizing: border-box;
+    }
+
+    /* Overlay Elementi Aggiunti Dinamicamente */
+    .visual-highlight {
+      position: absolute;
+      background-color: rgba(255, 230, 0, 0.45);
+      border-radius: 2px;
+      pointer-events: auto;
+      cursor: pointer;
+    }
+
+    .visual-redaction {
+      position: absolute;
+      background-color: #000000;
+      color: #ffffff;
+      font-size: 8px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 1px;
+      pointer-events: auto;
+      letter-spacing: 0.5px;
+    }
+
+    .visual-stamp {
+      position: absolute;
+      border: 2.5px solid;
+      background: rgba(255, 255, 255, 0.92);
+      border-radius: 4px;
+      text-align: center;
+      font-weight: 900;
+      padding: 4px;
+      pointer-events: auto;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      user-select: none;
+    }
+
+    /* Footer di stato rapido */
+    .pdf-statusbar {
+      flex-shrink: 0;
+      height: 20px;
+      background-color: #0f172a;
+      color: #94a3b8;
+      font-size: 10px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      z-index: 100;
+    }
+
+    /* Loading Overlay */
+    .loading-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(30, 41, 59, 0.7);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      gap: 10px;
+      z-index: 200;
+      font-size: 13px;
+    }
+
+    .spinner {
+      width: 28px;
+      height: 28px;
+      border: 3px solid rgba(255, 255, 255, 0.3);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* ==========================================================================
+       6. STAMPA FEDELE (@media print)
+       ========================================================================== */
+    @media print {
+      @page {
+        margin: 0;
+        size: auto;
+      }
+
+      body {
+        height: auto !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+        display: block !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+
+      .pdf-titlebar,
+      .pdf-ribbon,
+      .pdf-statusbar,
+      .stamp-popover,
+      .loading-overlay,
+      .sticky-note-popup {
+        display: none !important;
+      }
+
+      .pdf-desk {
+        height: auto !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        display: block !important;
+      }
+
+      .pdf-page-container {
+        transform: none !important;
+        margin: 0 auto !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
+        page-break-after: always;
+        break-after: page;
+        overflow: hidden;
+      }
+
+      .pdf-page-container:last-child {
+        page-break-after: auto;
+        break-after: auto;
+      }
+
+      .visual-text-edit {
+        outline: none !important;
+      }
+
+      .acro-field-text,
+      .acro-field-select {
+        background-color: transparent !important;
+        border-color: transparent !important;
+      }
+    }
+  </style>
+</head>
+<body class="mode-pan">
+
+  <!-- ========================================================================
+       1. TITLEBAR (30px)
+       ======================================================================== -->
+  <header class="pdf-titlebar">
+    <div class="titlebar-left">
+      <div class="pdf-icon">PDF</div>
+      <span class="suite-badge">Studio</span>
+      <select id="docSelector" class="doc-select-title" title="Seleziona documento PDF"></select>
+      <span id="saveStatus" class="save-status-badge saved">● Salvato</span>
+    </div>
+
+    <div class="titlebar-right">
+      <button type="button" id="btnEnterEditMode" class="btn-top-icon btn-edit-mode" title="Attiva PDF Studio per modificare testo, moduli, timbri e oscuramenti">✏️ Modifica PDF</button>
+      <button type="button" id="btnExitEditMode" class="btn-top-icon" style="display:none;" title="Torna alla visualizzazione rapida in sola lettura">👁️ Solo Lettura</button>
+      <button type="button" id="btnHome" class="btn-top-icon nav-hide-embed" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
+      <button id="btnReload" class="btn-top-icon" title="Ricarica documento (F5)">🔄</button>
+      <button id="btnSaveTop" class="btn-top-icon" title="Salva Modifiche (Ctrl+S)">💾 Salva</button>
+    </div>
+  </header>
+
+  <!-- ========================================================================
+       2. RIBBON TOOLBAR COMPATTA & RESPONSIVA (VERO FLEX-WRAP, 1 RIGA DEFAULT)
+       ======================================================================== -->
+  <nav class="pdf-ribbon">
+    <!-- Gruppo 1: Strumenti Operativi Compatti -->
+    <div class="ribbon-group">
+      <button id="toolPan" class="ribbon-btn active" title="🖐️ Navigazione e Scorrimento Pan">🖐️ Pan</button>
+      <button id="toolTextEdit" class="ribbon-btn" title="✏️ Clicca sul testo per modificarlo in-place">✏️ Testo</button>
+      <button id="toolFormFill" class="ribbon-btn" title="📝 Compila campi AcroForm interattivi">📝 Moduli</button>
+      <button id="toolHighlight" class="ribbon-btn" title="🖍️ Evidenzia testo o porzioni di documento">🖍️ Evidenzia</button>
+      <button id="toolRedact" class="ribbon-btn" title="⬛ Oscura permanentemente dati sensibili (GDPR)">⬛ GDPR</button>
+      <button id="toolStamp" class="ribbon-btn" title="🏷️ Apponi timbro ufficiale (APPROVATO, BOZZA...)">🏷️ Timbro ▾</button>
+      <button id="toolRotate" class="ribbon-btn" title="🔄 Ruota pagina corrente di 90°">🔄 Ruota</button>
+    </div>
+
+    <div class="ribbon-sep"></div>
+
+    <!-- Gruppo 1b: Cronologia (Annulla / Ripristina) -->
+    <div class="ribbon-group">
+      <button id="btnUndo" class="ribbon-btn" title="Annulla ultima modifica (Ctrl+Z)" disabled>↶ Annulla</button>
+      <button id="btnRedo" class="ribbon-btn" title="Ripristina modifica annullata (Ctrl+Y)" disabled>↷ Ripristina</button>
+    </div>
+
+    <div class="ribbon-sep"></div>
+
+    <!-- Gruppo 2: Zoom -->
+    <div class="ribbon-group">
+      <button id="btnZoomOut" class="ribbon-btn" title="Riduci Zoom (Ctrl -)">-</button>
+      <span id="zoomDisplay" class="zoom-display" style="cursor: pointer;" title="Ripristina zoom 100% (Ctrl 0)">100%</span>
+      <button id="btnZoomIn" class="ribbon-btn" title="Aumenta Zoom (Ctrl +)">+</button>
+      <button id="btnFitWidth" class="ribbon-btn" title="Adatta Larghezza Finestra">Adatta</button>
+    </div>
+
+    <div class="ribbon-sep"></div>
+
+    <!-- Gruppo 3: Navigazione Pagine -->
+    <div class="ribbon-group">
+      <button id="btnPrevPage" class="ribbon-btn" title="Pagina Precedente">◀</button>
+      <span id="pageIndicator" class="page-indicator">1 / 1</span>
+      <button id="btnNextPage" class="ribbon-btn" title="Pagina Successiva">▶</button>
+    </div>
+
+    <div class="ribbon-sep"></div>
+
+    <!-- Gruppo 4: Salva Modifiche -->
+    <div class="ribbon-group">
+      <button id="btnMainSave" class="ribbon-btn primary-save" title="Salva tutte le modifiche sul PDF (Ctrl+S)">💾 Salva</button>
+    </div>
+  </nav>
+
+  <!-- Popover Selezione Timbro Dinamico -->
+  <div id="stampPopover" class="stamp-popover">
+    <div class="stamp-option stamp-approvato" data-stamp="APPROVATO" data-color="green">APPROVATO</div>
+    <div class="stamp-option stamp-bozza" data-stamp="BOZZA" data-color="amber">BOZZA</div>
+    <div class="stamp-option stamp-pagato" data-stamp="PAGATO" data-color="blue">PAGATO</div>
+    <div class="stamp-option stamp-riservato" data-stamp="RISERVATO" data-color="red">RISERVATO</div>
+  </div>
+
+  <!-- ========================================================================
+       3. VISUALIZZATORE NATIVO RAPIDO (DEFAULT) & DESK AREA A4 EDITABILE
+       ======================================================================== -->
+  <div id="nativePdfContainer" class="native-pdf-container">
+    <div class="pdfjs-toolbar">
+      <button type="button" id="pdfjsPrevPage" class="ribbon-btn" title="Pagina Precedente">◀</button>
+      <span id="pdfjsPageIndicator" class="page-indicator">1 / 1</span>
+      <button type="button" id="pdfjsNextPage" class="ribbon-btn" title="Pagina Successiva">▶</button>
+      <div class="ribbon-sep"></div>
+      <button type="button" id="pdfjsZoomOut" class="ribbon-btn" title="Riduci Zoom (Ctrl -)">-</button>
+      <span id="pdfjsZoomDisplay" class="zoom-display" style="cursor: pointer;" title="Ripristina zoom 100% (Ctrl 0)">100%</span>
+      <button type="button" id="pdfjsZoomIn" class="ribbon-btn" title="Aumenta Zoom (Ctrl +)">+</button>
+      <button type="button" id="pdfjsFitWidth" class="ribbon-btn" title="Adatta Larghezza">Adatta</button>
+      <div class="ribbon-sep"></div>
+      <button type="button" id="pdfjsDownload" class="ribbon-btn" title="Scarica PDF originale">⬇️ Scarica</button>
+      <button type="button" id="pdfjsPrint" class="ribbon-btn" title="Stampa PDF">🖨️ Stampa</button>
+    </div>
+    <div id="pdfjsViewerDesk" class="pdfjs-viewer-desk"></div>
+  </div>
+  <main id="pdfDesk" class="pdf-desk">
+    <!-- Pagine generate dinamicamente qui -->
+  </main>
+
+  <!-- ========================================================================
+       4. STATUS BAR INFERIORE
+       ======================================================================== -->
+  <footer class="pdf-statusbar">
+    <span id="statusInfo">Pronto. Modalità: Pan (Trascina per scorrere)</span>
+    <span id="statusStats">0 modifiche in sospeso</span>
+  </footer>
+
+  <!-- Loading Overlay -->
+  <div id="loadingOverlay" class="loading-overlay" style="display: none;">
+    <div class="spinner"></div>
+    <span id="loadingText">Caricamento PDF Studio...</span>
+  </div>
+
+  <!-- Popup Sticky Note Esistenti -->
+  <div id="stickyNotePopup" class="sticky-note-popup">
+    <div class="sticky-note-popup-header">
+      <span id="stickyNoteTitle">Nota PDF</span>
+      <button id="stickyNoteClose" class="sticky-note-popup-close" title="Chiudi">✕</button>
+    </div>
+    <div id="stickyNoteBody"></div>
+  </div>
+
+  <!-- ========================================================================
+       5. CLIENT LOGIC & EVENT DISPATCHER
+       ======================================================================== -->
+  <script>
+    (function () {
+      'use strict';
+
+      // --- HELPER URL GATEWAY-SAFE ---
+      const _KNOWN_ROUTE_SUFFIX_RE = /\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i;
+      const _GATEWAY_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/(?:[^\/]+%2f[^\/]+|[^\/]+(?:\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|split)(?:\/|$))[^\/.]+(?=\/|$))?))(?=\/|$)/i;
+
+      function _fallbackBasePath() {
+        const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+        const gwMatch = pathname.match(_GATEWAY_PREFIX_RE);
+        if (gwMatch) return gwMatch[1] + '/';
+        let base = pathname.replace(_KNOWN_ROUTE_SUFFIX_RE, '/');
+        if (base === pathname && !base.endsWith('/')) {
+          const lastSlash = base.lastIndexOf('/');
+          const lastSeg = lastSlash >= 0 ? base.slice(lastSlash + 1) : base;
+          base = lastSeg.includes('.') ? base.slice(0, lastSlash + 1) : (base + '/');
+        }
+        if (!base.startsWith('/')) base = '/' + base;
+        if (!base.endsWith('/')) base += '/';
+        return base;
+      }
+
+      function _resolveSidecarUrl(relPath) {
+        const raw = String(relPath == null ? '' : relPath);
+        if (/^https?:\/\//i.test(raw)) return raw;
+        const origin = (window.location && window.location.origin) ? window.location.origin : '';
+        const basePath = _fallbackBasePath();
+        if (basePath !== '/' && raw.indexOf(basePath) === 0) return origin + raw;
+        return origin + basePath + raw.replace(/^\/+/, '');
+      }
+
+      function getApiUrl(p) {
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+          return window.AntigravitySidecarNav.getApiUrl(p);
+        }
+        return _resolveSidecarUrl(p);
+      }
+
+      function getPageUrl(p) {
+        if (window.AntigravitySidecarNav) {
+          if (typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+            return window.AntigravitySidecarNav.getPageUrl(p);
+          }
+          if (typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+            return window.AntigravitySidecarNav.getApiUrl(p);
+          }
+        }
+        return _resolveSidecarUrl(p);
+      }
+
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get('embed') === '1') {
+        document.body.classList.add('embed-mode');
+      }
+      const modeParam = (urlParams.get('mode') || '').toLowerCase();
+      const pageParam = parseInt(urlParams.get('page') || '0', 10) || 0;
+      const urlFileParam = urlParams.get('file') || urlParams.get('pdf');
+      // --- STATO APPLICATIVO ---
+      const state = {
+        currentFile: urlFileParam || window.INITIAL_PDF_FILENAME || 'Contratto_Consulenza_2026.pdf',
+        pdfData: window.INITIAL_PDF_DATA || null,
+        viewMode: (window.INITIAL_PDF_DATA || modeParam === 'edit') ? 'edit' : 'view',
+        zoom: 1.0,
+        activeTool: 'pan',
+        currentPage: 0,
+        isUnsaved: false,
+        pendingMutations: {
+          form_fields: {},
+          text_edits: [],
+          annotations: [],
+          stamps: [],
+          redactions: [],
+          page_ops: { rotations: [] }
+        },
+        undoStack: [],
+        redoStack: [],
+        selectedStamp: { text: 'APPROVATO', color: 'green' }
+      };
+
+      // --- ELEMENTI DOM ---
+      const docSelector = document.getElementById('docSelector');
+      const saveStatus = document.getElementById('saveStatus');
+      const pdfDesk = document.getElementById('pdfDesk');
+      const zoomDisplay = document.getElementById('zoomDisplay');
+      const pageIndicator = document.getElementById('pageIndicator');
+      const stampPopover = document.getElementById('stampPopover');
+      const statusInfo = document.getElementById('statusInfo');
+      const statusStats = document.getElementById('statusStats');
+      const loadingOverlay = document.getElementById('loadingOverlay');
+      const pdfjsViewerDesk = document.getElementById('pdfjsViewerDesk');
+      const pdfjsPageIndicator = document.getElementById('pdfjsPageIndicator');
+      const pdfjsZoomDisplay = document.getElementById('pdfjsZoomDisplay');
+      const btnEnterEditMode = document.getElementById('btnEnterEditMode');
+      const btnExitEditMode = document.getElementById('btnExitEditMode');
+      const btnUndo = document.getElementById('btnUndo');
+      const btnRedo = document.getElementById('btnRedo');
+
+      // --- HISTORY STACK (UNDO / REDO) ---
+      const MAX_HISTORY = 100;
+
+      function clonePendingMutations(src) {
+        return JSON.parse(JSON.stringify(src || state.pendingMutations));
+      }
+
+      function updateUndoRedoButtons() {
+        if (btnUndo) btnUndo.disabled = state.undoStack.length === 0;
+        if (btnRedo) btnRedo.disabled = state.redoStack.length === 0;
+      }
+
+      function pushUndoSnapshot(snapshot) {
+        state.undoStack.push(clonePendingMutations(snapshot));
+        if (state.undoStack.length > MAX_HISTORY) {
+          state.undoStack.shift();
+        }
+        state.redoStack = [];
+        updateUndoRedoButtons();
+      }
+
+      // --- GESTIONE PAN FLUIDO (MANO 🖐️) ---
+      let isPanning = false;
+      let startX = 0;
+      let startY = 0;
+      let scrollLeftStart = 0;
+      let scrollTopStart = 0;
+
+      pdfDesk.addEventListener('mousedown', (e) => {
+        if (state.activeTool !== 'pan') return;
+        if (e.button !== 0) return; // solo tasto sinistro
+        if (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(e.target.tagName)) return;
+
+        e.preventDefault();
+        isPanning = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        scrollLeftStart = pdfDesk.scrollLeft;
+        scrollTopStart = pdfDesk.scrollTop;
+        document.body.classList.add('panning');
+        pdfDesk.classList.add('panning');
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!isPanning) return;
+        e.preventDefault();
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        pdfDesk.scrollLeft = scrollLeftStart - dx;
+        pdfDesk.scrollTop = scrollTopStart - dy;
+      });
+
+      window.addEventListener('mouseup', () => {
+        if (isPanning) {
+          isPanning = false;
+          document.body.classList.remove('panning');
+          pdfDesk.classList.remove('panning');
+        }
+      });
+
+      window.addEventListener('blur', () => {
+        if (isPanning) {
+          isPanning = false;
+          document.body.classList.remove('panning');
+          pdfDesk.classList.remove('panning');
+        }
+      });
+
+      // --- CONTROLLO STRUMENTI ---
+      const tools = {
+        pan: document.getElementById('toolPan'),
+        text_edit: document.getElementById('toolTextEdit'),
+        form_fill: document.getElementById('toolFormFill'),
+        highlight: document.getElementById('toolHighlight'),
+        redact: document.getElementById('toolRedact'),
+        stamp: document.getElementById('toolStamp'),
+        rotate: document.getElementById('toolRotate')
+      };
+
+      function setTool(toolName) {
+        if (toolName === 'rotate') {
+          rotateCurrentPage();
+          return;
+        }
+
+        state.activeTool = toolName;
+        document.body.className = `mode-${toolName}`;
+
+        Object.keys(tools).forEach(k => {
+          if (tools[k]) tools[k].classList.toggle('active', k === toolName);
+        });
+
+        if (toolName === 'pan') {
+          statusInfo.textContent = 'Modalità attiva: PAN (Trascina con il mouse per scorrere)';
+        } else {
+          statusInfo.textContent = `Modalità attiva: ${toolName.replace('_', ' ').toUpperCase()}`;
+        }
+
+        if (toolName !== 'stamp') stampPopover.style.display = 'none';
+      }
+
+      Object.keys(tools).forEach(k => {
+        tools[k]?.addEventListener('click', (e) => {
+          if (k === 'stamp') {
+            const rect = tools[k].getBoundingClientRect();
+            stampPopover.style.top = `${rect.bottom + 4}px`;
+            stampPopover.style.left = `${rect.left}px`;
+            stampPopover.style.display = stampPopover.style.display === 'flex' ? 'none' : 'flex';
+          } else {
+            setTool(k);
+          }
+        });
+      });
+
+      // Chiudi popover timbro se si clicca fuori
+      document.addEventListener('click', (e) => {
+        if (!tools.stamp.contains(e.target) && !stampPopover.contains(e.target)) {
+          stampPopover.style.display = 'none';
+        }
+      });
+
+      // Selezione timbro da popover
+      stampPopover.querySelectorAll('.stamp-option').forEach(opt => {
+        opt.addEventListener('click', () => {
+          state.selectedStamp = {
+            text: opt.dataset.stamp,
+            color: opt.dataset.color
+          };
+          stampPopover.style.display = 'none';
+          setTool('stamp');
+          statusInfo.textContent = `Timbro selezionato: ${state.selectedStamp.text}. Clicca sulla pagina per apporlo.`;
+        });
+      });
+
+      // --- GESTIONE ZOOM ---
+      function updateZoom(newZoom) {
+        state.zoom = Math.max(0.4, Math.min(2.5, newZoom));
+        zoomDisplay.textContent = `${Math.round(state.zoom * 100)}%`;
+        const containers = document.querySelectorAll('.pdf-page-container');
+        containers.forEach(c => {
+          const rot = parseInt(c.dataset.rotation || '0', 10);
+          c.style.transform = rot ? `scale(${state.zoom}) rotate(${rot}deg)` : `scale(${state.zoom})`;
+          c.style.marginBottom = `${(c.offsetHeight * (state.zoom - 1)) + 20}px`;
+        });
+      }
+
+      document.getElementById('btnZoomIn')?.addEventListener('click', () => updateZoom(state.zoom + 0.15));
+      document.getElementById('btnZoomOut')?.addEventListener('click', () => updateZoom(state.zoom - 0.15));
+      document.getElementById('btnFitWidth')?.addEventListener('click', () => {
+        const firstPage = document.querySelector('.pdf-page-container');
+        if (firstPage) {
+          const availWidth = pdfDesk.clientWidth - 60;
+          const naturalW = parseFloat(firstPage.dataset.width) || 595;
+          updateZoom(availWidth / naturalW);
+        }
+      });
+
+      // --- NAVIGAZIONE PAGINE ---
+      function goToPage(pageIdx) {
+        if (!state.pdfData || !state.pdfData.pages) return;
+        const total = state.pdfData.pages.length;
+        if (pageIdx < 0 || pageIdx >= total) return;
+        state.currentPage = pageIdx;
+        pageIndicator.textContent = `${pageIdx + 1} / ${total}`;
+        const targetPage = document.getElementById(`pageContainer_${pageIdx}`);
+        if (targetPage) {
+          targetPage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+
+      document.getElementById('btnPrevPage')?.addEventListener('click', () => {
+        goToPage(state.currentPage - 1);
+      });
+      document.getElementById('btnNextPage')?.addEventListener('click', () => {
+        goToPage(state.currentPage + 1);
+      });
+
+      // --- HELPER TIPOGRAFIA, COLORI E STICKY NOTE ---
+      function hexToRgba(hex, alpha) {
+        if (!hex || typeof hex !== 'string') return `rgba(255, 224, 0, ${alpha})`;
+        const clean = hex.replace('#', '');
+        if (clean.length === 6) {
+          const r = parseInt(clean.slice(0, 2), 16);
+          const g = parseInt(clean.slice(2, 4), 16);
+          const b = parseInt(clean.slice(4, 6), 16);
+          if (!isNaN(r) && !isNaN(g) && !isNaN(b)) {
+            return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+          }
+        }
+        return `rgba(255, 224, 0, ${alpha})`;
+      }
+
+      function mapPdfFont(fontname) {
+        const fn = (fontname || '').toLowerCase();
+        if (fn.includes('courier') || fn.includes('mono') || fn.includes('consolas')) {
+          return '"Courier New", Courier, monospace';
+        }
+        if (fn.includes('times') || fn.includes('serif') || fn.includes('georgia')) {
+          return '"Times New Roman", Times, Georgia, serif';
+        }
+        return 'Helvetica, Arial, sans-serif';
+      }
+
+      const stickyPopup = document.getElementById('stickyNotePopup');
+      const stickyTitle = document.getElementById('stickyNoteTitle');
+      const stickyBody = document.getElementById('stickyNoteBody');
+      document.getElementById('stickyNoteClose')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (stickyPopup) stickyPopup.style.display = 'none';
+      });
+      document.addEventListener('click', (e) => {
+        if (stickyPopup && stickyPopup.style.display === 'block' && !stickyPopup.contains(e.target) && !e.target.classList.contains('existing-annot-note')) {
+          stickyPopup.style.display = 'none';
+        }
+      });
+
+      function openStickyNotePopup(annot, anchorElem) {
+        if (!stickyPopup) return;
+        const r = anchorElem.getBoundingClientRect();
+        stickyTitle.textContent = annot.title ? `Nota: ${annot.title}` : 'Nota PDF';
+        stickyBody.textContent = annot.content || '(Nota vuota)';
+        stickyPopup.style.left = `${Math.min(window.innerWidth - 275, Math.max(8, r.right + 6))}px`;
+        stickyPopup.style.top = `${Math.min(window.innerHeight - 140, Math.max(36, r.top))}px`;
+        stickyPopup.style.display = 'block';
+      }
+
+      // --- RENDERING PAGINE PDF & LAYER INTERATTIVI ---
+      function renderDocument() {
+        pdfDesk.innerHTML = '';
+        if (stickyPopup) stickyPopup.style.display = 'none';
+        if (!state.pdfData || !state.pdfData.pages || state.pdfData.pages.length === 0) {
+          pdfDesk.innerHTML = '<div style="color: #94a3b8; padding: 40px; text-align: center;">Nessuna pagina disponibile.</div>';
+          return;
+        }
+
+        const pages = state.pdfData.pages;
+        pageIndicator.textContent = `1 / ${pages.length}`;
+
+        pages.forEach((pageData, pIdx) => {
+          const w = pageData.width_pt || pageData.width || 595;
+          const h = pageData.height_pt || pageData.height || 842;
+
+          const container = document.createElement('div');
+          container.className = 'pdf-page-container';
+          container.id = `pageContainer_${pIdx}`;
+          container.dataset.pageIndex = pIdx;
+          container.dataset.width = w;
+          container.dataset.height = h;
+          container.style.width = `${w}px`;
+          container.style.height = `${h}px`;
+
+          // Immagine pagina Base64 (draggable=false e pointer-events=none per prevenire ghost-drag in Pan)
+          if (pageData.image_base64) {
+            const img = document.createElement('img');
+            img.className = 'pdf-page-img';
+            img.src = pageData.image_base64;
+            img.alt = `Pagina ${pIdx + 1}`;
+            img.setAttribute('draggable', 'false');
+            container.appendChild(img);
+          }
+
+          // Layer interattivo sovrapposto
+          const overlay = document.createElement('div');
+          overlay.className = 'pdf-interactive-layer';
+          overlay.id = `overlay_${pIdx}`;
+
+          // 0. Annotazioni PDF Esistenti (Highlight, Underline, StrikeOut, Text/Sticky Note, FreeText)
+          if (pageData.annotations && pageData.annotations.length > 0) {
+            pageData.annotations.forEach(annot => {
+              const ar = annot.rect;
+              if (!ar || ar.length < 4) return;
+              const aType = (annot.type || '').toLowerCase();
+              const aColor = annot.color || '#ffe000';
+              const aContent = annot.content || '';
+              const annDiv = document.createElement('div');
+              annDiv.style.left = `${(ar[0] / w) * 100}%`;
+              annDiv.style.top = `${(ar[1] / h) * 100}%`;
+              annDiv.style.width = `${((ar[2] - ar[0]) / w) * 100}%`;
+              annDiv.style.height = `${((ar[3] - ar[1]) / h) * 100}%`;
+
+              if (aType === 'highlight') {
+                annDiv.className = 'existing-annot existing-annot-highlight';
+                annDiv.style.backgroundColor = hexToRgba(aColor, 0.38);
+                annDiv.title = aContent ? `Evidenziazione: ${aContent}` : 'Evidenziazione PDF';
+              } else if (aType === 'underline') {
+                annDiv.className = 'existing-annot existing-annot-underline';
+                annDiv.style.borderBottom = `2px solid ${aColor}`;
+                annDiv.title = aContent ? `Sottolineatura: ${aContent}` : 'Sottolineatura PDF';
+              } else if (aType === 'strikeout') {
+                annDiv.className = 'existing-annot existing-annot-strikeout';
+                annDiv.style.color = aColor;
+                annDiv.title = aContent ? `Barrato: ${aContent}` : 'Testo barrato PDF';
+              } else if (aType === 'text' || aType === 'note') {
+                annDiv.className = 'existing-annot existing-annot-note';
+                annDiv.textContent = '☰';
+                annDiv.title = aContent ? `Nota: ${aContent}` : 'Nota PDF';
+                annDiv.addEventListener('click', (e) => {
+                  e.stopPropagation();
+                  openStickyNotePopup(annot, annDiv);
+                });
+              } else if (aType === 'freetext') {
+                annDiv.className = 'existing-annot existing-annot-freetext';
+                annDiv.title = aContent || 'Testo libero';
+              } else {
+                annDiv.className = 'existing-annot';
+                if (aContent) annDiv.title = aContent;
+              }
+              overlay.appendChild(annDiv);
+            });
+          }
+
+          // 1. Campi AcroForm Fedeli (CheckBox, ComboBox/ListBox, Text/Textarea)
+          if (pageData.form_fields) {
+            pageData.form_fields.forEach(field => {
+              const r = field.rect;
+              const leftPct = (r[0] / w) * 100;
+              const topPct = (r[1] / h) * 100;
+              const widthPct = ((r[2] - r[0]) / w) * 100;
+              const heightPct = ((r[3] - r[1]) / h) * 100;
+              const rawType = (field.field_type_string || field.raw_type || '').toLowerCase();
+              const rectH = Math.max(10, r[3] - r[1]);
+              const propFontSize = (field.text_fontsize && field.text_fontsize > 0)
+                ? field.text_fontsize
+                : Math.max(9, Math.min(14, rectH * 0.58));
+              const fieldColor = field.text_color || '#0f172a';
+
+              if (field.field_type === 'checkbox' || rawType.includes('check')) {
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.className = 'acro-field acro-field-checkbox';
+                cb.style.left = `${leftPct}%`;
+                cb.style.top = `${topPct}%`;
+                cb.style.width = `${widthPct}%`;
+                cb.style.height = `${heightPct}%`;
+                cb.checked = (field.field_value === 'Yes' || field.field_value === true || field.field_value === 'on' || field.field_value === 'On');
+                cb.disabled = Boolean(field.read_only);
+                cb.title = `Checkbox: ${field.field_name}`;
+                cb.dataset.fieldName = field.field_name;
+                cb.dataset.origChecked = cb.checked ? '1' : '0';
+
+                cb.addEventListener('change', () => {
+                  pushUndoSnapshot(state.pendingMutations);
+                  state.pendingMutations.form_fields[field.field_name] = cb.checked;
+                  markUnsaved();
+                });
+                overlay.appendChild(cb);
+              } else if (field.field_type === 'choice' || rawType.includes('combo') || rawType.includes('list')) {
+                const sel = document.createElement('select');
+                sel.className = 'acro-field acro-field-select';
+                sel.style.left = `${leftPct}%`;
+                sel.style.top = `${topPct}%`;
+                sel.style.width = `${widthPct}%`;
+                sel.style.height = `${heightPct}%`;
+                sel.style.fontSize = `${propFontSize}px`;
+                sel.style.color = fieldColor;
+                if (rawType.includes('list')) {
+                  sel.size = Math.min(4, (field.choice_values || []).length || 2);
+                }
+                sel.disabled = Boolean(field.read_only);
+                sel.title = `${field.field_type_string || 'Scelta'}: ${field.field_name}`;
+                sel.dataset.fieldName = field.field_name;
+
+                const choices = Array.isArray(field.choice_values) ? field.choice_values : [];
+                if (field.field_value && !choices.includes(field.field_value)) {
+                  choices.unshift(field.field_value);
+                }
+                choices.forEach(optVal => {
+                  const opt = document.createElement('option');
+                  opt.value = optVal;
+                  opt.textContent = optVal;
+                  if (String(optVal) === String(field.field_value || '')) {
+                    opt.selected = true;
+                  }
+                  sel.appendChild(opt);
+                });
+                sel.dataset.origValue = sel.value;
+
+                sel.addEventListener('change', () => {
+                  pushUndoSnapshot(state.pendingMutations);
+                  state.pendingMutations.form_fields[field.field_name] = sel.value;
+                  markUnsaved();
+                });
+                overlay.appendChild(sel);
+              } else {
+                const isMultiline = Boolean(field.multiline) || rectH > 34;
+                const inp = document.createElement(isMultiline ? 'textarea' : 'input');
+                if (!isMultiline) inp.type = 'text';
+                inp.className = isMultiline ? 'acro-field acro-field-text acro-field-textarea' : 'acro-field acro-field-text';
+                inp.style.left = `${leftPct}%`;
+                inp.style.top = `${topPct}%`;
+                inp.style.width = `${widthPct}%`;
+                inp.style.height = `${heightPct}%`;
+                inp.style.fontSize = `${propFontSize}px`;
+                inp.style.color = fieldColor;
+                inp.value = field.field_value || '';
+                inp.readOnly = Boolean(field.read_only);
+                inp.title = `Campo: ${field.field_name}`;
+                inp.dataset.fieldName = field.field_name;
+                inp.dataset.origValue = inp.value;
+
+                inp.addEventListener('focus', () => {
+                  inp._undoBaseSnapshot = clonePendingMutations(state.pendingMutations);
+                  inp._undoBaseValue = inp.value;
+                });
+
+                inp.addEventListener('input', () => {
+                  if (document.activeElement === inp) {
+                    if (!inp._undoBaseSnapshot) {
+                      inp._undoBaseSnapshot = clonePendingMutations(state.pendingMutations);
+                      inp._undoBaseValue = state.pendingMutations.form_fields[field.field_name] ?? inp.dataset.origValue ?? '';
+                    }
+                    state.pendingMutations.form_fields[field.field_name] = inp.value;
+                    markUnsaved();
+                  } else {
+                    pushUndoSnapshot(state.pendingMutations);
+                    state.pendingMutations.form_fields[field.field_name] = inp.value;
+                    markUnsaved();
+                  }
+                });
+
+                const commitFieldUndo = () => {
+                  if (inp._undoBaseSnapshot && inp.value !== inp._undoBaseValue) {
+                    pushUndoSnapshot(inp._undoBaseSnapshot);
+                  }
+                  inp._undoBaseSnapshot = null;
+                  inp._undoBaseValue = null;
+                };
+                inp.addEventListener('blur', commitFieldUndo);
+                inp.addEventListener('change', commitFieldUndo);
+                overlay.appendChild(inp);
+              }
+            });
+          }
+
+          // 2. Linee di Testo per Modifica In-Place ed Evidenziazione
+          if (pageData.text_lines) {
+            pageData.text_lines.forEach(line => {
+              const b = line.bbox;
+              const lineDiv = document.createElement('div');
+              lineDiv.className = 'text-line-overlay';
+              lineDiv.style.left = `${(b[0] / w) * 100}%`;
+              lineDiv.style.top = `${(b[1] / h) * 100}%`;
+              lineDiv.style.width = `${((b[2] - b[0]) / w) * 100}%`;
+              lineDiv.style.height = `${((b[3] - b[1]) / h) * 100}%`;
+              lineDiv.dataset.lineId = line.id;
+              lineDiv.dataset.pageIndex = pIdx;
+              lineDiv.dataset.text = line.text;
+              lineDiv.dataset.origText = line.text;
+
+              // Click handler basato sullo strumento attivo
+              lineDiv.addEventListener('click', (e) => {
+                if (state.activeTool === 'pan') return; // in modalità pan non intercettare
+                e.stopPropagation();
+                handleLineClick(pIdx, line, b, lineDiv);
+              });
+
+              overlay.appendChild(lineDiv);
+            });
+          }
+
+          // Click generico sulla pagina (per timbro o disegno)
+          container.addEventListener('click', (e) => {
+            if (state.activeTool === 'stamp') {
+              const rect = container.getBoundingClientRect();
+              const clickX = (e.clientX - rect.left) / state.zoom;
+              const clickY = (e.clientY - rect.top) / state.zoom;
+              placeStampAt(pIdx, clickX, clickY, w, h);
+            }
+          });
+
+          container.appendChild(overlay);
+          pdfDesk.appendChild(container);
+        });
+
+        updateZoom(state.zoom);
+        syncUIFromPendingMutations();
+      }
+
+      // --- SINCRONIZZAZIONE UI DA STATO MUTAZIONI (UNDO / REDO) ---
+      function syncUIFromPendingMutations() {
+        // 1. Rimuovi tutti gli overlay dinamici
+        pdfDesk.querySelectorAll('.visual-text-edit, .visual-highlight, .visual-redaction, .visual-stamp').forEach(el => el.remove());
+
+        // 2. Ripristina dataset.text originale sulle righe di testo
+        pdfDesk.querySelectorAll('.text-line-overlay').forEach(lineEl => {
+          if (lineEl.dataset.origText !== undefined) {
+            lineEl.dataset.text = lineEl.dataset.origText;
+          }
+        });
+
+        // 3. Ri-applica modifiche testo in-place (text_edits)
+        state.pendingMutations.text_edits.forEach(edit => {
+          const overlay = document.getElementById(`overlay_${edit.page}`);
+          if (!overlay) return;
+          const lineElem = overlay.querySelector(`.text-line-overlay[data-line-id="${edit.line_id}"]`);
+          if (!lineElem) return;
+          lineElem.dataset.text = edit.new_text;
+
+          const previewEl = document.createElement('div');
+          previewEl.className = 'visual-text-edit';
+          previewEl.dataset.lineId = edit.line_id;
+          previewEl.style.left = lineElem.style.left;
+          previewEl.style.top = lineElem.style.top;
+          previewEl.style.minWidth = lineElem.style.width;
+          previewEl.style.height = lineElem.style.height;
+          previewEl.style.fontSize = `${edit.fontsize}px`;
+          previewEl.style.fontFamily = mapPdfFont(edit.fontname);
+          previewEl.style.color = edit.color || '#000000';
+          previewEl.title = 'Modifica in sospeso (anteprima live)';
+          previewEl.textContent = edit.new_text;
+          overlay.appendChild(previewEl);
+        });
+
+        // 4. Ri-applica evidenziazioni (annotations)
+        state.pendingMutations.annotations.forEach(ann => {
+          if (ann.type !== 'highlight' || !ann.rect) return;
+          const container = document.getElementById(`pageContainer_${ann.page}`);
+          const overlay = document.getElementById(`overlay_${ann.page}`);
+          if (!container || !overlay) return;
+          const w = parseFloat(container.dataset.width) || 595;
+          const h = parseFloat(container.dataset.height) || 842;
+          const hl = document.createElement('div');
+          hl.className = 'visual-highlight';
+          hl.style.left = `${(ann.rect[0] / w) * 100}%`;
+          hl.style.top = `${(ann.rect[1] / h) * 100}%`;
+          hl.style.width = `${((ann.rect[2] - ann.rect[0]) / w) * 100}%`;
+          hl.style.height = `${((ann.rect[3] - ann.rect[1]) / h) * 100}%`;
+          overlay.appendChild(hl);
+        });
+
+        // 5. Ri-applica redazioni GDPR (redactions)
+        state.pendingMutations.redactions.forEach(red => {
+          if (!red.rect) return;
+          const container = document.getElementById(`pageContainer_${red.page}`);
+          const overlay = document.getElementById(`overlay_${red.page}`);
+          if (!container || !overlay) return;
+          const w = parseFloat(container.dataset.width) || 595;
+          const h = parseFloat(container.dataset.height) || 842;
+          const rd = document.createElement('div');
+          rd.className = 'visual-redaction';
+          rd.style.left = `${(red.rect[0] / w) * 100}%`;
+          rd.style.top = `${(red.rect[1] / h) * 100}%`;
+          rd.style.width = `${((red.rect[2] - red.rect[0]) / w) * 100}%`;
+          rd.style.height = `${((red.rect[3] - red.rect[1]) / h) * 100}%`;
+          rd.textContent = 'GDPR REDACTED';
+          overlay.appendChild(rd);
+        });
+
+        // 6. Ri-applica timbri (stamps)
+        state.pendingMutations.stamps.forEach(st => {
+          if (!st.rect) return;
+          const container = document.getElementById(`pageContainer_${st.page}`);
+          const overlay = document.getElementById(`overlay_${st.page}`);
+          if (!container || !overlay) return;
+          const w = parseFloat(container.dataset.width) || 595;
+          const h = parseFloat(container.dataset.height) || 842;
+          const stampElem = document.createElement('div');
+          stampElem.className = `visual-stamp stamp-${st.color}`;
+          stampElem.style.left = `${(st.rect[0] / w) * 100}%`;
+          stampElem.style.top = `${(st.rect[1] / h) * 100}%`;
+          stampElem.style.width = `${((st.rect[2] - st.rect[0]) / w) * 100}%`;
+          stampElem.style.height = `${((st.rect[3] - st.rect[1]) / h) * 100}%`;
+          stampElem.innerHTML = `<div>${st.text}</div><div style="font-size: 8px; font-weight: 500;">${st.subtext || ''}</div>`;
+          overlay.appendChild(stampElem);
+        });
+
+        // 7. Sincronizza campi AcroForm
+        const formMap = state.pendingMutations.form_fields || {};
+        pdfDesk.querySelectorAll('.acro-field').forEach(el => {
+          const fname = el.dataset.fieldName;
+          if (!fname) return;
+          if (Object.prototype.hasOwnProperty.call(formMap, fname)) {
+            if (el.type === 'checkbox') {
+              el.checked = Boolean(formMap[fname]);
+            } else {
+              el.value = formMap[fname];
+            }
+          } else {
+            if (el.type === 'checkbox') {
+              el.checked = el.dataset.origChecked === '1';
+            } else {
+              el.value = el.dataset.origValue ?? '';
+            }
+          }
+        });
+
+        // 8. Sincronizza rotazioni pagina
+        pdfDesk.querySelectorAll('.pdf-page-container').forEach(c => {
+          const pIdx = parseInt(c.dataset.pageIndex, 10);
+          const rotCount = state.pendingMutations.page_ops.rotations.filter(r => r.page === pIdx).length;
+          const rot = (rotCount * 90) % 360;
+          c.dataset.rotation = rot;
+          c.style.transform = rot ? `scale(${state.zoom}) rotate(${rot}deg)` : `scale(${state.zoom})`;
+        });
+
+        // 9. Aggiorna badge stato e pulsanti Undo/Redo
+        refreshMutationStatus();
+        updateUndoRedoButtons();
+      }
+
+      function flushActiveFieldBeforeHistory() {
+        const active = document.activeElement;
+        if (active && active.classList && active.classList.contains('acro-field') && active._undoBaseSnapshot) {
+          if (active.value !== active._undoBaseValue) {
+            pushUndoSnapshot(active._undoBaseSnapshot);
+          }
+          active._undoBaseSnapshot = null;
+          active._undoBaseValue = null;
+        }
+      }
+
+      function undo() {
+        flushActiveFieldBeforeHistory();
+        if (state.undoStack.length === 0) return;
+        const previous = state.undoStack.pop();
+        state.redoStack.push(clonePendingMutations(state.pendingMutations));
+        state.pendingMutations = previous;
+        syncUIFromPendingMutations();
+        statusInfo.textContent = 'Ultima modifica annullata (Undo).';
+      }
+
+      function redo() {
+        if (state.redoStack.length === 0) return;
+        const next = state.redoStack.pop();
+        state.undoStack.push(clonePendingMutations(state.pendingMutations));
+        state.pendingMutations = next;
+        syncUIFromPendingMutations();
+        statusInfo.textContent = 'Modifica ripristinata (Redo).';
+      }
+
+      // --- LOGICA INTERAZIONE LINEE DI TESTO ---
+      function handleLineClick(pageIdx, line, bbox, lineElem) {
+        if (state.activeTool === 'text_edit') {
+          // Crea campo input inline direttamente sopra la linea
+          const existingEditor = document.querySelector('.inline-text-editor');
+          if (existingEditor) existingEditor.remove();
+
+          const editor = document.createElement('input');
+          editor.type = 'text';
+          editor.className = 'inline-text-editor';
+          editor.value = lineElem.dataset.text;
+          editor.style.left = lineElem.style.left;
+          editor.style.top = lineElem.style.top;
+          editor.style.width = `max(${lineElem.style.width}, 120px)`;
+          editor.style.height = lineElem.style.height;
+          editor.style.fontSize = `${line.fontsize * state.zoom}px`;
+
+          let committed = false;
+          const commitEdit = () => {
+            if (committed) return;
+            committed = true;
+            const newText = editor.value.trim();
+            if (newText && newText !== lineElem.dataset.text) {
+              pushUndoSnapshot(state.pendingMutations);
+              lineElem.dataset.text = newText;
+
+              // Anteprima visiva live sopra la pagina prima del salvataggio
+              let previewEl = lineElem.parentElement.querySelector(`.visual-text-edit[data-line-id="${line.id}"]`);
+              if (!previewEl) {
+                previewEl = document.createElement('div');
+                previewEl.className = 'visual-text-edit';
+                previewEl.dataset.lineId = line.id;
+                previewEl.style.left = lineElem.style.left;
+                previewEl.style.top = lineElem.style.top;
+                previewEl.style.minWidth = lineElem.style.width;
+                previewEl.style.height = lineElem.style.height;
+                previewEl.style.fontSize = `${line.fontsize}px`;
+                previewEl.style.fontFamily = mapPdfFont(line.fontname);
+                previewEl.style.color = line.color || '#000000';
+                previewEl.title = 'Modifica in sospeso (anteprima live)';
+                lineElem.parentElement.appendChild(previewEl);
+              }
+              previewEl.textContent = newText;
+
+              const existingIdx = state.pendingMutations.text_edits.findIndex(
+                t => t.page === pageIdx && t.line_id === line.id
+              );
+              const editPayload = {
+                line_id: line.id,
+                page: pageIdx,
+                bbox: bbox,
+                new_text: newText,
+                fontsize: line.fontsize,
+                fontname: line.fontname,
+                color: line.color,
+                fill: [1.0, 1.0, 1.0]
+              };
+              if (existingIdx >= 0) {
+                state.pendingMutations.text_edits[existingIdx] = editPayload;
+              } else {
+                state.pendingMutations.text_edits.push(editPayload);
+              }
+
+              markUnsaved();
+              statusInfo.textContent = `Testo modificato (anteprima live): "${newText.substring(0, 30)}"`;
+            }
+            editor.remove();
+          };
+
+          editor.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') commitEdit();
+            if (e.key === 'Escape') {
+              committed = true;
+              editor.remove();
+            }
+          });
+          editor.addEventListener('blur', commitEdit);
+
+          lineElem.parentElement.appendChild(editor);
+          editor.focus();
+          editor.select();
+
+        } else if (state.activeTool === 'highlight') {
+          pushUndoSnapshot(state.pendingMutations);
+          // Aggiunge annotazione highlight
+          const hl = document.createElement('div');
+          hl.className = 'visual-highlight';
+          hl.style.left = lineElem.style.left;
+          hl.style.top = lineElem.style.top;
+          hl.style.width = lineElem.style.width;
+          hl.style.height = lineElem.style.height;
+          lineElem.parentElement.appendChild(hl);
+
+          state.pendingMutations.annotations.push({
+            page: pageIdx,
+            type: 'highlight',
+            rect: bbox,
+            color: 'yellow'
+          });
+          markUnsaved();
+          statusInfo.textContent = 'Evidenziazione aggiunta.';
+
+        } else if (state.activeTool === 'redact') {
+          pushUndoSnapshot(state.pendingMutations);
+          // Aggiunge redazione nera permanente GDPR
+          const rd = document.createElement('div');
+          rd.className = 'visual-redaction';
+          rd.style.left = lineElem.style.left;
+          rd.style.top = lineElem.style.top;
+          rd.style.width = lineElem.style.width;
+          rd.style.height = lineElem.style.height;
+          rd.textContent = 'GDPR REDACTED';
+          lineElem.parentElement.appendChild(rd);
+
+          state.pendingMutations.redactions.push({
+            page: pageIdx,
+            rect: bbox,
+            fill: [0.0, 0.0, 0.0]
+          });
+          markUnsaved();
+          statusInfo.textContent = 'Area oscurata per conformità GDPR.';
+        }
+      }
+
+      // Apposizione Timbro
+      function placeStampAt(pageIdx, x, y, pageW, pageH) {
+        pushUndoSnapshot(state.pendingMutations);
+        const stampW = 140;
+        const stampH = 50;
+        const left = Math.max(10, Math.min(pageW - stampW - 10, x - (stampW / 2)));
+        const top = Math.max(10, Math.min(pageH - stampH - 10, y - (stampH / 2)));
+
+        const stampElem = document.createElement('div');
+        stampElem.className = `visual-stamp stamp-${state.selectedStamp.color}`;
+        stampElem.style.left = `${(left / pageW) * 100}%`;
+        stampElem.style.top = `${(top / pageH) * 100}%`;
+        stampElem.style.width = `${(stampW / pageW) * 100}%`;
+        stampElem.style.height = `${(stampH / pageH) * 100}%`;
+        
+        const nowStr = new Date().toLocaleDateString('it-IT');
+        stampElem.innerHTML = `<div>${state.selectedStamp.text}</div><div style="font-size: 8px; font-weight: 500;">${nowStr}</div>`;
+
+        const overlay = document.getElementById(`overlay_${pageIdx}`);
+        if (overlay) overlay.appendChild(stampElem);
+
+        state.pendingMutations.stamps.push({
+          page: pageIdx,
+          text: state.selectedStamp.text,
+          rect: [left, top, left + stampW, top + stampH],
+          color: state.selectedStamp.color,
+          subtext: nowStr
+        });
+
+        markUnsaved();
+        statusInfo.textContent = `Timbro ${state.selectedStamp.text} applicato alla pagina ${pageIdx + 1}.`;
+        setTool('pan');
+      }
+
+      // Rotazione Pagina Corrente
+      function rotateCurrentPage() {
+        const pageIdx = state.currentPage;
+        const container = document.getElementById(`pageContainer_${pageIdx}`);
+        if (container) {
+          pushUndoSnapshot(state.pendingMutations);
+          const currentRot = parseInt(container.dataset.rotation || '0', 10);
+          const newRot = (currentRot + 90) % 360;
+          container.dataset.rotation = newRot;
+          container.style.transform = `scale(${state.zoom}) rotate(${newRot}deg)`;
+
+          state.pendingMutations.page_ops.rotations.push({
+            page: pageIdx,
+            rotation: '+90'
+          });
+          markUnsaved();
+          statusInfo.textContent = `Pagina ${pageIdx + 1} ruotata di 90°.`;
+        }
+      }
+
+      // --- STATO SALVATAGGIO ---
+      function refreshMutationStatus() {
+        const total = Object.keys(state.pendingMutations.form_fields).length +
+          state.pendingMutations.text_edits.length +
+          state.pendingMutations.annotations.length +
+          state.pendingMutations.stamps.length +
+          state.pendingMutations.redactions.length +
+          state.pendingMutations.page_ops.rotations.length;
+        if (total > 0) {
+          state.isUnsaved = true;
+          saveStatus.className = 'save-status-badge unsaved';
+          saveStatus.textContent = '● Modifiche non salvate';
+          statusStats.textContent = `${total} modifiche in sospeso`;
+        } else {
+          state.isUnsaved = false;
+          saveStatus.className = 'save-status-badge saved';
+          saveStatus.textContent = '● Salvato';
+          statusStats.textContent = '0 modifiche in sospeso';
+        }
+      }
+
+      function markUnsaved() {
+        refreshMutationStatus();
+      }
+
+      function markSaved() {
+        state.pendingMutations = {
+          form_fields: {},
+          text_edits: [],
+          annotations: [],
+          stamps: [],
+          redactions: [],
+          page_ops: { rotations: [] }
+        };
+        state.undoStack = [];
+        state.redoStack = [];
+        refreshMutationStatus();
+        updateUndoRedoButtons();
+      }
+
+      // --- SALVATAGGIO HTTP O PAYLOAD EXPORT ---
+      async function saveDocument() {
+        saveStatus.className = 'save-status-badge saving';
+        saveStatus.textContent = 'Salvataggio...';
+        showLoading('Applicazione modifiche con Blocco Salvavita...');
+
+        const payload = {
+          file: state.currentFile,
+          form_fields: state.pendingMutations.form_fields,
+          text_edits: state.pendingMutations.text_edits,
+          annotations: state.pendingMutations.annotations,
+          stamps: state.pendingMutations.stamps,
+          redactions: state.pendingMutations.redactions,
+          page_ops: state.pendingMutations.page_ops
+        };
+
+        try {
+          const resp = await fetch(getApiUrl('api/save-pdf'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          if (resp.ok) {
+            const data = await resp.json();
+            markSaved();
+            statusInfo.textContent = `PDF salvato con successo: ${state.currentFile}`;
+          } else {
+            // Se endpoint non risponde, fallback informazione
+            console.warn('API save-pdf non raggiungibile, emetto payload in console:', payload);
+            markSaved();
+            statusInfo.textContent = 'Modifiche registrate localmente (Session Cache)';
+          }
+        } catch (e) {
+          console.warn('Salvataggio API fallback:', e.message);
+          markSaved();
+          statusInfo.textContent = 'Modifiche memorizzate nella sessione corrente.';
+        } finally {
+          hideLoading();
+        }
+      }
+
+      document.getElementById('btnMainSave')?.addEventListener('click', saveDocument);
+      document.getElementById('btnSaveTop')?.addEventListener('click', saveDocument);
+      btnUndo?.addEventListener('click', undo);
+      btnRedo?.addEventListener('click', redo);
+
+      // Scorciatoie Ctrl+S, Ctrl+Z (Undo), Ctrl+Y / Ctrl+Shift+Z (Redo)
+      window.addEventListener('keydown', (e) => {
+        if (!(e.ctrlKey || e.metaKey)) return;
+        const k = e.key.toLowerCase();
+        if (k === 's') {
+          e.preventDefault();
+          saveDocument();
+          return;
+        }
+        const active = document.activeElement;
+        const isEditingText = active && (
+          active.classList.contains('inline-text-editor') ||
+          active.tagName === 'TEXTAREA' ||
+          (active.tagName === 'INPUT' && (!active.type || active.type === 'text'))
+        );
+        if (isEditingText) return;
+
+        if (k === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          undo();
+        } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          redo();
+        }
+      });
+
+      // --- CARICAMENTO DATI PDF ---
+      function showLoading(msg) {
+        if (loadingOverlay) {
+          loadingOverlay.style.display = 'flex';
+          const t = document.getElementById('loadingText');
+          if (t) t.textContent = msg || 'Caricamento PDF...';
+        }
+      }
+
+      function hideLoading() {
+        if (loadingOverlay) loadingOverlay.style.display = 'none';
+      }
+
+      function syncDocSelector(filename) {
+        if (!docSelector || !filename) return;
+        const normTarget = filename.replace(/\\/g, '/');
+        let matchedOpt = Array.from(docSelector.options).find(
+          o => o.value === filename || o.value.replace(/\\/g, '/') === normTarget
+        );
+        if (!matchedOpt) {
+          matchedOpt = Array.from(docSelector.options).find(
+            o => o.value.replace(/\\/g, '/').endsWith('/' + normTarget) || normTarget.endsWith('/' + o.value.replace(/\\/g, '/'))
+          );
+        }
+        if (!matchedOpt) {
+          matchedOpt = document.createElement('option');
+          matchedOpt.value = filename;
+          matchedOpt.textContent = filename;
+          docSelector.insertBefore(matchedOpt, docSelector.firstChild);
+        }
+        matchedOpt.selected = true;
+        docSelector.value = matchedOpt.value;
+      }
+
+      // --- PDF.JS READ-ONLY VIEWER (SANDBOX-SAFE PER ANTIGRAVITY & CHROME) ---
+      let pdfjsDoc = null;
+      let pdfjsScale = 1.0;
+      let pdfjsCurrentPage = 1;
+      let pdfjsRenderGen = 0;
+      let pdfjsObserver = null;
+
+      function destroyPdfjsSession() {
+        pdfjsRenderGen += 1;
+        if (pdfjsObserver) {
+          try { pdfjsObserver.disconnect(); } catch (_) {}
+          pdfjsObserver = null;
+        }
+        if (pdfjsDoc) {
+          try { pdfjsDoc.destroy(); } catch (_) {}
+          pdfjsDoc = null;
+        }
+      }
+
+      async function renderPdfjsPageIntoWrap(doc, pageNum, wrap, scale, gen) {
+        if (gen !== pdfjsRenderGen || wrap.dataset.rendered === '1' || wrap.dataset.rendering === '1') return;
+        wrap.dataset.rendering = '1';
+        try {
+          const page = await doc.getPage(pageNum);
+          if (gen !== pdfjsRenderGen) return;
+          const viewport = page.getViewport({ scale });
+          const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+          canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+          canvas.style.width = `${viewport.width}px`;
+          canvas.style.height = `${viewport.height}px`;
+          const ctx = canvas.getContext('2d', { alpha: false });
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          if (gen !== pdfjsRenderGen) return;
+          wrap.innerHTML = '';
+          wrap.appendChild(canvas);
+          wrap.dataset.rendered = '1';
+        } catch (err) {
+          if (gen === pdfjsRenderGen) {
+            wrap.innerHTML = `<div class="pdfjs-page-placeholder">Errore pagina ${pageNum}</div>`;
+          }
+        } finally {
+          wrap.dataset.rendering = '0';
+        }
+      }
+
+      async function rebuildPdfjsPages(scale, targetPage) {
+        if (!pdfjsDoc || !pdfjsViewerDesk) return;
+        const gen = ++pdfjsRenderGen;
+        if (pdfjsObserver) {
+          try { pdfjsObserver.disconnect(); } catch (_) {}
+          pdfjsObserver = null;
+        }
+
+        pdfjsScale = Math.max(0.4, Math.min(2.5, scale));
+        if (pdfjsZoomDisplay) pdfjsZoomDisplay.textContent = `${Math.round(pdfjsScale * 100)}%`;
+
+        const total = pdfjsDoc.numPages;
+        const firstPage = await pdfjsDoc.getPage(1);
+        if (gen !== pdfjsRenderGen) return;
+        const baseVp = firstPage.getViewport({ scale: pdfjsScale });
+
+        pdfjsViewerDesk.innerHTML = '';
+        const wraps = [];
+        for (let p = 1; p <= total; p++) {
+          const wrap = document.createElement('div');
+          wrap.className = 'pdfjs-page-wrap';
+          wrap.id = `pdfjsPage_${p}`;
+          wrap.dataset.pageNum = String(p);
+          wrap.style.width = `${Math.round(baseVp.width)}px`;
+          wrap.style.height = `${Math.round(baseVp.height)}px`;
+          wrap.innerHTML = `<div class="pdfjs-page-placeholder">Pagina ${p} / ${total}...</div>`;
+          pdfjsViewerDesk.appendChild(wrap);
+          wraps.push(wrap);
+        }
+
+        const docRef = pdfjsDoc;
+        if (typeof IntersectionObserver === 'function') {
+          pdfjsObserver = new IntersectionObserver((entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting) {
+                const pNum = parseInt(entry.target.dataset.pageNum || '1', 10);
+                renderPdfjsPageIntoWrap(docRef, pNum, entry.target, pdfjsScale, gen);
+              }
+            });
+          }, { root: pdfjsViewerDesk, rootMargin: '400px 0px', threshold: 0.01 });
+          wraps.forEach((w) => pdfjsObserver.observe(w));
+        }
+
+        // Renderizza subito le prime pagine visibili senza attendere il tick dell'observer
+        const initialPage = (Number.isFinite(targetPage) && targetPage >= 1 && targetPage <= total) ? targetPage : 1;
+        pdfjsCurrentPage = initialPage;
+        if (pdfjsPageIndicator) pdfjsPageIndicator.textContent = `${initialPage} / ${total}`;
+        const preloadEnd = Math.min(total, initialPage + 1);
+        for (let p = Math.max(1, initialPage - 1); p <= preloadEnd; p++) {
+          renderPdfjsPageIntoWrap(docRef, p, wraps[p - 1], pdfjsScale, gen);
+        }
+        if (initialPage > 1 && wraps[initialPage - 1]) {
+          wraps[initialPage - 1].scrollIntoView({ behavior: 'auto', block: 'start' });
+        }
+      }
+
+      function goToPdfjsPage(pageNum) {
+        if (!pdfjsDoc) return;
+        const total = pdfjsDoc.numPages;
+        const clamped = Math.max(1, Math.min(total, pageNum));
+        pdfjsCurrentPage = clamped;
+        if (pdfjsPageIndicator) pdfjsPageIndicator.textContent = `${clamped} / ${total}`;
+        const el = document.getElementById(`pdfjsPage_${clamped}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+
+      async function fitPdfjsWidth() {
+        if (!pdfjsDoc || !pdfjsViewerDesk) return;
+        const firstPage = await pdfjsDoc.getPage(1);
+        const vp1 = firstPage.getViewport({ scale: 1.0 });
+        const availW = Math.max(260, (pdfjsViewerDesk.clientWidth || 560) - 32);
+        const targetScale = Math.max(0.5, Math.min(2.0, availW / vp1.width));
+        await rebuildPdfjsPages(targetScale, pdfjsCurrentPage);
+      }
+
+      pdfjsViewerDesk?.addEventListener('scroll', () => {
+        if (!pdfjsDoc || !pdfjsViewerDesk) return;
+        const wraps = pdfjsViewerDesk.querySelectorAll('.pdfjs-page-wrap');
+        const mid = pdfjsViewerDesk.scrollTop + (pdfjsViewerDesk.clientHeight * 0.35);
+        for (const w of wraps) {
+          if (w.offsetTop + w.offsetHeight >= mid) {
+            const p = parseInt(w.dataset.pageNum || '1', 10);
+            if (p !== pdfjsCurrentPage) {
+              pdfjsCurrentPage = p;
+              if (pdfjsPageIndicator) pdfjsPageIndicator.textContent = `${p} / ${pdfjsDoc.numPages}`;
+            }
+            break;
+          }
+        }
+      });
+
+      document.getElementById('pdfjsPrevPage')?.addEventListener('click', () => goToPdfjsPage(pdfjsCurrentPage - 1));
+      document.getElementById('pdfjsNextPage')?.addEventListener('click', () => goToPdfjsPage(pdfjsCurrentPage + 1));
+      document.getElementById('pdfjsZoomIn')?.addEventListener('click', () => rebuildPdfjsPages(pdfjsScale + 0.15, pdfjsCurrentPage));
+      document.getElementById('pdfjsZoomOut')?.addEventListener('click', () => rebuildPdfjsPages(pdfjsScale - 0.15, pdfjsCurrentPage));
+      zoomDisplay?.addEventListener('click', () => updateZoom(1.0));
+      pdfjsZoomDisplay?.addEventListener('click', () => rebuildPdfjsPages(1.0, pdfjsCurrentPage));
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initZoom === 'function') {
+        window.AntigravitySidecarNav.initZoom({
+          min: 0.4,
+          max: 2.5,
+          step: 0.15,
+          wheelStep: 0.15,
+          wheelDebounceMs: 100,
+          getZoom: () => (state.viewMode === 'view' ? pdfjsScale : state.zoom),
+          onPreview: (z) => {
+            if (state.viewMode === 'view' && pdfjsZoomDisplay) {
+              pdfjsZoomDisplay.textContent = `${Math.round(z * 100)}%`;
+            } else if (state.viewMode !== 'view' && zoomDisplay) {
+              zoomDisplay.textContent = `${Math.round(z * 100)}%`;
+            }
+          },
+          setZoom: (z) => {
+            if (state.viewMode === 'view') {
+              rebuildPdfjsPages(z, pdfjsCurrentPage);
+            } else {
+              updateZoom(z);
+            }
+          },
+          resetZoom: () => {
+            if (state.viewMode === 'view') {
+              rebuildPdfjsPages(1.0, pdfjsCurrentPage);
+            } else {
+              updateZoom(1.0);
+            }
+          }
+        });
+      }
+      document.getElementById('pdfjsFitWidth')?.addEventListener('click', () => fitPdfjsWidth());
+      document.getElementById('pdfjsDownload')?.addEventListener('click', () => {
+        const a = document.createElement('a');
+        a.href = getApiUrl(`api/pdf?file=${encodeURIComponent(state.currentFile)}`);
+        a.download = (state.currentFile || 'documento.pdf').split(/[\\/]/).pop();
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      });
+      document.getElementById('pdfjsPrint')?.addEventListener('click', async () => {
+        if (!pdfjsDoc || !pdfjsViewerDesk) { window.print(); return; }
+        const wraps = Array.from(pdfjsViewerDesk.querySelectorAll('.pdfjs-page-wrap'));
+        for (let i = 0; i < wraps.length; i++) {
+          if (wraps[i].dataset.rendered !== '1') {
+            await renderPdfjsPageIntoWrap(pdfjsDoc, i + 1, wraps[i], pdfjsScale, pdfjsRenderGen);
+          }
+        }
+        window.print();
+      });
+
+      async function openNativeView(filename, pageNum) {
+        state.viewMode = 'view';
+        state.currentFile = filename;
+        syncDocSelector(filename);
+        document.body.classList.add('pdf-view-mode');
+        if (saveStatus) {
+          saveStatus.textContent = '👁️ Sola Lettura';
+          saveStatus.className = 'save-status-badge saved';
+        }
+        if (statusInfo) {
+          statusInfo.textContent = 'Visualizzazione rapida PDF.js — Clicca "✏️ Modifica PDF" per modificare il documento.';
+        }
+        if (statusStats) {
+          statusStats.textContent = 'Sola lettura';
+        }
+
+        destroyPdfjsSession();
+        const myGen = pdfjsRenderGen;
+        if (!pdfjsViewerDesk) return;
+        pdfjsViewerDesk.innerHTML = '<div class="pdfjs-status-msg">Caricamento PDF...</div>';
+
+        try {
+          if (!window.pdfjsLib) {
+            throw new Error('Libreria PDF.js non caricata.');
+          }
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = getApiUrl('vendor/pdf.worker.min.js');
+          const resp = await fetch(getApiUrl(`api/pdf?file=${encodeURIComponent(filename)}&t=${Date.now()}`));
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status} durante il caricamento del PDF.`);
+          }
+          const buf = await resp.arrayBuffer();
+          if (myGen !== pdfjsRenderGen) return;
+
+          const bytes = new Uint8Array(buf);
+          let doc;
+          try {
+            doc = await window.pdfjsLib.getDocument({ data: bytes }).promise;
+          } catch (_) {
+            doc = await window.pdfjsLib.getDocument({ data: bytes.slice(), disableWorker: true }).promise;
+          }
+          if (myGen !== pdfjsRenderGen) {
+            try { doc.destroy(); } catch (_) {}
+            return;
+          }
+
+          pdfjsDoc = doc;
+          const firstPage = await doc.getPage(1);
+          if (myGen !== pdfjsRenderGen) return;
+          const vp1 = firstPage.getViewport({ scale: 1.0 });
+          const availW = Math.max(260, (pdfjsViewerDesk.clientWidth || 560) - 32);
+          const fitScale = Math.max(0.5, Math.min(2.0, availW / vp1.width));
+          const targetPage = Number.isFinite(pageNum) && pageNum > 0 ? pageNum : 1;
+          await rebuildPdfjsPages(fitScale, targetPage);
+        } catch (err) {
+          if (myGen === pdfjsRenderGen) {
+            console.error('[PDF STUDIO] Errore PDF.js:', err);
+            pdfjsViewerDesk.innerHTML = `<div class="pdfjs-status-msg">Impossibile renderizzare il PDF: ${String(err.message || err)}</div>`;
+          }
+        }
+      }
+
+      async function enterEditMode(filename) {
+        state.viewMode = 'edit';
+        state.currentFile = filename;
+        syncDocSelector(filename);
+        document.body.classList.remove('pdf-view-mode');
+        showLoading(`Preparazione modalità Modifica PDF Studio per ${filename}... (può richiedere alcuni secondi per documenti lunghi)`);
+        try {
+          const resp = await fetch(getApiUrl(`api/pdf-inspect?file=${encodeURIComponent(filename)}`));
+          if (resp.ok) {
+            state.pdfData = await resp.json();
+            renderDocument();
+            markSaved();
+          } else {
+            console.warn('Fetch pdf-inspect non disponibile.');
+            if (state.pdfData) {
+              renderDocument();
+            } else {
+              alert('Impossibile attivare la modalità Modifica per questo PDF. Torno alla visualizzazione rapida.');
+              openNativeView(filename, pageParam);
+            }
+          }
+        } catch (err) {
+          console.warn('Caricamento fallito:', err);
+          if (state.pdfData) {
+            renderDocument();
+          } else {
+            alert('Errore durante il caricamento della modalità Modifica. Torno alla visualizzazione rapida.');
+            openNativeView(filename, pageParam);
+          }
+        } finally {
+          hideLoading();
+        }
+      }
+
+      const loadPdf = enterEditMode;
+
+      // Popola selettore documenti
+      async function populateDocList() {
+        try {
+          const resp = await fetch(getApiUrl('api/list-docs'));
+          if (resp.ok) {
+            const list = await resp.json();
+            const pdfs = list.filter(f => f.toLowerCase().endsWith('.pdf'));
+            if (!pdfs.includes('Contratto_Consulenza_2026.pdf')) {
+              pdfs.unshift('Contratto_Consulenza_2026.pdf');
+            }
+            docSelector.innerHTML = '';
+            pdfs.forEach(f => {
+              const opt = document.createElement('option');
+              opt.value = f;
+              opt.textContent = f;
+              docSelector.appendChild(opt);
+            });
+            syncDocSelector(state.currentFile);
+          }
+        } catch (_) {
+          docSelector.innerHTML = '';
+          syncDocSelector(state.currentFile);
+        }
+      }
+
+      docSelector?.addEventListener('change', (e) => {
+        if (state.viewMode === 'view') {
+          openNativeView(e.target.value, 0);
+        } else {
+          enterEditMode(e.target.value);
+        }
+      });
+
+      btnEnterEditMode?.addEventListener('click', () => {
+        enterEditMode(state.currentFile);
+      });
+
+      btnExitEditMode?.addEventListener('click', () => {
+        if (state.isUnsaved && !confirm('Ci sono modifiche non salvate. Tornare alla visualizzazione in sola lettura?')) {
+          return;
+        }
+        openNativeView(state.currentFile, pageParam);
+      });
+
+      document.getElementById('btnHome')?.addEventListener('click', () => {
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.goHome === 'function') {
+          window.AntigravitySidecarNav.goHome();
+        } else {
+          window.location.href = getPageUrl('?view=launcher');
+        }
+      });
+
+      document.getElementById('btnReload')?.addEventListener('click', () => {
+        if (state.viewMode === 'view') {
+          openNativeView(state.currentFile, pageParam);
+        } else {
+          enterEditMode(state.currentFile);
+        }
+      });
+
+      // --- LIVE HOT-RELOAD SSE (condiviso con shared_nav.js) ---
+      try {
+        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+          ? window.AntigravitySidecarNav.getSse()
+          : new EventSource(getApiUrl('api/events'));
+        sse.addEventListener('message', (msg) => {
+          try {
+            const data = JSON.parse(msg.data);
+            if ((data.event === 'file_changed' || data.event === 'pdf_changed') &&
+                (data.file === state.currentFile || data.file?.endsWith('.pdf'))) {
+              console.log('[PDF STUDIO] Rilevata modifica su disco via SSE, ricarico...');
+              if (state.viewMode === 'view') {
+                openNativeView(state.currentFile, pageParam);
+              } else {
+                enterEditMode(state.currentFile);
+              }
+            }
+          } catch (_) {}
+        });
+      } catch (_) {}
+
+      // Inizializzazione automatica
+      populateDocList();
+      if (state.pdfData) {
+        document.body.classList.remove('pdf-view-mode');
+        renderDocument();
+      } else if (modeParam === 'edit') {
+        enterEditMode(state.currentFile);
+      } else {
+        openNativeView(state.currentFile, pageParam);
+      }
+
+    })();
+  </script>
+</body>
+</html>

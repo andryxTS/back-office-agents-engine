@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Scadenze &amp; Ordini">
+  <defs>
+    <linearGradient id="so-bg" x1="8" y1="8" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+  </defs>
+  <!-- Vibrant emerald squircle (distinct from blue Scrivania and purple Video Studio) -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#so-bg)" stroke="#A7F3D0" stroke-opacity="0.45" stroke-width="2"/>
+  <!-- Top calendar binder rings -->
+  <rect x="42" y="21" width="10" height="20" rx="5" fill="#FFFFFF"/>
+  <rect x="76" y="21" width="10" height="20" rx="5" fill="#FFFFFF"/>
+  <!-- Calendar body -->
+  <rect x="24" y="34" width="80" height="68" rx="14" fill="#FFFFFF"/>
+  <!-- Calendar header divider -->
+  <rect x="24" y="48" width="80" height="6" fill="#059669"/>
+  <!-- Large bold checkmark inside calendar -->
+  <path d="M44 75 L57 88 L85 61" fill="none" stroke="#047857" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,11 @@
+{
+  "backoffice-context-guard": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python hooks\\context_guard.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

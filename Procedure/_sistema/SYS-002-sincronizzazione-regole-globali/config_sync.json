@@ -1,0 +1,77 @@
+{
+  "drive_folders": {
+    "live_config_id": "",
+    "backup_suite_id": ""
+  },
+  "local_paths": {
+    "source_project_agents": "AGENTS.md",
+    "target_global_agents": "remote_config/AGENTS_REMOTE_GLOBAL.md",
+    "target_project_agents": "remote_config/AGENTS_REMOTE_PROJECT.md",
+    "system_skills_dir": "remote_config/system_skills",
+    "shared_skills_dir": "/shared/user/.gemini/skills",
+    "skills_dir": "remote_config/skills"
+  },
+  "skill_names": {
+    "global_rules": "global-agent-rules",
+    "project_rules": "project-agent-rules"
+  },
+  "adaptations": {
+    "path_replacements": [
+      {
+        "search": "C:\\\\Users\\\\info\\\\\\.gemini\\\\config\\\\AGENTS\\.md",
+        "replace": "/home/antigravity/andryxTS/back-office-agents-suite/remote_config/AGENTS_REMOTE_GLOBAL.md",
+        "is_regex": true
+      },
+      {
+        "search": "C:\\\\Users\\\\info\\\\",
+        "replace": "/home/antigravity/",
+        "is_regex": true
+      },
+      {
+        "search": "C:/Users/info/",
+        "replace": "/home/antigravity/",
+        "is_regex": false
+      },
+      {
+        "search": "d:\\\\Documenti\\\\Sviluppo\\\\back-office-agents-suite\\\\",
+        "replace": "/home/antigravity/andryxTS/back-office-agents-suite/",
+        "is_regex": true
+      },
+      {
+        "search": "D:\\\\Documenti\\\\Sviluppo\\\\back-office\\\\",
+        "replace": "/home/antigravity/back-office/",
+        "is_regex": true
+      }
+    ],
+    "command_replacements": [
+      {
+        "search": "powershell -Command",
+        "replace": "bash -c"
+      },
+      {
+        "search": "powershell",
+        "replace": "bash"
+      },
+      {
+        "search": "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like \"*chrome-devtools-mcp*\" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+        "replace": "pkill -f chrome-devtools-mcp"
+      },
+      {
+        "search": "ps aux Win32_Process | Where-Object { $_.CommandLine -like \"*chrome-devtools-mcp*\" } | ForEach-Object { pkill -Id $_.ProcessId -Force }",
+        "replace": "pkill -f chrome-devtools-mcp"
+      },
+      {
+        "search": "Get-CimInstance",
+        "replace": "ps aux"
+      },
+      {
+        "search": "Stop-Process",
+        "replace": "pkill"
+      },
+      {
+        "search": "Start-Process",
+        "replace": "bash &"
+      }
+    ]
+  }
+}

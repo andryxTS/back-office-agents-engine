@@ -1,0 +1,1118 @@
+/**
+ * bridge_core.js — Pure ESM core utilities for Cloudflare Mail Bridge v2.1.0
+ * Zero dependencies on `cloudflare:sockets` so it is 100% testable in Node.js.
+ */
+
+export const DEFAULT_TIMEOUT_MS = 20000;
+
+export const ALLOWED_PORTS = Object.freeze({
+  imap: new Set([993, 143]),
+  smtp: new Set([465, 587]),
+});
+
+const utf8Enc = new TextEncoder();
+const utf8Dec = new TextDecoder("utf-8", { fatal: false });
+const latin1Dec = new TextDecoder("latin1");
+
+export class BridgeValidationError extends Error {
+  constructor(message, statusCode = 400) {
+    super(message);
+    this.name = "BridgeValidationError";
+    this.statusCode = statusCode;
+  }
+}
+
+/* ============================================================================
+ * AUTH & BYTES UTILITIES
+ * ========================================================================== */
+
+export async function timingSafeEqualSha256(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const ha = new Uint8Array(await crypto.subtle.digest("SHA-256", utf8Enc.encode(a)));
+  const hb = new Uint8Array(await crypto.subtle.digest("SHA-256", utf8Enc.encode(b)));
+  let diff = 0;
+  for (let i = 0; i < ha.length; i++) diff |= ha[i] ^ hb[i];
+  return diff === 0;
+}
+
+export function bytesToBase64(bytes) {
+  if (!bytes || bytes.length === 0) return "";
+  const CHUNK = 3072; // multiple of 3 -> no intermediate '=' padding
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const sub = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
+    parts.push(btoa(String.fromCharCode.apply(null, sub)));
+  }
+  return parts.join("");
+}
+
+export function base64ToBytes(b64) {
+  if (!b64 || typeof b64 !== "string") return new Uint8Array(0);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export function concatBytes(...arrays) {
+  let total = 0;
+  for (const a of arrays) total += a.length;
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const a of arrays) {
+    out.set(a, pos);
+    pos += a.length;
+  }
+  return out;
+}
+
+export function withTimeout(promise, ms, label, onTimeout) {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Timeout (${ms}ms): ${label}`));
+      try {
+        if (typeof onTimeout === "function") onTimeout();
+      } catch {}
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
+
+/* ============================================================================
+ * ANTI-SSRF & INPUT SANITIZATION
+ * ========================================================================== */
+
+const IPV4_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const NUMERIC_OR_HEX_IP_RE = /^(?:0x[0-9a-f]+|\d+)$/i;
+const FQDN_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
+
+function isBlockedHost(host) {
+  if (!host || host.length > 253) return true;
+  if (/[\r\n\0\s]/.test(host)) return true;
+  // IPv6 literals or brackets
+  if (host.includes(":") || host.includes("[") || host.includes("]")) return true;
+  // IPv4 literals or integer/hex IP forms
+  if (IPV4_RE.test(host) || NUMERIC_OR_HEX_IP_RE.test(host)) return true;
+  // Local/internal domains
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return true;
+  }
+  if (!FQDN_RE.test(host)) return true;
+  const tld = host.slice(host.lastIndexOf(".") + 1);
+  if (!TLD_RE.test(tld)) return true;
+  return false;
+}
+
+function matchesAllowedHostPattern(host, pattern) {
+  const p = pattern.trim().toLowerCase();
+  if (!p) return false;
+  if (p.startsWith("*.")) {
+    const suffix = p.slice(1); // ".domain.tld"
+    return host.length > suffix.length && host.endsWith(suffix);
+  }
+  return host === p;
+}
+
+/**
+ * Validates target host & port against fixed protocol allowlist, anti-SSRF rules,
+ * and optional CSV `ALLOWED_HOSTS` environment variable.
+ */
+export function validateHostAndPort(host, port, protocol, allowedHostsEnv = "") {
+  const proto = String(protocol || "").toLowerCase();
+  const allowedPorts = ALLOWED_PORTS[proto];
+  if (!allowedPorts) {
+    throw new BridgeValidationError(`Protocollo non supportato: ${proto}`, 400);
+  }
+
+  const portNum = Number(port);
+  if (!Number.isInteger(portNum) || !allowedPorts.has(portNum)) {
+    throw new BridgeValidationError(
+      `Porta ${proto.toUpperCase()} non consentita: ${String(port)} (ammesse: ${[...allowedPorts].join(", ")})`,
+      403
+    );
+  }
+
+  if (typeof host !== "string" || host.trim().length === 0) {
+    throw new BridgeValidationError(`Host ${proto.toUpperCase()} obbligatorio.`, 400);
+  }
+  if (/[\r\n\0\s]/.test(host)) {
+    throw new BridgeValidationError(`Host ${proto.toUpperCase()} contiene caratteri non validi.`, 400);
+  }
+
+  const normalizedHost = host.toLowerCase();
+  if (isBlockedHost(normalizedHost)) {
+    throw new BridgeValidationError(
+      `Host ${proto.toUpperCase()} bloccato dalle policy anti-SSRF: '${normalizedHost}'.`,
+      403
+    );
+  }
+
+  const allowCsv = typeof allowedHostsEnv === "string" ? allowedHostsEnv.trim() : "";
+  if (allowCsv.length > 0) {
+    const rules = allowCsv
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (rules.length > 0 && !rules.some((rule) => matchesAllowedHostPattern(normalizedHost, rule))) {
+      throw new BridgeValidationError(
+        `Host '${normalizedHost}' non autorizzato in ALLOWED_HOSTS.`,
+        403
+      );
+    }
+  }
+
+  return { host: normalizedHost, port: portNum };
+}
+
+export function assertSafeHeaderValue(val, label = "valore") {
+  if (typeof val !== "string") {
+    throw new BridgeValidationError(`Parametro '${label}' deve essere una stringa.`, 400);
+  }
+  if (/[\r\n\0]/.test(val)) {
+    throw new BridgeValidationError(
+      `Parametro '${label}' contiene caratteri di controllo vietati (CR/LF/NUL).`,
+      400
+    );
+  }
+  return val;
+}
+
+export function sanitizeImapFolder(folder) {
+  assertSafeHeaderValue(folder, "folder");
+  const trimmed = folder.trim();
+  if (!trimmed || trimmed.length > 512) {
+    throw new BridgeValidationError("Nome cartella IMAP vuoto o troppo lungo.", 400);
+  }
+  return trimmed;
+}
+
+export function sanitizeImapQuery(query) {
+  assertSafeHeaderValue(query, "query");
+  const trimmed = query.trim();
+  if (!trimmed || trimmed.length > 2048) {
+    throw new BridgeValidationError("Query IMAP vuota o troppo lunga.", 400);
+  }
+  return trimmed;
+}
+
+const IMAP_FLAG_TOKEN_RE = /^(?:\\[A-Za-z][A-Za-z0-9_-]*|\$?[A-Za-z0-9][A-Za-z0-9._-]*)$/;
+
+export function sanitizeImapFlags(flags) {
+  let tokens;
+  if (Array.isArray(flags)) {
+    tokens = [];
+    for (const item of flags) {
+      assertSafeHeaderValue(item, "flags");
+      for (const tok of item.trim().split(/\s+/)) {
+        if (tok) tokens.push(tok);
+      }
+    }
+  } else if (typeof flags === "string") {
+    assertSafeHeaderValue(flags, "flags");
+    tokens = flags.trim() ? flags.trim().split(/\s+/) : [];
+  } else {
+    throw new BridgeValidationError("Parametro 'flags' deve essere stringa o array.", 400);
+  }
+
+  for (const tok of tokens) {
+    if (!IMAP_FLAG_TOKEN_RE.test(tok)) {
+      throw new BridgeValidationError(`Flag IMAP non valido: '${tok}'.`, 400);
+    }
+  }
+  return tokens;
+}
+
+const SMTP_ADDR_RE = /^[^\s@<>"\\,;:]+@[^\s@<>"\\,;:]+\.[^\s@<>"\\,;:]+$/;
+
+export function sanitizeSmtpAddress(addr) {
+  assertSafeHeaderValue(addr, "email");
+  const trimmed = addr.trim();
+  if (!trimmed || trimmed.length > 320 || /[\x00-\x1f\x7f<> ]/.test(trimmed) || !SMTP_ADDR_RE.test(trimmed)) {
+    throw new BridgeValidationError(`Indirizzo email SMTP non valido: '${trimmed.slice(0, 64)}'.`, 400);
+  }
+  return trimmed;
+}
+
+const IMAP_SECTION_RE = /^[0-9]+(\.[0-9]+)*(\.(MIME|HEADER|TEXT))?$/;
+
+export function sanitizeImapSection(section) {
+  assertSafeHeaderValue(section, "section");
+  const trimmed = section.trim();
+  if (!IMAP_SECTION_RE.test(trimmed)) {
+    throw new BridgeValidationError(`Sezione IMAP non valida: '${trimmed.slice(0, 64)}'.`, 400);
+  }
+  return trimmed;
+}
+
+export function sanitizeUid(uid) {
+  if (typeof uid === "number") {
+    if (Number.isInteger(uid) && uid > 0) return uid;
+    throw new BridgeValidationError("Parametro 'uid' deve essere un intero positivo.", 400);
+  }
+  if (typeof uid === "string") {
+    const trimmed = uid.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isSafeInteger(n) && n > 0) return n;
+    }
+  }
+  throw new BridgeValidationError("Parametro 'uid' deve essere un intero positivo.", 400);
+}
+
+export function sanitizeErrorMessage(err, secrets = []) {
+  let msg = err instanceof Error ? err.message : String(err ?? "Errore sconosciuto");
+  msg = msg.replace(/[\r\n\0]+/g, " ").replace(/\s+/g, " ").trim();
+  for (const s of secrets) {
+    if (typeof s === "string" && s.length >= 3) {
+      msg = msg.split(s).join("[REDACTED]");
+    }
+  }
+  msg = msg.replace(/\b(AUTH\s+PLAIN\s+)[A-Za-z0-9+/=]+/gi, "$1[REDACTED]");
+  msg = msg.replace(/\b(LOGIN\s+\S+\s+)\S+/gi, "$1[REDACTED]");
+  if (msg.length > 300) {
+    msg = msg.slice(0, 297) + "...";
+  }
+  return msg || "Errore sconosciuto";
+}
+
+/* ============================================================================
+ * SMTP DOT-STUFFING O(N) SU Uint8Array (2 PASSATE, ZERO Array.push)
+ * ========================================================================== */
+
+/**
+ * RFC 5321 4.5.2 dot-stuffing on pure Uint8Array (2-pass, single allocation).
+ * Handles both `\r\n.` and bare `\n.` and guarantees `\r\n.\r\n` termination.
+ */
+export function dotStuffAndTerminateSmtp(bytes) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError("dotStuffAndTerminateSmtp richiede un Uint8Array.");
+  }
+  const len = bytes.length;
+  let extraDots = 0;
+
+  for (let i = 0; i < len; i++) {
+    if (bytes[i] === 0x2e && (i === 0 || bytes[i - 1] === 0x0a)) {
+      extraDots += 1;
+    }
+  }
+
+  const endsWithCrlf = len >= 2 && bytes[len - 2] === 0x0d && bytes[len - 1] === 0x0a;
+  const suffixLen = endsWithCrlf ? 3 : 5;
+  const out = new Uint8Array(len + extraDots + suffixLen);
+
+  let writePos = 0;
+  if (extraDots === 0) {
+    if (len > 0) {
+      out.set(bytes, 0);
+      writePos = len;
+    }
+  } else {
+    let sliceStart = 0;
+    for (let i = 0; i < len; i++) {
+      if (bytes[i] === 0x2e && (i === 0 || bytes[i - 1] === 0x0a)) {
+        if (i > sliceStart) {
+          out.set(bytes.subarray(sliceStart, i), writePos);
+          writePos += i - sliceStart;
+        }
+        out[writePos++] = 0x2e; // stuffed dot
+        sliceStart = i;
+      }
+    }
+    if (sliceStart < len) {
+      out.set(bytes.subarray(sliceStart, len), writePos);
+      writePos += len - sliceStart;
+    }
+  }
+
+  if (!endsWithCrlf) {
+    out[writePos++] = 0x0d;
+    out[writePos++] = 0x0a;
+  }
+  out[writePos++] = 0x2e;
+  out[writePos++] = 0x0d;
+  out[writePos++] = 0x0a;
+
+  return out;
+}
+
+/* ============================================================================
+ * O(N) CHUNK-QUEUE BYTESTREAM (ZERO O(N^2) RE-COPYING)
+ * ========================================================================== */
+
+export class ByteStream {
+  constructor(readable, timeoutMs = DEFAULT_TIMEOUT_MS) {
+    this.reader = readable.getReader();
+    this.chunks = [];
+    this.headIdx = 0;
+    this.headOffset = 0;
+    this.timeoutMs = timeoutMs;
+    this._closed = false;
+  }
+
+  async _readNextChunk(label) {
+    const { value, done } = await withTimeout(
+      this.reader.read(),
+      this.timeoutMs,
+      label,
+      () => {
+        this._closed = true;
+        try {
+          this.reader.cancel().catch(() => {});
+        } catch {}
+      }
+    );
+    if (done) return null;
+    return value && value.length > 0 ? value : new Uint8Array(0);
+  }
+
+  _compactIfNeeded() {
+    if (this.headIdx > 0 && (this.headIdx >= 32 || this.headIdx >= this.chunks.length)) {
+      this.chunks = this.chunks.slice(this.headIdx);
+      this.headIdx = 0;
+    }
+  }
+
+  async readLineBytes() {
+    let scanChunkIdx = this.headIdx;
+    let scanPos = this.headOffset;
+
+    while (true) {
+      while (scanChunkIdx < this.chunks.length) {
+        const chunk = this.chunks[scanChunkIdx];
+        for (let i = scanPos; i < chunk.length; i++) {
+          if (chunk[i] === 0x0a) {
+            return this._extractLine(scanChunkIdx, i);
+          }
+        }
+        scanChunkIdx += 1;
+        scanPos = 0;
+      }
+
+      const next = await this._readNextChunk("lettura riga socket");
+      if (next === null) {
+        throw new Error("Connessione chiusa dal server remoto (EOF durante lettura riga)");
+      }
+      if (next.length > 0) {
+        this.chunks.push(next);
+      }
+    }
+  }
+
+  _extractLine(endChunkIdx, lfIndex) {
+    // Fast path: line within single head chunk
+    if (endChunkIdx === this.headIdx) {
+      const chunk = this.chunks[this.headIdx];
+      let end = lfIndex;
+      if (end > this.headOffset && chunk[end - 1] === 0x0d) end -= 1;
+      const line = chunk.slice(this.headOffset, end);
+      this.headOffset = lfIndex + 1;
+      if (this.headOffset >= chunk.length) {
+        this.headIdx += 1;
+        this.headOffset = 0;
+        this._compactIfNeeded();
+      }
+      return line;
+    }
+
+    // Multi-chunk path: compute total length once and copy in one allocation
+    let total = this.chunks[this.headIdx].length - this.headOffset;
+    for (let c = this.headIdx + 1; c < endChunkIdx; c++) {
+      total += this.chunks[c].length;
+    }
+    total += lfIndex;
+
+    const merged = new Uint8Array(total);
+    let pos = 0;
+
+    const first = this.chunks[this.headIdx].subarray(this.headOffset);
+    merged.set(first, pos);
+    pos += first.length;
+
+    for (let c = this.headIdx + 1; c < endChunkIdx; c++) {
+      merged.set(this.chunks[c], pos);
+      pos += this.chunks[c].length;
+    }
+
+    if (lfIndex > 0) {
+      merged.set(this.chunks[endChunkIdx].subarray(0, lfIndex), pos);
+    }
+
+    // Advance cursor past LF
+    this.headIdx = endChunkIdx;
+    this.headOffset = lfIndex + 1;
+    if (this.headOffset >= this.chunks[endChunkIdx].length) {
+      this.headIdx += 1;
+      this.headOffset = 0;
+    }
+    this._compactIfNeeded();
+
+    // Strip trailing CR (even across chunk boundaries)
+    if (merged.length > 0 && merged[merged.length - 1] === 0x0d) {
+      return merged.subarray(0, merged.length - 1);
+    }
+    return merged;
+  }
+
+  async readLineText() {
+    const b = await this.readLineBytes();
+    return latin1Dec.decode(b);
+  }
+
+  async readExact(n) {
+    if (n <= 0) return new Uint8Array(0);
+    const out = new Uint8Array(n);
+    let pos = 0;
+
+    // Drain buffered chunks first
+    while (pos < n && this.headIdx < this.chunks.length) {
+      const chunk = this.chunks[this.headIdx];
+      const avail = chunk.length - this.headOffset;
+      const take = Math.min(avail, n - pos);
+      out.set(chunk.subarray(this.headOffset, this.headOffset + take), pos);
+      pos += take;
+      this.headOffset += take;
+      if (this.headOffset >= chunk.length) {
+        this.headIdx += 1;
+        this.headOffset = 0;
+      }
+    }
+    this._compactIfNeeded();
+
+    // Read remaining directly from underlying stream
+    while (pos < n) {
+      const next = await this._readNextChunk("lettura blocco binario");
+      if (next === null) {
+        throw new Error(`EOF inatteso durante lettura literal (${pos}/${n} bytes)`);
+      }
+      if (next.length === 0) continue;
+      const take = Math.min(next.length, n - pos);
+      out.set(next.subarray(0, take), pos);
+      pos += take;
+      if (take < next.length) {
+        this.chunks.push(next);
+        this.headIdx = this.chunks.length - 1;
+        this.headOffset = take;
+      }
+    }
+    return out;
+  }
+
+  release() {
+    try {
+      this.reader.releaseLock();
+    } catch {}
+  }
+
+  async cancel() {
+    this._closed = true;
+    try {
+      await this.reader.cancel();
+    } catch {}
+    this.release();
+  }
+}
+
+/* ============================================================================
+ * IMAP BODYSTRUCTURE S-EXPRESSION PARSER (RFC 3501)
+ * ========================================================================== */
+
+function decodeRfc2231Value(raw) {
+  if (typeof raw !== "string") return raw;
+  const m = raw.match(/^[^']*'[^']*'(.*)$/);
+  if (!m) return raw;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
+}
+
+function tokenizeBodyStructure(str) {
+  const tokens = [];
+  let i = 0;
+  const len = str.length;
+
+  while (i < len) {
+    const ch = str[i];
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i += 1;
+      continue;
+    }
+    if (ch === "(" || ch === ")") {
+      tokens.push({ type: ch });
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      let s = "";
+      i += 1;
+      while (i < len) {
+        if (str[i] === "\\" && i + 1 < len) {
+          s += str[i + 1];
+          i += 2;
+        } else if (str[i] === '"') {
+          i += 1;
+          break;
+        } else {
+          s += str[i];
+          i += 1;
+        }
+      }
+      tokens.push({ type: "string", value: s });
+      continue;
+    }
+    if (ch === "{") {
+      const close = str.indexOf("}", i + 1);
+      if (close !== -1) {
+        const litLen = parseInt(str.slice(i + 1, close), 10);
+        if (!Number.isNaN(litLen)) {
+          let dataStart = close + 1;
+          if (str[dataStart] === "\r") dataStart += 1;
+          if (str[dataStart] === "\n") dataStart += 1;
+          const val = str.slice(dataStart, dataStart + litLen);
+          tokens.push({ type: "string", value: val });
+          i = dataStart + litLen;
+          continue;
+        }
+      }
+    }
+
+    // Atom / number / NIL
+    let start = i;
+    while (
+      i < len &&
+      str[i] !== " " &&
+      str[i] !== "\t" &&
+      str[i] !== "\r" &&
+      str[i] !== "\n" &&
+      str[i] !== "(" &&
+      str[i] !== ")"
+    ) {
+      i += 1;
+    }
+    const atom = str.slice(start, i);
+    if (atom.toUpperCase() === "NIL") {
+      tokens.push({ type: "nil", value: null });
+    } else if (/^\d+$/.test(atom)) {
+      tokens.push({ type: "number", value: parseInt(atom, 10) });
+    } else {
+      tokens.push({ type: "string", value: atom });
+    }
+  }
+  return tokens;
+}
+
+function parseSexp(tokens) {
+  let idx = 0;
+
+  function parseValue() {
+    if (idx >= tokens.length) return null;
+    const tok = tokens[idx++];
+    if (tok.type === "(") {
+      const list = [];
+      while (idx < tokens.length && tokens[idx].type !== ")") {
+        list.push(parseValue());
+      }
+      if (idx < tokens.length && tokens[idx].type === ")") idx += 1;
+      return list;
+    }
+    return tok.value;
+  }
+
+  return parseValue();
+}
+
+function parseKvList(list) {
+  const map = {};
+  if (!Array.isArray(list)) return map;
+  for (let i = 0; i + 1 < list.length; i += 2) {
+    if (typeof list[i] === "string" && list[i + 1] != null) {
+      map[list[i].toLowerCase()] = String(list[i + 1]);
+    }
+  }
+  return map;
+}
+
+function extractBodyStructureSlice(rawStr) {
+  if (typeof rawStr !== "string") return "";
+  const trimmed = rawStr.trim();
+  if (trimmed.startsWith("(")) return trimmed;
+  const m = trimmed.match(/\bBODYSTRUCTURE\s*(\()/i);
+  if (!m) return trimmed;
+  const start = m.index + m[0].length - 1;
+  // Find matching closing paren ignoring quoted strings
+  let depth = 0;
+  let inQuote = false;
+  for (let i = start; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inQuote) {
+      if (ch === "\\" && i + 1 < trimmed.length) i += 1;
+      else if (ch === '"') inQuote = false;
+    } else if (ch === '"') {
+      inQuote = true;
+    } else if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return trimmed.slice(start, i + 1);
+    }
+  }
+  return trimmed.slice(start);
+}
+
+/**
+ * Parses an IMAP BODYSTRUCTURE S-expression into a flat ordered list of leaf parts
+ * plus attachment summary metadata.
+ */
+export function parseBodyStructure(rawStr) {
+  const slice = extractBodyStructureSlice(rawStr);
+  if (!slice || !slice.startsWith("(")) {
+    return { parts: [], has_attachments: false, total_attachment_bytes: 0 };
+  }
+
+  const tokens = tokenizeBodyStructure(slice);
+  const root = parseSexp(tokens);
+  if (!Array.isArray(root)) {
+    return { parts: [], has_attachments: false, total_attachment_bytes: 0 };
+  }
+
+  const parts = [];
+
+  function walk(node, prefix) {
+    if (!Array.isArray(node) || node.length === 0) return;
+
+    // Multipart: starts with one or more nested arrays followed by subtype string
+    if (Array.isArray(node[0])) {
+      let childNum = 0;
+      for (const item of node) {
+        if (Array.isArray(item)) {
+          childNum += 1;
+          const childId = prefix ? `${prefix}.${childNum}` : String(childNum);
+          walk(item, childId);
+        } else {
+          // Reached multipart subtype string -> remaining elements are multipart params/ext
+          break;
+        }
+      }
+      return;
+    }
+
+    // Single leaf part (basic / text / message/rfc822)
+    const partId = prefix || "1";
+    const type = typeof node[0] === "string" ? node[0].toLowerCase() : "application";
+    const subtype = typeof node[1] === "string" ? node[1].toLowerCase() : "octet-stream";
+    const mimeType = `${type}/${subtype}`;
+    const bodyParams = parseKvList(node[2]);
+    const encoding = typeof node[5] === "string" ? node[5].toLowerCase() : null;
+    const size = typeof node[6] === "number" ? node[6] : 0;
+
+    // RFC 3501 disposition field index by body type
+    let dispIdx = 8;
+    if (type === "text") {
+      dispIdx = 9;
+    } else if (type === "message" && subtype === "rfc822") {
+      dispIdx = 11;
+    }
+
+    let disposition = null;
+    let dispParams = {};
+    const dispNode = node[dispIdx];
+    if (Array.isArray(dispNode) && typeof dispNode[0] === "string") {
+      disposition = dispNode[0].toLowerCase();
+      dispParams = parseKvList(dispNode[1]);
+    }
+
+    let filename =
+      dispParams["filename"] ||
+      (dispParams["filename*"] ? decodeRfc2231Value(dispParams["filename*"]) : null) ||
+      bodyParams["name"] ||
+      (bodyParams["name*"] ? decodeRfc2231Value(bodyParams["name*"]) : null) ||
+      null;
+
+    const charset = bodyParams["charset"] || null;
+    const isAttachment =
+      disposition === "attachment" || (Boolean(filename) && disposition !== "inline");
+
+    parts.push({
+      part_id: partId,
+      mime_type: mimeType,
+      subtype,
+      filename,
+      disposition,
+      encoding,
+      charset,
+      size,
+      is_attachment: isAttachment,
+    });
+  }
+
+  walk(root, "");
+
+  let hasAttachments = false;
+  let totalAttachmentBytes = 0;
+  for (const p of parts) {
+    if (p.is_attachment) {
+      hasAttachments = true;
+      totalAttachmentBytes += p.size || 0;
+    }
+  }
+
+  return {
+    parts,
+    has_attachments: hasAttachments,
+    total_attachment_bytes: totalAttachmentBytes,
+  };
+}
+
+/* ============================================================================
+ * PRESENCE LEASE & ATOMIC SEQUENCE HELPERS (Cloudflare KV BRIDGE_STATE_KV)
+ * ========================================================================== */
+
+const PRESENCE_OWNER_RE = /^[a-z0-9_-]{1,32}$/;
+const SEQ_NAMESPACE_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const KV_KEY_RE = /^[a-z0-9_-]{1,64}$/;
+export const KV_MAX_VALUE_BYTES = 24576;
+export const KV_DEFAULT_TTL_SEC = 7 * 24 * 3600;
+export const KV_MAX_TTL_SEC = 7 * 24 * 3600;
+
+export function sanitizePresenceOwner(raw = "local_pc") {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return "local_pc";
+  }
+  if (typeof raw !== "string") {
+    throw new BridgeValidationError("Parametro 'owner' non valido.", 400);
+  }
+  const clean = raw.trim().toLowerCase();
+  if (!PRESENCE_OWNER_RE.test(clean)) {
+    throw new BridgeValidationError(
+      `Parametro 'owner' non valido: '${clean.slice(0, 32)}' (ammessi [a-z0-9_-], max 32).`,
+      400
+    );
+  }
+  return clean;
+}
+
+export function sanitizePresenceTtl(raw = 600) {
+  if (raw === undefined || raw === null || raw === "") {
+    return 600;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    throw new BridgeValidationError("Parametro 'ttl_sec' deve essere numerico.", 400);
+  }
+  return Math.max(60, Math.min(900, Math.floor(n)));
+}
+
+export function sanitizeSeqNamespace(raw) {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new BridgeValidationError("Parametro 'namespace' obbligatorio.", 400);
+  }
+  const clean = raw.trim();
+  if (!SEQ_NAMESPACE_RE.test(clean)) {
+    throw new BridgeValidationError(
+      `Parametro 'namespace' non valido: '${clean.slice(0, 64)}' (ammessi [a-zA-Z0-9_-], max 64).`,
+      400
+    );
+  }
+  return clean;
+}
+
+export function _sanitizePresenceMeta(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const out = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (count >= 8) break;
+    const key = String(k || "").trim().slice(0, 32);
+    if (!key) continue;
+    if (typeof v === "string") {
+      out[key] = v.slice(0, 120);
+      count += 1;
+    } else if (typeof v === "number" && Number.isFinite(v)) {
+      out[key] = v;
+      count += 1;
+    } else if (typeof v === "boolean") {
+      out[key] = v;
+      count += 1;
+    }
+  }
+  return out;
+}
+
+const PRESENCE_META_TTL_SEC = 7 * 24 * 3600;
+
+export async function handlePresenceHeartbeat(body, env, nowMs = Date.now()) {
+  const owner = sanitizePresenceOwner(body?.owner);
+  const ttlSec = sanitizePresenceTtl(body?.ttl_sec);
+  const meta = _sanitizePresenceMeta(body?.meta);
+
+  if (!env?.BRIDGE_STATE_KV) {
+    return {
+      ok: true,
+      kv_configured: false,
+      skipped: true,
+      reason: "kv_not_configured",
+      owner,
+    };
+  }
+
+  const updatedAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + ttlSec * 1000).toISOString();
+  const record = {
+    owner,
+    updated_at: updatedAt,
+    expires_at: expiresAt,
+    ttl_sec: ttlSec,
+    released: false,
+    meta,
+  };
+  await env.BRIDGE_STATE_KV.put(`presence:${owner}`, JSON.stringify(record), {
+    expirationTtl: PRESENCE_META_TTL_SEC,
+  });
+
+  return {
+    ok: true,
+    kv_configured: true,
+    local_pc_active: owner === "local_pc",
+    owner,
+    updated_at: updatedAt,
+    expires_at: expiresAt,
+    ttl_sec: ttlSec,
+    meta,
+  };
+}
+
+export async function handlePresenceStatus(body, env, nowMs = Date.now()) {
+  const owner = sanitizePresenceOwner(body?.owner);
+  if (!env?.BRIDGE_STATE_KV) {
+    return {
+      ok: true,
+      kv_configured: false,
+      active: false,
+      local_pc_active: false,
+      owner,
+    };
+  }
+
+  const val = await env.BRIDGE_STATE_KV.get(`presence:${owner}`, "json");
+  const expiresMs = val && typeof val === "object" ? Date.parse(val.expires_at) : NaN;
+  if (
+    val &&
+    typeof val === "object" &&
+    val.released !== true &&
+    Number.isFinite(expiresMs) &&
+    expiresMs > nowMs
+  ) {
+    return {
+      ok: true,
+      kv_configured: true,
+      active: true,
+      local_pc_active: owner === "local_pc",
+      ...val,
+    };
+  }
+
+  let savedMeta = val && typeof val === "object" ? val : null;
+  if (!savedMeta) {
+    // Fallback read-only per retrocompatibilita' con vecchia chiave presence_meta
+    savedMeta = await env.BRIDGE_STATE_KV.get(`presence_meta:${owner}`, "json");
+  }
+  const out = {
+    ok: true,
+    kv_configured: true,
+    active: false,
+    local_pc_active: false,
+    owner,
+    last_meta:
+      savedMeta && typeof savedMeta === "object" && typeof savedMeta.meta === "object"
+        ? savedMeta.meta
+        : {},
+  };
+  if (savedMeta && typeof savedMeta === "object" && savedMeta.updated_at) {
+    out.last_meta_updated_at = savedMeta.updated_at;
+  }
+  return out;
+}
+
+export async function handlePresenceRelease(body, env, nowMs = Date.now()) {
+  const owner = sanitizePresenceOwner(body?.owner);
+  const meta = _sanitizePresenceMeta(body?.meta);
+  if (!env?.BRIDGE_STATE_KV) {
+    return {
+      ok: true,
+      kv_configured: false,
+      released: false,
+      local_pc_active: false,
+      owner,
+    };
+  }
+
+  if (Object.keys(meta).length > 0) {
+    const updatedAt = new Date(nowMs).toISOString();
+    await env.BRIDGE_STATE_KV.put(
+      `presence:${owner}`,
+      JSON.stringify({
+        owner,
+        updated_at: updatedAt,
+        expires_at: updatedAt,
+        ttl_sec: 0,
+        released: true,
+        meta,
+      }),
+      { expirationTtl: PRESENCE_META_TTL_SEC }
+    );
+  } else {
+    await env.BRIDGE_STATE_KV.delete(`presence:${owner}`);
+  }
+  return {
+    ok: true,
+    kv_configured: true,
+    released: true,
+    local_pc_active: false,
+    owner,
+  };
+}
+
+export async function handleSeqNext(body, env) {
+  const namespace = sanitizeSeqNamespace(body?.namespace);
+  const rawFloor = body?.min_floor;
+  const parsedFloor =
+    rawFloor === undefined || rawFloor === null || rawFloor === "" ? 0 : Number(rawFloor);
+  const minFloor = Number.isFinite(parsedFloor) ? Math.max(0, Math.floor(parsedFloor)) : 0;
+
+  if (!env?.BRIDGE_STATE_KV) {
+    return {
+      ok: true,
+      kv_configured: false,
+      namespace,
+      value: null,
+    };
+  }
+
+  const key = `seq:${namespace}`;
+  const rawCur = await env.BRIDGE_STATE_KV.get(key);
+  const curVal =
+    rawCur !== null && rawCur !== undefined && /^\d+$/.test(String(rawCur).trim())
+      ? parseInt(String(rawCur).trim(), 10)
+      : 0;
+  const nextVal = Math.max(curVal, minFloor) + 1;
+  await env.BRIDGE_STATE_KV.put(key, String(nextVal));
+
+  return {
+    ok: true,
+    kv_configured: true,
+    namespace,
+    value: nextVal,
+  };
+}
+
+export function sanitizeKvKey(raw) {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new BridgeValidationError("Parametro 'key' obbligatorio.", 400);
+  }
+  const clean = raw.trim().toLowerCase();
+  if (!KV_KEY_RE.test(clean)) {
+    throw new BridgeValidationError(
+      `Parametro 'key' non valido: '${clean.slice(0, 64)}' (ammessi [a-z0-9_-], max 64).`,
+      400
+    );
+  }
+  return clean;
+}
+
+export async function handleKvGet(body, env) {
+  const key = sanitizeKvKey(body?.key);
+  if (!env?.BRIDGE_STATE_KV) {
+    return {
+      ok: true,
+      kv_configured: false,
+      found: false,
+      key,
+      value: null,
+    };
+  }
+
+  const rec = await env.BRIDGE_STATE_KV.get(`state:${key}`, "json");
+  if (!rec || typeof rec !== "object") {
+    return {
+      ok: true,
+      kv_configured: true,
+      found: false,
+      key,
+      value: null,
+    };
+  }
+
+  return {
+    ok: true,
+    kv_configured: true,
+    found: true,
+    key,
+    updated_at: rec.updated_at || null,
+    value: rec.value ?? null,
+  };
+}
+
+export async function handleKvPut(body, env, nowMs = Date.now()) {
+  const key = sanitizeKvKey(body?.key);
+  if (body?.value === undefined) {
+    throw new BridgeValidationError("Parametro 'value' obbligatorio.", 400);
+  }
+
+  const rawTtl = body?.ttl_sec;
+  let ttlSec = KV_DEFAULT_TTL_SEC;
+  if (rawTtl !== undefined && rawTtl !== null && rawTtl !== "") {
+    const n = Number(rawTtl);
+    if (!Number.isFinite(n)) {
+      throw new BridgeValidationError("Parametro 'ttl_sec' deve essere numerico.", 400);
+    }
+    ttlSec = Math.max(60, Math.min(KV_MAX_TTL_SEC, Math.floor(n)));
+  }
+
+  const updatedAt = new Date(nowMs).toISOString();
+  const serialized = JSON.stringify({
+    updated_at: updatedAt,
+    value: body.value,
+  });
+  const bytes = utf8Enc.encode(serialized).length;
+  if (bytes > KV_MAX_VALUE_BYTES) {
+    throw new BridgeValidationError(
+      `Payload 'value' troppo grande (${bytes} byte, max ${KV_MAX_VALUE_BYTES}).`,
+      400
+    );
+  }
+
+  if (!env?.BRIDGE_STATE_KV) {
+    return {
+      ok: true,
+      kv_configured: false,
+      skipped: true,
+      key,
+    };
+  }
+
+  await env.BRIDGE_STATE_KV.put(`state:${key}`, serialized, {
+    expirationTtl: ttlSec,
+  });
+
+  return {
+    ok: true,
+    kv_configured: true,
+    key,
+    updated_at: updatedAt,
+    ttl_sec: ttlSec,
+    bytes,
+  };
+}
+
+export { utf8Enc, utf8Dec, latin1Dec };

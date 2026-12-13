@@ -1,0 +1,24 @@
+{
+  "architecture": "dual-repo-fratelli-with-legacy-fallback",
+  "blueprint_dir": "Procedure/_blueprint",
+  "user_root_subpaths": {
+    "procedures": "procedure",
+    "config": "config",
+    "archivi": "archivi",
+    "notifiche": "notifiche",
+    "agents_file": "AGENTS.md",
+    "index_file": "procedure/INDICE_UTENTE.md",
+    "backups": "backups"
+  },
+  "user_procedures_dir": "utente/procedure",
+  "user_config_dir": "utente/config",
+  "user_archivi_dir": "utente/archivi",
+  "user_notifiche_dir": "utente/notifiche",
+  "user_agents_file": "utente/AGENTS.md",
+  "user_index_file": "utente/procedure/INDICE_UTENTE.md",
+  "backups_dir": "utente/backups",
+  "max_backups": 10,
+  "git_remote": "origin",
+  "git_branch": "main",
+  "git_pull_scope": "engine_only"
+}

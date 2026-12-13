@@ -1,0 +1,111 @@
+{
+  "schema_version": "1.0",
+  "archive_type": "catalogo_prestazioni",
+  "updated_at": "2026-11-28T12:55:00",
+  "items": [
+    {
+      "id": "pst_ai_setup",
+      "codice": "AI-SETUP",
+      "nome": "Installazione, Quickboot & Affiancamento in Ufficio (1 postazione)",
+      "categoria": "Setup",
+      "descrizione": "Configurazione postazione AI su documenti reali aziendali (Word, Excel, PDF, Email/PEC, Archivio), quickboot profilo e 2 ore di affiancamento pratico.",
+      "unita_misura": "una_tantum",
+      "prezzo_unitario": 550.0,
+      "aliquota_iva": 22.0,
+      "natura_iva": "",
+      "note": "Tariffa entry-level lancio PMI",
+      "attivo": true
+    },
+    {
+      "id": "pst_ai_post_extra",
+      "codice": "AI-POST-EXTRA",
+      "nome": "Postazione Aggiuntiva Configurata",
+      "categoria": "Setup",
+      "descrizione": "Estensione postazione AI a un ulteriore PC d'ufficio con collegamento alle cartelle condivise e strumenti aziendali.",
+      "unita_misura": "postazione",
+      "prezzo_unitario": 140.0,
+      "aliquota_iva": 22.0,
+      "natura_iva": "",
+      "note": "",
+      "attivo": true
+    },
+    {
+      "id": "pst_ai_proc_std",
+      "codice": "AI-PROC-STD",
+      "nome": "Procedura Aziendale Deterministica Standard (PROC-xxx)",
+      "categoria": "Procedure",
+      "descrizione": "Analisi flusso d'ufficio ripetitivo e sviluppo procedura su misura con script deterministici e controlli automatici (es. preventivi, solleciti, scadenze).",
+      "unita_misura": "pacchetto",
+      "prezzo_unitario": 380.0,
+      "aliquota_iva": 22.0,
+      "natura_iva": "",
+      "note": "",
+      "attivo": true
+    },
+    {
+      "id": "pst_ai_proc_adv",
+      "codice": "AI-PROC-ADV",
+      "nome": "Procedura Aziendale Complessa / Multi-Canale",
+      "categoria": "Procedure",
+      "descrizione": "Automazione avanzata con incrocio multi-fonte (SQLite, XML FatturaPA, PEC, Excel/PDF o portali web dedicati) e suite di test.",
+      "unita_misura": "pacchetto",
+      "prezzo_unitario": 600.0,
+      "aliquota_iva": 22.0,
+      "natura_iva": "",
+      "note": "",
+      "attivo": true
+    },
+    {
+      "id": "pst_ai_canone_base",
+      "codice": "AI-CANONE-BASE",
+      "nome": "Canone Mensile Manutentore AI - Piano Base",
+      "categoria": "Manutenzione",
+      "descrizione": "Aggiornamenti connettori, verifica mensile anomalie e supporto rapido da remoto per 1 postazione.",
+      "unita_misura": "mese",
+      "prezzo_unitario": 95.0,
+      "aliquota_iva": 22.0,
+      "natura_iva": "",
+      "note": "Disdetta libera con 30gg di preavviso",
+      "attivo": true
+    },
+    {
+      "id": "pst_ai_canone_pro",
+      "codice": "AI-CANONE-PRO",
+      "nome": "Canone Mensile Manutentore AI - Piano PMI (fino a 3 postazioni)",
+      "categoria": "Manutenzione",
+      "descrizione": "Presidio continuativo, ottimizzazione mensile delle procedure aziendali, supporto prioritario e monitoraggio connettori.",
+      "unita_misura": "mese",
+      "prezzo_unitario": 160.0,
+      "aliquota_iva": 22.0,
+      "natura_iva": "",
+      "note": "",
+      "attivo": true
+    },
+    {
+      "id": "pst_ai_telegram",
+      "codice": "AI-TELEGRAM",
+      "nome": "Attivazione Bot Telegram Mobile + Cassetto Documenti",
+      "categoria": "Estensioni",
+      "descrizione": "Collegamento sicuro su whitelist per inviare note vocali, foto DDT/cantieri e ricevere risposte o documenti dal telefono.",
+      "unita_misura": "una_tantum",
+      "prezzo_unitario": 190.0,
+      "aliquota_iva": 22.0,
+      "natura_iva": "",
+      "note": "",
+      "attivo": true
+    },
+    {
+      "id": "pst_ai_affianc",
+      "codice": "AI-AFFIANC",
+      "nome": "Sessione Extra di Affiancamento / Formazione",
+      "categoria": "Formazione",
+      "descrizione": "Affiancamento pratico individuale o per il personale d'ufficio sui nuovi flussi operativi.",
+      "unita_misura": "ora",
+      "prezzo_unitario": 45.0,
+      "aliquota_iva": 22.0,
+      "natura_iva": "",
+      "note": "",
+      "attivo": true
+    }
+  ]
+}

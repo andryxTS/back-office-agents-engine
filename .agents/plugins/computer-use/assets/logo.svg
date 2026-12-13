@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Computer Use">
+  <defs>
+    <linearGradient id="cu-bg" x1="8" y1="8" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#0E7490"/>
+    </linearGradient>
+  </defs>
+  <!-- Vibrant cyan/teal squircle (distinct from blue Suite, emerald Scadenze, amber Preventivi, purple Video Studio) -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#cu-bg)" stroke="#A5F3FC" stroke-opacity="0.5" stroke-width="2"/>
+  <!-- Desktop monitor frame -->
+  <rect x="22" y="26" width="84" height="56" rx="10" fill="#FFFFFF"/>
+  <!-- Inner screen -->
+  <rect x="30" y="34" width="68" height="40" rx="5" fill="#0E7490"/>
+  <!-- Subtle UI bars inside screen -->
+  <rect x="37" y="42" width="28" height="6" rx="3" fill="#CFFAFE"/>
+  <rect x="37" y="53" width="20" height="5" rx="2.5" fill="#67E8F9" opacity="0.85"/>
+  <!-- Monitor stand and base -->
+  <rect x="56" y="82" width="16" height="10" fill="#FFFFFF"/>
+  <rect x="42" y="91" width="44" height="7" rx="3.5" fill="#FFFFFF"/>
+  <!-- Bold mouse cursor arrow overlapping bottom-right of screen -->
+  <path d="M68 50 L68 86 L78 77 L85 92 L92 89 L85 74 L98 74 Z" fill="#FFFFFF" stroke="#0E7490" stroke-width="5" stroke-linejoin="round" paint-order="stroke"/>
+</svg>

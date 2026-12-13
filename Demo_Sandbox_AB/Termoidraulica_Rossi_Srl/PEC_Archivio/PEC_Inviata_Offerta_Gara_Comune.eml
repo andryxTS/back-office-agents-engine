@@ -1,0 +1,51 @@
+Content-Type: multipart/mixed; boundary="===============9026625365598446710=="
+MIME-Version: 1.0
+From: amm@pec.termoidraulicarossi.it
+To: protocollo@pec.comune.padova.it
+Subject: Offerta Gara Impianto Termico Scuola De Amicis
+Date: Thu, 05 Nov 2026 10:15:00 +0100
+Message-ID: <gara01@pec.termoidraulicarossi.it>
+X-Trasporto: posta-certificata
+
+--===============9026625365598446710==
+Content-Type: text/plain; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+
+U3BldHQubGUgQ29tdW5lIGRpIFBhZG92YSAtIFVmZmljaW8gR2FyZSBlIEFwcGFsdGksCgpjb24g
+bGEgcHJlc2VudGUgdHJhc21ldHRpYW1vIGwnb2ZmZXJ0YSB0ZWNuaWNhIGVkIGVjb25vbWljYSBw
+ZXIgbGEgcHJvY2VkdXJhIG5lZ296aWF0YSByZWxhdGl2YSBhbGwnYWRlZ3VhbWVudG8gZGVsbCdp
+bXBpYW50byB0ZXJtaWNvIGRlbGxhIFNjdW9sYSBQcmltYXJpYSBFZG1vbmRvIERlIEFtaWNpcyAo
+Q0lHOiBCODgzOTIxMEZBKS4KCkluIGFsbGVnYXRvOgoxLiBEb21hbmRhIGRpIHBhcnRlY2lwYXpp
+b25lIHNvdHRvc2NyaXR0YSBkaWdpdGFsbWVudGUuCjIuIFJlbGF6aW9uZSB0ZWNuaWNhIGUgY3Jv
+bm9wcm9ncmFtbWEgY2FudGllcmkuCjMuIE9mZmVydGEgZWNvbm9taWNhIGUgY29tcHV0byBtZXRy
+aWNvIGVzdGltYXRpdm8uCgpEaXN0aW50aSBzYWx1dGksClRlcm1vaWRyYXVsaWNhIFJvc3NpIFMu
+ci5sLgpVZmZpY2lvIEdhcmUgJiBDb250cmF0dGkKYW1tQHBlYy50ZXJtb2lkcmF1bGljYXJvc3Np
+Lml0
+
+--===============9026625365598446710==
+Content-Type: application/xml
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="daticert.xml"
+
+PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHBvc3RhY2VydCB0aXBvPSJw
+b3N0YS1jZXJ0aWZpY2F0YSI+CiAgPGludGVzdGF6aW9uZT4KICAgIDxtaXR0ZW50ZT5hbW1AcGVj
+LnRlcm1vaWRyYXVsaWNhcm9zc2kuaXQ8L21pdHRlbnRlPgogICAgPGRlc3RpbmF0YXJpIHRpcG89
+ImEiPnByb3RvY29sbG9AcGVjLmNvbXVuZS5wYWRvdmEuaXQ8L2Rlc3RpbmF0YXJpPgogICAgPG9n
+Z2V0dG8+T2ZmZXJ0YSBHYXJhIEltcGlhbnRvIFRlcm1pY28gU2N1b2xhIERlIEFtaWNpczwvb2dn
+ZXR0bz4KICA8L2ludGVzdGF6aW9uZT4KICA8ZGF0aT4KICAgIDxnZXN0b3JlLWVtaXR0ZW50ZT5B
+cnViYSBQRUMgUy5wLkEuPC9nZXN0b3JlLWVtaXR0ZW50ZT4KICAgIDxkYXRhIHpvbmE9IiswMTAw
+Ij4wNS8xMS8yMDI2IDEwOjE1OjAwPC9kYXRhPgogICAgPGlkZW50aWZpY2F0aXZvPk1TRy0yMDI2
+MTEwNS0wMDE8L2lkZW50aWZpY2F0aXZvPgogICAgPG1zZ2lkPiZsdDtnYXJhMDFAcGVjLnRlcm1v
+aWRyYXVsaWNhcm9zc2kuaXQmZ3Q7PC9tc2dpZD4KICA8L2RhdGk+CjwvcG9zdGFjZXJ0Pg==
+
+--===============9026625365598446710==
+Content-Type: application/pkcs7-signature
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="smime.p7s"
+
+TU9DS19QS0NTN19TSUdOQVRVUkVfREFUQQ==
+
+--===============9026625365598446710==--

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Preventivi Automatici">
+  <defs>
+    <linearGradient id="pa-bg" x1="8" y1="8" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <!-- Warm amber squircle (distinct from blue Suite, emerald Scadenze, purple Video Studio) -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#pa-bg)" stroke="#FDE68A" stroke-opacity="0.55" stroke-width="2"/>
+  <!-- Document sheet -->
+  <path d="M36 24 H74 L92 42 V102 C92 105.3 89.3 108 86 108 H36 C32.7 108 30 105.3 30 102 V30 C30 26.7 32.7 24 36 24 Z" fill="#FFFFFF"/>
+  <!-- Folded corner -->
+  <path d="M74 24 V42 H92 Z" fill="#FDE68A"/>
+  <!-- Quote lines -->
+  <rect x="42" y="50" width="38" height="7" rx="3.5" fill="#B45309"/>
+  <rect x="42" y="65" width="28" height="6" rx="3" fill="#F59E0B" opacity="0.65"/>
+  <!-- Checkmark badge -->
+  <circle cx="84" cy="86" r="18" fill="#B45309" stroke="#FFFFFF" stroke-width="4"/>
+  <path d="M76 86 L82 92 L93 80" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

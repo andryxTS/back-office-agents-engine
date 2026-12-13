@@ -1,0 +1,6 @@
+# Dipendenze Python opzionali per il plugin video-studio e tools/video/
+# Installare solo se si abilita il plugin opzionale video-studio:
+#   pip install -r requirements-video.txt
+opencv-python>=4.9.0
+scipy>=1.12.0
+imageio-ffmpeg>=0.4.9

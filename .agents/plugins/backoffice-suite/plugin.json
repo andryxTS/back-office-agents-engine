@@ -1,0 +1,14 @@
+{
+  "name": "backoffice-suite",
+  "displayName": "Back-Office Suite",
+  "version": "1.5.0",
+  "description": "Suite Back-Office core per PMI: Impostazioni Back-Office e Esplora Documenti (sidebar), anteprima/editing documenti, Centro Notifiche (email, PEC, avvisi personalizzati, promemoria e memoria) e schede rapide inline per file e bozze email.",
+  "author": "Back-Office Agents Suite",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Apri le Impostazioni Back-Office per gestire profilo, Telegram, email e notifiche",
+    "Apri un documento Word, Excel o PDF nella Finestra di anteprima",
+    "Prepara una bozza email sicura da rivedere prima dell'invio",
+    "Imposta un avviso personalizzato quando arriva un'email specifica"
+  ]
+}

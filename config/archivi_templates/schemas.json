@@ -1,0 +1,505 @@
+{
+  "schema_version": "1.0",
+  "description": "Contratto strutturale data-driven per gli archivi universali (<USER_ROOT>/archivi/) e il relativo manifest.json.",
+  "manifest": {
+    "required_fields": [
+      "schema_version",
+      "archive_type",
+      "updated_at",
+      "archives"
+    ],
+    "fields": {
+      "schema_version": {
+        "type": "string",
+        "default": "1.0"
+      },
+      "archive_type": {
+        "type": "string",
+        "default": "manifest",
+        "enum": [
+          "manifest"
+        ]
+      },
+      "updated_at": {
+        "type": "string",
+        "default": ""
+      },
+      "archives": {
+        "type": "object",
+        "default": {}
+      }
+    },
+    "entry_required_fields": [
+      "id",
+      "scope",
+      "format",
+      "path",
+      "description",
+      "primary_keys"
+    ],
+    "entry_fields": {
+      "id": {
+        "type": "string",
+        "default": ""
+      },
+      "scope": {
+        "type": "string",
+        "default": "universal",
+        "enum": [
+          "universal",
+          "vertical"
+        ]
+      },
+      "format": {
+        "type": "string",
+        "default": "json",
+        "enum": [
+          "json",
+          "sqlite"
+        ]
+      },
+      "path": {
+        "type": "string",
+        "default": "",
+        "validator": "user_uri"
+      },
+      "description": {
+        "type": "string",
+        "default": ""
+      },
+      "primary_keys": {
+        "type": "array",
+        "item_type": "string",
+        "default": [
+          "id"
+        ]
+      },
+      "owner_proc": {
+        "type": "string",
+        "default": null,
+        "nullable": true
+      }
+    }
+  },
+  "archive_envelope": {
+    "required_fields": [
+      "schema_version",
+      "archive_type",
+      "updated_at",
+      "items"
+    ],
+    "fields": {
+      "schema_version": {
+        "type": "string",
+        "default": "1.0"
+      },
+      "archive_type": {
+        "type": "string",
+        "default": ""
+      },
+      "updated_at": {
+        "type": "string",
+        "default": ""
+      },
+      "items": {
+        "type": "array",
+        "item_type": "object",
+        "default": []
+      }
+    }
+  },
+  "archives": {
+    "rubrica_contatti": {
+      "required_core": true,
+      "template_file": "rubrica_contatti.template.json",
+      "default_path": "user://archivi/rubrica_contatti.json",
+      "description": "Rubrica anagrafica unificata (clienti, fornitori, consulenti, banche, collaboratori, PA, contatti personali)",
+      "primary_keys": [
+        "id"
+      ],
+      "id_prefix": "cnt",
+      "required_fields": [
+        "id",
+        "tipo",
+        "nome_display"
+      ],
+      "fields": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "tipo": {
+          "type": "string",
+          "default": "azienda",
+          "enum": [
+            "persona",
+            "azienda",
+            "ente"
+          ]
+        },
+        "nome_display": {
+          "type": "string",
+          "default": ""
+        },
+        "ragione_sociale": {
+          "type": "string",
+          "default": ""
+        },
+        "nome": {
+          "type": "string",
+          "default": ""
+        },
+        "cognome": {
+          "type": "string",
+          "default": ""
+        },
+        "ruoli": {
+          "type": "array",
+          "item_type": "string",
+          "item_enum": [
+            "cliente",
+            "fornitore",
+            "consulente",
+            "banca",
+            "collaboratore",
+            "pa",
+            "personale"
+          ],
+          "default": []
+        },
+        "email": {
+          "type": "array",
+          "item_type": "string",
+          "validator": "email",
+          "default": []
+        },
+        "pec": {
+          "type": "string",
+          "validator": "email",
+          "default": ""
+        },
+        "telefoni": {
+          "type": "array",
+          "item_type": "string",
+          "default": []
+        },
+        "indirizzo": {
+          "type": "string",
+          "default": ""
+        },
+        "partita_iva": {
+          "type": "string",
+          "validator": "partita_iva",
+          "default": ""
+        },
+        "codice_fiscale": {
+          "type": "string",
+          "validator": "codice_fiscale",
+          "default": ""
+        },
+        "codice_sdi": {
+          "type": "string",
+          "default": ""
+        },
+        "iban": {
+          "type": "string",
+          "validator": "iban",
+          "default": ""
+        },
+        "condizioni_pagamento_gg": {
+          "type": "integer",
+          "default": null,
+          "nullable": true
+        },
+        "tag": {
+          "type": "array",
+          "item_type": "string",
+          "default": []
+        },
+        "note": {
+          "type": "string",
+          "default": ""
+        },
+        "attivo": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "catalogo_prestazioni": {
+      "required_core": false,
+      "template_file": "catalogo_prestazioni.template.json",
+      "default_path": "user://archivi/catalogo_prestazioni.json",
+      "description": "Catalogo prestazioni, servizi, prodotti e listino prezzi/IVA",
+      "primary_keys": [
+        "id"
+      ],
+      "id_prefix": "pst",
+      "required_fields": [
+        "id",
+        "nome"
+      ],
+      "fields": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "codice": {
+          "type": "string",
+          "default": ""
+        },
+        "nome": {
+          "type": "string",
+          "default": ""
+        },
+        "categoria": {
+          "type": "string",
+          "default": ""
+        },
+        "descrizione": {
+          "type": "string",
+          "default": ""
+        },
+        "unita_misura": {
+          "type": "string",
+          "default": ""
+        },
+        "prezzo_unitario": {
+          "type": "number",
+          "default": null,
+          "nullable": true
+        },
+        "aliquota_iva": {
+          "type": "number",
+          "default": null,
+          "nullable": true
+        },
+        "natura_iva": {
+          "type": "string",
+          "default": ""
+        },
+        "note": {
+          "type": "string",
+          "default": ""
+        },
+        "attivo": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "scadenze_ricorrenti": {
+      "required_core": false,
+      "template_file": "scadenze_ricorrenti.template.json",
+      "default_path": "user://archivi/scadenze_ricorrenti.json",
+      "description": "Scadenzario ricorrente e adempimenti periodici con preavvisi e importi stimati",
+      "primary_keys": [
+        "id"
+      ],
+      "id_prefix": "scd",
+      "required_fields": [
+        "id",
+        "titolo",
+        "frequenza"
+      ],
+      "fields": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "titolo": {
+          "type": "string",
+          "default": ""
+        },
+        "categoria": {
+          "type": "string",
+          "default": ""
+        },
+        "frequenza": {
+          "type": "string",
+          "default": "mensile",
+          "enum": [
+            "mensile",
+            "bimestrale",
+            "trimestrale",
+            "semestrale",
+            "annuale",
+            "una_tantum"
+          ]
+        },
+        "prossima_scadenza": {
+          "type": "string",
+          "validator": "date_iso",
+          "default": ""
+        },
+        "preavviso_giorni": {
+          "type": "integer",
+          "default": 7
+        },
+        "importo_stimato": {
+          "type": "number",
+          "default": null,
+          "nullable": true
+        },
+        "contatto_id": {
+          "type": "string",
+          "default": null,
+          "nullable": true
+        },
+        "responsabile": {
+          "type": "string",
+          "default": ""
+        },
+        "note": {
+          "type": "string",
+          "default": ""
+        },
+        "attivo": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "modelli_testi": {
+      "required_core": false,
+      "template_file": "modelli_testi.template.json",
+      "default_path": "user://archivi/modelli_testi.json",
+      "description": "Modelli riutilizzabili di testi, firme, clausole, solleciti e preventivi multicanale",
+      "primary_keys": [
+        "id"
+      ],
+      "id_prefix": "mod",
+      "required_fields": [
+        "id",
+        "chiave",
+        "titolo",
+        "corpo"
+      ],
+      "fields": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "chiave": {
+          "type": "string",
+          "default": ""
+        },
+        "titolo": {
+          "type": "string",
+          "default": ""
+        },
+        "categoria": {
+          "type": "string",
+          "default": "altro",
+          "enum": [
+            "firma",
+            "clausola",
+            "sollecito",
+            "preventivo",
+            "altro"
+          ]
+        },
+        "canale": {
+          "type": "string",
+          "default": "email",
+          "enum": [
+            "email",
+            "pec",
+            "whatsapp",
+            "documento"
+          ]
+        },
+        "oggetto": {
+          "type": "string",
+          "default": ""
+        },
+        "corpo": {
+          "type": "string",
+          "default": ""
+        },
+        "variabili": {
+          "type": "array",
+          "item_type": "string",
+          "default": []
+        },
+        "attivo": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "asset_e_utenze": {
+      "required_core": false,
+      "template_file": "asset_e_utenze.template.json",
+      "default_path": "user://archivi/asset_e_utenze.json",
+      "description": "Registro mezzi, attrezzature, utenze, software, contratti e immobili aziendali",
+      "primary_keys": [
+        "id"
+      ],
+      "id_prefix": "ast",
+      "required_fields": [
+        "id",
+        "nome",
+        "categoria"
+      ],
+      "fields": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "nome": {
+          "type": "string",
+          "default": ""
+        },
+        "categoria": {
+          "type": "string",
+          "default": "contratto",
+          "enum": [
+            "mezzo",
+            "attrezzatura",
+            "utenza",
+            "software",
+            "contratto",
+            "immobile"
+          ]
+        },
+        "identificativo": {
+          "type": "string",
+          "default": ""
+        },
+        "fornitore_contatto_id": {
+          "type": "string",
+          "default": null,
+          "nullable": true
+        },
+        "data_attivazione": {
+          "type": "string",
+          "validator": "date_iso",
+          "default": ""
+        },
+        "data_scadenza": {
+          "type": "string",
+          "validator": "date_iso",
+          "default": ""
+        },
+        "costo_periodico": {
+          "type": "number",
+          "default": null,
+          "nullable": true
+        },
+        "frequenza": {
+          "type": "string",
+          "default": ""
+        },
+        "note": {
+          "type": "string",
+          "default": ""
+        },
+        "attivo": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  }
+}

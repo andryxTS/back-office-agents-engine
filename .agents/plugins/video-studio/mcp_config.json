@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "video-studio": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/mcp-server.mjs",
+        "--data-dir=${PLUGIN_DATA}"
+      ],
+      "env": {
+        "VIDEO_STUDIO_LOG_LEVEL": "info"
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "netsons_azienda": {
+    "provider": "netsons",
+    "email": "info@tuodominio.it",
+    "imap_host": "mail.tuodominio.it",
+    "imap_port": 993,
+    "imap_ssl": true,
+    "smtp_host": "mail.tuodominio.it",
+    "smtp_port": 465,
+    "smtp_ssl": true,
+    "username": "info@tuodominio.it",
+    "password_env": "NETSONS_EMAIL_PASSWORD",
+    "drafts_folder": "Drafts"
+  },
+  "aruba_example": {
+    "provider": "aruba",
+    "email": "contatto@miodominio.it",
+    "imap_host": "imaps.aruba.it",
+    "imap_port": 993,
+    "imap_ssl": true,
+    "smtp_host": "smtps.aruba.it",
+    "smtp_port": 465,
+    "smtp_ssl": true,
+    "username": "contatto@miodominio.it",
+    "password_env": "ARUBA_EMAIL_PASSWORD",
+    "drafts_folder": "Drafts"
+  }
+}

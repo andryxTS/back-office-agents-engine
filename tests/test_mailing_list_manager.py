@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Test suite completa (stdlib unittest) per la disiscrizione proattiva mailing list."""
+
+from __future__ import annotations
+
+import datetime
+import email
+import email.policy
+import email.utils
+import http.server
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+ENGINE_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = ENGINE_ROOT / "tools"
+WATCHER_DIR = TOOLS_DIR / "watcher"
+BRIDGE_DIR = ENGINE_ROOT / ".agents" / "plugins" / "backoffice-suite" / "bin"
+for _p in (str(ENGINE_ROOT), str(TOOLS_DIR), str(WATCHER_DIR), str(BRIDGE_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import mailing_list_manager as mlm  # noqa: E402
+import workspace_paths  # noqa: E402
+from sensors.email_sensor import _parse_message_to_signal  # noqa: E402
+from sensors.mailing_list_sensor import MailingListDigestSensor  # noqa: E402
+import rule_engine  # noqa: E402
+import settings_bridge  # noqa: E402
+
+
+def _make_user_root(tmp_dir: str) -> Path:
+    ur = Path(tmp_dir) / "user_root"
+    (ur / "config").mkdir(parents=True, exist_ok=True)
+    (ur / "data").mkdir(parents=True, exist_ok=True)
+    (ur / "runtime").mkdir(parents=True, exist_ok=True)
+    (ur / "config" / "profilo_azienda.json").write_text(
+        json.dumps(
+            {
+                "anagrafica": {"ragione_sociale": "Test Srl", "email": "info@azienda-test.it"},
+                "canali_comunicazione": {
+                    "email": {
+                        "indirizzo_principale": "info@azienda-test.it",
+                        "account": [{"alias": "principale", "email": "info@azienda-test.it"}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return ur
+
+
+def _build_eml_signal(
+    *,
+    sender: str = "Newsletter Shop <news@negozio-esempio.it>",
+    subject: str = "Offerte della settimana",
+    headers: dict | None = None,
+    html_body: str = "",
+    plain_body: str = "",
+    in_rubrica: bool = False,
+):
+    msg = email.message.EmailMessage()
+    msg["From"] = sender
+    msg["To"] = "info@azienda-test.it"
+    msg["Subject"] = subject
+    msg["Message-ID"] = f"<{abs(hash((sender, subject, html_body[:30])))}@negozio-esempio.it>"
+    for k, v in (headers or {}).items():
+        if isinstance(v, list):
+            for item in v:
+                msg[k] = item
+        else:
+            msg[k] = v
+    if html_body:
+        msg.set_content(plain_body or "Versione testuale")
+        msg.add_alternative(html_body, subtype="html")
+    else:
+        msg.set_content(plain_body or "Contenuto email")
+
+    rubrica = [{"email": [email.utils.parseaddr(sender)[1]], "ruoli": ["cliente"], "attivo": True}] if in_rubrica else []
+    return _parse_message_to_signal(
+        msg=msg,
+        account="principale",
+        external_id="test:1",
+        uid="101",
+        uidvalidity="1",
+        source_path="",
+        rubrica=rubrica,
+        replied_ids=set(),
+    )
+
+
+class TestMailingListManager(unittest.TestCase):
+    def setUp(self) -> None:
+        self._old_env = os.environ.get("BACKOFFICE_DISABLE_ONLINE_SPAMCHECK")
+        os.environ["BACKOFFICE_DISABLE_ONLINE_SPAMCHECK"] = "1"
+        self._tmp = tempfile.TemporaryDirectory()
+        self.ur = _make_user_root(self._tmp.name)
+
+    def tearDown(self) -> None:
+        if self._old_env is None:
+            os.environ.pop("BACKOFFICE_DISABLE_ONLINE_SPAMCHECK", None)
+        else:
+            os.environ["BACKOFFICE_DISABLE_ONLINE_SPAMCHECK"] = self._old_env
+        self._tmp.cleanup()
+
+    def test_default_config_enabled_and_gdpr_disabled(self) -> None:
+        cfg = mlm.load_config(self.ur)
+        self.assertTrue(cfg["enabled"])
+        self.assertFalse(cfg["gdpr_notice_enabled"])
+        self.assertEqual(cfg["max_attempts"], 3)
+        self.assertEqual(cfg["grace_period_days"], 4)
+        self.assertEqual(cfg["persistent_action"], "ignore")
+
+    def test_footer_extraction_beyond_1200_chars_and_alt_email_detection(self) -> None:
+        padding = "<p>" + ("Testo promozionale lungo. " * 120) + "</p>"
+        footer = (
+            '<div class="footer">'
+            'Questa email è stata inviata a vecchia.casella@libero.it. '
+            'Per domande scrivi a privacy@negozio-esempio.it. '
+            '<a href="https://negozio-esempio.it/unsub?token=abc123">Disiscriviti dalla newsletter</a>'
+            "</div>"
+        )
+        sig = _build_eml_signal(
+            headers={
+                "List-ID": "<promo.negozio-esempio.it>",
+                "Delivered-To": ["info@azienda-test.it", "inoltro@vecchio-dominio.it"],
+            },
+            html_body=f"<html><body>{padding}{footer}</body></html>",
+        )
+        res = mlm.ingest_signal(self.ur, sig, skip_online=True)
+        self.assertIsNotNone(res)
+        rec = res["record"]
+        self.assertEqual(rec["list_key"], "list_id:promo.negozio-esempio.it")
+        self.assertEqual(rec["unsubscribe_url"], "https://negozio-esempio.it/unsub?token=abc123")
+        self.assertIn("vecchia.casella@libero.it", rec["associated_alt_emails"])
+        self.assertIn("inoltro@vecchio-dominio.it", rec["associated_alt_emails"])
+        self.assertNotIn("privacy@negozio-esempio.it", rec["associated_alt_emails"])
+        self.assertNotIn("info@azienda-test.it", rec["associated_alt_emails"])
+
+        cfg_after = mlm.load_config(self.ur)
+        alt_emails = {a["email"] for a in cfg_after["alternative_emails"]}
+        self.assertIn("vecchia.casella@libero.it", alt_emails)
+        self.assertIn("inoltro@vecchio-dominio.it", alt_emails)
+
+    def test_protected_transactional_and_rubrica_never_ingested(self) -> None:
+        sig_rub = _build_eml_signal(
+            headers={"List-Unsubscribe": "<https://negozio-esempio.it/unsub>"},
+            in_rubrica=True,
+        )
+        self.assertIsNone(mlm.ingest_signal(self.ur, sig_rub, skip_online=True))
+
+        sig_pec = _build_eml_signal(
+            sender="Ente <comunicazioni@pec.aruba.it>",
+            headers={"List-Unsubscribe": "<https://pec.aruba.it/unsub>"},
+        )
+        self.assertIsNone(mlm.ingest_signal(self.ur, sig_pec, skip_online=True))
+
+        sig_otp = _build_eml_signal(
+            sender="Banca <noreply@banca-esempio.it>",
+            subject="Il tuo codice di verifica OTP",
+            plain_body="Usa questo codice di sicurezza 123456.",
+            headers={"List-Unsubscribe": "<https://banca-esempio.it/prefs>"},
+        )
+        self.assertIsNone(mlm.ingest_signal(self.ur, sig_otp, skip_online=True))
+
+    def test_antiphishing_gating_blocks_suspicious_links(self) -> None:
+        sig_spam = _build_eml_signal(
+            sender="Promo <promo@spam-finto.xyz>",
+            headers={
+                "List-Unsubscribe": "<https://bit.ly/fake-unsub>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+                "Authentication-Results": "mx.test; spf=fail; dkim=fail",
+            },
+        )
+        res = mlm.ingest_signal(self.ur, sig_spam, skip_online=True)
+        self.assertIsNotNone(res)
+        rec = res["record"]
+        self.assertEqual(rec["safety_level"], "suspicious")
+        self.assertIn("auth_fail", rec["safety_reasons"])
+        self.assertIn("url_shortener", rec["safety_reasons"])
+
+        store = mlm.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=self.ur))
+        store.set_status(rec["id"], "approved_queued")
+        exec_res = mlm.execute_unsubscribe_batch(self.ur, list_ids=[rec["id"]], skip_browser_for_tests=True)
+        self.assertEqual(exec_res["results"][0]["outcome"], "suspicious_blocked")
+
+    def test_three_attempts_grace_period_and_abandoned_persistent(self) -> None:
+        t0 = datetime.datetime(2026, 12, 1, 10, 0, 0)
+        sig = _build_eml_signal(headers={"List-Unsubscribe": "<https://negozio-esempio.it/unsub>"})
+        res0 = mlm.ingest_signal(self.ur, sig, skip_online=True, now_dt=t0)
+        lid = res0["record"]["id"]
+        store = mlm.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=self.ur))
+
+        store.record_attempt(lid, method="one_click_post", outcome="success", emails_used=["info@azienda-test.it"], grace_period_days=4, max_attempts=3, now_dt=t0)
+        res_in_grace = mlm.ingest_signal(self.ur, sig, skip_online=True, now_dt=t0 + datetime.timedelta(days=2))
+        self.assertEqual(res_in_grace["transition"], "within_grace_ignored")
+        self.assertEqual(store.get_by_id(lid)["status"], "unsubscribed_grace")
+        self.assertEqual(store.get_by_id(lid)["attempt_count"], 1)
+
+        res_after_grace = mlm.ingest_signal(self.ur, sig, skip_online=True, now_dt=t0 + datetime.timedelta(days=5))
+        self.assertEqual(res_after_grace["transition"], "reopened_after_grace")
+        self.assertEqual(store.get_by_id(lid)["status"], "pending_review")
+
+        t2 = t0 + datetime.timedelta(days=6)
+        store.record_attempt(lid, method="browser_script", outcome="success", emails_used=["info@azienda-test.it"], grace_period_days=4, max_attempts=3, now_dt=t2)
+        t3 = t2 + datetime.timedelta(days=5)
+        store.record_attempt(lid, method="browser_script", outcome="success", emails_used=["info@azienda-test.it"], grace_period_days=4, max_attempts=3, now_dt=t3)
+        self.assertEqual(store.get_by_id(lid)["attempt_count"], 3)
+
+        res_abandon = mlm.ingest_signal(self.ur, sig, skip_online=True, now_dt=t3 + datetime.timedelta(days=5))
+        self.assertEqual(res_abandon["transition"], "abandoned_after_max_attempts")
+        self.assertEqual(store.get_by_id(lid)["status"], "abandoned_persistent")
+
+        res_kept = mlm.ingest_signal(self.ur, sig, skip_online=True, now_dt=t3 + datetime.timedelta(days=10))
+        self.assertEqual(res_kept["transition"], "kept_abandoned_persistent")
+        self.assertEqual(len(store.get_pending_for_digest()), 0)
+        self.assertEqual(len(store.get_persistent_lists()), 1)
+
+    def test_tier1_one_click_post_and_ssrf_guard(self) -> None:
+        received_bodies: list[bytes] = []
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                received_bodies.append(self.rfile.read(length))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"OK")
+
+            def log_message(self, format, *args) -> None:
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            ok_blocked, reason_blocked = mlm._execute_tier1_one_click(f"http://127.0.0.1:{port}/unsub")
+            self.assertFalse(ok_blocked)
+            self.assertIn("url_blocked", reason_blocked)
+
+            ok_test, _msg_test = mlm._execute_tier1_one_click(
+                f"http://127.0.0.1:{port}/unsub",
+                allow_loopback_for_tests=True,
+            )
+            self.assertTrue(ok_test)
+            self.assertEqual(received_bodies, [b"List-Unsubscribe=One-Click"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_daily_digest_sensor_once_per_day_and_rule_engine_passthrough(self) -> None:
+        now_17 = datetime.datetime(2026, 12, 10, 17, 0, 0)
+        now_1830 = datetime.datetime(2026, 12, 10, 18, 30, 0)
+
+        self.assertEqual(MailingListDigestSensor(self.ur, now_dt=now_1830).poll()["signals"], [])
+
+        sig = _build_eml_signal(headers={"List-Unsubscribe": "<https://negozio-esempio.it/unsub>"})
+        mlm.ingest_signal(self.ur, sig, skip_online=True)
+
+        self.assertEqual(MailingListDigestSensor(self.ur, now_dt=now_17).poll()["signals"], [])
+
+        out = MailingListDigestSensor(self.ur, now_dt=now_1830).poll()
+        self.assertEqual(len(out["signals"]), 1)
+        digest_sig = out["signals"][0]
+        self.assertEqual(digest_sig.source, "mailing_list_digest")
+
+        ev = rule_engine.evaluate_signal(digest_sig, rule_engine.DEFAULT_WATCHER_RULES)
+        self.assertEqual(ev["decision"], "matched")
+        self.assertEqual(ev["action"], "notify_only")
+
+        self.assertEqual(MailingListDigestSensor(self.ur, now_dt=now_1830 + datetime.timedelta(minutes=20)).poll()["signals"], [])
+
+    def test_gdpr_draft_disabled_by_default_and_safe_draft_when_enabled(self) -> None:
+        sig = _build_eml_signal(headers={"List-Unsubscribe": "<https://negozio-esempio.it/unsub>"})
+        rec = mlm.ingest_signal(self.ur, sig, skip_online=True)["record"]
+
+        res_off = mlm.prepare_gdpr_draft(self.ur, rec["id"])
+        self.assertFalse(res_off["ok"])
+
+        cfg = mlm.load_config(self.ur)
+        cfg["gdpr_notice_enabled"] = True
+        mlm.save_config(self.ur, cfg)
+        res_on = mlm.prepare_gdpr_draft(self.ur, rec["id"])
+        self.assertTrue(res_on["ok"])
+        eml_p = Path(res_on["eml_path"])
+        self.assertTrue(eml_p.is_file())
+        raw_txt = eml_p.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("X-Unsent: 1", raw_txt)
+        self.assertIn("Art. 21", raw_txt)
+
+    def test_settings_bridge_mailing_lists_actions(self) -> None:
+        r_add_wl = settings_bridge.action_manage_mailing_lists({
+            "user_root": str(self.ur),
+            "op": "add_whitelist",
+            "pattern": "@trusted-partner.it",
+        })
+        self.assertTrue(r_add_wl["ok"])
+        self.assertTrue(any(w["pattern"] == "@trusted-partner.it" for w in r_add_wl["mailing_lists"]["config"]["whitelist"]))
+
+        r_add_alt = settings_bridge.action_manage_mailing_lists({
+            "user_root": str(self.ur),
+            "op": "add_alt_email",
+            "email": "vecchia@libero.it",
+        })
+        self.assertTrue(r_add_alt["ok"])
+        self.assertTrue(any(a["email"] == "vecchia@libero.it" for a in r_add_alt["mailing_lists"]["config"]["alternative_emails"]))
+
+        r_save = settings_bridge.action_manage_mailing_lists({
+            "user_root": str(self.ur),
+            "op": "save_settings",
+            "daily_digest_time": "19:30",
+            "persistent_action": "move_spam",
+            "gdpr_notice_enabled": True,
+        })
+        self.assertTrue(r_save["ok"])
+        self.assertEqual(r_save["mailing_lists"]["config"]["daily_digest_time"], "19:30")
+        self.assertEqual(r_save["mailing_lists"]["config"]["persistent_action"], "move_spam")
+        self.assertTrue(r_save["mailing_lists"]["config"]["gdpr_notice_enabled"])
+
+    def test_notifications_ui_mailing_list_email_open(self) -> None:
+        import urllib.request
+        from unittest import mock
+
+        import email_tool
+        import notifications_ui
+        import state_store
+
+        # 1. HTML del Centro Notifiche contiene i link cliccabili nella vista Newsletter da gestire
+        self.assertIn("api/mailing-lists/email-open?id=", notifications_ui._HTML_PAGE)
+        self.assertIn(".ml-email-link", notifications_ui._HTML_PAGE)
+
+        # 2. Inserisci una newsletter con UID e account
+        sig = _build_eml_signal(
+            sender="news@negozio-esempio.it",
+            subject="Novità di primavera",
+            headers={"List-Unsubscribe": "<https://negozio-esempio.it/unsub>"},
+        )
+        sig.uid = "4242"
+        rec = mlm.ingest_signal(self.ur, sig, skip_online=True)["record"]
+        lid = int(rec["id"])
+
+        store = state_store.WatcherStateStore(self.ur / "data" / "watcher_state.sqlite")
+        rules_path = self.ur / "config" / "watcher_rules.json"
+        server = notifications_ui.NotificationsUIServer(
+            store=store,
+            rules_path=rules_path,
+            user_root=self.ur,
+            port=0,
+            dry_run=False,
+        )
+        base_url = server.start().rstrip("/")
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = urllib.request.build_opener(_NoRedirect)
+        raw_eml = b"From: news@negozio-esempio.it\r\nSubject: Novita di primavera\r\n\r\nContenuto newsletter\r\n"
+
+        try:
+            with mock.patch.object(
+                email_tool,
+                "fetch_raw_email",
+                return_value=("4242", raw_eml, {}),
+            ) as mock_fetch:
+                # 3. GET valido -> 302 verso :3016/?file=... + cache locale + mark_seen=False
+                try:
+                    opener.open(f"{base_url}/api/mailing-lists/email-open?id={lid}", timeout=5)
+                    self.fail("Atteso redirect 302")
+                except urllib.error.HTTPError as exc:
+                    self.assertEqual(exc.code, 302)
+                    loc = exc.headers.get("Location") or ""
+                    self.assertIn("http://127.0.0.1:3016/?file=", loc)
+                    self.assertIn(f"ml_{lid}_uid_4242.eml", loc)
+                mock_fetch.assert_called_once()
+                _, kwargs = mock_fetch.call_args
+                self.assertFalse(kwargs.get("mark_seen", True))
+                cached = self.ur / "runtime" / "email_cache" / f"ml_{lid}_uid_4242.eml"
+                self.assertTrue(cached.is_file())
+                self.assertEqual(cached.read_bytes(), raw_eml)
+
+            # 4. GET senza id -> 400
+            with self.assertRaises(urllib.error.HTTPError) as ctx_400:
+                opener.open(f"{base_url}/api/mailing-lists/email-open", timeout=5)
+            self.assertEqual(ctx_400.exception.code, 400)
+
+            # 5. GET con id inesistente -> 404 JSON e 404 HTML se Accept: text/html
+            with self.assertRaises(urllib.error.HTTPError) as ctx_404_json:
+                opener.open(f"{base_url}/api/mailing-lists/email-open?id=999999", timeout=5)
+            self.assertEqual(ctx_404_json.exception.code, 404)
+            self.assertIn("application/json", ctx_404_json.exception.headers.get("Content-Type", ""))
+
+            req_html = urllib.request.Request(
+                f"{base_url}/api/mailing-lists/email-open?id=999999",
+                headers={"Accept": "text/html"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_404_html:
+                opener.open(req_html, timeout=5)
+            self.assertEqual(ctx_404_html.exception.code, 404)
+            self.assertIn("text/html", ctx_404_html.exception.headers.get("Content-Type", ""))
+        finally:
+            server.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

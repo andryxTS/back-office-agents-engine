@@ -1,0 +1,155 @@
+{
+  "schemaVersion": "1.0",
+  "formats": {
+    "ig_reel_9x16": {
+      "displayName": "Instagram Reel (9:16)",
+      "width": 1080,
+      "height": 1920,
+      "aspect": "9:16",
+      "safeZoneProfile": "instagram_reels_9x16",
+      "coverSafeZoneProfile": "instagram_grid_3x4",
+      "qualityDefault": "standard",
+      "platform": "instagram_reel",
+      "videoDefaults": {
+        "audioFadeInSec": 0.4,
+        "audioFadeOutSec": 1.0,
+        "reframeOutpaint": {
+          "blurSigma": 32.0,
+          "fadeInDurSec": 1.2,
+          "fadeOutDurSec": 1.2
+        },
+        "dynamicTracking": {
+          "maxZoom": 1.45,
+          "margin": 1.24,
+          "envSec": 0.6,
+          "smoothSec": 0.95
+        }
+      }
+    },
+    "ig_feed_4x5": {
+      "displayName": "Instagram Feed Portrait (4:5)",
+      "width": 1080,
+      "height": 1350,
+      "aspect": "4:5",
+      "safeZoneProfile": "instagram_feed_4x5",
+      "coverSafeZoneProfile": "instagram_feed_4x5",
+      "qualityDefault": "standard",
+      "platform": "instagram_feed",
+      "videoDefaults": {
+        "audioFadeInSec": 0.4,
+        "audioFadeOutSec": 1.0,
+        "reframeOutpaint": {
+          "blurSigma": 28.0,
+          "fadeInDurSec": 1.0,
+          "fadeOutDurSec": 1.0
+        },
+        "dynamicTracking": {
+          "maxZoom": 1.35,
+          "margin": 1.22,
+          "envSec": 0.6,
+          "smoothSec": 0.95
+        }
+      }
+    },
+    "tiktok_9x16": {
+      "displayName": "TikTok (9:16)",
+      "width": 1080,
+      "height": 1920,
+      "aspect": "9:16",
+      "safeZoneProfile": "tiktok_9x16",
+      "coverSafeZoneProfile": "tiktok_9x16",
+      "qualityDefault": "standard",
+      "platform": "tiktok",
+      "videoDefaults": {
+        "audioFadeInSec": 0.3,
+        "audioFadeOutSec": 0.8,
+        "reframeOutpaint": {
+          "blurSigma": 32.0,
+          "fadeInDurSec": 1.0,
+          "fadeOutDurSec": 1.0
+        },
+        "dynamicTracking": {
+          "maxZoom": 1.45,
+          "margin": 1.24,
+          "envSec": 0.55,
+          "smoothSec": 0.9
+        }
+      }
+    },
+    "yt_short_9x16": {
+      "displayName": "YouTube Shorts (9:16)",
+      "width": 1080,
+      "height": 1920,
+      "aspect": "9:16",
+      "safeZoneProfile": "youtube_shorts_9x16",
+      "coverSafeZoneProfile": "youtube_shorts_9x16",
+      "qualityDefault": "standard",
+      "platform": "youtube_short",
+      "videoDefaults": {
+        "audioFadeInSec": 0.4,
+        "audioFadeOutSec": 1.0,
+        "reframeOutpaint": {
+          "blurSigma": 32.0,
+          "fadeInDurSec": 1.2,
+          "fadeOutDurSec": 1.2
+        },
+        "dynamicTracking": {
+          "maxZoom": 1.45,
+          "margin": 1.24,
+          "envSec": 0.6,
+          "smoothSec": 0.95
+        }
+      }
+    },
+    "yt_long_16x9": {
+      "displayName": "YouTube Long-Form (16:9)",
+      "width": 1920,
+      "height": 1080,
+      "aspect": "16:9",
+      "safeZoneProfile": "youtube_16x9",
+      "coverSafeZoneProfile": "youtube_16x9",
+      "qualityDefault": "master",
+      "platform": "youtube_video",
+      "videoDefaults": {
+        "audioFadeInSec": 0.5,
+        "audioFadeOutSec": 1.2,
+        "reframeOutpaint": {
+          "blurSigma": 28.0,
+          "fadeInDurSec": 1.2,
+          "fadeOutDurSec": 1.2
+        },
+        "dynamicTracking": {
+          "maxZoom": 1.3,
+          "margin": 1.25,
+          "envSec": 0.7,
+          "smoothSec": 1.05
+        }
+      }
+    },
+    "square_1x1": {
+      "displayName": "Square Social (1:1)",
+      "width": 1080,
+      "height": 1080,
+      "aspect": "1:1",
+      "safeZoneProfile": "generic_1x1",
+      "coverSafeZoneProfile": "generic_1x1",
+      "qualityDefault": "standard",
+      "platform": "generic_social",
+      "videoDefaults": {
+        "audioFadeInSec": 0.4,
+        "audioFadeOutSec": 1.0,
+        "reframeOutpaint": {
+          "blurSigma": 28.0,
+          "fadeInDurSec": 1.0,
+          "fadeOutDurSec": 1.0
+        },
+        "dynamicTracking": {
+          "maxZoom": 1.35,
+          "margin": 1.22,
+          "envSec": 0.6,
+          "smoothSec": 0.95
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "machine_name": "",
+  "os": "",
+  "paths": {
+    "cartella_documenti_lavoro": "",
+    "archivio_nas": null,
+    "scansioni_inbox": null
+  },
+  "drive_mirror": {
+    "enabled": false,
+    "mode": "none",
+    "remote_folder_name": "",
+    "remote_folder_id": "",
+    "sync_sqlite": false,
+    "scheduler_enabled": false,
+    "interval_minutes": 10,
+    "task_name": "AntigravityDriveMirror",
+    "sources": {}
+  },
+  "engine_auto_update": {
+    "enabled": false,
+    "branch": "release",
+    "remote": "origin",
+    "interval_hours": 24,
+    "task_name": "AntigravityEngineAutoUpdate",
+    "restart_services": true,
+    "install_deps_on_change": true,
+    "rebuild_computer_use_on_change": true,
+    "notify_on_issues": true
+  }
+}

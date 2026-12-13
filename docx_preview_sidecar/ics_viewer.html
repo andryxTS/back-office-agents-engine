@@ -1,0 +1,1221 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>iCalendar Studio - Back-Office Calendar Suite</title>
+  <!-- Iniezione dati iniziali per rendering a 0ms dal server :3016 -->
+  <script>
+    /*__ICS_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <style>
+    :root {
+      --ics-primary: #4f46e5;
+      --ics-primary-dark: #4338ca;
+      --ics-primary-light: #eef2ff;
+      --desk-bg: #f8fafc;
+      --paper-bg: #ffffff;
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --border-color: #e2e8f0;
+      --border-dark: #cbd5e1;
+      --status-confirmed: #10b981;
+      --status-confirmed-bg: #ecfdf5;
+      --status-tentative: #f59e0b;
+      --status-tentative-bg: #fffbeb;
+      --status-cancelled: #ef4444;
+      --status-cancelled-bg: #fef2f2;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--desk-bg);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      margin: 0;
+      font-size: 13px;
+    }
+
+    /* 1. TOP TITLEBAR (34px) */
+    .titlebar {
+      flex-shrink: 0;
+      background: linear-gradient(135deg, #1e1b4b 0%, #312e81 100%);
+      color: #ffffff;
+      height: 34px;
+      min-height: 34px;
+      max-height: 34px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 100;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+
+    .app-logo {
+      background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 10px;
+      padding: 3px 6px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+
+    .app-brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+    }
+
+    .title-sep {
+      color: rgba(255, 255, 255, 0.3);
+    }
+
+    .doc-select-title {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      outline: none;
+      cursor: pointer;
+      max-width: 280px;
+    }
+    .doc-select-title option {
+      background: #1e1b4b;
+      color: #ffffff;
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .badge-status {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .badge-confirmed { background-color: var(--status-confirmed-bg); color: #065f46; border: 1px solid #a7f3d0; }
+    .badge-tentative { background-color: var(--status-tentative-bg); color: #92400e; border: 1px solid #fde68a; }
+    .badge-cancelled { background-color: var(--status-cancelled-bg); color: #991b1b; border: 1px solid #fecaca; }
+
+    .sse-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: #c7d2fe;
+    }
+    .sse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: #ef4444;
+      transition: background-color 0.3s;
+    }
+    .sse-dot.connected { background-color: #22c55e; }
+
+    /* 2. RIBBON & TABS */
+    .ribbon {
+      background: #ffffff;
+      border-bottom: 1px solid var(--border-color);
+      padding: 6px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .ribbon-tabs {
+      display: flex;
+      gap: 6px;
+    }
+
+    .ribbon-tab {
+      background: none;
+      border: 1px solid transparent;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      border-radius: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+    .ribbon-tab:hover { background-color: #f1f5f9; color: var(--text-main); }
+    .ribbon-tab.active { background-color: var(--ics-primary-light); color: var(--ics-primary); border-color: #c7d2fe; }
+
+    .ribbon-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-action {
+      background: #ffffff;
+      border: 1px solid var(--border-dark);
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-main);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s;
+      text-decoration: none;
+    }
+    .btn-action:hover { background-color: #f8fafc; }
+    .btn-primary { background: var(--ics-primary); color: #ffffff; border-color: var(--ics-primary-dark); }
+    .btn-primary:hover { background: var(--ics-primary-dark); }
+
+    /* 3. MAIN CONTENT CONTAINER */
+    .content-area {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 20px 20px 72px 20px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+
+    .pane-view {
+      width: 100%;
+      max-width: 820px;
+      display: none;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .pane-view.active { display: flex; }
+
+    /* CALENDAR EVENT CARD */
+    .event-card {
+      background: #ffffff;
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* TOP BANNER WITH DATE BOX */
+    .event-top-banner {
+      padding: 24px;
+      background: linear-gradient(to right, #ffffff 0%, #f8fafc 100%);
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      gap: 20px;
+      align-items: center;
+    }
+
+    .date-badge {
+      background: #ffffff;
+      border: 2px solid var(--ics-primary);
+      border-radius: 10px;
+      width: 76px;
+      min-width: 76px;
+      height: 84px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      overflow: hidden;
+      box-shadow: 0 4px 6px -1px rgba(79, 70, 229, 0.15);
+    }
+    .date-badge-month {
+      background: var(--ics-primary);
+      color: #ffffff;
+      width: 100%;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 3px 0;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    .date-badge-day {
+      font-size: 30px;
+      font-weight: 800;
+      color: var(--text-main);
+      line-height: 1.1;
+      margin-top: 4px;
+    }
+    .date-badge-weekday {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+
+    .event-title-meta {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .event-summary {
+      font-size: 20px;
+      font-weight: 800;
+      color: #1e1b4b;
+      line-height: 1.25;
+      word-break: break-word;
+    }
+
+    .event-time-range {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ics-primary-dark);
+    }
+    .event-duration-chip {
+      background: var(--ics-primary-light);
+      color: var(--ics-primary);
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    /* DETAILS GRID */
+    .event-details-body {
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .detail-section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .location-box {
+      background: #f1f5f9;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .location-text {
+      font-size: 14px;
+      font-weight: 600;
+      color: #334155;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ATTENDEES LIST */
+    .attendees-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .attendee-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: #ffffff;
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .attendee-info {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .attendee-avatar {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: #e0e7ff;
+      color: var(--ics-primary);
+      font-weight: 700;
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .attendee-name { font-weight: 600; color: #1e293b; }
+    .attendee-email { font-size: 12px; color: var(--text-muted); }
+
+    /* DESCRIPTION BOX */
+    .description-box {
+      background: #ffffff;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 16px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #334155;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* TECHNICAL METADATA TABLE */
+    .meta-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .meta-table td {
+      padding: 8px 12px;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .meta-key { font-weight: 600; color: #64748b; width: 140px; }
+    .meta-val { color: #0f172a; word-break: break-all; font-family: ui-monospace, monospace; }
+
+    /* RAW ICS PREVIEW */
+    .raw-box {
+      background: #1e293b;
+      color: #f8fafc;
+      padding: 16px;
+      border-radius: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-all;
+      overflow-x: auto;
+    }
+
+    /* TOAST */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #1e293b;
+      color: #ffffff;
+      padding: 10px 18px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+      display: none;
+      z-index: 1000;
+    }
+
+    /* AGENDA MULTI-EVENTO */
+    .agenda-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: #ffffff;
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 10px 16px;
+    }
+    .agenda-count {
+      font-size: 13px;
+      font-weight: 700;
+      color: #1e1b4b;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .event-card.collapsible .event-top-banner {
+      cursor: pointer;
+      user-select: none;
+      transition: background 0.15s;
+    }
+    .event-card.collapsible .event-top-banner:hover {
+      background: linear-gradient(to right, #f8fafc 0%, #eef2ff 100%);
+    }
+    .event-card.collapsed .event-details-body {
+      display: none;
+    }
+    .event-card.active-card {
+      border-color: var(--ics-primary);
+    }
+    .event-chevron {
+      font-size: 12px;
+      color: var(--text-muted);
+      transition: transform 0.2s;
+      margin-left: auto;
+      padding-left: 8px;
+    }
+    .event-card:not(.collapsed) .event-chevron {
+      transform: rotate(180deg);
+    }
+    .rrule-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: #eef2ff;
+      color: #4338ca;
+      border: 1px solid #c7d2fe;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge-rsvp {
+      background: #eef2ff;
+      color: #4338ca;
+      border: 1px solid #c7d2fe;
+    }
+
+    /* PRINT A4 */
+    @page {
+      size: A4;
+      margin: 14mm;
+    }
+    @media print {
+      body {
+        height: auto !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+      }
+      .titlebar, .ribbon, .toast, .agenda-toolbar .btn-action, .event-chevron, #location-map-link {
+        display: none !important;
+      }
+      .content-area {
+        overflow: visible !important;
+        padding: 0 !important;
+        display: block !important;
+      }
+      .pane-view {
+        max-width: 100% !important;
+      }
+      .event-card {
+        box-shadow: none !important;
+        border: 1px solid #cbd5e1 !important;
+        break-inside: avoid;
+        margin-bottom: 14px;
+      }
+      .event-card.collapsed .event-details-body {
+        display: flex !important;
+      }
+    }
+
+    /* Office-style Cursors */
+    button, a[href], select, [role="button"],
+    .ribbon-tab, .btn-action, .doc-select-title,
+    .event-card.collapsible .event-top-banner {
+      cursor: pointer;
+    }
+    button:disabled {
+      cursor: not-allowed;
+    }
+    input, textarea {
+      cursor: text;
+    }
+    .event-details-body, .event-description, .attendees-list {
+      cursor: text;
+    }
+    body.embed-mode .nav-hide-embed { display: none !important; }
+  </style>
+</head>
+<body>
+
+  <!-- TOP TITLEBAR -->
+  <div class="titlebar">
+    <div class="titlebar-left">
+      <div class="app-logo"><span>📅</span> ICS STUDIO</div>
+      <div class="app-brand">iCalendar RFC 5545</div>
+      <span class="title-sep">/</span>
+      <select id="doc-selector" class="doc-select-title" onchange="onFileChange(this.value)">
+        <option value="">Caricamento calendari...</option>
+      </select>
+    </div>
+    <div class="titlebar-right">
+      <span id="badge-status" class="badge-status badge-confirmed">CONFERMATO</span>
+      <div class="sse-indicator">
+        <span id="sse-dot" class="sse-dot"></span>
+        <span style="font-size:10px;">LIVE</span>
+      </div>
+      <button type="button" class="btn-action nav-hide-embed" onclick="(window.AntigravitySidecarNav?.goHome ? window.AntigravitySidecarNav.goHome() : (window.location.href=getPageUrl('/?view=launcher')))" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
+      <button class="btn-action" onclick="fetchAndRenderIcs(currentIcsFilename)" title="Ricarica">🔄</button>
+      <button class="btn-action" onclick="downloadCurrentIcs()" title="Scarica file .ics">📥 Scarica</button>
+    </div>
+  </div>
+
+  <!-- RIBBON TABS & ACTIONS -->
+  <div class="ribbon">
+    <div class="ribbon-tabs">
+      <button class="ribbon-tab active" data-tab="tab-event" onclick="switchTab('tab-event')">
+        <span>📅</span> Scheda Evento
+      </button>
+      <button class="ribbon-tab" data-tab="tab-raw" onclick="switchTab('tab-raw')">
+        <span>📜</span> Formato RFC 5545 Grezzo
+      </button>
+    </div>
+    <div class="ribbon-actions">
+      <a id="btn-gcal" class="btn-action btn-primary" href="#" target="_blank" rel="noopener noreferrer">
+        <span>🗓️</span> Aggiungi a Google Calendar
+      </a>
+      <button class="btn-action" onclick="copyEventDetails()">📋 Copia Dettagli</button>
+    </div>
+  </div>
+
+  <!-- MAIN CONTENT AREA -->
+  <div class="content-area">
+
+    <!-- 1. VISTA SCHEDA EVENTO / AGENDA -->
+    <div id="tab-event" class="pane-view active">
+      <div id="agenda-toolbar" class="agenda-toolbar" style="display:none;">
+        <div class="agenda-count">
+          <span>📆</span>
+          <span id="agenda-count-text">0 Eventi</span>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button class="btn-action" onclick="toggleAllEvents(true)">▾ Espandi Tutti</button>
+          <button class="btn-action" onclick="toggleAllEvents(false)">▸ Comprimi Tutti</button>
+        </div>
+      </div>
+      <div id="events-container" style="display:flex; flex-direction:column; gap:16px;"></div>
+    </div>
+
+    <!-- 2. VISTA RFC 5545 GREZZO -->
+    <div id="tab-raw" class="pane-view">
+      <div class="event-card" style="padding:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <h3 style="font-size:14px; font-weight:700;">Contenuto RFC 5545 Originale</h3>
+          <button class="btn-action" onclick="copyRawText()">📋 Copia Tutto</button>
+        </div>
+        <pre id="raw-ics-text" class="raw-box">Caricamento...</pre>
+      </div>
+    </div>
+
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    function _getSidecarBaseUrl() {
+      const origin = (window.location && window.location.origin) ? window.location.origin : '';
+      const pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
+      const gwMatch = pathname.match(/^(\/gateway\/v\d+\/sidecars\/[^\/]+)/i);
+      if (gwMatch) {
+        return origin + gwMatch[1] + '/';
+      }
+      let stripped = pathname.replace(/\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i, '/');
+      if (stripped === pathname && !stripped.endsWith('/')) {
+        const lastSlash = stripped.lastIndexOf('/');
+        const lastSeg = lastSlash >= 0 ? stripped.slice(lastSlash + 1) : stripped;
+        stripped = lastSeg.includes('.') ? stripped.slice(0, lastSlash + 1) : (stripped + '/');
+      }
+      if (!stripped.startsWith('/')) stripped = '/' + stripped;
+      if (!stripped.endsWith('/')) stripped += '/';
+      return origin + stripped;
+    }
+
+    function getApiUrl(p) {
+      const raw = String(p == null ? '' : p);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(raw);
+      }
+      return _getSidecarBaseUrl() + raw.replace(/^\/+/, '');
+    }
+
+    function getPageUrl(p) {
+      const raw = String(p == null ? '' : p);
+      if (/^https?:\/\//i.test(raw)) return raw;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getPageUrl === 'function') {
+        return window.AntigravitySidecarNav.getPageUrl(raw);
+      }
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getApiUrl === 'function') {
+        return window.AntigravitySidecarNav.getApiUrl(raw);
+      }
+      return _getSidecarBaseUrl() + raw.replace(/^\/+/, '');
+    }
+
+    let currentIcsFilename = "";
+    let currentIcsEvents = [];
+    let currentIcsEvent = null;
+    let rawIcsText = "";
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function capitalizeWords(str) {
+      return String(str || "").trim().replace(/\b\w/g, ch => ch.toUpperCase());
+    }
+
+    function formatRruleItalian(rrule) {
+      if (!rrule) return "";
+      const parts = {};
+      rrule.split(";").forEach(seg => {
+        const idx = seg.indexOf("=");
+        if (idx > 0) parts[seg.slice(0, idx).trim().toUpperCase()] = seg.slice(idx + 1).trim();
+      });
+      const freq = (parts.FREQ || "").toUpperCase();
+      const interval = parseInt(parts.INTERVAL || "1", 10) || 1;
+      const count = parts.COUNT ? parseInt(parts.COUNT, 10) : null;
+      const until = parts.UNTIL || "";
+      const byday = parts.BYDAY || "";
+
+      const freqMap = {
+        DAILY: interval > 1 ? `Ogni ${interval} giorni` : "Ogni giorno",
+        WEEKLY: interval > 1 ? `Ogni ${interval} settimane` : "Ogni settimana",
+        MONTHLY: interval > 1 ? `Ogni ${interval} mesi` : "Ogni mese",
+        YEARLY: interval > 1 ? `Ogni ${interval} anni` : "Ogni anno"
+      };
+      let label = freqMap[freq] || `Ricorrenza (${rrule})`;
+
+      if (byday) {
+        const dayMap = { MO: "Lun", TU: "Mar", WE: "Mer", TH: "Gio", FR: "Ven", SA: "Sab", SU: "Dom" };
+        const daysIt = byday.split(",").map(d => dayMap[d.trim().toUpperCase()] || d.trim()).join(", ");
+        label += ` (${daysIt})`;
+      }
+      if (count) {
+        label += ` (${count} occorrenz${count === 1 ? 'a' : 'e'})`;
+      } else if (until) {
+        const uClean = until.replace(/[^0-9]/g, "");
+        if (uClean.length >= 8) {
+          label += ` (fino al ${uClean.slice(6, 8)}/${uClean.slice(4, 6)}/${uClean.slice(0, 4)})`;
+        }
+      }
+      return label;
+    }
+
+    function getStatusBadgeInfo(status) {
+      const st = (status || "CONFIRMED").toUpperCase();
+      if (st === "CONFIRMED") return { cls: "badge-confirmed", text: "✓ CONFERMATO" };
+      if (st === "TENTATIVE") return { cls: "badge-tentative", text: "⏳ IN ATTESA" };
+      if (st === "CANCELLED") return { cls: "badge-cancelled", text: "✗ ANNULLATO" };
+      return { cls: "badge-confirmed", text: st };
+    }
+
+    function getAttendeeStatusBadge(info) {
+      const ps = (info.partstat || "").toUpperCase();
+      if (ps === "ACCEPTED") return { cls: "badge-confirmed", text: "✓ Accettato" };
+      if (ps === "DECLINED") return { cls: "badge-cancelled", text: "✗ Rifiutato" };
+      if (ps === "TENTATIVE") return { cls: "badge-tentative", text: "⏳ In forse" };
+      if (info.rsvp) return { cls: "badge-rsvp", text: "📩 RSVP Richiesto" };
+      return { cls: "badge-confirmed", text: "PARTECIPANTE" };
+    }
+
+    function getInitialsFromName(name) {
+      const cleaned = String(name || "")
+        .replace(/^(?:Ing|Dott\.ssa|Dott|Avv|Arch|Sig\.ra|Sig\.na|Sig|Prof\.ssa|Prof|Geom|Rag|Dr)\.?\s+/i, "")
+        .trim();
+      const words = cleaned.split(/\s+/).filter(Boolean);
+      if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+      if (words.length === 1) return words[0][0].toUpperCase();
+      return "P";
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      if (!t) return;
+      t.textContent = msg;
+      t.style.display = "block";
+      setTimeout(() => { t.style.display = "none"; }, 2500);
+    }
+
+    function switchTab(tabId) {
+      document.querySelectorAll(".pane-view").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll(".ribbon-tab").forEach(t => t.classList.remove("active"));
+      const targetPane = document.getElementById(tabId);
+      const targetTab = document.querySelector(`[data-tab="${tabId}"]`);
+      if (targetPane) targetPane.classList.add("active");
+      if (targetTab) targetTab.classList.add("active");
+    }
+
+    function parseIsoOrDate(str) {
+      if (!str) return null;
+      try {
+        const trimmed = str.trim();
+        // Caso All-day YYYY-MM-DD (o YYYYMMDD)
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+          const [y, m, d] = trimmed.split("-").map(Number);
+          return new Date(y, m - 1, d);
+        }
+        if (/^\d{8}$/.test(trimmed)) {
+          const y = parseInt(trimmed.substr(0, 4), 10);
+          const m = parseInt(trimmed.substr(4, 2), 10) - 1;
+          const d = parseInt(trimmed.substr(6, 2), 10);
+          return new Date(y, m, d);
+        }
+        const clean = trimmed.replace(/-/g, '').replace(/:/g, '');
+        // Caso YYYYMMDDTHHMMSS
+        if (clean.length >= 15 && clean.includes('T')) {
+          const y = parseInt(clean.substr(0, 4), 10);
+          const m = parseInt(clean.substr(4, 2), 10) - 1;
+          const d = parseInt(clean.substr(6, 2), 10);
+          const h = parseInt(clean.substr(9, 2), 10);
+          const min = parseInt(clean.substr(11, 2), 10);
+          const s = parseInt(clean.substr(13, 2), 10);
+          return new Date(y, m, d, h, min, s);
+        }
+        return new Date(str);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function formatDuration(startDate, endDate) {
+      if (!startDate || !endDate) return "";
+      const diffMs = endDate.getTime() - startDate.getTime();
+      if (diffMs <= 0) return "";
+      const mins = Math.floor(diffMs / (1000 * 60));
+      const hours = Math.floor(mins / 60);
+      const remMins = mins % 60;
+      if (hours > 0 && remMins > 0) return `${hours}h ${remMins}m`;
+      if (hours > 0) return `${hours}h`;
+      return `${mins}m`;
+    }
+
+    function toGCalIso(d) {
+      if (!d) return "";
+      return d.toISOString().replace(/-|:|\.\d\d\d/g, "");
+    }
+
+    function updateGCalButton(ev) {
+      const btnGCal = document.getElementById("btn-gcal");
+      if (!btnGCal || !ev) return;
+      const summary = ev.summary || "(Nessun Titolo)";
+      const startDate = parseIsoOrDate(ev.dtstart);
+      const endDate = parseIsoOrDate(ev.dtend);
+      if (startDate && endDate) {
+        btnGCal.href = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(summary)}&dates=${toGCalIso(startDate)}/${toGCalIso(endDate)}&details=${encodeURIComponent(ev.description || '')}&location=${encodeURIComponent(ev.location || '')}`;
+      } else {
+        btnGCal.href = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(summary)}&details=${encodeURIComponent(ev.description || '')}`;
+      }
+    }
+
+    function toggleAllEvents(expand) {
+      document.querySelectorAll("#events-container .event-card.collapsible").forEach(card => {
+        if (expand) card.classList.remove("collapsed");
+        else card.classList.add("collapsed");
+      });
+    }
+
+    function buildEventCard(ev, index, total) {
+      const card = document.createElement("div");
+      const isMulti = total > 1;
+      card.className = "event-card" + (isMulti ? " collapsible" : "") + (index > 0 ? " collapsed" : " active-card");
+
+      const summary = ev.summary || "(Nessun Titolo)";
+      const startDate = parseIsoOrDate(ev.dtstart);
+      const endDate = parseIsoOrDate(ev.dtend);
+      const isAllDay = Boolean(ev.all_day || (ev.dtstart && /^\d{4}-\d{2}-\d{2}$/.test(ev.dtstart.trim())));
+
+      const months = ['GEN', 'FEB', 'MAR', 'APR', 'MAG', 'GIU', 'LUG', 'AGO', 'SET', 'OTT', 'NOV', 'DIC'];
+      const weekdays = ['DOM', 'LUN', 'MAR', 'MER', 'GIO', 'VEN', 'SAB'];
+      const badgeMonth = (startDate && !isNaN(startDate.getTime())) ? months[startDate.getMonth()] : "DATA";
+      const badgeDay = (startDate && !isNaN(startDate.getTime())) ? startDate.getDate() : "--";
+      const badgeWeekday = (startDate && !isNaN(startDate.getTime())) ? weekdays[startDate.getDay()] : "";
+
+      let timeStr = `${ev.dtstart || '-'} → ${ev.dtend || '-'}`;
+      let durChip = "Evento";
+      if (startDate && !isNaN(startDate.getTime())) {
+        const dateLabel = startDate.toLocaleDateString("it-IT", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+        if (isAllDay) {
+          timeStr = `${dateLabel} — Tutto il giorno`;
+          durChip = "Tutto il giorno";
+        } else {
+          const startHour = startDate.toLocaleTimeString("it-IT", { hour: '2-digit', minute: '2-digit' });
+          if (endDate && !isNaN(endDate.getTime())) {
+            const endHour = endDate.toLocaleTimeString("it-IT", { hour: '2-digit', minute: '2-digit' });
+            timeStr = `${dateLabel} dalle ${startHour} alle ${endHour}`;
+            durChip = formatDuration(startDate, endDate) || "Evento";
+          } else {
+            timeStr = `${dateLabel} ore ${startHour}`;
+            durChip = "Singolo";
+          }
+        }
+      }
+
+      const stInfo = getStatusBadgeInfo(ev.status);
+      const rruleIt = ev.rrule ? formatRruleItalian(ev.rrule) : "";
+      const rruleChipHtml = rruleIt
+        ? `<span class="rrule-chip" title="RRULE: ${escapeHtml(ev.rrule)}">🔁 ${escapeHtml(rruleIt)}</span>`
+        : "";
+
+      // Location
+      let locationHtml = "";
+      if (ev.location && ev.location.trim()) {
+        const locTrim = ev.location.trim();
+        const isUrl = /^https?:\/\//i.test(locTrim);
+        const actionBtn = isUrl
+          ? `<a class="btn-action" href="${escapeHtml(locTrim)}" target="_blank" rel="noopener noreferrer"><span>🔗</span> Apri Link</a>`
+          : `<a class="btn-action" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(locTrim)}" target="_blank" rel="noopener noreferrer"><span>🗺️</span> Apri Mappa</a>`;
+        locationHtml = `
+          <div class="detail-section">
+            <div class="section-title"><span>📍</span> Luogo dell'Evento</div>
+            <div class="location-box">
+              <span class="location-text">${escapeHtml(locTrim)}</span>
+              ${actionBtn}
+            </div>
+          </div>
+        `;
+      }
+
+      // Organizer
+      let organizerHtml = "";
+      const orgInfo = ev.organizer_info || {};
+      const orgEmail = (orgInfo.email || ev.organizer || "").replace(/^mailto:/i, "").trim();
+      const orgCn = (orgInfo.cn || "").trim();
+      if (orgEmail || orgCn) {
+        const orgDisplayName = orgCn ? capitalizeWords(orgCn) : capitalizeWords(orgEmail.split("@")[0].replace(/[._]/g, " "));
+        const orgInit = getInitialsFromName(orgDisplayName);
+        organizerHtml = `
+          <div class="detail-section">
+            <div class="section-title"><span>👤</span> Organizzatore</div>
+            <div class="attendee-row">
+              <div class="attendee-info">
+                <div class="attendee-avatar">${escapeHtml(orgInit)}</div>
+                <div>
+                  <div class="attendee-name">${escapeHtml(orgDisplayName)}</div>
+                  ${orgEmail ? `<div class="attendee-email">${escapeHtml(orgEmail)}</div>` : ""}
+                </div>
+              </div>
+              <span class="badge-status badge-confirmed">ORGANIZZATORE</span>
+            </div>
+          </div>
+        `;
+      }
+
+      // Attendees
+      let attendeesHtml = "";
+      const attsList = (ev.attendees_info && ev.attendees_info.length > 0)
+        ? ev.attendees_info
+        : (ev.attendees || []).map(a => ({ cn: "", email: String(a).replace(/^mailto:/i, "").trim(), rsvp: false, partstat: "" }));
+
+      if (attsList.length > 0) {
+        const rowsHtml = attsList.map(at => {
+          const email = (at.email || "").trim();
+          const nameRaw = (at.cn || "").trim() || (email ? email.split("@")[0].replace(/[._]/g, " ") : "Partecipante");
+          const displayName = capitalizeWords(nameRaw);
+          const init = getInitialsFromName(displayName);
+          const badge = getAttendeeStatusBadge(at);
+          return `
+            <div class="attendee-row">
+              <div class="attendee-info">
+                <div class="attendee-avatar">${escapeHtml(init)}</div>
+                <div>
+                  <div class="attendee-name">${escapeHtml(displayName)}</div>
+                  ${email ? `<div class="attendee-email">${escapeHtml(email)}</div>` : ""}
+                </div>
+              </div>
+              <span class="badge-status ${badge.cls}">${escapeHtml(badge.text)}</span>
+            </div>
+          `;
+        }).join("");
+
+        attendeesHtml = `
+          <div class="detail-section">
+            <div class="section-title"><span>👥</span> Partecipanti Invitati (${attsList.length})</div>
+            <div class="attendees-grid">${rowsHtml}</div>
+          </div>
+        `;
+      }
+
+      const rruleRowHtml = ev.rrule
+        ? `<tr>
+             <td class="meta-key">Ricorrenza (RRULE)</td>
+             <td class="meta-val" title="${escapeHtml(ev.rrule)}">${escapeHtml(rruleIt)} <span style="color:#64748b; font-size:11px;">(${escapeHtml(ev.rrule)})</span></td>
+           </tr>`
+        : "";
+
+      card.innerHTML = `
+        <div class="event-top-banner">
+          <div class="date-badge">
+            <span class="date-badge-month">${escapeHtml(badgeMonth)}</span>
+            <span class="date-badge-day">${escapeHtml(badgeDay)}</span>
+            <span class="date-badge-weekday">${escapeHtml(badgeWeekday)}</span>
+          </div>
+          <div class="event-title-meta">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <h2 class="event-summary" style="font-size:${isMulti ? '17px' : '20px'};">${escapeHtml(summary)}</h2>
+              <span class="badge-status ${stInfo.cls}">${escapeHtml(stInfo.text)}</span>
+            </div>
+            <div class="event-time-range" style="flex-wrap:wrap;">
+              <span>🕒</span>
+              <span>${escapeHtml(timeStr)}</span>
+              <span class="event-duration-chip">${escapeHtml(durChip)}</span>
+              ${rruleChipHtml}
+            </div>
+          </div>
+          ${isMulti ? `<span class="event-chevron">▼</span>` : ""}
+        </div>
+
+        <div class="event-details-body">
+          ${locationHtml}
+          ${organizerHtml}
+          ${attendeesHtml}
+          <div class="detail-section">
+            <div class="section-title"><span>📝</span> Descrizione & Note</div>
+            <div class="description-box">${escapeHtml(ev.description || "(Nessuna descrizione)")}</div>
+          </div>
+          <div class="detail-section">
+            <div class="section-title"><span>ℹ️</span> Dettagli Tecnici RFC 5545</div>
+            <table class="meta-table">
+              <tbody>
+                <tr><td class="meta-key">UID Evento</td><td class="meta-val">${escapeHtml(ev.uid || "-")}</td></tr>
+                <tr><td class="meta-key">Inizio (DTSTART)</td><td class="meta-val">${escapeHtml(ev.dtstart || "-")}</td></tr>
+                <tr><td class="meta-key">Fine (DTEND)</td><td class="meta-val">${escapeHtml(ev.dtend || "-")}</td></tr>
+                ${rruleRowHtml}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      const banner = card.querySelector(".event-top-banner");
+      if (banner && isMulti) {
+        banner.onclick = () => {
+          card.classList.toggle("collapsed");
+          document.querySelectorAll("#events-container .event-card").forEach(c => c.classList.remove("active-card"));
+          card.classList.add("active-card");
+          currentIcsEvent = ev;
+          updateGCalButton(ev);
+          const topBadge = document.getElementById("badge-status");
+          if (topBadge) {
+            topBadge.className = `badge-status ${stInfo.cls}`;
+            topBadge.textContent = stInfo.text;
+          }
+        };
+      }
+
+      return card;
+    }
+
+    function renderIcsEvents(events) {
+      const list = Array.isArray(events) ? events : (events ? [events] : []);
+      currentIcsEvents = list;
+      const container = document.getElementById("events-container");
+      const toolbar = document.getElementById("agenda-toolbar");
+      const countText = document.getElementById("agenda-count-text");
+      if (!container) return;
+      container.innerHTML = "";
+
+      if (list.length === 0) {
+        if (toolbar) toolbar.style.display = "none";
+        container.innerHTML = `<div class="event-card" style="padding:32px; text-align:center; color:#64748b;">Nessun evento trovato nel file .ics</div>`;
+        return;
+      }
+
+      if (list.length > 1 && toolbar) {
+        toolbar.style.display = "flex";
+        countText.textContent = `${list.length} Eventi nel Calendario`;
+      } else if (toolbar) {
+        toolbar.style.display = "none";
+      }
+
+      currentIcsEvent = list[0];
+      const firstSt = getStatusBadgeInfo(list[0].status);
+      const topBadge = document.getElementById("badge-status");
+      if (topBadge) {
+        topBadge.className = `badge-status ${firstSt.cls}`;
+        topBadge.textContent = list.length > 1 ? `${list.length} EVENTI` : firstSt.text;
+      }
+      document.title = list.length > 1
+        ? `Agenda (${list.length} eventi) - iCalendar Studio`
+        : `${list[0].summary || 'Evento'} - iCalendar Studio`;
+      updateGCalButton(list[0]);
+
+      list.forEach((ev, idx) => {
+        container.appendChild(buildEventCard(ev, idx, list.length));
+      });
+    }
+
+    function renderIcsEvent(ev) {
+      renderIcsEvents(ev ? [ev] : []);
+    }
+
+    function copyEventDetails() {
+      if (!currentIcsEvent) return;
+      const t = `EVENTO: ${currentIcsEvent.summary}\nDATA: ${currentIcsEvent.dtstart} -> ${currentIcsEvent.dtend}\nLUOGO: ${currentIcsEvent.location || 'N/D'}\nDESCRIZIONE:\n${currentIcsEvent.description || ''}`;
+      navigator.clipboard.writeText(t);
+      showToast("Dettagli evento copiati negli appunti!");
+    }
+
+    function copyRawText() {
+      navigator.clipboard.writeText(rawIcsText);
+      showToast("Testo RFC 5545 copiato negli appunti!");
+    }
+
+    function downloadCurrentIcs() {
+      if (!currentIcsFilename) return;
+      window.location.href = getApiUrl(`/api/download?file=${encodeURIComponent(currentIcsFilename)}`);
+    }
+
+    async function fetchAndRenderIcs(filename) {
+      if (!filename) return;
+      currentIcsFilename = filename;
+      try {
+        const res = await fetch(getApiUrl(`/api/ics-data?file=${encodeURIComponent(filename)}`));
+        if (res.ok) {
+          const events = await res.json();
+          renderIcsEvents(events);
+        } else {
+          showToast("Errore caricamento evento .ics");
+        }
+      } catch (e) {
+        console.error("Fetch ICS fallito:", e);
+      }
+
+      // Fetch raw text for tab 2
+      try {
+        const rawRes = await fetch(getApiUrl(`/api/download?file=${encodeURIComponent(filename)}`));
+        if (rawRes.ok) {
+          rawIcsText = await rawRes.text();
+          document.getElementById("raw-ics-text").textContent = rawIcsText;
+        }
+      } catch (_) {}
+    }
+
+    function onFileChange(filename) {
+      if (!filename) return;
+      const params = new URLSearchParams(window.location.search);
+      params.set("file", filename);
+      window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+      fetchAndRenderIcs(filename);
+    }
+
+    async function loadWorkspaceDocs(preselect) {
+      try {
+        const res = await fetch(getApiUrl('/api/list-docs'));
+        if (res.ok) {
+          const docs = await res.json();
+          const icsDocs = docs.filter(f => f.toLowerCase().endsWith('.ics'));
+          const sel = document.getElementById("doc-selector");
+          sel.innerHTML = "";
+          if (icsDocs.length === 0) {
+            sel.innerHTML = "<option value=''>Nessun file .ics trovato</option>";
+            return;
+          }
+          icsDocs.forEach(d => {
+            const opt = document.createElement("option");
+            opt.value = d;
+            opt.textContent = d.split('/').pop();
+            if (d === preselect || d.endsWith(preselect)) opt.selected = true;
+            sel.appendChild(opt);
+          });
+        }
+      } catch (err) {
+        console.warn("Impossibile elencare documenti:", err);
+      }
+    }
+
+    function setupSSE() {
+      try {
+        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
+          ? window.AntigravitySidecarNav.getSse()
+          : new EventSource(getApiUrl('/api/events'));
+        const dot = document.getElementById("sse-dot");
+        if (sse.readyState === EventSource.OPEN && dot) dot.classList.add("connected");
+        sse.addEventListener('open', () => { if (dot) dot.classList.add("connected"); });
+        sse.addEventListener('error', () => { if (dot) dot.classList.remove("connected"); });
+        sse.addEventListener('message', (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            const curBase = String(currentIcsFilename || '').replace(/\\/g, '/').split('/').pop();
+            const evBase = String(data.file || '').replace(/\\/g, '/').split('/').pop();
+            if (data.event === "file_changed" && (data.file === currentIcsFilename || (curBase && curBase === evBase))) {
+              showToast("File modificato sul disco: ricarico...");
+              fetchAndRenderIcs(currentIcsFilename);
+            }
+          } catch (_) {}
+        });
+      } catch (_) {}
+    }
+
+    window.addEventListener("DOMContentLoaded", async () => {
+      setupSSE();
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("embed") === "1") document.body.classList.add("embed-mode");
+      const requestedFile = params.get("file") || params.get("ics") || window.INITIAL_ICS_FILENAME || "";
+
+      if (window.INITIAL_ICS_DATA) {
+        currentIcsFilename = requestedFile || window.INITIAL_ICS_FILENAME || "evento.ics";
+        renderIcsEvents(window.INITIAL_ICS_DATA);
+        await loadWorkspaceDocs(currentIcsFilename);
+        fetchAndRenderIcs(currentIcsFilename); // Carica anche raw text
+      } else if (requestedFile) {
+        await loadWorkspaceDocs(requestedFile);
+        await fetchAndRenderIcs(requestedFile);
+      } else {
+        await loadWorkspaceDocs("");
+        const sel = document.getElementById("doc-selector");
+        if (sel.value) fetchAndRenderIcs(sel.value);
+      }
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initZoom === 'function') {
+        window.AntigravitySidecarNav.initZoom({
+          mount: '.ribbon .ribbon-actions',
+          prepend: true,
+          target: '.content-area',
+          theme: 'light',
+          min: 0.5,
+          max: 2.0,
+          step: 0.1
+        });
+      }
+    });
+  </script>
+</body>
+</html>

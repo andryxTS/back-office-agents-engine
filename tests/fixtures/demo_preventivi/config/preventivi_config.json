@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0",
+  "brand_title": "Studio Demo Back-Office — Agevolatore AI per PMI",
+  "brand_subtitle": "Automazione Back-Office, Documenti & Email",
+  "primary_color": "#1B365D",
+  "accent_color": "#2B5B84",
+  "prefisso_numero": "PREV",
+  "validita_giorni": 30,
+  "sconto_max_autonomo_pct": 5.0,
+  "aliquota_iva_default": 22.0,
+  "regime_fiscale_override": "RF19",
+  "bollo_forfettario_attivo": true,
+  "bollo_forfettario_soglia": 77.47,
+  "bollo_forfettario_importo": 2.0,
+  "pagamento_nuovo_cliente": "30% all'accettazione / 70% a consegna",
+  "pagamento_nuovo_acconto_pct": 30.0,
+  "pagamento_cliente_storico": "Bonifico 30 gg D.F.",
+  "pagamento_insoluto": "100% anticipato prima dell'avvio attività",
+  "followup_giorni_default": 5,
+  "duplicate_window_days": 45,
+  "output_dir_rel": "runtime/preventivi",
+  "default_email_account": "netsons_andrea",
+  "asset_listini": [
+    "D:\\Documenti\\Back-Office Documenti\\Listini e preventivi\\Listino_Servizi_AI_2026.xlsx",
+    "D:\\Documenti\\Back-Office Documenti\\Listini e preventivi\\Tariffario_Consulenza_AI_PMI_2026.pdf"
+  ],
+  "asset_esempi_preventivi": [
+    "D:\\Documenti\\Back-Office Documenti\\Listini e preventivi\\Esempio_Proposta_Commerciale_Officine_Giuliane.docx",
+    "D:\\Documenti\\Back-Office Documenti\\Listini e preventivi\\Preventivo_Inviato_01_Officine_Giuliane.eml",
+    "D:\\Documenti\\Back-Office Documenti\\Listini e preventivi\\Preventivo_Inviato_02_Studio_Bianchi_Storico.eml",
+    "D:\\Documenti\\Back-Office Documenti\\Listini e preventivi\\Preventivo_Inviato_03_Chiarimenti_EdilNord.eml"
+  ],
+  "usa_storico_email_inviate": true,
+  "istruzioni_ai": "",
+  "firma_email": "Cordiali saluti,\n**Segreteria - Studio Demo Back-Office**\nConsulenza e Automazione Back-Office AI\nEmail: info@studio-demo.it",
+  "stile_appreso": ""
+}

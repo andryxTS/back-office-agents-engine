@@ -1,0 +1,14 @@
+{
+  "name": "preventivi-auto",
+  "displayName": "Preventivi Automatici",
+  "version": "1.2.2",
+  "description": "Plugin opzionale per la gestione delle risposte automatiche alle richieste di preventivo via email, revisione bozze preventivi, alert di controllo e invio con conferma.",
+  "author": "Back-Office Agents Suite",
+  "logo": "assets/logo.svg",
+  "disabled": true,
+  "suggestedPrompts": [
+    "Apri Preventivi Automatici per rivedere le bozze di preventivo pronte",
+    "Configura le risposte automatiche alle richieste di preventivo via email",
+    "Mostrami i preventivi in attesa di approvazione o chiarimenti"
+  ]
+}

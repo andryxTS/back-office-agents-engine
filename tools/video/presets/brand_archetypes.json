@@ -1,0 +1,631 @@
+{
+  "schemaVersion": "1.0",
+  "archetypes": {
+    "editorial_warm": {
+      "label": "Editoriale Caldo / Acustico / Artistico",
+      "summary": "Tipografia serif corsiva classica, toni espresso e avorio caldo, estetica da live session e storytelling intimo.",
+      "brand": {
+        "schemaVersion": "1.0",
+        "brandId": "editorial_warm",
+        "displayName": "Brand Editoriale Caldo",
+        "description": "Identità editoriale calda, autentica e curata nei dettagli.",
+        "language": "it",
+        "defaultFormatId": "ig_reel_9x16",
+        "sourceChannels": {
+          "instagramUrl": "",
+          "youtubeUrl": "",
+          "tiktokUrl": "",
+          "lastAnalyzedAt": null
+        },
+        "visualIdentity": {
+          "aestheticMood": "editoriale minimalista caldo",
+          "palette": {
+            "inkOnLight": "#26201B",
+            "inkOnLightAlpha": 0.92,
+            "inkOnDark": "#FAF6F0",
+            "inkOnDarkAlpha": 0.96,
+            "accentPrimary": "#C89B6E",
+            "accentSecondary": "#3E4C59",
+            "scrimColor": "#120E0B",
+            "scrimMaxAlpha": 0.38
+          },
+          "typography": {
+            "display": {
+              "fontRef": "system_font:AGaramondPro-Italic.otf",
+              "fallbackFonts": ["system_font:georgiai.ttf", "system_font:georgia.ttf"],
+              "defaultTrackingPx": 0.0,
+              "uppercase": false,
+              "useTypographicQuotes": true
+            },
+            "secondary": {
+              "fontRef": "system_font:MyriadPro-Regular.otf",
+              "fallbackFonts": ["system_font:bahnschrift.ttf"],
+              "defaultTrackingPx": 5.0,
+              "uppercase": true
+            },
+            "subtitle": {
+              "fontRef": "system_font:Rubik-Regular.ttf",
+              "fallbackFonts": ["system_font:bahnschrift.ttf"],
+              "defaultTrackingPx": 0.5,
+              "uppercase": false
+            }
+          },
+          "motionAndTransitions": {
+            "textFadeInSec": 0.45,
+            "textFadeOutSec": 0.45,
+            "allowHardShadows": false,
+            "allowBoxesOnCleanBg": false
+          },
+          "watermark": {
+            "enabled": false,
+            "assetLight": "assets/logo_light.png",
+            "assetDark": "assets/logo_dark.png",
+            "position": "top_right",
+            "widthRatio": 0.11,
+            "opacity": 0.65,
+            "marginPx": 48
+          }
+        },
+        "videoDefaults": {
+          "colorGradeVf": "",
+          "lutRef": "",
+          "audioFadeInSec": 0.4,
+          "audioFadeOutSec": 1.0,
+          "reframeOutpaint": {
+            "blurSigma": 32.0,
+            "fadeInDurSec": 1.2,
+            "fadeOutDurSec": 1.2
+          },
+          "dynamicTracking": {
+            "maxZoom": 1.45,
+            "margin": 1.24,
+            "envSec": 0.6,
+            "smoothSec": 0.95
+          }
+        },
+        "gfxTemplates": {
+          "opening_title": {
+            "layout": "stacked_center",
+            "yRatio": 0.18,
+            "titleSizeRatio": 0.068,
+            "subtitleSizeRatio": 0.026,
+            "lineGapPx": 18,
+            "defaultDurationSec": 3.5,
+            "accentRule": false
+          },
+          "lower_third": {
+            "layout": "left_aligned",
+            "xRatio": 0.08,
+            "yRatio": 0.72,
+            "titleSizeRatio": 0.044,
+            "subtitleSizeRatio": 0.024,
+            "defaultDurationSec": 4.0
+          },
+          "callout": {
+            "layout": "anchor_from_edl",
+            "titleSizeRatio": 0.042,
+            "defaultDurationSec": 3.0
+          },
+          "cover_overlay": {
+            "enabled": true,
+            "style": "editorial_bottom_scrim",
+            "safeZoneTarget": "instagram_grid_3x4",
+            "titleSizeRatio": 0.072,
+            "kickerEnabled": true,
+            "kickerSizeRatio": 0.025,
+            "maxWordsTitle": 6,
+            "aiUpscalePromptStyle": "clean full-frame DSLR, natural skin texture, balanced warm editorial lighting"
+          }
+        },
+        "socialVoice": {
+          "toneOfVoice": "autentico, curato, competente ma accessibile, mai sensazionalistico",
+          "person": "prima_persona_singolare",
+          "emojiPolicy": "minimal",
+          "allowedEmojis": ["✨", "🎶", "🎬"],
+          "forbiddenWordsOrCliches": ["non crederai mai", "link in bio!!!", "spacca tutto"],
+          "captionStructure": {
+            "hookStyle": "frase breve evocativa o domanda diretta entro i primi 110 caratteri",
+            "bodyMaxParagraphs": 3,
+            "lineBreakStyle": "arioso_con_righe_vuote",
+            "ctaExamples": [
+              "Quale parte ti ha colpito di più?",
+              "Salvalo per rivederlo con calma."
+            ]
+          },
+          "hashtags": {
+            "placement": "end_of_caption",
+            "minCount": 5,
+            "maxCount": 12,
+            "coreAlwaysInclude": [],
+            "nichePool": [],
+            "allowDynamicTopicTags": true
+          },
+          "youtubeMeta": {
+            "titleStyle": "chiaro, valore concreto, max 65 caratteri, zero clickbait urlato",
+            "defaultDescriptionFooter": "",
+            "includeChaptersFromEdl": true
+          }
+        },
+        "formats": {
+          "ig_reel_9x16": {
+            "extends": "ig_reel_9x16",
+            "coverEnabled": true,
+            "subtitlesEnabled": false,
+            "overrides": {}
+          }
+        }
+      }
+    },
+    "modern_social": {
+      "label": "Moderno Social / Ritmato / Dinamico",
+      "summary": "Tipografia geometrica sans decisa, contrasto nitido, accento terracotta vibrante per reel dinamici e divulgativi.",
+      "brand": {
+        "schemaVersion": "1.0",
+        "brandId": "modern_social",
+        "displayName": "Brand Moderno Social",
+        "description": "Identità contemporanea, ritmata e leggibile al primo sguardo.",
+        "language": "it",
+        "defaultFormatId": "ig_reel_9x16",
+        "sourceChannels": {
+          "instagramUrl": "",
+          "youtubeUrl": "",
+          "tiktokUrl": "",
+          "lastAnalyzedAt": null
+        },
+        "visualIdentity": {
+          "aestheticMood": "moderno pulito ad alto impatto",
+          "palette": {
+            "inkOnLight": "#1B1E23",
+            "inkOnLightAlpha": 0.94,
+            "inkOnDark": "#F8F7F4",
+            "inkOnDarkAlpha": 0.96,
+            "accentPrimary": "#E06D44",
+            "accentSecondary": "#2E4057",
+            "scrimColor": "#111318",
+            "scrimMaxAlpha": 0.40
+          },
+          "typography": {
+            "display": {
+              "fontRef": "system_font:Rubik-Bold.ttf",
+              "fallbackFonts": ["system_font:bahnschrift.ttf", "system_font:MyriadPro-Bold.otf"],
+              "defaultTrackingPx": 0.5,
+              "uppercase": false,
+              "useTypographicQuotes": true
+            },
+            "secondary": {
+              "fontRef": "system_font:MyriadPro-Regular.otf",
+              "fallbackFonts": ["system_font:bahnschrift.ttf"],
+              "defaultTrackingPx": 4.0,
+              "uppercase": true
+            },
+            "subtitle": {
+              "fontRef": "system_font:Rubik-Regular.ttf",
+              "fallbackFonts": ["system_font:bahnschrift.ttf"],
+              "defaultTrackingPx": 0.5,
+              "uppercase": false
+            }
+          },
+          "motionAndTransitions": {
+            "textFadeInSec": 0.35,
+            "textFadeOutSec": 0.35,
+            "allowHardShadows": false,
+            "allowBoxesOnCleanBg": false
+          },
+          "watermark": {
+            "enabled": false,
+            "assetLight": "assets/logo_light.png",
+            "assetDark": "assets/logo_dark.png",
+            "position": "top_right",
+            "widthRatio": 0.11,
+            "opacity": 0.65,
+            "marginPx": 48
+          }
+        },
+        "videoDefaults": {
+          "colorGradeVf": "",
+          "lutRef": "",
+          "audioFadeInSec": 0.35,
+          "audioFadeOutSec": 0.9,
+          "reframeOutpaint": {
+            "blurSigma": 32.0,
+            "fadeInDurSec": 1.0,
+            "fadeOutDurSec": 1.0
+          },
+          "dynamicTracking": {
+            "maxZoom": 1.45,
+            "margin": 1.24,
+            "envSec": 0.55,
+            "smoothSec": 0.90
+          }
+        },
+        "gfxTemplates": {
+          "opening_title": {
+            "layout": "stacked_center",
+            "yRatio": 0.20,
+            "titleSizeRatio": 0.064,
+            "subtitleSizeRatio": 0.025,
+            "lineGapPx": 16,
+            "defaultDurationSec": 3.0,
+            "accentRule": false
+          },
+          "lower_third": {
+            "layout": "left_aligned",
+            "xRatio": 0.08,
+            "yRatio": 0.72,
+            "titleSizeRatio": 0.042,
+            "subtitleSizeRatio": 0.024,
+            "defaultDurationSec": 3.5
+          },
+          "callout": {
+            "layout": "anchor_from_edl",
+            "titleSizeRatio": 0.042,
+            "defaultDurationSec": 2.8
+          },
+          "cover_overlay": {
+            "enabled": true,
+            "style": "editorial_bottom_scrim",
+            "safeZoneTarget": "instagram_grid_3x4",
+            "titleSizeRatio": 0.070,
+            "kickerEnabled": true,
+            "kickerSizeRatio": 0.025,
+            "maxWordsTitle": 6,
+            "aiUpscalePromptStyle": "crisp modern DSLR portrait, natural skin detail, clean vibrant daylight"
+          }
+        },
+        "socialVoice": {
+          "toneOfVoice": "diretto, chiaro, energico ma concreto, orientato al valore pratico",
+          "person": "prima_persona_singolare",
+          "emojiPolicy": "moderate",
+          "allowedEmojis": ["🎯", "⚡", "💡", "👇"],
+          "forbiddenWordsOrCliches": ["non crederai mai", "link in bio!!!", "spacca tutto"],
+          "captionStructure": {
+            "hookStyle": "affermazione netta o domanda concreta entro i primi 100 caratteri",
+            "bodyMaxParagraphs": 3,
+            "lineBreakStyle": "arioso_con_righe_vuote",
+            "ctaExamples": [
+              "Lo proveresti così? Dimmi la tua nei commenti.",
+              "Salva il video per averlo a portata di mano."
+            ]
+          },
+          "hashtags": {
+            "placement": "end_of_caption",
+            "minCount": 5,
+            "maxCount": 10,
+            "coreAlwaysInclude": [],
+            "nichePool": [],
+            "allowDynamicTopicTags": true
+          },
+          "youtubeMeta": {
+            "titleStyle": "diretto, orientato al beneficio, max 65 caratteri, zero clickbait",
+            "defaultDescriptionFooter": "",
+            "includeChaptersFromEdl": true
+          }
+        },
+        "formats": {
+          "ig_reel_9x16": {
+            "extends": "ig_reel_9x16",
+            "coverEnabled": true,
+            "subtitlesEnabled": false,
+            "overrides": {}
+          }
+        }
+      }
+    },
+    "corporate_clean": {
+      "label": "Corporate / Professionale / Consulenza",
+      "summary": "Serif istituzionale autorevole abbinato a sans pulito, blu ardesia e alabastro, ideale per YouTube e comunicazioni aziendali.",
+      "brand": {
+        "schemaVersion": "1.0",
+        "brandId": "corporate_clean",
+        "displayName": "Brand Corporate Pulito",
+        "description": "Identità autorevole, sobria e orientata alla chiarezza professionale.",
+        "language": "it",
+        "defaultFormatId": "yt_long_16x9",
+        "sourceChannels": {
+          "instagramUrl": "",
+          "youtubeUrl": "",
+          "tiktokUrl": "",
+          "lastAnalyzedAt": null
+        },
+        "visualIdentity": {
+          "aestheticMood": "istituzionale pulito contemporaneo",
+          "palette": {
+            "inkOnLight": "#1A2230",
+            "inkOnLightAlpha": 0.94,
+            "inkOnDark": "#F7F8FA",
+            "inkOnDarkAlpha": 0.96,
+            "accentPrimary": "#3B6E8C",
+            "accentSecondary": "#5B6B7C",
+            "scrimColor": "#0F1520",
+            "scrimMaxAlpha": 0.40
+          },
+          "typography": {
+            "display": {
+              "fontRef": "system_font:MinionPro-Semibold.otf",
+              "fallbackFonts": ["system_font:georgiab.ttf", "system_font:georgia.ttf"],
+              "defaultTrackingPx": 0.0,
+              "uppercase": false,
+              "useTypographicQuotes": true
+            },
+            "secondary": {
+              "fontRef": "system_font:MyriadPro-Regular.otf",
+              "fallbackFonts": ["system_font:bahnschrift.ttf"],
+              "defaultTrackingPx": 4.5,
+              "uppercase": true
+            },
+            "subtitle": {
+              "fontRef": "system_font:MyriadPro-Regular.otf",
+              "fallbackFonts": ["system_font:bahnschrift.ttf"],
+              "defaultTrackingPx": 0.4,
+              "uppercase": false
+            }
+          },
+          "motionAndTransitions": {
+            "textFadeInSec": 0.45,
+            "textFadeOutSec": 0.45,
+            "allowHardShadows": false,
+            "allowBoxesOnCleanBg": false
+          },
+          "watermark": {
+            "enabled": false,
+            "assetLight": "assets/logo_light.png",
+            "assetDark": "assets/logo_dark.png",
+            "position": "top_right",
+            "widthRatio": 0.10,
+            "opacity": 0.60,
+            "marginPx": 48
+          }
+        },
+        "videoDefaults": {
+          "colorGradeVf": "",
+          "lutRef": "",
+          "audioFadeInSec": 0.5,
+          "audioFadeOutSec": 1.2,
+          "reframeOutpaint": {
+            "blurSigma": 28.0,
+            "fadeInDurSec": 1.2,
+            "fadeOutDurSec": 1.2
+          },
+          "dynamicTracking": {
+            "maxZoom": 1.30,
+            "margin": 1.25,
+            "envSec": 0.7,
+            "smoothSec": 1.05
+          }
+        },
+        "gfxTemplates": {
+          "opening_title": {
+            "layout": "stacked_center",
+            "yRatio": 0.20,
+            "titleSizeRatio": 0.062,
+            "subtitleSizeRatio": 0.025,
+            "lineGapPx": 18,
+            "defaultDurationSec": 4.0,
+            "accentRule": false
+          },
+          "lower_third": {
+            "layout": "left_aligned",
+            "xRatio": 0.07,
+            "yRatio": 0.76,
+            "titleSizeRatio": 0.040,
+            "subtitleSizeRatio": 0.023,
+            "defaultDurationSec": 4.5
+          },
+          "callout": {
+            "layout": "anchor_from_edl",
+            "titleSizeRatio": 0.038,
+            "defaultDurationSec": 3.5
+          },
+          "cover_overlay": {
+            "enabled": true,
+            "style": "editorial_bottom_scrim",
+            "safeZoneTarget": "youtube_16x9",
+            "titleSizeRatio": 0.068,
+            "kickerEnabled": true,
+            "kickerSizeRatio": 0.024,
+            "maxWordsTitle": 6,
+            "aiUpscalePromptStyle": "clean studio corporate photography, neutral balanced lighting, sharp natural detail"
+          }
+        },
+        "socialVoice": {
+          "toneOfVoice": "autorevole, chiaro, pragmatico, orientato a soluzioni misurabili",
+          "person": "prima_persona_plurale",
+          "emojiPolicy": "none",
+          "allowedEmojis": [],
+          "forbiddenWordsOrCliches": ["non crederai mai", "link in bio!!!", "segreto pazzesco"],
+          "captionStructure": {
+            "hookStyle": "sintesi chiara del tema o del problema risolto entro i primi 110 caratteri",
+            "bodyMaxParagraphs": 3,
+            "lineBreakStyle": "arioso_con_righe_vuote",
+            "ctaExamples": [
+              "Quale aspetto vorresti approfondire nel prossimo video?",
+              "Scrivici nei commenti il tuo caso."
+            ]
+          },
+          "hashtags": {
+            "placement": "end_of_caption",
+            "minCount": 4,
+            "maxCount": 8,
+            "coreAlwaysInclude": [],
+            "nichePool": [],
+            "allowDynamicTopicTags": true
+          },
+          "youtubeMeta": {
+            "titleStyle": "descrittivo, chiaro, max 65 caratteri, zero clickbait",
+            "defaultDescriptionFooter": "",
+            "includeChaptersFromEdl": true
+          }
+        },
+        "formats": {
+          "yt_long_16x9": {
+            "extends": "yt_long_16x9",
+            "coverEnabled": true,
+            "subtitlesEnabled": false,
+            "overrides": {}
+          },
+          "ig_reel_9x16": {
+            "extends": "ig_reel_9x16",
+            "coverEnabled": true,
+            "subtitlesEnabled": false,
+            "overrides": {}
+          }
+        }
+      }
+    },
+    "luxury_minimal": {
+      "label": "Minimalista / Cinema / High-Craft",
+      "summary": "Serif scultoreo Caslon + maiuscoletto spaziato Orator, palette ossidiana, pergamena e champagne.",
+      "brand": {
+        "schemaVersion": "1.0",
+        "brandId": "luxury_minimal",
+        "displayName": "Brand Minimalista Cinema",
+        "description": "Identità essenziale, cinematografica e ad alto respiro visivo.",
+        "language": "it",
+        "defaultFormatId": "ig_reel_9x16",
+        "sourceChannels": {
+          "instagramUrl": "",
+          "youtubeUrl": "",
+          "tiktokUrl": "",
+          "lastAnalyzedAt": null
+        },
+        "visualIdentity": {
+          "aestheticMood": "cinematografico essenziale high-craft",
+          "palette": {
+            "inkOnLight": "#171615",
+            "inkOnLightAlpha": 0.92,
+            "inkOnDark": "#F5EFE6",
+            "inkOnDarkAlpha": 0.96,
+            "accentPrimary": "#BFA27A",
+            "accentSecondary": "#4A433D",
+            "scrimColor": "#0E0D0C",
+            "scrimMaxAlpha": 0.36
+          },
+          "typography": {
+            "display": {
+              "fontRef": "system_font:ACaslonPro-Semibold.otf",
+              "fallbackFonts": ["system_font:georgiab.ttf", "system_font:georgia.ttf"],
+              "defaultTrackingPx": 1.0,
+              "uppercase": false,
+              "useTypographicQuotes": true
+            },
+            "secondary": {
+              "fontRef": "system_font:OratorStd.otf",
+              "fallbackFonts": ["system_font:MyriadPro-Regular.otf", "system_font:bahnschrift.ttf"],
+              "defaultTrackingPx": 6.0,
+              "uppercase": true
+            },
+            "subtitle": {
+              "fontRef": "system_font:MyriadPro-Regular.otf",
+              "fallbackFonts": ["system_font:bahnschrift.ttf"],
+              "defaultTrackingPx": 0.6,
+              "uppercase": false
+            }
+          },
+          "motionAndTransitions": {
+            "textFadeInSec": 0.50,
+            "textFadeOutSec": 0.50,
+            "allowHardShadows": false,
+            "allowBoxesOnCleanBg": false
+          },
+          "watermark": {
+            "enabled": false,
+            "assetLight": "assets/logo_light.png",
+            "assetDark": "assets/logo_dark.png",
+            "position": "top_right",
+            "widthRatio": 0.10,
+            "opacity": 0.58,
+            "marginPx": 52
+          }
+        },
+        "videoDefaults": {
+          "colorGradeVf": "",
+          "lutRef": "",
+          "audioFadeInSec": 0.5,
+          "audioFadeOutSec": 1.2,
+          "reframeOutpaint": {
+            "blurSigma": 34.0,
+            "fadeInDurSec": 1.4,
+            "fadeOutDurSec": 1.4
+          },
+          "dynamicTracking": {
+            "maxZoom": 1.38,
+            "margin": 1.26,
+            "envSec": 0.65,
+            "smoothSec": 1.05
+          }
+        },
+        "gfxTemplates": {
+          "opening_title": {
+            "layout": "stacked_center",
+            "yRatio": 0.18,
+            "titleSizeRatio": 0.066,
+            "subtitleSizeRatio": 0.024,
+            "lineGapPx": 20,
+            "defaultDurationSec": 3.8,
+            "accentRule": false
+          },
+          "lower_third": {
+            "layout": "left_aligned",
+            "xRatio": 0.08,
+            "yRatio": 0.73,
+            "titleSizeRatio": 0.042,
+            "subtitleSizeRatio": 0.023,
+            "defaultDurationSec": 4.2
+          },
+          "callout": {
+            "layout": "anchor_from_edl",
+            "titleSizeRatio": 0.040,
+            "defaultDurationSec": 3.2
+          },
+          "cover_overlay": {
+            "enabled": true,
+            "style": "editorial_bottom_scrim",
+            "safeZoneTarget": "instagram_grid_3x4",
+            "titleSizeRatio": 0.070,
+            "kickerEnabled": true,
+            "kickerSizeRatio": 0.023,
+            "maxWordsTitle": 5,
+            "aiUpscalePromptStyle": "cinematic full-frame prime lens, soft natural chiaroscuro, refined organic grain"
+          }
+        },
+        "socialVoice": {
+          "toneOfVoice": "misurato, evocativo, ricercato senza affettazione",
+          "person": "prima_persona_singolare",
+          "emojiPolicy": "none",
+          "allowedEmojis": [],
+          "forbiddenWordsOrCliches": ["non crederai mai", "link in bio!!!", "spacca tutto", "pazzesco"],
+          "captionStructure": {
+            "hookStyle": "una sola frase essenziale e memorabile entro i primi 95 caratteri",
+            "bodyMaxParagraphs": 2,
+            "lineBreakStyle": "arioso_con_righe_vuote",
+            "ctaExamples": [
+              "Salva per rivederlo.",
+              "Raccontami cosa ti trasmette."
+            ]
+          },
+          "hashtags": {
+            "placement": "end_of_caption",
+            "minCount": 4,
+            "maxCount": 8,
+            "coreAlwaysInclude": [],
+            "nichePool": [],
+            "allowDynamicTopicTags": true
+          },
+          "youtubeMeta": {
+            "titleStyle": "essenziale, elegante, max 60 caratteri, zero clickbait",
+            "defaultDescriptionFooter": "",
+            "includeChaptersFromEdl": true
+          }
+        },
+        "formats": {
+          "ig_reel_9x16": {
+            "extends": "ig_reel_9x16",
+            "coverEnabled": true,
+            "subtitlesEnabled": false,
+            "overrides": {}
+          }
+        }
+      }
+    }
+  }
+}

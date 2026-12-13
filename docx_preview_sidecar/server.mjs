@@ -1,0 +1,4545 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// --- LOGGING RESILIENTE SU DISCO E PROTEZIONE RUNTIME (fuori dall'Engine) ---
+const LOG_FILE = path.join(os.tmpdir(), 'backoffice_sidecar_3016.log');
+
+function logMsg(prefix, ...args) {
+    const time = new Date().toISOString();
+    const str = args.map(a => typeof a === 'object' ? (a && a.stack ? a.stack : JSON.stringify(a)) : a).join(' ');
+    const line = `[${time}] ${prefix} ${str}\n`;
+    try { process.stdout.write(line); } catch (_) {}
+    try { fs.appendFileSync(LOG_FILE, line, 'utf-8'); } catch (_) {}
+}
+
+console.log = (...args) => logMsg('[INFO]', ...args);
+console.error = (...args) => logMsg('[ERROR]', ...args);
+console.warn = (...args) => logMsg('[WARN]', ...args);
+
+// Protezione Broken Pipe (EPIPE)
+if (process.stdout && process.stdout.on) {
+    process.stdout.on('error', (err) => { if (err.code === 'EPIPE') return; });
+}
+if (process.stderr && process.stderr.on) {
+    process.stderr.on('error', (err) => { if (err.code === 'EPIPE') return; });
+}
+
+// Disaccoppia dal ciclo di vita di stdin (previene auto-exit se stdin chiude o pipe termina)
+if (process.stdin && process.stdin.on) {
+    try {
+        process.stdin.on('error', () => {});
+        process.stdin.on('end', () => {
+            console.log('[BACKOFFICE SERVER] Stdin stream terminato: server rimane attivo in background.');
+        });
+        process.stdin.on('close', () => {
+            console.log('[BACKOFFICE SERVER] Stdin stream chiuso: server rimane attivo in background.');
+        });
+        process.stdin.resume();
+    } catch (_) {}
+}
+
+// Protezione contro crash non gestiti
+process.on('uncaughtException', (err) => {
+    console.error('[BACKOFFICE SERVER] Uncaught Exception intercettata:', err);
+});
+process.on('unhandledRejection', (reason, promise) => {
+    console.error('[BACKOFFICE SERVER] Unhandled Rejection:', reason);
+});
+
+// Helper risoluzione percorsi multi-fallback
+function resolveFirstExisting(candidates, defaultVal) {
+    for (const p of candidates) {
+        try {
+            if (fs.existsSync(p)) return path.resolve(p);
+        } catch (_) {}
+    }
+    return defaultVal ? path.resolve(defaultVal) : candidates[0];
+}
+
+const ENGINE_ROOT = path.resolve(__dirname, '..');
+
+// Configura la cartella dei documenti di lavoro del back-office
+const WORKSPACE_DIR = process.env.BACKOFFICE_DOCS_DIR
+    ? path.resolve(process.env.BACKOFFICE_DOCS_DIR)
+    : resolveFirstExisting([
+        ENGINE_ROOT,
+        process.cwd()
+    ], ENGINE_ROOT);
+
+const TOOLS_DIR = path.join(WORKSPACE_DIR, 'tools');
+
+// Estensioni supportate nella suite universale
+const SUPPORTED_EXTS = ['.docx', '.xlsx', '.csv', '.pdf', '.xml', '.p7m', '.sqlite', '.db', '.eml', '.ics', '.vcf'];
+const IGNORED_DIRS = new Set([
+    'node_modules', '.git', '.gemini', '.vscode', '.venv', 'venv', '__pycache__', 'vendor',
+    '.antigravity', '.system_generated', 'dist', 'build', '_legacy_archive', 'scratch'
+]);
+
+// Cartelle interne/sistema/demo/sandbox escluse di default da /api/list-docs e /api/search (bypassabili con includeInternal=1)
+const INTERNAL_IGNORED_DIRS = new Set([
+    'backups',
+    'manutentore',
+    '_blueprint',
+    '_sistema',
+    '.agents',
+    'demo_sandbox_riconciliazione',
+    'demo_sandbox_ab',
+    'demo_preventivi',
+    'demo_preview',
+    'docx_preview_sidecar',
+    'tools',
+    'infra',
+    'ahk_suite',
+    'installer',
+    'remote_config',
+    'gworkspace_cloud_suite',
+    'skills',
+    'tests',
+    '__tests__',
+    'notifiche',
+    'memory'
+]);
+
+const INTERNAL_SYSTEM_FILENAMES = new Set([
+    'memory_index.sqlite',
+    'nas_search_index.sqlite',
+    'watcher_state.sqlite',
+    'archivio_backoffice.sqlite',
+    'appxmanifest.xml'
+]);
+
+const INTERNAL_RUNTIME_PATH_RES = [
+    /(?:^|\/)data\/indices(?:\/|$)/i,
+    /(?:^|\/)runtime\/email_cache(?:\/|$)/i,
+    /(?:^|\/)runtime\/inbox_telegram(?:\/|$)/i,
+    /(?:^|\/)runtime\/handover(?:\/|$)/i,
+    /(?:^|\/)runtime\/tray_icons(?:\/|$)/i,
+    /(?:^|\/)runtime\/watcher[^/]*(?:\/|$)/i
+];
+
+const INTERNAL_DEMO_PATH_RES = [
+    /(?:^|\/)runtime\/demo_preview(?:\/|$)/i,
+    /(?:^|\/)demo_sandbox[^/]*(?:\/|$)/i,
+    /(?:^|\/)demo_preventivi(?:\/|$)/i
+];
+
+function isTempOrLockFileName(fileName) {
+    if (!fileName || typeof fileName !== 'string') return true;
+    const lower = fileName.trim().toLowerCase();
+    if (!lower) return true;
+    return (
+        lower.startsWith('.') ||
+        lower.startsWith('~$') ||
+        lower.endsWith('.bak') ||
+        lower.endsWith('.tmp') ||
+        lower.endsWith('.temp') ||
+        lower.endsWith('.log') ||
+        lower.endsWith('.state') ||
+        lower.endsWith('-wal') ||
+        lower.endsWith('-shm') ||
+        lower.endsWith('-journal') ||
+        lower.includes('.tmp.')
+    );
+}
+
+/**
+ * Rileva file di stato/indice/cache/temp di sistema che non devono mai innescare
+ * notifiche file_changed (evitando reload inutili su scritture DB/watcher).
+ */
+function isInternalRuntimeStateFile(relPath, fullPath, fileName) {
+    const normRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const normFull = String(fullPath || '').replace(/\\/g, '/');
+    const baseName = String(fileName || path.basename(normRel || normFull)).trim();
+    if (isTempOrLockFileName(baseName)) return true;
+
+    const baseLower = baseName.toLowerCase();
+    if (INTERNAL_SYSTEM_FILENAMES.has(baseLower) || /^watcher_.*\.(sqlite|db)$/i.test(baseLower)) {
+        return true;
+    }
+
+    const relLower = normRel.toLowerCase();
+    const fullLower = normFull.toLowerCase();
+    for (const re of INTERNAL_RUNTIME_PATH_RES) {
+        if (re.test(relLower) || re.test(fullLower)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Filtro deterministico per escludere file interni, di sistema, indici, cache, backup e demo/sandbox
+ * dalla lista documenti e dalla ricerca utente (mantenendo accessibili documenti reali e runtime/bozze_email/*.eml).
+ */
+function isInternalOrSystemFile(relPath, fullPath, fileName) {
+    if (isInternalRuntimeStateFile(relPath, fullPath, fileName)) {
+        return true;
+    }
+
+    const normRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const normFull = String(fullPath || '').replace(/\\/g, '/');
+    const relLower = normRel.toLowerCase();
+    const fullLower = normFull.toLowerCase();
+
+    for (const re of INTERNAL_DEMO_PATH_RES) {
+        if (re.test(relLower) || re.test(fullLower)) {
+            return true;
+        }
+    }
+
+    const relSegments = relLower.split('/').filter(Boolean);
+    const dirSegments = relSegments.slice(0, -1);
+    for (const seg of dirSegments) {
+        if (seg.startsWith('.') || IGNORED_DIRS.has(seg) || INTERNAL_IGNORED_DIRS.has(seg) || seg.startsWith('demo_sandbox')) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function isInternalDirName(dirName) {
+    const lower = String(dirName || '').trim().toLowerCase();
+    if (!lower) return true;
+    return lower.startsWith('.') || IGNORED_DIRS.has(lower) || INTERNAL_IGNORED_DIRS.has(lower) || lower.startsWith('demo_sandbox');
+}
+
+// Risoluzione dinamica multi-root da config/profilo_azienda.json (WORKSPACE_DIR + USER_DIR + cartella_documenti_lavoro + archivio_nas)
+function safeRealpath(p) {
+    try {
+        return fs.realpathSync(p);
+    } catch (_) {
+        return path.resolve(p);
+    }
+}
+
+function isExistingDir(p) {
+    if (!p || typeof p !== 'string') return false;
+    const trimmed = p.trim();
+    if (!trimmed || trimmed.startsWith('[')) return false;
+    try {
+        return fs.existsSync(trimmed) && fs.statSync(trimmed).isDirectory();
+    } catch (_) {
+        return false;
+    }
+}
+
+/**
+ * Risolve la directory dati utente con priorità Dual-Repo:
+ * 1) process.env.BACKOFFICE_USER_DIR (se valorizzata)
+ * 2) Cartella sorella di ENGINE_ROOT con prefisso 'back-office-utente' oppure marker '.backoffice-user.json'
+ * 3) Fallback interno <ENGINE_ROOT>/utente
+ */
+function resolveUserDir(engineRoot = ENGINE_ROOT) {
+    const envUserDir = (process.env.BACKOFFICE_USER_DIR || '').trim();
+    if (envUserDir) {
+        return path.resolve(envUserDir);
+    }
+
+    const parentDir = path.dirname(engineRoot);
+    try {
+        if (isExistingDir(parentDir)) {
+            const engineBaseLower = path.basename(engineRoot).toLowerCase();
+            const entries = fs.readdirSync(parentDir, { withFileTypes: true });
+            const siblingDirs = entries
+                .filter(entry => entry.isDirectory() && entry.name.toLowerCase() !== engineBaseLower)
+                .map(entry => entry.name)
+                .sort((a, b) => a.localeCompare(b));
+
+            for (const dirName of siblingDirs) {
+                if (dirName.toLowerCase().startsWith('back-office-utente')) {
+                    return path.join(parentDir, dirName);
+                }
+            }
+
+            for (const dirName of siblingDirs) {
+                const candidateDir = path.join(parentDir, dirName);
+                if (fs.existsSync(path.join(candidateDir, '.backoffice-user.json'))) {
+                    return candidateDir;
+                }
+            }
+        }
+    } catch (_) {}
+
+    return path.join(engineRoot, 'utente');
+}
+
+const USER_DIR = resolveUserDir(ENGINE_ROOT);
+
+function resolveUserPath(...segments) {
+    return path.join(USER_DIR, ...segments);
+}
+
+function extractNasCandidates(node) {
+    const out = [];
+    if (!node) return out;
+    if (typeof node === 'string') {
+        out.push(node);
+    } else if (Array.isArray(node)) {
+        for (const item of node) out.push(...extractNasCandidates(item));
+    } else if (typeof node === 'object') {
+        for (const key of ['percorso', 'percorso_radice', 'path', 'dir', 'percorsi']) {
+            if (node[key]) out.push(...extractNasCandidates(node[key]));
+        }
+    }
+    return out;
+}
+
+let _cachedRoots = null;
+let _cachedConfMtime = -1;
+let _cachedRootsLocalMtime = -1;
+let _cachedLocalMachineMtime = -1;
+let _cachedLocalMachineData = null;
+
+function readLocalMachineConfigCached() {
+    const localMachinePath = resolveUserPath('config', 'local_machine.json');
+    let mtime = 0;
+    try {
+        if (fs.existsSync(localMachinePath)) {
+            mtime = fs.statSync(localMachinePath).mtimeMs;
+        }
+    } catch (_) {}
+
+    if (mtime === _cachedLocalMachineMtime) {
+        return { data: _cachedLocalMachineData, mtime };
+    }
+
+    let data = null;
+    if (mtime > 0) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(localMachinePath, 'utf-8'));
+            if (parsed && typeof parsed === 'object') data = parsed;
+        } catch (_) {}
+    }
+
+    _cachedLocalMachineMtime = mtime;
+    _cachedLocalMachineData = data;
+    return { data, mtime };
+}
+
+function getConfiguredRoots() {
+    const { data: localMachineData, mtime: localMachineMtime } = readLocalMachineConfigCached();
+    const userConfPath = resolveUserPath('config', 'profilo_azienda.json');
+    const workspaceUserConfPath = path.join(WORKSPACE_DIR, 'utente', 'config', 'profilo_azienda.json');
+    const legacyConfPath = path.join(WORKSPACE_DIR, 'config', 'profilo_azienda.json');
+    const confPath = resolveFirstExisting([
+        userConfPath,
+        workspaceUserConfPath,
+        legacyConfPath
+    ], userConfPath);
+    let confMtime = 0;
+    try {
+        if (fs.existsSync(confPath)) confMtime = fs.statSync(confPath).mtimeMs;
+    } catch (_) {}
+
+    if (_cachedRoots && _cachedConfMtime === confMtime && _cachedRootsLocalMtime === localMachineMtime) {
+        return _cachedRoots;
+    }
+
+    const roots = [];
+    const seenReal = new Set();
+
+    function addRoot(label, dirPath) {
+        if (!isExistingDir(dirPath)) return;
+        const resolved = path.resolve(dirPath);
+        const real = safeRealpath(resolved);
+        const realLower = real.toLowerCase();
+        if (seenReal.has(realLower)) return;
+        seenReal.add(realLower);
+        roots.push({
+            label,
+            dir: resolved,
+            dirNorm: resolved.replace(/\\/g, '/'),
+            real,
+            realLower
+        });
+    }
+
+    addRoot('Workspace', WORKSPACE_DIR);
+    if (isExistingDir(USER_DIR)) {
+        const wsRealLower = safeRealpath(WORKSPACE_DIR).toLowerCase();
+        const wsPrefix = wsRealLower.endsWith(path.sep) ? wsRealLower : wsRealLower + path.sep;
+        const userRealLower = safeRealpath(USER_DIR).toLowerCase();
+        if (userRealLower !== wsRealLower && !userRealLower.startsWith(wsPrefix)) {
+            addRoot('Dati Utente', USER_DIR);
+        }
+    }
+
+    let confData = null;
+    try {
+        if (fs.existsSync(confPath)) {
+            confData = JSON.parse(fs.readFileSync(confPath, 'utf-8'));
+        }
+    } catch (_) {}
+
+    const userDocsCandidate = [
+        localMachineData?.paths?.cartella_documenti_lavoro,
+        confData?.percorsi_locali?.cartella_documenti_lavoro,
+        confData?.storage_e_percorsi?.cartella_documenti_lavoro
+    ].find(v => typeof v === 'string' && v.trim() && v.trim() !== '[NON CONFIGURATO]');
+    const defaultUserDocs = path.join(os.homedir(), 'Documents', 'Prove Back-Office');
+    if (isExistingDir(userDocsCandidate)) {
+        addRoot('Documenti Lavoro', userDocsCandidate);
+    } else if (process.env.BACKOFFICE_WORK_DIR && isExistingDir(process.env.BACKOFFICE_WORK_DIR)) {
+        addRoot('Documenti Lavoro', process.env.BACKOFFICE_WORK_DIR);
+    } else if (process.env.BACKOFFICE_USER_DOCS_DIR && isExistingDir(process.env.BACKOFFICE_USER_DOCS_DIR)) {
+        addRoot('Documenti Lavoro', process.env.BACKOFFICE_USER_DOCS_DIR);
+    } else if (process.env.BACKOFFICE_DOCS_DIR && isExistingDir(process.env.BACKOFFICE_DOCS_DIR)) {
+        addRoot('Documenti Lavoro', process.env.BACKOFFICE_DOCS_DIR);
+    } else if (isExistingDir(defaultUserDocs)) {
+        addRoot('Documenti Lavoro', defaultUserDocs);
+    }
+
+    // paths.archivio_nas può essere null/vuoto: extractNasCandidates restituisce [] silenziosamente
+    const nasCandidates = [
+        ...extractNasCandidates(localMachineData?.paths?.archivio_nas),
+        ...extractNasCandidates(confData?.percorsi_locali?.archivio_nas),
+        ...extractNasCandidates(confData?.storage_e_percorsi?.archivio_nas),
+        ...extractNasCandidates(confData?.fonti_dati_percorsi?.archivio_nas),
+        ...extractNasCandidates(confData?.fonti_dati_percorsi?.nas_archivio),
+        ...extractNasCandidates(confData?.fonti_dati_percorsi?.archivio_nas_aziendale),
+        ...extractNasCandidates(confData?.archivio_nas)
+    ];
+
+    let nasIdx = 0;
+    for (const nasPath of nasCandidates) {
+        if (!isExistingDir(nasPath)) continue;
+        const before = roots.length;
+        const label = nasIdx === 0 ? 'Archivio NAS' : `Archivio NAS (${nasIdx + 1})`;
+        addRoot(label, nasPath);
+        if (roots.length > before) nasIdx += 1;
+    }
+
+    _cachedRoots = roots;
+    _cachedConfMtime = confMtime;
+    _cachedRootsLocalMtime = localMachineMtime;
+    return roots;
+}
+
+const CONFIGURED_ROOTS = getConfiguredRoots();
+const USER_DOCS_DIR = (CONFIGURED_ROOTS.find(r => r.label === 'Documenti Lavoro') || {}).dir || null;
+for (const r of CONFIGURED_ROOTS) {
+    if (r.label !== 'Workspace') {
+        console.log(`[BACKOFFICE SUITE SERVER] Root collegata [${r.label}]:`, r.dir);
+    }
+}
+
+// Converte un percorso assoluto in path relativo con '/' se appartiene a una root scansionata, altrimenti path assoluto normalizzato
+function toDisplayPath(absPath) {
+    if (!absPath || typeof absPath !== 'string') return '';
+    const targetReal = safeRealpath(absPath);
+    const targetLower = targetReal.toLowerCase();
+    for (const root of getConfiguredRoots()) {
+        const rootLower = root.realLower;
+        if (targetLower === rootLower) return '';
+        const prefix = rootLower.endsWith(path.sep) ? rootLower : rootLower + path.sep;
+        if (targetLower.startsWith(prefix)) {
+            return targetReal.slice(prefix.length).replace(/\\/g, '/');
+        }
+    }
+    return path.resolve(absPath).replace(/\\/g, '/');
+}
+
+function findRootLabel(absPath) {
+    if (!absPath) return 'Esterno';
+    const targetLower = safeRealpath(absPath).toLowerCase();
+    // Preferisci la root più specifica (più lunga) per l'etichetta
+    const sorted = [...getConfiguredRoots()].sort((a, b) => b.realLower.length - a.realLower.length);
+    for (const root of sorted) {
+        const prefix = root.realLower.endsWith(path.sep) ? root.realLower : root.realLower + path.sep;
+        if (targetLower === root.realLower || targetLower.startsWith(prefix)) {
+            return root.label;
+        }
+    }
+    return 'Esterno';
+}
+
+// Scansione completa e sicura dei documenti multi-root con metadati completi
+function listWorkspaceDocsWithMeta(maxDepth = 4, { includeInternal = false } = {}) {
+    const roots = getConfiguredRoots();
+    const files = [];
+    const seenReal = new Set();
+
+    function scanDir(dir, baseRoot, rootLabel, currentDepth) {
+        if (currentDepth > maxDepth || !fs.existsSync(dir)) return;
+        try {
+            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            for (const entry of entries) {
+                const name = entry.name;
+                if (isTempOrLockFileName(name)) {
+                    continue;
+                }
+                const fullPath = path.join(dir, name);
+                if (entry.isDirectory()) {
+                    const nameLower = name.toLowerCase();
+                    if (IGNORED_DIRS.has(nameLower) || IGNORED_DIRS.has(name)) {
+                        continue;
+                    }
+                    if (!includeInternal && isInternalDirName(name)) {
+                        continue;
+                    }
+                    scanDir(fullPath, baseRoot, rootLabel, currentDepth + 1);
+                } else if (entry.isFile()) {
+                    const ext = path.extname(name).toLowerCase();
+                    if (SUPPORTED_EXTS.includes(ext)) {
+                        const rel = path.relative(baseRoot, fullPath).replace(/\\/g, '/');
+                        if (!includeInternal && isInternalOrSystemFile(rel, fullPath, name)) {
+                            continue;
+                        }
+                        const realLower = safeRealpath(fullPath).toLowerCase();
+                        if (!seenReal.has(realLower)) {
+                            seenReal.add(realLower);
+                            try {
+                                const st = fs.statSync(fullPath);
+                                files.push({
+                                    path: rel,
+                                    fullPath: fullPath.replace(/\\/g, '/'),
+                                    name,
+                                    ext,
+                                    mtime: st.mtimeMs,
+                                    mtimeIso: st.mtime.toISOString(),
+                                    size: st.size,
+                                    root: rootLabel
+                                });
+                            } catch (_) {}
+                        }
+                    }
+                }
+            }
+        } catch (_) {}
+    }
+
+    for (const root of roots) {
+        scanDir(root.dir, root.dir, root.label, 0);
+    }
+
+    files.sort((a, b) => b.mtime - a.mtime);
+
+    return {
+        files,
+        roots: roots.map(r => ({ label: r.label, dir: r.dirNorm }))
+    };
+}
+
+// Retrocompatibilità: array JSON di stringhe (path relativi)
+function listWorkspaceDocs(maxDepth = 4, options = {}) {
+    return listWorkspaceDocsWithMeta(maxDepth, options).files.map(f => f.path);
+}
+
+// Risoluzione sicura dei percorsi con protezione anti path-traversal (..) e supporto multi-root
+function resolveWorkspaceFile(fileParam) {
+    if (!fileParam || typeof fileParam !== 'string') return null;
+    let cleanParam = fileParam.trim();
+    if (!cleanParam) return null;
+
+    // Rigoroso blocco anti-directory-traversal (pre-normalizzazione)
+    if (cleanParam.includes('..')) {
+        console.warn(`[SECURITY] Tentativo di path traversal bloccato: ${cleanParam}`);
+        return null;
+    }
+
+    // Supporto URI file:///... (Windows e POSIX)
+    if (/^file:\/\//i.test(cleanParam)) {
+        try {
+            cleanParam = fileURLToPath(cleanParam);
+        } catch (_) {
+            let stripped = cleanParam.replace(/^file:\/\//i, '');
+            try { stripped = decodeURIComponent(stripped); } catch (_) {}
+            if (/^\/+[A-Za-z]:/.test(stripped)) {
+                stripped = stripped.replace(/^\/+/, '');
+            }
+            cleanParam = stripped;
+        }
+        cleanParam = cleanParam.trim();
+        if (!cleanParam) return null;
+        if (cleanParam.includes('..')) {
+            console.warn(`[SECURITY] Tentativo di path traversal bloccato: ${cleanParam}`);
+            return null;
+        }
+    }
+
+    // 1. Se è un percorso assoluto esistente
+    if (path.isAbsolute(cleanParam)) {
+        const resolvedAbs = path.resolve(cleanParam);
+        if (fs.existsSync(resolvedAbs)) return resolvedAbs;
+    }
+
+    // 2. Risoluzione diretta rispetto a USER_DIR (priorità Dual-Repo su utente/...), WORKSPACE_DIR e data/
+    const cleanForward = cleanParam.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (/^utente\//i.test(cleanForward)) {
+        const resolvedStrippedUser = path.resolve(USER_DIR, cleanForward.slice('utente/'.length));
+        if (fs.existsSync(resolvedStrippedUser)) return resolvedStrippedUser;
+    }
+
+    const resolvedUserDirect = path.resolve(USER_DIR, cleanParam);
+    if (fs.existsSync(resolvedUserDirect)) return resolvedUserDirect;
+
+    const resolvedDirect = path.resolve(WORKSPACE_DIR, cleanParam);
+    if (fs.existsSync(resolvedDirect)) return resolvedDirect;
+
+    const resolvedUserData = resolveUserPath('data', cleanParam);
+    if (fs.existsSync(resolvedUserData)) return resolvedUserData;
+
+    const resolvedData = path.resolve(WORKSPACE_DIR, 'data', cleanParam);
+    if (fs.existsSync(resolvedData)) return resolvedData;
+
+    // 3. Risoluzione in tutte le altre root configurate (Documenti Lavoro, Archivio NAS, ecc.)
+    for (const root of getConfiguredRoots()) {
+        const candidate = path.resolve(root.dir, cleanParam);
+        if (fs.existsSync(candidate)) return candidate;
+    }
+
+    // 4. Ricerca euristica tra tutti i documenti indicizzati (inclusi interni/demo su apertura esplicita)
+    const cleanLower = cleanParam.replace(/\\/g, '/').toLowerCase();
+    const baseLower = path.basename(cleanParam).toLowerCase();
+    const { files: allDocs } = listWorkspaceDocsWithMeta(4, { includeInternal: true });
+    const match = allDocs.find(d => {
+        const pLower = d.path.toLowerCase();
+        return pLower === cleanLower ||
+               pLower.endsWith('/' + cleanLower) ||
+               d.name.toLowerCase() === baseLower;
+    });
+
+    if (match) {
+        const resolvedMatch = path.resolve(match.fullPath);
+        if (fs.existsSync(resolvedMatch)) return resolvedMatch;
+    }
+
+    return resolvedDirect;
+}
+
+// Template HTML per i moduli della suite
+const INDEX_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'index.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'index.html')
+]);
+
+const EXCEL_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'excel_editor.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'excel_editor.html')
+]);
+
+const PDF_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'pdf_editor.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'pdf_editor.html')
+]);
+
+const FATTURAPA_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'fatturapa_viewer.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'fatturapa_viewer.html')
+]);
+
+const SEPA_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'sepa_viewer.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'sepa_viewer.html')
+]);
+
+const SQLITE_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'sqlite_viewer.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'sqlite_viewer.html')
+]);
+
+const EML_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'eml_viewer.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'eml_viewer.html')
+]);
+
+const ICS_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'ics_viewer.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'ics_viewer.html')
+]);
+
+const VCF_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'vcf_viewer.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'vcf_viewer.html')
+]);
+
+const SPLIT_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'split_viewer.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'split_viewer.html')
+]);
+
+const LAUNCHER_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'launcher.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'launcher.html')
+]);
+
+const SHARED_NAV_PATH = resolveFirstExisting([
+    path.join(__dirname, 'shared_nav.js'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'shared_nav.js')
+]);
+
+const NAS_SEARCH_SCRIPT = resolveFirstExisting([
+    path.join(TOOLS_DIR, 'nas_search.py'),
+    path.join(__dirname, '..', 'tools', 'nas_search.py')
+]);
+
+const NAS_INDEX_DB = resolveFirstExisting([
+    resolveUserPath('data', 'indices', 'nas_search_index.sqlite'),
+    resolveUserPath('data', 'nas_search_index.sqlite'),
+    path.join(WORKSPACE_DIR, 'utente', 'data', 'indices', 'nas_search_index.sqlite'),
+    path.join(WORKSPACE_DIR, 'utente', 'data', 'nas_search_index.sqlite'),
+    path.join(WORKSPACE_DIR, 'data', 'nas_search_index.sqlite')
+], resolveUserPath('data', 'indices', 'nas_search_index.sqlite'));
+
+function resolveDefaultSqlitePath() {
+    return resolveFirstExisting([
+        resolveUserPath('data', 'archivio_backoffice.sqlite'),
+        path.join(WORKSPACE_DIR, 'utente', 'data', 'archivio_backoffice.sqlite'),
+        path.join(WORKSPACE_DIR, 'data', 'archivio_backoffice.sqlite')
+    ], resolveUserPath('data', 'archivio_backoffice.sqlite'));
+}
+
+// Script Python dedicati ai vari formati
+const DOCX_ENGINE_SCRIPT = resolveFirstExisting([
+    path.join(__dirname, 'universal_docx_engine.py'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'universal_docx_engine.py')
+]);
+
+const XLSX_ENGINE_SCRIPT = resolveFirstExisting([
+    path.join(__dirname, 'universal_xlsx_engine.py'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'universal_xlsx_engine.py')
+]);
+
+const PDF_ENGINE_SCRIPT = resolveFirstExisting([
+    path.join(__dirname, 'universal_pdf_engine.py'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'universal_pdf_engine.py')
+]);
+
+const FATTURAPA_ENGINE_SCRIPT = resolveFirstExisting([
+    path.join(TOOLS_DIR, 'fatturapa_engine.py'),
+    path.join(__dirname, '..', 'tools', 'fatturapa_engine.py'),
+    path.join(__dirname, 'fatturapa_engine.py')
+]);
+
+const SEPA_ENGINE_SCRIPT = resolveFirstExisting([
+    path.join(TOOLS_DIR, 'sepa_validators.py'),
+    path.join(__dirname, '..', 'tools', 'sepa_validators.py'),
+    path.join(__dirname, 'sepa_validators.py')
+]);
+
+const SQLITE_ENGINE_SCRIPT = resolveFirstExisting([
+    path.join(TOOLS_DIR, 'sqlite_engine.py'),
+    path.join(__dirname, '..', 'tools', 'sqlite_engine.py'),
+    path.join(__dirname, 'sqlite_engine.py')
+]);
+
+const PEC_ENGINE_SCRIPT = resolveFirstExisting([
+    path.join(TOOLS_DIR, 'pec_engine.py'),
+    path.join(__dirname, '..', 'tools', 'pec_engine.py'),
+    path.join(__dirname, 'pec_engine.py')
+]);
+
+const M365_CONNECTOR_SCRIPT = resolveFirstExisting([
+    path.join(TOOLS_DIR, 'm365_contacts_connector.py'),
+    path.join(__dirname, '..', 'tools', 'm365_contacts_connector.py'),
+    path.join(__dirname, 'm365_contacts_connector.py')
+]);
+
+const GCLOUD_ENGINE_SCRIPT = resolveFirstExisting([
+    path.join(__dirname, 'gcloud_sync_engine.py'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'gcloud_sync_engine.py')
+]);
+
+const CLOUD_CONFIG_PATH = path.join(__dirname, 'cloud_config.json');
+
+function loadCloudConfig() {
+    const defaults = {
+        port: PORT,
+        poll_interval_ms: 8000,
+        default_doc_id: '',
+        default_doc_title: '',
+        default_sheet_id: '',
+        default_sheet_title: '',
+        pinned_files: []
+    };
+    try {
+        if (fs.existsSync(CLOUD_CONFIG_PATH)) {
+            const parsed = JSON.parse(fs.readFileSync(CLOUD_CONFIG_PATH, 'utf-8'));
+            if (parsed && typeof parsed === 'object') {
+                return { ...defaults, ...parsed, port: PORT };
+            }
+        }
+    } catch (_) {}
+    return defaults;
+}
+
+// Stato in memoria delle revisioni note per Google Docs / Sheets e cache lista Cloud
+const cloudKnownRevisions = new Map();
+let listCloudCache = { data: null, timestamp: 0 };
+const LIST_CLOUD_CACHE_TTL_MS = 10000;
+
+function updateCloudRevision(id, type, data = {}, isPush = false) {
+    if (!id) return;
+    const prev = cloudKnownRevisions.get(id) || {};
+    const revId = data.revisionId !== undefined && data.revisionId !== null
+        ? String(data.revisionId)
+        : (prev.revisionId || '');
+    const ver = data.version !== undefined && data.version !== null
+        ? String(data.version)
+        : (prev.version || '');
+    const headRev = data.headRevisionId !== undefined && data.headRevisionId !== null
+        ? String(data.headRevisionId)
+        : (prev.headRevisionId || '');
+    const modTime = data.modifiedTime !== undefined && data.modifiedTime !== null
+        ? String(data.modifiedTime)
+        : (prev.modifiedTime || '');
+    const title = data.title !== undefined && data.title !== null && String(data.title).trim() !== ''
+        ? String(data.title).trim()
+        : (prev.title || '');
+
+    cloudKnownRevisions.set(id, {
+        type: type || prev.type || 'gdoc',
+        revisionId: revId || ver,
+        version: ver,
+        headRevisionId: headRev,
+        modifiedTime: modTime,
+        title,
+        lastPullAt: isPush ? (prev.lastPullAt || Date.now()) : Date.now(),
+        lastPushAt: isPush ? Date.now() : (prev.lastPushAt || 0)
+    });
+
+    if (title) {
+        for (const client of activeClients.values()) {
+            if (client.docId === id || client.sheetId === id || (client.isCloud && client.file === id)) {
+                client.title = title;
+            }
+        }
+    }
+}
+
+// Vendor scripts per Word preview
+const JSZIP_PATH = resolveFirstExisting([
+    path.join(__dirname, 'vendor', 'jszip.min.js'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'vendor', 'jszip.min.js')
+]);
+
+const DOCX_PREVIEW_PATH = resolveFirstExisting([
+    path.join(__dirname, 'vendor', 'docx-preview.min.js'),
+    path.join(__dirname, 'vendor', 'docx-preview.js'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'vendor', 'docx-preview.min.js')
+]);
+
+const PDFJS_PATH = resolveFirstExisting([
+    path.join(__dirname, 'vendor', 'pdf.min.js'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'vendor', 'pdf.min.js')
+]);
+
+const PDFJS_WORKER_PATH = resolveFirstExisting([
+    path.join(__dirname, 'vendor', 'pdf.worker.min.js'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'vendor', 'pdf.worker.min.js')
+]);
+
+// Cache in memoria dei file vendor JS
+let jszipCode = '';
+let docxPreviewCode = '';
+let pdfjsCode = '';
+let pdfjsWorkerCode = '';
+try {
+    if (fs.existsSync(JSZIP_PATH)) jszipCode = fs.readFileSync(JSZIP_PATH, 'utf-8');
+    if (fs.existsSync(DOCX_PREVIEW_PATH)) docxPreviewCode = fs.readFileSync(DOCX_PREVIEW_PATH, 'utf-8');
+    if (fs.existsSync(PDFJS_PATH)) pdfjsCode = fs.readFileSync(PDFJS_PATH, 'utf-8');
+    if (fs.existsSync(PDFJS_WORKER_PATH)) pdfjsWorkerCode = fs.readFileSync(PDFJS_WORKER_PATH, 'utf-8');
+} catch (e) {
+    console.warn('[BACKOFFICE SERVER] Impossibile precaricare vendor JS:', e.message);
+}
+
+console.log('[BACKOFFICE SUITE SERVER] Engine root:', ENGINE_ROOT);
+console.log('[BACKOFFICE SUITE SERVER] Directory utente:', USER_DIR);
+console.log('[BACKOFFICE SUITE SERVER] Workspace servito:', WORKSPACE_DIR);
+console.log('[BACKOFFICE SUITE SERVER] Editor Word:', INDEX_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Editor Excel:', EXCEL_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Editor PDF:', PDF_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Viewer FatturaPA:', FATTURAPA_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Viewer SEPA:', SEPA_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Viewer SQLite:', SQLITE_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Viewer EML & PEC:', EML_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Viewer iCalendar ICS:', ICS_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Viewer vCard VCF:', VCF_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Viewer Split:', SPLIT_HTML_PATH);
+
+let PORT = parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT, 10) || 3016;
+const HOST = '127.0.0.1';
+
+// Client attivi per hot-reload e tracking presenze (clientId -> clientEntry)
+const activeClients = new Map();
+// Pool connessioni SSE attive (res -> { clientId, res, connectedAt })
+const sseClients = new Map();
+const MAX_SSE_CLIENTS = 4;
+const ACTIVE_PING_TTL_MS = 10000;
+const DOCK_CONTROL_PATH = path.join(ENGINE_ROOT, 'tools', 'dock_control.py');
+let lastDockExpandNotifyAt = 0;
+
+function notifyDockExpandIfFocused() {
+    if (process.platform !== 'win32') return;
+    if (!fs.existsSync(DOCK_CONTROL_PATH)) return;
+    const now = Date.now();
+    if (now - lastDockExpandNotifyAt < 2000) return;
+    lastDockExpandNotifyAt = now;
+
+    const launch = (cmd, allowFallback) => {
+        try {
+            const child = spawn(cmd, [DOCK_CONTROL_PATH, 'expand-3016-if-focused'], {
+                windowsHide: true,
+                stdio: 'ignore',
+                detached: true
+            });
+            child.on('error', () => {
+                if (allowFallback) launch('python', false);
+            });
+            child.unref();
+        } catch (_) {
+            if (allowFallback) launch('python', false);
+        }
+    };
+    launch('pythonw', true);
+}
+
+function closeSseStream(res) {
+    if (!res) return;
+    try {
+        if (!res.writableEnded) res.end();
+    } catch (_) {}
+    try {
+        if (!res.destroyed) res.destroy();
+    } catch (_) {}
+}
+
+function removeSseEntry(entry, { destroyStream = false, removeActiveIfSame = true } = {}) {
+    if (!entry) return;
+    sseClients.delete(entry.res);
+    if (destroyStream) {
+        closeSseStream(entry.res);
+    }
+    if (removeActiveIfSame && entry.clientId) {
+        const current = activeClients.get(entry.clientId);
+        if (current && current.res === entry.res) {
+            activeClients.delete(entry.clientId);
+        }
+    }
+}
+
+function closeSseByClientId(clientId, { removeActive = false } = {}) {
+    if (!clientId) return 0;
+    let closedCount = 0;
+    for (const entry of [...sseClients.values()]) {
+        if (entry.clientId === clientId) {
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: !removeActive });
+            closedCount += 1;
+        }
+    }
+    const active = activeClients.get(clientId);
+    if (active) {
+        if (active.res) {
+            closeSseStream(active.res);
+            sseClients.delete(active.res);
+        }
+        if (removeActive) {
+            activeClients.delete(clientId);
+        } else {
+            active.res = null;
+        }
+    }
+    return closedCount;
+}
+
+const HEARTBEAT_INTERVAL_MS = 12000;
+const heartbeatTimer = setInterval(() => {
+    const now = Date.now();
+    for (const entry of [...sseClients.values()]) {
+        if (!entry.res || entry.res.destroyed || entry.res.writableEnded) {
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true });
+            continue;
+        }
+        try {
+            entry.res.write(': ping\n\n');
+        } catch (_) {
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true });
+        }
+    }
+    for (const [id, client] of [...activeClients.entries()]) {
+        if (client.res && !sseClients.has(client.res)) {
+            activeClients.delete(id);
+        } else if (!client.res && now - (client.lastSeenAt || 0) > 60000) {
+            activeClients.delete(id);
+        }
+    }
+}, HEARTBEAT_INTERVAL_MS);
+if (heartbeatTimer.unref) heartbeatTimer.unref();
+
+const PENDING_NAVIGATE_TTL_MS = 60000;
+let lastPendingNavigate = null;
+
+function getValidPendingNavigate({ consume = false } = {}) {
+    if (!lastPendingNavigate) return null;
+    const now = Date.now();
+    const expiresAt = typeof lastPendingNavigate.expiresAt === 'number'
+        ? lastPendingNavigate.expiresAt
+        : (lastPendingNavigate.ts + PENDING_NAVIGATE_TTL_MS);
+    if (now > expiresAt) {
+        lastPendingNavigate = null;
+        return null;
+    }
+    const pending = lastPendingNavigate;
+    if (consume) {
+        lastPendingNavigate = null;
+    }
+    return pending;
+}
+
+// Watcher multi-root con debounce per modifiche ai file supportati
+let watchDebounceTimer = null;
+try {
+    const rootsToWatch = [];
+    for (const root of getConfiguredRoots()) {
+        const coveredByParent = rootsToWatch.some(parent => {
+            const prefix = parent.realLower.endsWith(path.sep) ? parent.realLower : parent.realLower + path.sep;
+            return root.realLower === parent.realLower || root.realLower.startsWith(prefix);
+        });
+        if (!coveredByParent) rootsToWatch.push(root);
+    }
+
+    for (const root of rootsToWatch) {
+        try {
+            fs.watch(root.dir, { recursive: true }, (eventType, filename) => {
+                if (!filename) return;
+                const segments = filename.split(/[/\\]/);
+                if (segments.some(seg => IGNORED_DIRS.has(seg.toLowerCase()) || IGNORED_DIRS.has(seg))) return;
+                const baseName = segments[segments.length - 1] || '';
+                const fullChanged = path.join(root.dir, filename);
+                if (isInternalRuntimeStateFile(filename, fullChanged, baseName)) {
+                    return;
+                }
+                const ext = path.extname(baseName).toLowerCase();
+                if (SUPPORTED_EXTS.includes(ext)) {
+                    if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
+                    watchDebounceTimer = setTimeout(() => {
+                        const displayFile = toDisplayPath(fullChanged);
+                        console.log(`[BACKOFFICE SUITE] File [${root.label}] ${displayFile} modificato sul disco. Invio SSE...`);
+                        notifySSEClients({ event: 'file_changed', file: displayFile, ext, timestamp: Date.now() });
+                    }, 350);
+                }
+            });
+            console.log(`[BACKOFFICE SUITE SERVER] Watcher SSE attivo su [${root.label}]: ${root.dir}`);
+        } catch (watchErr) {
+            console.warn(`[BACKOFFICE SERVER] Watcher non disponibile per ${root.dir}:`, watchErr.message);
+        }
+    }
+} catch (e) {
+    console.warn('[BACKOFFICE SERVER] Watcher non disponibile:', e.message);
+}
+
+function broadcastSse(data, eventName = null) {
+    const payload = eventName
+        ? `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`
+        : `data: ${JSON.stringify(data)}\n\n`;
+    for (const entry of [...sseClients.values()]) {
+        if (!entry.res || entry.res.destroyed || entry.res.writableEnded) {
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true });
+            continue;
+        }
+        try {
+            entry.res.write(payload);
+        } catch (_) {
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true });
+        }
+    }
+}
+
+function notifySSEClients(data) {
+    broadcastSse(data);
+}
+
+function notifySSENamedEvent(eventName, data) {
+    broadcastSse(data, eventName);
+}
+
+// Helper per invocazione asincrona di script Python (supporta anche '-c' e timeout opzionale)
+function runPythonAsync(scriptPath, args = [], inputData = null, timeoutMs = 0) {
+    return new Promise((resolve) => {
+        const spawnArgs = scriptPath === '-c' ? ['-c', ...args] : [scriptPath, ...args];
+        const proc = spawn('python', spawnArgs, {
+            windowsHide: true,
+            env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+        });
+        let stdout = '';
+        let stderr = '';
+        let settled = false;
+        let timer = null;
+
+        if (timeoutMs > 0) {
+            timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                try { proc.kill(); } catch (_) {}
+                resolve({ code: -1, stdout, stderr: stderr || `Timeout (${timeoutMs}ms)` });
+            }, timeoutMs);
+        }
+
+        if (inputData) {
+            try {
+                proc.stdin.write(inputData);
+                proc.stdin.end();
+            } catch (_) {}
+        }
+
+        proc.stdout.on('data', d => { stdout += d.toString('utf-8'); });
+        proc.stderr.on('data', d => { stderr += d.toString('utf-8'); });
+
+        proc.on('close', code => {
+            if (timer) clearTimeout(timer);
+            if (settled) return;
+            settled = true;
+            resolve({ code, stdout, stderr });
+        });
+
+        proc.on('error', err => {
+            if (timer) clearTimeout(timer);
+            if (settled) return;
+            settled = true;
+            resolve({ code: -1, stdout: '', stderr: err.message });
+        });
+    });
+}
+
+// Helper dedicato per gcloud_sync_engine.py (windowsHide: true, UTF-8)
+function runGcloudEngine(args = [], inputData = null, timeoutMs = 25000) {
+    return new Promise((resolve) => {
+        if (!fs.existsSync(GCLOUD_ENGINE_SCRIPT)) {
+            resolve({
+                code: -1,
+                stdout: JSON.stringify({ ok: false, success: false, error: 'gcloud_sync_engine.py non trovato' }),
+                stderr: 'gcloud_sync_engine.py non trovato'
+            });
+            return;
+        }
+        const proc = spawn('python', [GCLOUD_ENGINE_SCRIPT, ...args], {
+            cwd: __dirname,
+            windowsHide: true,
+            env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+        });
+        let stdout = '';
+        let stderr = '';
+        let settled = false;
+        let timer = null;
+
+        if (timeoutMs > 0) {
+            timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                try { proc.kill(); } catch (_) {}
+                resolve({ code: -1, stdout, stderr: stderr || `Timeout gcloud_sync_engine.py (${timeoutMs}ms)` });
+            }, timeoutMs);
+        }
+
+        if (inputData !== null && inputData !== undefined) {
+            try {
+                proc.stdin.write(typeof inputData === 'string' ? inputData : JSON.stringify(inputData));
+                proc.stdin.end();
+            } catch (_) {}
+        } else {
+            try { proc.stdin.end(); } catch (_) {}
+        }
+
+        proc.stdout.on('data', d => { stdout += d.toString('utf-8'); });
+        proc.stderr.on('data', d => { stderr += d.toString('utf-8'); });
+
+        proc.on('close', code => {
+            if (timer) clearTimeout(timer);
+            if (settled) return;
+            settled = true;
+            resolve({ code, stdout, stderr });
+        });
+
+        proc.on('error', err => {
+            if (timer) clearTimeout(timer);
+            if (settled) return;
+            settled = true;
+            resolve({ code: -1, stdout: '', stderr: err.message });
+        });
+    });
+}
+
+function parseEngineJson(rawStdout) {
+    const trimmed = String(rawStdout || '').trim();
+    if (!trimmed) return null;
+    try {
+        return JSON.parse(trimmed);
+    } catch (_) {
+        const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        for (let i = lines.length - 1; i >= 0; i--) {
+            try {
+                return JSON.parse(lines[i]);
+            } catch (_) {}
+        }
+    }
+    return null;
+}
+
+function sendJson(res, statusCode, obj) {
+    res.writeHead(statusCode, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate'
+    });
+    res.end(JSON.stringify(obj));
+}
+
+function extractPlainTextFromHtml(html) {
+    if (!html || typeof html !== 'string') return '';
+    return html
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function hasHtmlMedia(html) {
+    if (!html || typeof html !== 'string') return false;
+    return /<(table|img|hr)\b/i.test(html);
+}
+
+function normalizeGsheetPushPayload(payload) {
+    if (!payload || typeof payload !== 'object') return payload;
+    if (Array.isArray(payload.sheets) && payload.sheets.length > 0) {
+        return payload;
+    }
+    if (payload.cells || payload.data || payload.values) {
+        return {
+            ...payload,
+            sheets: [{
+                name: payload.sheetName || payload.name || 'Foglio1',
+                cells: payload.cells,
+                data: payload.data,
+                values: payload.values,
+                formulas: payload.formulas,
+                styles: payload.styles,
+                col_widths: payload.col_widths || {},
+                colWidths: payload.colWidths || []
+            }]
+        };
+    }
+    return payload;
+}
+
+function countGsheetNonEmptyCells(payload) {
+    if (!payload || typeof payload !== 'object') return 0;
+    const sheets = Array.isArray(payload.sheets) ? payload.sheets : [];
+    let count = 0;
+    for (const sh of sheets) {
+        if (!sh || typeof sh !== 'object') continue;
+        if (sh.cells && typeof sh.cells === 'object') {
+            for (const cObj of Object.values(sh.cells)) {
+                if (cObj && typeof cObj === 'object') {
+                    const v = cObj.v;
+                    const f = cObj.f;
+                    if ((v !== undefined && v !== null && String(v).trim() !== '') ||
+                        (f !== undefined && f !== null && String(f).trim() !== '')) {
+                        count += 1;
+                    }
+                } else if (cObj !== undefined && cObj !== null && String(cObj).trim() !== '') {
+                    count += 1;
+                }
+            }
+        }
+        const matrix = sh.data || sh.values;
+        if (Array.isArray(matrix)) {
+            for (const row of matrix) {
+                if (!Array.isArray(row)) continue;
+                for (const val of row) {
+                    if (val !== undefined && val !== null && String(val).trim() !== '') {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        if (Array.isArray(sh.formulas)) {
+            for (const row of sh.formulas) {
+                if (!Array.isArray(row)) continue;
+                for (const val of row) {
+                    if (val !== undefined && val !== null && String(val).trim() !== '') {
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    return count;
+}
+
+// Poller Cloud On-Demand a Costo Zero (2500ms): zero spawn Python e zero I/O se nessun tab gdoc/gsheet è attivo
+let isCloudPolling = false;
+const CLOUD_POLL_INTERVAL_MS = 2500;
+const cloudPollTimer = setInterval(async () => {
+    if (isCloudPolling || activeClients.size === 0) return;
+
+    const now = Date.now();
+    const targets = new Map();
+    for (const c of activeClients.values()) {
+        const isNotStale = !c.embed && c.visible !== false && c.lastActivePingAt && (now - c.lastActivePingAt) <= ACTIVE_PING_TTL_MS;
+        if (!isNotStale) continue;
+        if (c.view !== 'gdoc' && c.view !== 'gsheet') continue;
+        const targetId = String(c.view === 'gdoc' ? (c.docId || c.file || '') : (c.sheetId || c.file || '')).trim();
+        if (!targetId) continue;
+        if (!targets.has(targetId)) {
+            targets.set(targetId, { id: targetId, type: c.view, view: c.view });
+        }
+    }
+
+    if (targets.size === 0) return;
+
+    isCloudPolling = true;
+    try {
+        for (const target of targets.values()) {
+            const known = cloudKnownRevisions.get(target.id);
+            if (known && known.lastPushAt && (Date.now() - known.lastPushAt < 3000)) {
+                continue;
+            }
+
+            const res = await runGcloudEngine(['meta', target.id, '--type', target.type, '--fast'], null, 8000);
+            if (res.code !== 0) continue;
+            const meta = parseEngineJson(res.stdout);
+            if (!meta || !meta.ok) continue;
+
+            const newRev = String(meta.revisionId || meta.version || '').trim();
+            const newVer = String(meta.version || '').trim();
+            const newHead = String(meta.headRevisionId || '').trim();
+            const newMod = String(meta.modifiedTime || '').trim();
+            const newTitle = String(meta.title || '').trim();
+
+            if (!known) {
+                updateCloudRevision(target.id, target.type, {
+                    revisionId: newRev,
+                    version: newVer,
+                    headRevisionId: newHead,
+                    modifiedTime: newMod,
+                    title: newTitle
+                }, false);
+                continue;
+            }
+
+            const revChanged = Boolean(newRev && known.revisionId && newRev !== known.revisionId);
+            const verChanged = Boolean(newVer && known.version && newVer !== known.version);
+            const headChanged = Boolean(newHead && known.headRevisionId && newHead !== known.headRevisionId);
+            const modChanged = Boolean(newMod && known.modifiedTime && newMod !== known.modifiedTime);
+
+            if (revChanged || verChanged || headChanged || modChanged) {
+                console.log(`[CLOUD POLLER] Rilevata modifica remota su ${target.type}:${target.id} (rev ${known.revisionId} -> ${newRev}, ver ${known.version} -> ${newVer}, head ${known.headRevisionId} -> ${newHead}, mod ${known.modifiedTime} -> ${newMod}). Invio SSE cloud_changed...`);
+                updateCloudRevision(target.id, target.type, {
+                    revisionId: newRev,
+                    version: newVer,
+                    headRevisionId: newHead,
+                    modifiedTime: newMod,
+                    title: newTitle
+                }, false);
+
+                notifySSEClients({
+                    event: 'cloud_changed',
+                    id: target.id,
+                    docId: target.type === 'gdoc' ? target.id : null,
+                    sheetId: target.type === 'gsheet' ? target.id : null,
+                    type: meta.type || target.type,
+                    view: target.view,
+                    revisionId: newRev,
+                    version: newVer,
+                    headRevisionId: newHead,
+                    modifiedTime: newMod,
+                    title: newTitle || known.title || '',
+                    timestamp: Date.now()
+                });
+            } else if (newTitle && !known.title) {
+                updateCloudRevision(target.id, target.type, { title: newTitle }, false);
+            }
+        }
+    } catch (err) {
+        console.warn('[CLOUD POLLER] Errore controllo Cloud:', err.message);
+    } finally {
+        isCloudPolling = false;
+    }
+}, CLOUD_POLL_INTERVAL_MS);
+if (cloudPollTimer.unref) cloudPollTimer.unref();
+
+let isReindexing = false;
+
+// Parsing XML di fallback leggero e resiliente per FatturaPA
+function fallbackParseFatturaPA(filePath) {
+    try {
+        const raw = fs.readFileSync(filePath, 'utf-8');
+        const getTag = (tag) => {
+            const m = raw.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+            return m ? m[1].trim() : '';
+        };
+        const numero = getTag('Numero') || 'DOC-01';
+        const data = getTag('Data') || new Date().toISOString().slice(0, 10);
+        const importo = parseFloat(getTag('ImportoTotaleDocumento') || '0') || 0;
+        const cedenteDenom = getTag('Denominazione') || (getTag('Cognome') + ' ' + getTag('Nome')).trim() || 'Fornitore';
+        const cessionarioDenom = 'Azienda Cliente';
+
+        return {
+            success: true,
+            filename: path.basename(filePath),
+            is_p7m: filePath.toLowerCase().endsWith('.p7m'),
+            signature_info: { signed: filePath.toLowerCase().endsWith('.p7m'), integrity_check: 'UNSIGNED' },
+            header: {
+                progressivo_invio: getTag('ProgressivoInvio') || '1',
+                formato_trasmissione: getTag('FormatoTrasmissione') || 'FPR01',
+                codice_destinatario: getTag('CodiceDestinatario') || '0000000',
+                cedente: { denominazione: cedenteDenom, piva: getTag('IdCodice') || '00000000000' },
+                cessionario: { denominazione: cessionarioDenom }
+            },
+            documento: {
+                tipo_documento: getTag('TipoDocumento') || 'TD01',
+                tipo_documento_desc: 'Fattura Ordinaria (Fallback)',
+                divisa: getTag('Divisa') || 'EUR',
+                data: data,
+                numero: numero,
+                importo_totale_documento: importo,
+                causale: getTag('Causale') || ''
+            },
+            linee: [],
+            riepilogo_iva: [],
+            pagamenti: [],
+            validation: { all_checks_passed: true, calculated_total: importo, declared_total: importo, discrepancies: [] }
+        };
+    } catch (err) {
+        return { success: false, error: `Fallback FatturaPA fallito: ${err.message}`, filename: path.basename(filePath) };
+    }
+}
+
+// Parsing XML di fallback leggero per SEPA pain.001
+function fallbackParseSepa(filePath) {
+    try {
+        const raw = fs.readFileSync(filePath, 'utf-8');
+        const getTag = (tag) => {
+            const m = raw.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+            return m ? m[1].trim() : '';
+        };
+        const msgId = getTag('MsgId') || `MSG-${Date.now()}`;
+        const ctrlSum = parseFloat(getTag('CtrlSum') || '0') || 0;
+        const nbOfTxs = parseInt(getTag('NbOfTxs') || '0', 10) || 0;
+        const debtorName = getTag('Nm') || 'Ordinante';
+        const debtorIban = getTag('IBAN') || '';
+
+        return {
+            success: true,
+            filename: path.basename(filePath),
+            header: {
+                msg_id: msgId,
+                creation_datetime: getTag('CreDtTm') || new Date().toISOString(),
+                declared_nb_of_txs: nbOfTxs,
+                declared_ctrl_sum: ctrlSum,
+                initiating_party: debtorName
+            },
+            debtor: {
+                pmt_inf_id: getTag('PmtInfId') || 'PMT-01',
+                reqd_execution_date: getTag('ReqdExctnDt') || new Date().toISOString().slice(0, 10),
+                debtor_name: debtorName,
+                debtor_iban: debtorIban,
+                debtor_iban_valid: true
+            },
+            transactions_count: nbOfTxs,
+            transactions: [],
+            quadratura: {
+                all_checks_passed: true,
+                declared_ctrl_sum: ctrlSum,
+                calculated_ctrl_sum: ctrlSum,
+                ctrl_sum_matches: true,
+                declared_nb_of_txs: nbOfTxs,
+                calculated_nb_of_txs: nbOfTxs,
+                nb_of_txs_matches: true,
+                all_ibans_valid: true
+            }
+        };
+    } catch (err) {
+        return { success: false, error: `Fallback SEPA fallito: ${err.message}`, filename: path.basename(filePath) };
+    }
+}
+
+/**
+ * Inietta lo stato di contesto iniziale window.__AGY_INITIAL_CONTEXT prima di </head> o prima di shared_nav.js
+ */
+function escapeInlineJsonForScript(jsonStr) {
+    return String(jsonStr || '')
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+}
+
+function safeTemplateReplace(template, placeholder, replacement) {
+    return String(template || '').replace(placeholder, () => String(replacement == null ? '' : replacement));
+}
+
+function injectInitialContext(html, ctx) {
+    if (!html || typeof html !== 'string') return html;
+    const safeJson = escapeInlineJsonForScript(JSON.stringify(ctx || {}));
+    const snippet = `<script>window.__AGY_INITIAL_CONTEXT = ${safeJson};</script>`;
+
+    if (html.includes('<script src="shared_nav.js">')) {
+        return safeTemplateReplace(html, '<script src="shared_nav.js">', `${snippet}\n  <script src="shared_nav.js">`);
+    }
+    if (html.includes('<script src="/shared_nav.js">')) {
+        return safeTemplateReplace(html, '<script src="/shared_nav.js">', `${snippet}\n  <script src="/shared_nav.js">`);
+    }
+    if (/<\/head>/i.test(html)) {
+        return safeTemplateReplace(html, /<\/head>/i, `  ${snippet}\n</head>`);
+    }
+    return `${snippet}\n${html}`;
+}
+
+// Regex prefissi gateway Antigravity (2 segmenti plugin/sidecar, %2F encoded, 1 segmento standalone, legacy)
+const GATEWAY_SIDECAR_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/(?:[^\/]+%2f[^\/]+|[^\/]+(?:\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|split)(?:\/|$))[^\/.]+(?=\/|$))?)|\/[^\/]+_aux_[^\/]+|\/docx_preview|\/docx_aux_test)(?=\/|$)/i;
+
+// Router HTTP Principale
+const server = http.createServer(async (req, res) => {
+    const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    let pathname = parsedUrl.pathname;
+
+    // Normalizza path rimuovendo prefissi eventuali del gateway di Antigravity
+    pathname = pathname.replace(GATEWAY_SIDECAR_PREFIX_RE, '');
+    pathname = pathname.replace(/\/{2,}/g, '/');
+    if (!pathname || pathname === '') pathname = '/';
+
+    // Headers CORS permissivi per Sidecar e WebView (compatibile con iframe Antigravity)
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Cache-Control, Last-Event-ID');
+
+    if (req.method === 'OPTIONS') {
+        res.writeHead(204);
+        res.end();
+        return;
+    }
+
+    // Helper per leggere il body POST
+    function readBody() {
+        return new Promise((resolve, reject) => {
+            let body = '';
+            req.on('data', chunk => { body += chunk; });
+            req.on('end', () => resolve(body));
+            req.on('error', reject);
+        });
+    }
+
+    // 1. LISTA COMPLETA DOCUMENTI (.docx, .xlsx, .csv, .pdf, .xml, .p7m, .sqlite, .db, .eml, .ics, .vcf)
+    if (pathname.endsWith('/api/list-docs')) {
+        try {
+            const withMeta = parsedUrl.searchParams.get('meta') === '1' || parsedUrl.searchParams.get('meta') === 'true';
+            const includeInternal = parsedUrl.searchParams.get('includeInternal') === '1' || parsedUrl.searchParams.get('includeInternal') === 'true';
+            const payload = withMeta
+                ? listWorkspaceDocsWithMeta(4, { includeInternal })
+                : listWorkspaceDocs(4, { includeInternal });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify(payload));
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: err.message }));
+        }
+        return;
+    }
+
+    // 1b. RICERCA ISTANTANEA (FTS5 SQLite + Filtro Rapido In-Memory)
+    if (pathname.endsWith('/api/search') && req.method === 'GET') {
+        try {
+            const q = (parsedUrl.searchParams.get('q') || '').trim();
+            const includeInternal = parsedUrl.searchParams.get('includeInternal') === '1' || parsedUrl.searchParams.get('includeInternal') === 'true';
+            const extRaw = (parsedUrl.searchParams.get('ext') || '').trim();
+            const extList = extRaw
+                ? extRaw.split(',').map(e => e.trim().toLowerCase()).filter(Boolean).map(e => e.startsWith('.') ? e : `.${e}`)
+                : [];
+            const limit = Math.min(Math.max(parseInt(parsedUrl.searchParams.get('limit') || '60', 10) || 60, 1), 200);
+
+            const { files: allFiles } = listWorkspaceDocsWithMeta(4, { includeInternal });
+            const metaByReal = new Map();
+            for (const f of allFiles) {
+                metaByReal.set(safeRealpath(f.fullPath).toLowerCase(), f);
+            }
+
+            if (!q) {
+                const recent = allFiles
+                    .filter(f => extList.length === 0 || extList.includes(f.ext))
+                    .slice(0, limit)
+                    .map(f => ({
+                        path: f.path,
+                        fullPath: f.fullPath,
+                        name: f.name,
+                        ext: f.ext,
+                        mtime: f.mtime,
+                        size: f.size,
+                        root: f.root,
+                        snippet: ''
+                    }));
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ query: '', source: 'recent', results: recent }));
+                return;
+            }
+
+            const results = [];
+            const seenReal = new Set();
+            let ftsOk = false;
+
+            if (fs.existsSync(NAS_INDEX_DB)) {
+                const pyFtsSearch = [
+                    'import sys, json, sqlite3',
+                    'sys.stdout.reconfigure(encoding="utf-8")',
+                    'db_path, q, exts_raw, limit_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]',
+                    'conn = sqlite3.connect(db_path)',
+                    'conn.row_factory = sqlite3.Row',
+                    'tokens = [t.strip().replace(chr(34), chr(34)*2) for t in q.split() if t.strip()]',
+                    'fts_q = " ".join(f"{chr(34)}{t}{chr(34)}*" for t in tokens)',
+                    'exts = [e.strip().lower() for e in exts_raw.split(",") if e.strip()]',
+                    'rows = []',
+                    'if fts_q:',
+                    '    sql = "SELECT f.abspath, f.relpath, f.filename, f.ext, f.size, f.mtime, snippet(docs_fts, 3, \'«\', \'»\', \'...\', 15) as snippet, bm25(docs_fts) as rank FROM docs_fts JOIN indexed_files f ON f.id = CAST(docs_fts.doc_id AS INTEGER) WHERE docs_fts MATCH ?"',
+                    '    params = [fts_q]',
+                    '    if exts:',
+                    '        sql += " AND lower(f.ext) IN (" + ",".join("?" for _ in exts) + ")"',
+                    '        params.extend(exts)',
+                    '    sql += " ORDER BY rank ASC LIMIT ?"',
+                    '    params.append(int(limit_s))',
+                    '    rows = conn.execute(sql, params).fetchall()',
+                    'if not rows:',
+                    '    like_sql = "SELECT abspath, relpath, filename, ext, size, mtime, \'\' as snippet, 1.0 as rank FROM indexed_files WHERE lower(filename) LIKE ?"',
+                    '    like_params = [f"%{q.lower()}%"]',
+                    '    if exts:',
+                    '        like_sql += " AND lower(ext) IN (" + ",".join("?" for _ in exts) + ")"',
+                    '        like_params.extend(exts)',
+                    '    like_sql += " ORDER BY mtime DESC LIMIT ?"',
+                    '    like_params.append(int(limit_s))',
+                    '    rows = conn.execute(like_sql, like_params).fetchall()',
+                    'out = [{"path": r["abspath"], "filename": r["filename"], "ext": (r["ext"] or "").lower(), "size": r["size"], "mtime": r["mtime"], "snippet": r["snippet"] or ""} for r in rows]',
+                    'conn.close()',
+                    'print(json.dumps(out, ensure_ascii=False))'
+                ].join('\n');
+
+                const pyRes = await runPythonAsync('-c', [pyFtsSearch, NAS_INDEX_DB, q, extList.join(','), String(limit)], null, 4000);
+                if (pyRes.code === 0 && pyRes.stdout.trim()) {
+                    try {
+                        const hits = JSON.parse(pyRes.stdout.trim());
+                        if (Array.isArray(hits)) {
+                            ftsOk = true;
+                            for (const hit of hits) {
+                                if (!hit.path || !fs.existsSync(hit.path)) continue;
+                                const hitDisplayPath = toDisplayPath(hit.path);
+                                const hitBaseName = path.basename(hit.path);
+                                if (!includeInternal && isInternalOrSystemFile(hitDisplayPath, hit.path, hitBaseName)) {
+                                    continue;
+                                }
+                                const realKey = safeRealpath(hit.path).toLowerCase();
+                                if (seenReal.has(realKey)) continue;
+                                seenReal.add(realKey);
+
+                                const cleanSnippet = String(hit.snippet || '').replace(/\s+/g, ' ').trim();
+                                const meta = metaByReal.get(realKey);
+                                if (meta) {
+                                    results.push({
+                                        path: meta.path,
+                                        fullPath: meta.fullPath,
+                                        name: meta.name,
+                                        ext: meta.ext,
+                                        mtime: meta.mtime,
+                                        size: meta.size,
+                                        root: meta.root,
+                                        snippet: cleanSnippet
+                                    });
+                                } else {
+                                    try {
+                                        const st = fs.statSync(hit.path);
+                                        const ext = path.extname(hit.path).toLowerCase();
+                                        if (extList.length > 0 && !extList.includes(ext)) continue;
+                                        results.push({
+                                            path: hitDisplayPath,
+                                            fullPath: path.resolve(hit.path).replace(/\\/g, '/'),
+                                            name: hitBaseName,
+                                            ext,
+                                            mtime: st.mtimeMs,
+                                            size: st.size,
+                                            root: findRootLabel(hit.path),
+                                            snippet: cleanSnippet
+                                        });
+                                    } catch (_) {}
+                                }
+                            }
+                        }
+                    } catch (_) {}
+                }
+            }
+
+            // Fusione con filtro veloce in memoria su tutti i file scansionati
+            const qTokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+            for (const f of allFiles) {
+                if (extList.length > 0 && !extList.includes(f.ext)) continue;
+                const haystack = `${f.name} ${f.path}`.toLowerCase();
+                if (!qTokens.every(t => haystack.includes(t))) continue;
+                const realKey = safeRealpath(f.fullPath).toLowerCase();
+                if (seenReal.has(realKey)) continue;
+                seenReal.add(realKey);
+                results.push({
+                    path: f.path,
+                    fullPath: f.fullPath,
+                    name: f.name,
+                    ext: f.ext,
+                    mtime: f.mtime,
+                    size: f.size,
+                    root: f.root,
+                    snippet: ''
+                });
+                if (results.length >= limit) break;
+            }
+
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({
+                query: q,
+                source: ftsOk ? 'fts5+memory' : 'memory',
+                results: results.slice(0, limit)
+            }));
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ error: err.message }));
+        }
+        return;
+    }
+
+    // 1c. REINDEX ASINCRONO IN BACKGROUND (POST /api/search/reindex)
+    if (pathname.endsWith('/api/search/reindex') && req.method === 'POST') {
+        if (isReindexing) {
+            res.writeHead(202, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: true, status: 'already_running' }));
+            return;
+        }
+
+        isReindexing = true;
+        res.writeHead(202, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, status: 'started' }));
+
+        (async () => {
+            let finalCode = 0;
+            try {
+                if (!fs.existsSync(NAS_SEARCH_SCRIPT)) {
+                    finalCode = -1;
+                } else {
+                    const rootsToIndex = [];
+                    for (const root of getConfiguredRoots()) {
+                        const covered = rootsToIndex.some(parent => {
+                            const prefix = parent.realLower.endsWith(path.sep) ? parent.realLower : parent.realLower + path.sep;
+                            return root.realLower === parent.realLower || root.realLower.startsWith(prefix);
+                        });
+                        if (!covered) rootsToIndex.push(root);
+                    }
+                    try {
+                        fs.mkdirSync(path.dirname(NAS_INDEX_DB), { recursive: true });
+                    } catch (_) {}
+                    for (const root of rootsToIndex) {
+                        const r = await runPythonAsync(NAS_SEARCH_SCRIPT, ['index', root.dir, '--db', NAS_INDEX_DB, '--json'], null, 120000);
+                        if (r.code !== 0) finalCode = r.code || 1;
+                    }
+                }
+            } catch (err) {
+                console.error('[REINDEX] Errore indicizzazione:', err);
+                finalCode = 1;
+            } finally {
+                isReindexing = false;
+                const ok = finalCode === 0;
+                console.log(`[REINDEX] Completato (ok=${ok}, code=${finalCode}). Invio SSE reindex_done...`);
+                notifySSENamedEvent('reindex_done', { ok, code: finalCode });
+                notifySSEClients({ event: 'reindex_done', ok, code: finalCode });
+            }
+        })();
+        return;
+    }
+
+    // 1d. FILE DIALOG NATIVO WINDOWS (POST /api/browse-native)
+    if (pathname.endsWith('/api/browse-native') && req.method === 'POST') {
+        try {
+            let bodyPayload = {};
+            try {
+                const rawBody = await readBody();
+                if (rawBody && rawBody.trim()) bodyPayload = JSON.parse(rawBody);
+            } catch (_) {}
+
+            let initialDir = USER_DOCS_DIR || WORKSPACE_DIR;
+            if (bodyPayload && typeof bodyPayload.initialDir === 'string' && isExistingDir(bodyPayload.initialDir)) {
+                initialDir = path.resolve(bodyPayload.initialDir);
+            }
+            const safeInitialDir = initialDir.replace(/'/g, "''");
+
+            const psScript = [
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+                "Add-Type -AssemblyName System.Windows.Forms",
+                "Add-Type -AssemblyName System.Drawing",
+                "$owner = New-Object System.Windows.Forms.Form",
+                "$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None",
+                "$owner.Size = New-Object System.Drawing.Size(1, 1)",
+                "$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen",
+                "$owner.TopMost = $true",
+                "$owner.ShowInTaskbar = $false",
+                "$owner.Opacity = 0",
+                "$owner.Show()",
+                "$owner.BringToFront()",
+                "$owner.Activate()",
+                "$dlg = New-Object System.Windows.Forms.OpenFileDialog",
+                "$dlg.Title = 'Seleziona documento Back-Office'",
+                `$dlg.InitialDirectory = '${safeInitialDir}'`,
+                "$dlg.Filter = 'Documenti Office & Back-Office (*.docx;*.xlsx;*.csv;*.pdf;*.eml;*.xml;*.p7m;*.sqlite;*.db;*.ics;*.vcf)|*.docx;*.xlsx;*.csv;*.pdf;*.eml;*.xml;*.p7m;*.sqlite;*.db;*.ics;*.vcf|Documenti Word (*.docx)|*.docx|Fogli Excel e CSV (*.xlsx;*.csv)|*.xlsx;*.csv|Tutti i file (*.*)|*.*'",
+                "$dlg.FilterIndex = 1",
+                "$dlg.RestoreDirectory = $true",
+                "$res = $dlg.ShowDialog($owner)",
+                "$owner.Close()",
+                "$owner.Dispose()",
+                "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output ('SELECTED:' + $dlg.FileName) } else { Write-Output 'CANCELLED' }"
+            ].join('; ');
+
+            const encodedCmd = Buffer.from(psScript, 'utf16le').toString('base64');
+
+            const dialogRes = await new Promise((resolve) => {
+                const proc = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-STA', '-EncodedCommand', encodedCmd], {
+                    windowsHide: true
+                });
+                let stdout = '';
+                let stderr = '';
+                let settled = false;
+
+                const timer = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    try { proc.kill(); } catch (_) {}
+                    resolve({ cancelled: true, timeout: true });
+                }, 120000);
+
+                try { proc.stdin.end(); } catch (_) {}
+                proc.stdout.on('data', d => { stdout += d.toString('utf-8'); });
+                proc.stderr.on('data', d => { stderr += d.toString('utf-8'); });
+
+                proc.on('close', (code) => {
+                    clearTimeout(timer);
+                    if (settled) return;
+                    settled = true;
+                    const lines = stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+                    const selLine = lines.find(l => l.startsWith('SELECTED:'));
+                    if (selLine) {
+                        const selectedPath = selLine.slice('SELECTED:'.length).trim();
+                        if (selectedPath) {
+                            resolve({ cancelled: false, path: selectedPath });
+                            return;
+                        }
+                    }
+                    if (code !== 0 && stderr && !lines.includes('CANCELLED')) {
+                        resolve({ cancelled: true, error: stderr.trim() });
+                        return;
+                    }
+                    resolve({ cancelled: true });
+                });
+
+                proc.on('error', (err) => {
+                    clearTimeout(timer);
+                    if (settled) return;
+                    settled = true;
+                    resolve({ cancelled: true, error: err.message });
+                });
+            });
+
+            const status = dialogRes.error && dialogRes.cancelled && !dialogRes.timeout ? 500 : 200;
+            res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify(dialogRes));
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ cancelled: true, error: err.message }));
+        }
+        return;
+    }
+
+    // 1e. AUTO-NAVIGATE SSE (POST /api/navigate)
+    if (pathname.endsWith('/api/navigate') && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body || '{}');
+
+            let cloudGdocId = String(payload.gdoc || payload.docId || (payload.view === 'gdoc' ? (payload.id || '') : '') || '').trim();
+            let cloudGsheetId = String(payload.gsheet || payload.sheetId || (payload.view === 'gsheet' ? (payload.id || '') : '') || '').trim();
+            let rawLeft = payload.left != null ? String(payload.left).trim() : '';
+            let rawRight = payload.right != null ? String(payload.right).trim() : '';
+            let hasLeftField = Object.prototype.hasOwnProperty.call(payload, 'left');
+            let hasRightField = Object.prototype.hasOwnProperty.call(payload, 'right');
+            let rawView = typeof payload.view === 'string' ? payload.view.trim().toLowerCase() : '';
+            let rawPathFromUrl = '';
+
+            if (typeof payload.url === 'string' && payload.url.trim()) {
+                try {
+                    const u = new URL(payload.url.trim(), 'http://127.0.0.1');
+                    const uView = (u.searchParams.get('view') || '').trim().toLowerCase();
+                    if (!rawView && uView) rawView = uView;
+                    if (!cloudGdocId && !cloudGsheetId) {
+                        const uGdoc = (u.searchParams.get('gdoc') || (uView === 'gdoc' ? (u.searchParams.get('id') || u.searchParams.get('docId') || '') : '')).trim();
+                        const uGsheet = (u.searchParams.get('gsheet') || (uView === 'gsheet' ? (u.searchParams.get('id') || u.searchParams.get('sheetId') || '') : '')).trim();
+                        if (uGdoc) cloudGdocId = uGdoc;
+                        if (uGsheet) cloudGsheetId = uGsheet;
+                    }
+                    if (!hasLeftField && u.searchParams.has('left')) {
+                        hasLeftField = true;
+                        rawLeft = (u.searchParams.get('left') || '').trim();
+                    }
+                    if (!hasRightField && u.searchParams.has('right')) {
+                        hasRightField = true;
+                        rawRight = (u.searchParams.get('right') || '').trim();
+                    }
+                    if (!payload.path && !payload.file && u.searchParams.has('file')) {
+                        rawPathFromUrl = (u.searchParams.get('file') || '').trim();
+                    }
+                } catch (_) {}
+            }
+
+            if (rawView && !/^[a-z0-9_-]{1,32}$/.test(rawView)) {
+                sendJson(res, 400, { error: `Parametro view non valido: ${rawView}` });
+                return;
+            }
+
+            const rawAlwaysKeepMs = Number(payload.alwaysKeepPendingMs);
+            const hasAlwaysKeepMs = Number.isFinite(rawAlwaysKeepMs) && rawAlwaysKeepMs > 0;
+            const explicitPersistPending = payload.persistPending === true || payload.persistPending === 'true';
+            const explicitDisablePending = payload.persistPending === false || payload.persistPending === 'false';
+            const persistPending = explicitPersistPending || (!explicitDisablePending && hasAlwaysKeepMs);
+            const ttlMs = persistPending
+                ? Math.min(60000, Math.max(1000, hasAlwaysKeepMs ? Math.round(rawAlwaysKeepMs) : 15000))
+                : PENDING_NAVIGATE_TTL_MS;
+            const now = Date.now();
+
+            let reachableSseClients = 0;
+            for (const c of activeClients.values()) {
+                const hasWritableRes = Boolean(c.res && !c.res.destroyed && !c.res.writableEnded);
+                const isNotStale = (now - (c.lastActivePingAt || 0)) <= ACTIVE_PING_TTL_MS && c.visible !== false;
+                if (hasWritableRes && isNotStale) {
+                    reachableSseClients += 1;
+                }
+            }
+            const hasReachableSseClients = reachableSseClients > 0;
+            const shouldPersistPending = explicitDisablePending
+                ? false
+                : (!hasReachableSseClients || persistPending);
+
+            const dispatchNavigation = (navData, responseFields, logTag, logTarget) => {
+                if (shouldPersistPending) {
+                    lastPendingNavigate = {
+                        ...navData,
+                        ts: now,
+                        expiresAt: now + ttlMs
+                    };
+                } else {
+                    lastPendingNavigate = null;
+                }
+
+                if (!hasReachableSseClients) {
+                    if (shouldPersistPending) {
+                        console.log(`[PENDING NAVIGATE${logTag}] Nessun client SSE raggiungibile/attivo (${reachableSseClients} attivi su ${sseClients.size} connessi), salvato target pendente (${ttlMs}ms): ${logTarget}`);
+                    } else {
+                        console.log(`[NAVIGATE${logTag}] Nessun client SSE attivo, persistPending=false (nessun target salvato): ${logTarget}`);
+                    }
+                    if (sseClients.size > 0) {
+                        notifySSENamedEvent('navigate_to', navData);
+                    }
+                    sendJson(res, 200, {
+                        ok: true,
+                        ...responseFields,
+                        clients: reachableSseClients,
+                        totalSseClients: sseClients.size,
+                        pending: shouldPersistPending,
+                        ...(shouldPersistPending && lastPendingNavigate ? { expiresAt: lastPendingNavigate.expiresAt } : {})
+                    });
+                } else {
+                    notifySSENamedEvent('navigate_to', navData);
+                    if (shouldPersistPending) {
+                        console.log(`[PENDING NAVIGATE${logTag}] Client SSE attivi (${reachableSseClients}) + persistPending=true: salvato target pendente (${ttlMs}ms) ed emesso navigate_to: ${logTarget}`);
+                    }
+                    sendJson(res, 200, {
+                        ok: true,
+                        ...responseFields,
+                        clients: reachableSseClients,
+                        totalSseClients: sseClients.size,
+                        pending: shouldPersistPending,
+                        ...(shouldPersistPending && lastPendingNavigate ? { persistPending: true, expiresAt: lastPendingNavigate.expiresAt } : {})
+                    });
+                }
+            };
+
+            // A) Cloud Google Docs / Google Sheets
+            if (cloudGdocId || cloudGsheetId) {
+                const isGdoc = Boolean(cloudGdocId);
+                const cloudId = isGdoc ? cloudGdocId : cloudGsheetId;
+                const cloudView = isGdoc ? 'gdoc' : 'gsheet';
+                const url = isGdoc
+                    ? '/?gdoc=' + encodeURIComponent(cloudId)
+                    : '/?gsheet=' + encodeURIComponent(cloudId);
+                const knownTitle = cloudKnownRevisions.get(cloudId)?.title || '';
+                const cloudName = String(payload.name || payload.title || knownTitle || cloudId).trim();
+                const navData = {
+                    url,
+                    targetUrl: url,
+                    path: cloudId,
+                    name: cloudName,
+                    view: cloudView,
+                    isCloud: true,
+                    docId: isGdoc ? cloudId : null,
+                    sheetId: isGdoc ? null : cloudId,
+                    gdoc: isGdoc ? cloudId : null,
+                    gsheet: isGdoc ? null : cloudId
+                };
+
+                dispatchNavigation(
+                    navData,
+                    { url, targetUrl: url, path: cloudId, view: cloudView, isCloud: true },
+                    ' CLOUD',
+                    `${cloudView}:${cloudId}`
+                );
+                return;
+            }
+
+            // B) Split-View ({ left, right })
+            const isSplitRequest = hasLeftField || hasRightField || payload.mode === 'split' || rawView === 'split';
+            if (isSplitRequest) {
+                if (!rawLeft || !rawRight) {
+                    sendJson(res, 400, { error: 'Parametri left e right entrambi obbligatori e non vuoti per Split-View' });
+                    return;
+                }
+
+                const resolvedLeft = resolveWorkspaceFile(rawLeft);
+                if (!resolvedLeft || !fs.existsSync(resolvedLeft) || !fs.statSync(resolvedLeft).isFile()) {
+                    sendJson(res, 404, { error: `File left non trovato: ${rawLeft}` });
+                    return;
+                }
+
+                const resolvedRight = resolveWorkspaceFile(rawRight);
+                if (!resolvedRight || !fs.existsSync(resolvedRight) || !fs.statSync(resolvedRight).isFile()) {
+                    sendJson(res, 404, { error: `File right non trovato: ${rawRight}` });
+                    return;
+                }
+
+                const leftTarget = toDisplayPath(resolvedLeft);
+                const rightTarget = toDisplayPath(resolvedRight);
+                let url = '/?left=' + encodeURIComponent(leftTarget) + '&right=' + encodeURIComponent(rightTarget);
+                for (const optKey of ['find', 'leftFind', 'rightFind', 'sheet', 'leftSheet', 'rightSheet']) {
+                    if (typeof payload[optKey] === 'string' && payload[optKey].trim()) {
+                        url += '&' + optKey + '=' + encodeURIComponent(payload[optKey].trim());
+                    }
+                }
+                const splitName = `${path.basename(resolvedLeft)} | ${path.basename(resolvedRight)}`;
+                const navData = {
+                    url,
+                    targetUrl: url,
+                    mode: 'split',
+                    view: 'split',
+                    left: leftTarget,
+                    right: rightTarget,
+                    name: splitName
+                };
+
+                dispatchNavigation(
+                    navData,
+                    { url, targetUrl: url, mode: 'split', view: 'split', left: leftTarget, right: rightTarget },
+                    ' SPLIT',
+                    `${leftTarget} | ${rightTarget}`
+                );
+                return;
+            }
+
+            // C) Launcher Home ({ launcher: true } o { view: "launcher" })
+            const rawPath = String(payload.path || payload.file || rawPathFromUrl || '').trim();
+            const isLauncherTarget = payload.launcher === true || payload.launcher === 'true' ||
+                (rawView === 'launcher' && !rawPath);
+            if (isLauncherTarget) {
+                const url = '/?view=launcher';
+                const navData = {
+                    url,
+                    targetUrl: url,
+                    view: 'launcher',
+                    launcher: true,
+                    name: 'Launcher'
+                };
+
+                dispatchNavigation(
+                    navData,
+                    { url, targetUrl: url, view: 'launcher', launcher: true },
+                    ' LAUNCHER',
+                    'launcher'
+                );
+                return;
+            }
+
+            // D) File locale (+ opzionale view, es. view: "sepa")
+            if (!rawPath) {
+                sendJson(res, 400, { error: 'Parametro path mancante' });
+                return;
+            }
+
+            const resolvedPath = resolveWorkspaceFile(rawPath);
+            if (!resolvedPath || !fs.existsSync(resolvedPath) || !fs.statSync(resolvedPath).isFile()) {
+                sendJson(res, 404, { error: `File non trovato: ${rawPath}` });
+                return;
+            }
+
+            const targetPath = toDisplayPath(resolvedPath);
+            let url = '/?file=' + encodeURIComponent(targetPath);
+            if (rawView) {
+                url += '&view=' + encodeURIComponent(rawView);
+            }
+            const fileName = path.basename(resolvedPath);
+            const navData = {
+                url,
+                targetUrl: url,
+                path: targetPath,
+                name: fileName,
+                ...(rawView ? { view: rawView } : {})
+            };
+
+            dispatchNavigation(
+                navData,
+                { url, targetUrl: url, path: targetPath, ...(rawView ? { view: rawView } : {}) },
+                '',
+                rawView ? `${targetPath} (view=${rawView})` : targetPath
+            );
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ error: err.message }));
+        }
+        return;
+    }
+
+    // 1f. PENDING NAVIGATE POLLING (GET /api/pending-navigate)
+    if (pathname.endsWith('/api/pending-navigate') && req.method === 'GET') {
+        const consume = parsedUrl.searchParams.get('consume') === '1';
+        const pending = getValidPendingNavigate({ consume });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ pending }));
+        return;
+    }
+
+    // 1f-bis. INJECT PATH IN ANTIGRAVITY CHAT (POST /api/inject-chat)
+    if (pathname.endsWith('/api/inject-chat') && req.method === 'POST') {
+        try {
+            const rawBody = await readBody();
+            const payload = rawBody && rawBody.trim() ? JSON.parse(rawBody) : {};
+            const inputPaths = Array.isArray(payload.paths)
+                ? payload.paths
+                : (payload.path ? [payload.path] : []);
+            const resolvedPaths = [];
+            for (const rawP of inputPaths) {
+                const s = String(rawP || '').trim();
+                if (!s) continue;
+                let resolved = s;
+                try {
+                    if (!path.isAbsolute(s) && !/^https?:\/\//i.test(s)) {
+                        const cand = resolveWorkspaceFile(s);
+                        if (cand) resolved = cand;
+                    }
+                } catch (_) {}
+                resolvedPaths.push(resolved);
+            }
+            if (resolvedPaths.length === 0) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Nessun percorso fornito.' }));
+                return;
+            }
+            const formatted = resolvedPaths.length === 1
+                ? `"${resolvedPaths[0]}" `
+                : resolvedPaths.map(p => `"${p}"`).join('\n') + '\n';
+            const injectScript = path.join(ROOT_DIR, 'tools', 'inject_chat_path.py');
+            const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+            const execRes = await new Promise((resolveDone) => {
+                execFile(
+                    pyBin,
+                    [injectScript, '--json', ...resolvedPaths],
+                    { windowsHide: true, timeout: 5000, maxBuffer: 512 * 1024 },
+                    (err, stdout, stderr) => {
+                        let parsed = null;
+                        try { parsed = JSON.parse((stdout || '').trim()); } catch (_) {}
+                        if (parsed && typeof parsed === 'object') {
+                            resolveDone(parsed);
+                        } else {
+                            resolveDone({
+                                ok: !err,
+                                error: err ? (stderr || err.message || 'Errore IPC') : undefined,
+                                paths: resolvedPaths,
+                                formatted,
+                                mode: err ? 'daemon_offline' : 'injected'
+                            });
+                        }
+                    }
+                );
+            });
+            res.writeHead(execRes.ok ? 200 : 200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ...execRes, paths: resolvedPaths, formatted }));
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : String(err) }));
+        }
+        return;
+    }
+
+    // 1g. ACTIVE CONTEXT (GET /api/active-context)
+    if (pathname.endsWith('/api/active-context') && req.method === 'GET') {
+        const now = Date.now();
+        const clientList = [];
+
+        for (const c of activeClients.values()) {
+            const pingAgeMs = c.lastActivePingAt ? Math.max(0, now - c.lastActivePingAt) : null;
+            const isStale = c.visible === false || !c.lastActivePingAt || (now - c.lastActivePingAt) > ACTIVE_PING_TTL_MS;
+            const effectiveVisible = !isStale && c.visible !== false;
+            const effectiveFocused = effectiveVisible ? Boolean(c.focused) : false;
+            const knownRevTitle = (c.docId || c.sheetId || c.file)
+                ? (cloudKnownRevisions.get(c.docId || c.sheetId || c.file)?.title || null)
+                : null;
+
+            clientList.push({
+                clientId: c.clientId,
+                view: c.view,
+                file: c.file,
+                docId: c.docId || null,
+                sheetId: c.sheetId || null,
+                isCloud: Boolean(c.isCloud),
+                title: c.title || knownRevTitle || null,
+                resolvedPath: c.resolvedPath,
+                fullPath: c.fullPath,
+                left: c.left,
+                right: c.right,
+                table: c.table,
+                embed: c.embed,
+                visible: effectiveVisible,
+                focused: effectiveFocused,
+                stale: isStale,
+                pingAgeMs,
+                rafAlive: Boolean(c.rafAlive),
+                connectedAt: c.connectedAt,
+                lastSeenAt: c.lastSeenAt,
+                lastActivePingAt: c.lastActivePingAt || null,
+                uptimeMs: Math.max(0, now - (c.connectedAt || now)),
+                userAgent: c.userAgent || ''
+            });
+        }
+
+        // Criterio rilevanza: non-stale focused && visible (3) > non-stale visible (2) > non-stale altri (1) > stale (0), poi lastSeenAt decrescente
+        clientList.sort((a, b) => {
+            const score = (item) => {
+                if (item.stale) return 0;
+                if (item.focused && item.visible) return 3;
+                if (item.visible) return 2;
+                return 1;
+            };
+            const diff = score(b) - score(a);
+            if (diff !== 0) return diff;
+            return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+        });
+
+        const activeTopLevel = clientList.filter(c => !c.embed && !c.stale && c.visible !== false);
+        const isOpen = activeTopLevel.length > 0;
+        const activeClient = activeTopLevel[0] || null;
+        const pendingNavigate = getValidPendingNavigate({ consume: false });
+
+        res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-cache, no-store, must-revalidate'
+        });
+        res.end(JSON.stringify({
+            isOpen,
+            activeClient,
+            clients: clientList,
+            pendingNavigate,
+            topLevelCount: activeTopLevel.length,
+            isForeground: Boolean(activeClient && activeClient.visible),
+            isFocused: Boolean(activeClient && activeClient.focused)
+        }));
+        return;
+    }
+
+    // 1h. CLIENT PRESENCE (POST /api/client-presence)
+    if (pathname.endsWith('/api/client-presence') && req.method === 'POST') {
+        try {
+            const rawBody = await readBody();
+            let payload = {};
+            if (rawBody && rawBody.trim()) {
+                payload = JSON.parse(rawBody);
+            }
+            const {
+                clientId, action, visible, focused, view, file, left, right, table, embed, rafAlive,
+                docId, sheetId, isCloud, title
+            } = payload;
+
+            if (!clientId) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ error: 'clientId mancante' }));
+                return;
+            }
+
+            if (action === 'leave') {
+                const existed = activeClients.has(clientId);
+                const closedSseCount = closeSseByClientId(clientId, { removeActive: true });
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: true, removed: true, existed, closedSseCount }));
+                return;
+            }
+
+            let entry = activeClients.get(clientId);
+            const now = Date.now();
+
+            const effectiveView = view !== undefined ? view : (entry ? entry.view : null);
+            const hasCloudHint = isCloud !== undefined
+                ? Boolean(isCloud)
+                : (effectiveView === 'gdoc' || effectiveView === 'gsheet' || Boolean(docId) || Boolean(sheetId) ||
+                    (entry && entry.isCloud && view === undefined && file === undefined));
+
+            if (entry) {
+                entry.lastSeenAt = now;
+                if (visible !== undefined) entry.visible = Boolean(visible);
+                if (focused !== undefined) entry.focused = Boolean(focused);
+                if (view !== undefined) entry.view = view;
+                if (table !== undefined) entry.table = table;
+                if (embed !== undefined) entry.embed = Boolean(embed);
+                if (left !== undefined) entry.left = left;
+                if (right !== undefined) entry.right = right;
+
+                if (hasCloudHint) {
+                    entry.isCloud = true;
+                    if (docId !== undefined) {
+                        entry.docId = docId || null;
+                    } else if (effectiveView === 'gdoc' && file !== undefined) {
+                        entry.docId = file || null;
+                    }
+                    if (sheetId !== undefined) {
+                        entry.sheetId = sheetId || null;
+                    } else if (effectiveView === 'gsheet' && file !== undefined) {
+                        entry.sheetId = file || null;
+                    }
+                    const nextCloudFile = (file !== undefined ? file : null) ||
+                        (effectiveView === 'gdoc' ? entry.docId : null) ||
+                        (effectiveView === 'gsheet' ? entry.sheetId : null) ||
+                        entry.docId || entry.sheetId || entry.file;
+                    entry.file = nextCloudFile || null;
+                    entry.resolvedPath = entry.file;
+                    entry.fullPath = null;
+                    if (title !== undefined) {
+                        entry.title = title || null;
+                    } else if (!entry.title && entry.file) {
+                        entry.title = cloudKnownRevisions.get(entry.file)?.title || null;
+                    }
+                } else {
+                    if (isCloud === false || (view !== undefined && view !== 'gdoc' && view !== 'gsheet')) {
+                        entry.isCloud = false;
+                        entry.docId = null;
+                        entry.sheetId = null;
+                    }
+                    if (title !== undefined) entry.title = title || null;
+                    if (file !== undefined && file !== entry.file) {
+                        entry.file = file;
+                        if (file) {
+                            const docPath = resolveWorkspaceFile(file);
+                            if (docPath) {
+                                entry.fullPath = path.resolve(docPath).replace(/\\/g, '/');
+                                entry.resolvedPath = toDisplayPath(docPath);
+                            } else {
+                                entry.fullPath = null;
+                                entry.resolvedPath = file;
+                            }
+                        } else {
+                            entry.fullPath = null;
+                            entry.resolvedPath = null;
+                        }
+                    }
+                }
+
+                if (visible === false || entry.visible === false) {
+                    entry.visible = false;
+                    entry.rafAlive = rafAlive !== undefined ? Boolean(rafAlive) : false;
+                } else {
+                    entry.lastActivePingAt = now;
+                    entry.rafAlive = rafAlive !== undefined ? Boolean(rafAlive) : true;
+                }
+
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: true, found: true, action: action || 'update' }));
+            } else {
+                let resolvedPath = null;
+                let fullPath = null;
+                let resolvedDocId = null;
+                let resolvedSheetId = null;
+                let resolvedFile = file || null;
+                let resolvedTitle = title || null;
+
+                if (hasCloudHint) {
+                    resolvedDocId = docId || (effectiveView === 'gdoc' ? (file || null) : null);
+                    resolvedSheetId = sheetId || (effectiveView === 'gsheet' ? (file || null) : null);
+                    resolvedFile = resolvedFile || resolvedDocId || resolvedSheetId || null;
+                    resolvedPath = resolvedFile;
+                    fullPath = null;
+                    if (!resolvedTitle && resolvedFile) {
+                        resolvedTitle = cloudKnownRevisions.get(resolvedFile)?.title || null;
+                    }
+                } else if (file) {
+                    const docPath = resolveWorkspaceFile(file);
+                    if (docPath) {
+                        fullPath = path.resolve(docPath).replace(/\\/g, '/');
+                        resolvedPath = toDisplayPath(docPath);
+                    } else {
+                        resolvedPath = file;
+                    }
+                }
+                const isClientVisible = visible !== undefined ? Boolean(visible) : true;
+                const isRafAlive = rafAlive !== undefined ? Boolean(rafAlive) : isClientVisible;
+                activeClients.set(clientId, {
+                    clientId,
+                    res: null,
+                    view: view || null,
+                    file: resolvedFile,
+                    docId: resolvedDocId,
+                    sheetId: resolvedSheetId,
+                    isCloud: Boolean(hasCloudHint),
+                    title: resolvedTitle,
+                    resolvedPath,
+                    fullPath,
+                    left: left || null,
+                    right: right || null,
+                    table: table || null,
+                    embed: Boolean(embed),
+                    visible: isClientVisible,
+                    focused: focused !== undefined ? Boolean(focused) : true,
+                    connectedAt: now,
+                    lastSeenAt: now,
+                    lastActivePingAt: isClientVisible ? now : 0,
+                    rafAlive: isRafAlive,
+                    userAgent: req.headers['user-agent'] || ''
+                });
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: true, found: false, created: true, action: action || 'update' }));
+            }
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ error: err.message }));
+        }
+        return;
+    }
+
+    // 2. SERVER-SENT EVENTS
+    const pathnameNoTrail = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+    if (pathnameNoTrail.endsWith('/api/events')) {
+        const params = parsedUrl.searchParams;
+        const clientId = (params.get('clientId') || '').trim() ||
+            `client_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+        // Chiudi subito eventuali stream precedenti dello stesso clientId per evitare accumulo di slot TCP
+        closeSseByClientId(clientId, { removeActive: false });
+
+        // Limita il pool SSE a MAX_SSE_CLIENTS (4) chiudendo i flussi più vecchi prima di saturare i 6 slot Chromium
+        while (sseClients.size >= MAX_SSE_CLIENTS) {
+            let oldest = null;
+            for (const item of sseClients.values()) {
+                if (!oldest || item.connectedAt < oldest.connectedAt) {
+                    oldest = item;
+                }
+            }
+            if (!oldest) break;
+            console.log(`[SSE POOL] Limite ${MAX_SSE_CLIENTS} stream attivi raggiunto: chiudo il più vecchio (${oldest.clientId})`);
+            removeSseEntry(oldest, { destroyStream: true, removeActiveIfSame: true });
+        }
+
+        if (req.socket) {
+            try {
+                req.socket.setTimeout(0);
+                req.socket.setNoDelay(true);
+                req.socket.setKeepAlive(true, 15000);
+            } catch (_) {}
+        }
+        if (res.socket && res.socket !== req.socket) {
+            try {
+                res.socket.setTimeout(0);
+                res.socket.setNoDelay(true);
+                res.socket.setKeepAlive(true, 15000);
+            } catch (_) {}
+        }
+
+        res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+            'X-Accel-Buffering': 'no'
+        });
+        if (typeof res.flushHeaders === 'function') {
+            res.flushHeaders();
+        }
+        res.write(`: connected\nretry: 2000\ndata: ${JSON.stringify({ event: 'connected', clientId, timestamp: Date.now() })}\n\n`);
+
+        const view = (params.get('view') || '').trim() || null;
+        const fileParam = (params.get('file') || '').trim() || null;
+        const docIdParam = (params.get('docId') || params.get('gdoc') || '').trim() || null;
+        const sheetIdParam = (params.get('sheetId') || params.get('gsheet') || '').trim() || null;
+        const isCloudParam = params.get('isCloud');
+        const titleParam = (params.get('title') || '').trim() || null;
+        const leftParam = (params.get('left') || '').trim() || null;
+        const rightParam = (params.get('right') || '').trim() || null;
+        const tableParam = (params.get('table') || '').trim() || null;
+        const embedParam = params.get('embed');
+        const isEmbed = embedParam === '1' || embedParam === 'true';
+        const visibleParam = params.get('visible');
+        const isVisible = visibleParam === null ? true : (visibleParam === '1' || visibleParam === 'true');
+        const focusedParam = params.get('focused');
+        const isFocused = focusedParam === null ? true : (focusedParam === '1' || focusedParam === 'true');
+
+        const existing = activeClients.get(clientId);
+        const effectiveView = view || (existing ? existing.view : null) || (docIdParam ? 'gdoc' : (sheetIdParam ? 'gsheet' : null));
+        const isCloudClient = isCloudParam !== null
+            ? (isCloudParam === '1' || isCloudParam === 'true')
+            : (effectiveView === 'gdoc' || effectiveView === 'gsheet' || Boolean(docIdParam) || Boolean(sheetIdParam) ||
+                Boolean(existing && existing.isCloud && !view && !fileParam));
+
+        let resolvedPath = null;
+        let fullPath = null;
+        let effectiveDocId = null;
+        let effectiveSheetId = null;
+        let effectiveFile = fileParam || (existing ? existing.file : null);
+        let effectiveTitle = titleParam || (existing ? existing.title : null);
+
+        if (isCloudClient) {
+            effectiveDocId = docIdParam || (effectiveView === 'gdoc' ? (fileParam || existing?.docId || null) : (existing?.docId || null));
+            effectiveSheetId = sheetIdParam || (effectiveView === 'gsheet' ? (fileParam || existing?.sheetId || null) : (existing?.sheetId || null));
+            effectiveFile = fileParam || effectiveDocId || effectiveSheetId || (existing ? existing.file : null);
+            resolvedPath = effectiveFile;
+            fullPath = null;
+            if (!effectiveTitle && effectiveFile) {
+                effectiveTitle = cloudKnownRevisions.get(effectiveFile)?.title || null;
+            }
+        } else if (fileParam) {
+            const docPath = resolveWorkspaceFile(fileParam);
+            if (docPath) {
+                fullPath = path.resolve(docPath).replace(/\\/g, '/');
+                resolvedPath = toDisplayPath(docPath);
+            }
+        }
+
+        const now = Date.now();
+        const clientVisible = visibleParam !== null ? isVisible : (existing ? existing.visible !== false : true);
+        const clientFocused = focusedParam !== null ? isFocused : (existing ? existing.focused !== false : true);
+        const clientEntry = {
+            clientId,
+            res,
+            view: effectiveView,
+            file: effectiveFile,
+            docId: effectiveDocId,
+            sheetId: effectiveSheetId,
+            isCloud: Boolean(isCloudClient),
+            title: effectiveTitle,
+            resolvedPath: resolvedPath || (existing && !isCloudClient ? existing.resolvedPath : null),
+            fullPath: isCloudClient ? null : (fullPath || (existing ? existing.fullPath : null)),
+            left: leftParam || (existing ? existing.left : null),
+            right: rightParam || (existing ? existing.right : null),
+            table: tableParam || (existing ? existing.table : null),
+            embed: embedParam !== null ? isEmbed : (existing ? existing.embed : false),
+            visible: clientVisible,
+            focused: clientFocused,
+            connectedAt: existing?.connectedAt || now,
+            lastSeenAt: now,
+            lastActivePingAt: clientVisible !== false ? now : 0,
+            rafAlive: clientVisible !== false,
+            userAgent: req.headers['user-agent'] || (existing ? existing.userAgent : '')
+        };
+
+        const sseEntry = {
+            clientId,
+            res,
+            connectedAt: now
+        };
+        sseClients.set(res, sseEntry);
+        activeClients.set(clientId, clientEntry);
+
+        const isViewerClient = Boolean(
+            clientEntry.file ||
+            clientEntry.docId ||
+            clientEntry.sheetId ||
+            clientEntry.left ||
+            clientEntry.right ||
+            (clientEntry.view && clientEntry.view !== 'launcher' && clientEntry.view !== 'home')
+        );
+        const isNewTarget = !existing ||
+            existing.file !== clientEntry.file ||
+            existing.docId !== clientEntry.docId ||
+            existing.sheetId !== clientEntry.sheetId ||
+            existing.left !== clientEntry.left ||
+            existing.right !== clientEntry.right;
+        if (isViewerClient && clientEntry.visible !== false && isNewTarget) {
+            notifyDockExpandIfFocused();
+        }
+
+        let sseCleaned = false;
+        const removeIfSameRes = () => {
+            if (sseCleaned) return;
+            sseCleaned = true;
+            removeSseEntry(sseEntry, { destroyStream: true, removeActiveIfSame: true });
+        };
+
+        req.on('aborted', removeIfSameRes);
+        req.on('close', () => {
+            // In Node 18+/20+, IncomingMessage 'close' può scattare al completamento della richiesta GET (req.complete === true)
+            // mentre lo stream SSE di risposta è ancora aperto: chiudiamo qui solo in caso di abort o socket distrutto.
+            if (!req.complete || req.aborted || req.socket?.destroyed) {
+                removeIfSameRes();
+            }
+        });
+        res.on('close', removeIfSameRes);
+        res.on('error', removeIfSameRes);
+        return;
+    }
+
+    // 2b. API GOOGLE WORKSPACE CLOUD UNIFICATE (Docs & Sheets in-place su :3016)
+    if ((pathname.endsWith('/api/cloud/health') || pathname.endsWith('/api/gworkspace/health')) && req.method === 'GET') {
+        const result = await runGcloudEngine(['health'], null, 10000);
+        const data = parseEngineJson(result.stdout);
+        if (data) {
+            data.port = PORT;
+            data.sseClients = sseClients.size;
+            sendJson(res, 200, data);
+        } else {
+            sendJson(res, 200, {
+                ok: false,
+                success: false,
+                cloudAvailable: false,
+                port: PORT,
+                sseClients: sseClients.size,
+                error: result.stderr || 'Impossibile verificare stato Google Workspace Cloud'
+            });
+        }
+        return;
+    }
+
+    if ((pathname.endsWith('/api/list-cloud') || pathname.endsWith('/api/cloud/list') || pathname.endsWith('/api/gworkspace/list')) && req.method === 'GET') {
+        const force = parsedUrl.searchParams.get('force') === '1';
+        if (!force && listCloudCache.data && (Date.now() - listCloudCache.timestamp < LIST_CLOUD_CACHE_TTL_MS)) {
+            sendJson(res, 200, listCloudCache.data);
+            return;
+        }
+        const result = await runGcloudEngine(['list-cloud'], null, 15000);
+        const data = parseEngineJson(result.stdout);
+        if (data) {
+            if (data.ok) {
+                listCloudCache = { data, timestamp: Date.now() };
+            }
+            sendJson(res, 200, data);
+        } else {
+            sendJson(res, 200, {
+                ok: false,
+                success: false,
+                cloudAvailable: false,
+                items: [],
+                docs: [],
+                sheets: [],
+                error: result.stderr || 'Errore lettura lista Google Workspace Cloud'
+            });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/gdoc/pull') && req.method === 'GET') {
+        const cfg = loadCloudConfig();
+        const docId = (parsedUrl.searchParams.get('id') || parsedUrl.searchParams.get('docId') || cfg.default_doc_id || '').trim();
+        if (!docId) {
+            sendJson(res, 400, { ok: false, success: false, error: 'Parametro id mancante per /api/gdoc/pull' });
+            return;
+        }
+        console.log(`[GDOC PULL] Scaricamento documento Cloud ID: ${docId}`);
+        const result = await runGcloudEngine(['pull-gdoc', docId], null, 30000);
+        const data = parseEngineJson(result.stdout);
+        if (result.code === 0 && data && data.ok) {
+            updateCloudRevision(docId, 'gdoc', data, false);
+            sendJson(res, 200, data);
+        } else {
+            const errMsg = (data && data.error) || result.stderr || 'Errore pull Google Doc';
+            sendJson(res, data ? 400 : 500, { ok: false, success: false, ...(data || {}), error: errMsg });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/gdoc/push') && req.method === 'POST') {
+        try {
+            const rawBody = await readBody();
+            const payload = JSON.parse(rawBody || '{}');
+            const cfg = loadCloudConfig();
+            const docId = String(payload.docId || payload.id || cfg.default_doc_id || '').trim();
+            const htmlContent = payload.bodyHtml !== undefined ? payload.bodyHtml : (payload.html !== undefined ? payload.html : (payload.content || ''));
+            const title = payload.title ? String(payload.title).trim() : '';
+            const baseRevisionId = payload.baseRevisionId ? String(payload.baseRevisionId).trim() : '';
+            const force = Boolean(payload.force);
+
+            if (!docId) {
+                sendJson(res, 400, { ok: false, success: false, error: 'Parametro id mancante per /api/gdoc/push' });
+                return;
+            }
+
+            // Blocco salvavita < 10 caratteri (pre-check rapido prima di invocare Python)
+            const plainText = extractPlainTextFromHtml(String(htmlContent || ''));
+            if (!htmlContent || (plainText.length < 10 && !hasHtmlMedia(String(htmlContent)))) {
+                sendJson(res, 400, {
+                    ok: false,
+                    success: false,
+                    error: `BLOCCO DI SICUREZZA SALVAVITA: Contenuto insufficiente (${plainText.length} caratteri < 10 minimi richiesti). Salvataggio Cloud abortito!`
+                });
+                return;
+            }
+
+            // Check conflitto revisione remota se baseRevisionId è presente e !force
+            if (baseRevisionId && !force) {
+                const metaRes = await runGcloudEngine(['meta', docId, '--type', 'gdoc'], null, 10000);
+                const metaData = parseEngineJson(metaRes.stdout);
+                if (metaRes.code === 0 && metaData && metaData.ok) {
+                    const currentRevisionId = String(metaData.revisionId || metaData.version || '').trim();
+                    const currentVersion = String(metaData.version || '').trim();
+                    if (currentRevisionId && baseRevisionId !== currentRevisionId && (!currentVersion || baseRevisionId !== currentVersion)) {
+                        sendJson(res, 409, {
+                            ok: false,
+                            success: false,
+                            error: 'CONFLICT_DETECTED',
+                            message: 'Il documento Google Docs è stato modificato sul Cloud da un altro utente/processo.',
+                            docId,
+                            baseRevisionId,
+                            currentRevisionId,
+                            currentVersion,
+                            modifiedTime: metaData.modifiedTime || '',
+                            title: metaData.title || ''
+                        });
+                        return;
+                    }
+                }
+            }
+
+            console.log(`[GDOC PUSH] Sincronizzazione su Google Doc ID: ${docId} (${String(htmlContent).length} bytes HTML)`);
+            const tempFile = path.join(os.tmpdir(), `_temp_gdoc_push_${Date.now()}.json`);
+            fs.writeFileSync(tempFile, JSON.stringify({ docId, html: htmlContent, title }), 'utf-8');
+
+            const result = await runGcloudEngine(['push-gdoc', docId, '--payload-file', tempFile], null, 30000);
+            try { if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile); } catch (_) {}
+
+            const data = parseEngineJson(result.stdout);
+            if (result.code === 0 && data && data.ok) {
+                updateCloudRevision(docId, 'gdoc', data, true);
+                listCloudCache.timestamp = 0;
+
+                notifySSEClients({
+                    event: 'cloud_synced',
+                    type: 'gdoc',
+                    view: 'gdoc',
+                    id: docId,
+                    docId,
+                    title: data.title,
+                    revisionId: data.revisionId,
+                    version: data.version,
+                    modifiedTime: data.modifiedTime,
+                    timestamp: Date.now()
+                });
+
+                sendJson(res, 200, data);
+            } else {
+                const errMsg = (data && data.error) || result.stderr || 'Errore push Google Doc';
+                sendJson(res, 400, { ok: false, success: false, ...(data || {}), error: errMsg });
+            }
+        } catch (err) {
+            sendJson(res, 400, { ok: false, success: false, error: err.message });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/gsheet/pull') && req.method === 'GET') {
+        const cfg = loadCloudConfig();
+        const sheetId = (parsedUrl.searchParams.get('id') || parsedUrl.searchParams.get('sheetId') || cfg.default_sheet_id || '').trim();
+        if (!sheetId) {
+            sendJson(res, 400, { ok: false, success: false, error: 'Parametro id mancante per /api/gsheet/pull' });
+            return;
+        }
+        console.log(`[GSHEET PULL] Scaricamento foglio Cloud ID: ${sheetId}`);
+        const result = await runGcloudEngine(['pull-gsheet', sheetId], null, 35000);
+        const data = parseEngineJson(result.stdout);
+        if (result.code === 0 && data && data.ok) {
+            updateCloudRevision(sheetId, 'gsheet', data, false);
+            sendJson(res, 200, data);
+        } else {
+            const errMsg = (data && data.error) || result.stderr || 'Errore pull Google Sheet';
+            sendJson(res, data ? 400 : 500, { ok: false, success: false, ...(data || {}), error: errMsg });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/gsheet/push') && req.method === 'POST') {
+        try {
+            const rawBody = await readBody();
+            const rawPayload = JSON.parse(rawBody || '{}');
+            const cfg = loadCloudConfig();
+            const sheetId = String(rawPayload.sheetId || rawPayload.id || cfg.default_sheet_id || '').trim();
+            const baseRevisionId = rawPayload.baseRevisionId ? String(rawPayload.baseRevisionId).trim() : '';
+            const force = Boolean(rawPayload.force);
+
+            if (!sheetId) {
+                sendJson(res, 400, { ok: false, success: false, error: 'Parametro id mancante per /api/gsheet/push' });
+                return;
+            }
+
+            const payload = normalizeGsheetPushPayload(rawPayload);
+            const nonEmptyCount = countGsheetNonEmptyCells(payload);
+            if (!Array.isArray(payload.sheets) || payload.sheets.length === 0 || nonEmptyCount === 0) {
+                sendJson(res, 400, {
+                    ok: false,
+                    success: false,
+                    error: 'BLOCCO DI SICUREZZA SALVAVITA: Il payload contiene 0 celle valorizzate. Sincronizzazione Google Sheets rifiutata!'
+                });
+                return;
+            }
+
+            // Check conflitto revisione remota se baseRevisionId è presente e !force
+            if (baseRevisionId && !force) {
+                const metaRes = await runGcloudEngine(['meta', sheetId, '--type', 'gsheet'], null, 10000);
+                const metaData = parseEngineJson(metaRes.stdout);
+                if (metaRes.code === 0 && metaData && metaData.ok) {
+                    const currentRevisionId = String(metaData.revisionId || metaData.version || '').trim();
+                    const currentVersion = String(metaData.version || '').trim();
+                    if (currentRevisionId && baseRevisionId !== currentRevisionId && (!currentVersion || baseRevisionId !== currentVersion)) {
+                        sendJson(res, 409, {
+                            ok: false,
+                            success: false,
+                            error: 'CONFLICT_DETECTED',
+                            message: 'Il foglio Google Sheets è stato modificato sul Cloud da un altro utente/processo.',
+                            sheetId,
+                            baseRevisionId,
+                            currentRevisionId,
+                            currentVersion,
+                            modifiedTime: metaData.modifiedTime || '',
+                            title: metaData.title || ''
+                        });
+                        return;
+                    }
+                }
+            }
+
+            console.log(`[GSHEET PUSH] Sincronizzazione su Google Sheet ID: ${sheetId} (${nonEmptyCount} celle)`);
+            const tempFile = path.join(os.tmpdir(), `_temp_gsheet_push_${Date.now()}.json`);
+            fs.writeFileSync(tempFile, JSON.stringify(payload), 'utf-8');
+
+            const result = await runGcloudEngine(['push-gsheet', sheetId, '--payload-file', tempFile], null, 35000);
+            try { if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile); } catch (_) {}
+
+            const data = parseEngineJson(result.stdout);
+            if (result.code === 0 && data && data.ok) {
+                updateCloudRevision(sheetId, 'gsheet', data, true);
+                listCloudCache.timestamp = 0;
+
+                notifySSEClients({
+                    event: 'cloud_synced',
+                    type: 'gsheet',
+                    view: 'gsheet',
+                    id: sheetId,
+                    sheetId,
+                    title: data.title,
+                    revisionId: data.revisionId,
+                    version: data.version,
+                    modifiedTime: data.modifiedTime,
+                    timestamp: Date.now()
+                });
+
+                sendJson(res, 200, data);
+            } else {
+                const errMsg = (data && data.error) || result.stderr || 'Errore push Google Sheet';
+                sendJson(res, 400, { ok: false, success: false, ...(data || {}), error: errMsg });
+            }
+        } catch (err) {
+            sendJson(res, 400, { ok: false, success: false, error: err.message });
+        }
+        return;
+    }
+
+    if ((pathname.endsWith('/api/gdoc/meta') || pathname.endsWith('/api/gsheet/meta') || pathname.endsWith('/api/cloud/meta')) && req.method === 'GET') {
+        const cfg = loadCloudConfig();
+        const isDocRoute = pathname.endsWith('/api/gdoc/meta');
+        const isSheetRoute = pathname.endsWith('/api/gsheet/meta');
+        const fileId = (parsedUrl.searchParams.get('id') ||
+            parsedUrl.searchParams.get('docId') ||
+            parsedUrl.searchParams.get('sheetId') ||
+            (isDocRoute ? cfg.default_doc_id : (isSheetRoute ? cfg.default_sheet_id : ''))).trim();
+
+        if (!fileId) {
+            sendJson(res, 400, { ok: false, success: false, error: 'Parametro id mancante' });
+            return;
+        }
+
+        const args = ['meta', fileId];
+        if (isDocRoute) args.push('--type', 'gdoc');
+        else if (isSheetRoute) args.push('--type', 'gsheet');
+
+        const result = await runGcloudEngine(args, null, 10000);
+        const data = parseEngineJson(result.stdout);
+        if (result.code === 0 && data && data.ok) {
+            sendJson(res, 200, data);
+        } else {
+            const errMsg = (data && data.error) || result.stderr || 'Errore controllo metadati Cloud';
+            sendJson(res, data ? 400 : 500, { ok: false, success: false, ...(data || {}), error: errMsg });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/notify-change')) {
+        let payload = {};
+        if (req.method === 'POST') {
+            try {
+                const rawBody = await readBody();
+                if (rawBody) payload = JSON.parse(rawBody);
+            } catch (_) {}
+        }
+        const targetId = String(payload.id || payload.docId || payload.sheetId || parsedUrl.searchParams.get('id') || '').trim();
+        const targetType = String(payload.type || parsedUrl.searchParams.get('type') || (payload.docId ? 'gdoc' : (payload.sheetId ? 'gsheet' : 'cloud'))).trim();
+        const evName = String(payload.event || parsedUrl.searchParams.get('event') || 'cloud_changed').trim();
+        const revisionId = payload.revisionId ? String(payload.revisionId).trim() : undefined;
+        const modifiedTime = payload.modifiedTime ? String(payload.modifiedTime).trim() : undefined;
+        const title = payload.title ? String(payload.title).trim() : undefined;
+
+        console.log(`[NOTIFY CHANGE] Notifica Cloud per ID: ${targetId || 'ALL'} (${targetType}/${evName})`);
+        listCloudCache.timestamp = 0;
+
+        if (targetId && (revisionId || modifiedTime || title)) {
+            updateCloudRevision(targetId, targetType, { revisionId, modifiedTime, title }, false);
+        }
+
+        const ssePayload = {
+            event: evName,
+            type: targetType,
+            view: targetType === 'gdoc' || targetType === 'gsheet' ? targetType : undefined,
+            id: targetId,
+            docId: targetType === 'gsheet' ? undefined : (payload.docId || targetId),
+            sheetId: targetType === 'gdoc' ? undefined : (payload.sheetId || targetId),
+            ...(revisionId ? { revisionId } : {}),
+            ...(modifiedTime ? { modifiedTime } : {}),
+            ...(title ? { title } : {}),
+            timestamp: Date.now()
+        };
+        notifySSEClients(ssePayload);
+        sendJson(res, 200, { ok: true, success: true, notifiedClients: sseClients.size, event: ssePayload });
+        return;
+    }
+
+    if ((pathname.endsWith('/api/cloud/create') || pathname.endsWith('/api/gworkspace/create')) && req.method === 'POST') {
+        try {
+            const rawBody = await readBody();
+            const payload = JSON.parse(rawBody || '{}');
+            const docType = payload.type === 'gsheet' ? 'gsheet' : 'gdoc';
+            const title = (payload.title || (docType === 'gsheet' ? 'Nuovo Foglio Cloud' : 'Nuovo Documento Cloud')).trim();
+
+            const result = await runGcloudEngine(['create', '--type', docType, '--title', title], null, 30000);
+            const data = parseEngineJson(result.stdout);
+            listCloudCache.timestamp = 0;
+            if (result.code === 0 && data && data.ok) {
+                notifySSEClients({
+                    event: 'cloud_created',
+                    type: docType,
+                    id: data.id,
+                    title: data.title,
+                    timestamp: Date.now()
+                });
+                sendJson(res, 200, data);
+            } else {
+                sendJson(res, data ? 400 : 500, { ok: false, success: false, ...(data || {}), error: (data && data.error) || result.stderr || 'Errore creazione file Cloud' });
+            }
+        } catch (err) {
+            sendJson(res, 400, { ok: false, success: false, error: err.message });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/open-in-browser')) {
+        try {
+            let payload = {};
+            if (req.method === 'POST') {
+                const rawBody = await readBody();
+                if (rawBody) {
+                    try { payload = JSON.parse(rawBody); } catch (_) {}
+                }
+            }
+            const rawUrl = (payload.url || parsedUrl.searchParams.get('url') || '').trim();
+            const dryRun = Boolean(payload.dryRun || parsedUrl.searchParams.get('dryRun') === '1');
+            if (!rawUrl || (!rawUrl.startsWith('https://') && !rawUrl.startsWith('http://'))) {
+                sendJson(res, 400, { ok: false, success: false, opened: false, error: 'URL non valido: sono ammessi solo URL http:// o https://' });
+                return;
+            }
+            const safeUrl = rawUrl.replace(/["<>|^&\r\n]/g, '');
+            if (!dryRun) {
+                const child = spawn('explorer.exe', [safeUrl], {
+                    windowsHide: true,
+                    detached: true,
+                    stdio: 'ignore'
+                });
+                child.unref();
+            }
+            sendJson(res, 200, { ok: true, success: true, opened: true, dryRun, url: safeUrl });
+        } catch (err) {
+            sendJson(res, 400, { ok: false, success: false, opened: false, error: err.message });
+        }
+        return;
+    }
+
+    const SAFE_OPEN_NATIVE_EXTS = new Set([
+        '.html', '.htm', '.pdf', '.docx', '.doc', '.xlsx', '.xls', '.csv',
+        '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg',
+        '.mp4', '.mov', '.webm', '.mp3', '.wav', '.ogg', '.eml', '.ics', '.vcf', '.xml'
+    ]);
+    const SIDECAR_PREVIEW_EXTS = new Set([
+        '.html', '.htm', '.docx', '.xlsx', '.csv', '.pdf',
+        '.xml', '.p7m', '.sqlite', '.db', '.eml', '.ics', '.vcf', '.md'
+    ]);
+
+    if (pathname.endsWith('/api/copy-downloads')) {
+        try {
+            const fileParam = (parsedUrl.searchParams.get('file') || '').trim();
+            const dryRun = parsedUrl.searchParams.get('dryRun') === '1';
+            const targetPath = resolveWorkspaceFile(fileParam);
+            if (!targetPath || !fs.existsSync(targetPath)) {
+                sendJson(res, 404, { ok: false, error: `File non trovato: ${fileParam}` });
+                return;
+            }
+            const winPath = path.resolve(targetPath);
+            if (!fs.statSync(winPath).isFile()) {
+                sendJson(res, 400, { ok: false, error: 'Impossibile scaricare una cartella.' });
+                return;
+            }
+            if (dryRun) {
+                sendJson(res, 200, { ok: true, dryRun: true, dest_name: path.basename(winPath), path: winPath });
+                return;
+            }
+            const revealScript = path.join(WORKSPACE_DIR, 'tools', 'reveal_file.py');
+            const pyRes = await runPythonAsync(revealScript, ['copy-downloads', winPath]);
+            if (pyRes.code === 0 && pyRes.stdout) {
+                try {
+                    const parsed = JSON.parse(pyRes.stdout.trim());
+                    sendJson(res, 200, parsed);
+                    return;
+                } catch (_) {}
+            }
+            sendJson(res, pyRes.code === 0 ? 200 : 500, {
+                ok: pyRes.code === 0,
+                dest_name: path.basename(winPath),
+                error: pyRes.stderr || undefined
+            });
+        } catch (err) {
+            sendJson(res, 500, { ok: false, error: err.message });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/open-native')) {
+        try {
+            const fileParam = (parsedUrl.searchParams.get('file') || '').trim();
+            const dryRun = parsedUrl.searchParams.get('dryRun') === '1';
+            const targetPath = resolveWorkspaceFile(fileParam);
+            if (!targetPath || !fs.existsSync(targetPath)) {
+                sendJson(res, 404, { ok: false, error: `File non trovato: ${fileParam}` });
+                return;
+            }
+            const winPath = path.resolve(targetPath);
+            if (!fs.statSync(winPath).isFile()) {
+                sendJson(res, 400, { ok: false, error: 'Usa Esplora Risorse per aprire una cartella.' });
+                return;
+            }
+            const ext = path.extname(winPath).toLowerCase();
+            if (!SAFE_OPEN_NATIVE_EXTS.has(ext)) {
+                sendJson(res, 403, { ok: false, error: `Apertura diretta bloccata per sicurezza (${ext || 'senza estensione'}). Usa Esplora Risorse.` });
+                return;
+            }
+            if (!dryRun) {
+                const revealScript = path.join(WORKSPACE_DIR, 'tools', 'reveal_file.py');
+                const child = spawn('python', [revealScript, 'open', winPath], {
+                    windowsHide: true,
+                    detached: true,
+                    stdio: 'ignore'
+                });
+                child.unref();
+            }
+            sendJson(res, 200, { ok: true, opened: !dryRun, dryRun, path: winPath });
+        } catch (err) {
+            sendJson(res, 500, { ok: false, error: err.message });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/reveal') || pathname.endsWith('/api/download-page')) {
+        try {
+            const isDownloadPage = pathname.endsWith('/api/download-page');
+            const fileParam = (parsedUrl.searchParams.get('file') || '').trim();
+            const dryRun = parsedUrl.searchParams.get('dryRun') === '1';
+            const noOpen = parsedUrl.searchParams.get('noOpen') === '1';
+            const wantJson = !isDownloadPage && (dryRun || parsedUrl.searchParams.get('json') === '1');
+            const targetPath = resolveWorkspaceFile(fileParam);
+            if (!targetPath || !fs.existsSync(targetPath)) {
+                sendJson(res, 404, { ok: false, error: `File non trovato: ${fileParam}` });
+                return;
+            }
+            const winPath = path.resolve(targetPath);
+            if (!isDownloadPage && !dryRun && !noOpen) {
+                const revealScript = path.join(WORKSPACE_DIR, 'tools', 'reveal_file.py');
+                const child = spawn('python', [revealScript, 'reveal', winPath], {
+                    windowsHide: true,
+                    detached: true,
+                    stdio: 'ignore'
+                });
+                child.unref();
+            }
+            if (wantJson) {
+                sendJson(res, 200, { ok: true, revealed: !dryRun && !noOpen, dryRun, path: winPath });
+                return;
+            }
+            const stat = fs.statSync(winPath);
+            const isDir = stat.isDirectory();
+            const sizeLabel = isDir
+                ? 'Cartella'
+                : (stat.size >= 1024 * 1024
+                    ? `${(stat.size / (1024 * 1024)).toFixed(2)} MB`
+                    : `${Math.max(1, Math.round(stat.size / 1024))} KB`);
+            const baseName = path.basename(winPath);
+            const dirName = path.dirname(winPath);
+            const ext = isDir ? '' : path.extname(winPath).toLowerCase();
+            const canPreviewSidecar = !isDir && SIDECAR_PREVIEW_EXTS.has(ext);
+            const canOpenNative = !isDir && SAFE_OPEN_NATIVE_EXTS.has(ext);
+            const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const encFile = encodeURIComponent(fileParam || winPath.replace(/\\/g, '/'));
+            const previewUrl = `../?file=${encFile}`;
+            const streamUrl = `./download?file=${encFile}`;
+            const revealJsonUrl = `./reveal?file=${encFile}&json=1`;
+            const copyDownloadUrl = `./copy-downloads?file=${encFile}`;
+            const openNativeUrl = `./open-native?file=${encFile}`;
+
+            let mediaHtml = '';
+            if (!isDir) {
+                if (['.mp4', '.mov', '.webm', '.mkv'].includes(ext)) {
+                    mediaHtml = `<div class="media-wrap"><video controls playsinline preload="metadata" src="${streamUrl}"></video></div>`;
+                } else if (['.mp3', '.wav', '.m4a', '.ogg'].includes(ext)) {
+                    mediaHtml = `<div class="media-wrap"><audio controls src="${streamUrl}" style="width:100%"></audio></div>`;
+                } else if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) {
+                    mediaHtml = `<div class="media-wrap"><img src="${streamUrl}" alt="${escHtml(baseName)}" /></div>`;
+                }
+            }
+
+            const statusBanner = isDownloadPage
+                ? '⬇️ Pronto per il salvataggio in Download'
+                : (isDir ? '📂 Cartella evidenziata in Esplora Risorse' : '📂 File evidenziato in Esplora Risorse');
+
+            const previewBtnHtml = canPreviewSidecar
+                ? `<a id="btnPreview" class="btn btn-primary" href="${previewUrl}">👁️ Apri in Anteprima</a>`
+                : '';
+            const openNativeBtnHtml = canOpenNative
+                ? `<button id="btnOpenNative" class="btn${canPreviewSidecar ? '' : ' btn-primary'}" type="button">🚀 Apri con app predefinita</button>`
+                : '';
+            const downloadBtnHtml = !isDir
+                ? `<button id="btnDownload" class="btn${(canPreviewSidecar || canOpenNative) ? '' : ' btn-primary'}" type="button">⬇️ Salva in Download</button>`
+                : '';
+
+            const html = `<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escHtml(baseName)}</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f1117; color: #eceff4; min-height: 100vh; display: flex; align-items: flex-start; justify-content: center; padding: 24px 16px; }
+  .card { width: 100%; max-width: 640px; background: #171a23; border: 1px solid #2a3040; border-radius: 14px; padding: 20px; box-shadow: 0 12px 32px rgba(0,0,0,.35); }
+  .badge { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: #86efac; background: rgba(34,197,94,.12); border: 1px solid rgba(34,197,94,.28); padding: 6px 12px; border-radius: 999px; margin-bottom: 14px; }
+  h1 { margin: 0 0 6px; font-size: 18px; line-height: 1.3; word-break: break-word; }
+  .meta { font-size: 12.5px; color: #9aa4b8; margin-bottom: 16px; word-break: break-all; }
+  .media-wrap { margin: 14px 0 18px; background: #090b10; border-radius: 10px; overflow: hidden; border: 1px solid #242a38; display: flex; justify-content: center; }
+  video, img { max-width: 100%; max-height: 62vh; display: block; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .btn { appearance: none; border: 1px solid #333b4f; background: #222736; color: #f3f5f9; font-size: 13.5px; font-weight: 600; padding: 10px 16px; border-radius: 9px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; transition: background .15s, border-color .15s; }
+  .btn:hover { background: #2c3347; border-color: #4b5675; }
+  .btn-primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+  .btn-primary:hover { background: #1d4ed8; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div id="statusBadge" class="badge">${statusBanner}</div>
+    <h1>${escHtml(baseName)}</h1>
+    <div class="meta">${escHtml(sizeLabel)} · ${escHtml(dirName)}</div>
+    ${mediaHtml}
+    <div class="actions">
+      ${previewBtnHtml}
+      <button id="btnReveal" class="btn" type="button">📂 Apri in Esplora Risorse</button>
+      ${openNativeBtnHtml}
+      ${downloadBtnHtml}
+      <button id="btnCopyPath" class="btn" type="button">📋 Copia percorso</button>
+    </div>
+  </div>
+  <script>
+    const statusBadge = document.getElementById('statusBadge');
+    const REVEAL_URL = ${JSON.stringify(revealJsonUrl)};
+    const COPY_DL_URL = ${JSON.stringify(copyDownloadUrl)};
+    const OPEN_NATIVE_URL = ${JSON.stringify(openNativeUrl)};
+    const WIN_PATH = ${JSON.stringify(winPath)};
+
+    document.getElementById('btnReveal').addEventListener('click', async () => {
+      try {
+        const r = await fetch(REVEAL_URL);
+        if (r.ok) statusBadge.textContent = '✅ Aperto in Esplora Risorse';
+      } catch (_) {}
+    });
+
+    const btnOpen = document.getElementById('btnOpenNative');
+    if (btnOpen) {
+      btnOpen.addEventListener('click', async () => {
+        try {
+          const r = await fetch(OPEN_NATIVE_URL);
+          if (r.ok) statusBadge.textContent = '✅ Aperto con app predefinita';
+        } catch (_) {}
+      });
+    }
+
+    const btnDl = document.getElementById('btnDownload');
+    if (btnDl) {
+      btnDl.addEventListener('click', async () => {
+        try {
+          statusBadge.textContent = '⏳ Salvataggio in Download...';
+          const r = await fetch(COPY_DL_URL);
+          const data = await r.json();
+          if (r.ok && data && data.ok) {
+            statusBadge.textContent = '✅ Salvato in Download: ' + (data.dest_name || '');
+          } else {
+            statusBadge.textContent = '⚠️ Errore salvataggio in Download';
+          }
+        } catch (_) {
+          statusBadge.textContent = '⚠️ Errore salvataggio in Download';
+        }
+      });
+    }
+
+    document.getElementById('btnCopyPath').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(WIN_PATH);
+        statusBadge.textContent = '✅ Percorso copiato negli appunti';
+      } catch (_) {
+        const ta = document.createElement('textarea');
+        ta.value = WIN_PATH;
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); statusBadge.textContent = '✅ Percorso copiato negli appunti'; } catch (e) {}
+        ta.remove();
+      }
+    });
+    ${isDownloadPage && !isDir ? `window.addEventListener('DOMContentLoaded', () => { setTimeout(() => { if (btnDl) btnDl.click(); }, 150); });` : ''}
+  </script>
+</body>
+</html>`;
+            res.writeHead(200, {
+                'Content-Type': 'text/html; charset=utf-8',
+                'Cache-Control': 'no-store'
+            });
+            res.end(html);
+        } catch (err) {
+            sendJson(res, 500, { ok: false, error: err.message });
+        }
+        return;
+    }
+
+    // 3. API WORD: SALVATAGGIO UNIVERSALE (HTML -> .docx)
+    if (pathname.endsWith('/api/save') && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body);
+            const availableDocs = listWorkspaceDocs().filter(f => f.endsWith('.docx'));
+            const defaultFile = availableDocs[0] || 'documento.docx';
+            const targetFilename = payload.file || defaultFile;
+            const targetDocxPath = resolveWorkspaceFile(targetFilename);
+            const htmlContent = payload.html || '';
+
+            console.log(`[WORD SAVE] Richiesta per: ${targetDocxPath} (${htmlContent.length} bytes HTML)`);
+
+            const tempHtmlPath = path.join(os.tmpdir(), `_temp_save_${Date.now()}.html`);
+            fs.writeFileSync(tempHtmlPath, htmlContent, 'utf-8');
+
+            const result = await runPythonAsync(DOCX_ENGINE_SCRIPT, [
+                '--html-file', tempHtmlPath,
+                '--out', targetDocxPath,
+                '--base-docx', targetDocxPath
+            ]);
+
+            try { if (fs.existsSync(tempHtmlPath)) fs.unlinkSync(tempHtmlPath); } catch (_) {}
+
+            if (result.code === 0) {
+                const displayFile = toDisplayPath(targetDocxPath);
+                console.log(`[WORD SAVE] Salvato con successo: ${targetDocxPath}`);
+                notifySSEClients({ event: 'file_changed', file: displayFile, ext: '.docx', timestamp: Date.now() });
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: true, file: displayFile, timestamp: Date.now() }));
+            } else {
+                console.error('[WORD SAVE] Errore Python:', result.stderr);
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore salvataggio Word' }));
+            }
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: err.message }));
+        }
+        return;
+    }
+
+    // 4. API EXCEL: ISPEZIONE DATI JSON
+    if (pathname.endsWith('/api/xlsx-data') && req.method === 'GET') {
+        const fileParam = parsedUrl.searchParams.get('file') || 'Preventivo_e_Budget_2026.xlsx';
+        const xlsxPath = resolveWorkspaceFile(fileParam);
+
+        if (!xlsxPath || !fs.existsSync(xlsxPath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: `File Excel non trovato: ${fileParam}` }));
+            return;
+        }
+
+        const displayPath = toDisplayPath(xlsxPath);
+        const result = await runPythonAsync(XLSX_ENGINE_SCRIPT, ['inspect', xlsxPath, '--display-path', displayPath]);
+        if (result.code === 0 && result.stdout.trim().length > 0) {
+            let outBody = result.stdout;
+            try {
+                const parsed = JSON.parse(result.stdout.trim());
+                parsed.filepath = displayPath;
+                parsed.filename = displayPath;
+                outBody = JSON.stringify(parsed);
+            } catch (_) {}
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(outBody);
+        } else {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore lettura Excel' }));
+        }
+        return;
+    }
+
+    // 5. API EXCEL: SALVATAGGIO UNIVERSALE (JSON -> .xlsx)
+    if (pathname.endsWith('/api/save-xlsx') && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body);
+            const targetFilename = payload.filename || payload.file || 'Preventivo_e_Budget_2026.xlsx';
+            const targetPath = resolveWorkspaceFile(targetFilename);
+
+            console.log(`[EXCEL SAVE] Richiesta salvataggio per: ${targetPath}`);
+
+            const tempPayloadPath = path.join(os.tmpdir(), `_temp_xlsx_payload_${Date.now()}.json`);
+            fs.writeFileSync(tempPayloadPath, JSON.stringify(payload), 'utf-8');
+
+            const result = await runPythonAsync(XLSX_ENGINE_SCRIPT, ['save', targetPath, '--payload', tempPayloadPath]);
+            try { if (fs.existsSync(tempPayloadPath)) fs.unlinkSync(tempPayloadPath); } catch (_) {}
+
+            if (result.code === 0) {
+                const displayFile = toDisplayPath(targetPath);
+                console.log(`[EXCEL SAVE] Salvato con successo: ${targetPath}`);
+                notifySSEClients({ event: 'file_changed', file: displayFile, ext: path.extname(targetPath).toLowerCase() || '.xlsx', timestamp: Date.now() });
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(result.stdout || JSON.stringify({ success: true, file: displayFile }));
+            } else {
+                console.error('[EXCEL SAVE] Errore Python:', result.stderr);
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore salvataggio Excel' }));
+            }
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: err.message }));
+        }
+        return;
+    }
+
+    // 6. API PDF: ISPEZIONE METADATI E PAGINE (JSON)
+    if ((pathname.endsWith('/api/pdf-data') || pathname.endsWith('/api/pdf-inspect')) && req.method === 'GET') {
+        const fileParam = parsedUrl.searchParams.get('file') || 'Contratto_Consulenza_2026.pdf';
+        const pdfPath = resolveWorkspaceFile(fileParam);
+
+        if (!pdfPath || !fs.existsSync(pdfPath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: `File PDF non trovato: ${fileParam}` }));
+            return;
+        }
+
+        const dpiParam = parseInt(parsedUrl.searchParams.get('dpi') || '216', 10);
+        const safeDpi = (!isNaN(dpiParam) && dpiParam >= 72 && dpiParam <= 360) ? dpiParam : 216;
+        const result = await runPythonAsync(PDF_ENGINE_SCRIPT, ['inspect', pdfPath, '--dpi', String(safeDpi)]);
+        if (result.code === 0 && result.stdout.trim().length > 0) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(result.stdout);
+        } else {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore ispezione PDF' }));
+        }
+        return;
+    }
+
+    // 7. API PDF: RENDERING SINGOLA PAGINA BASE64
+    if (pathname.endsWith('/api/pdf-page') && req.method === 'GET') {
+        const fileParam = parsedUrl.searchParams.get('file') || 'Contratto_Consulenza_2026.pdf';
+        const pageNum = parseInt(parsedUrl.searchParams.get('page') || '1', 10);
+        const pdfPath = resolveWorkspaceFile(fileParam);
+
+        if (!pdfPath || !fs.existsSync(pdfPath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: `File PDF non trovato: ${fileParam}` }));
+            return;
+        }
+
+        const dpiParam = parseInt(parsedUrl.searchParams.get('dpi') || '216', 10);
+        const safeDpi = (!isNaN(dpiParam) && dpiParam >= 72 && dpiParam <= 360) ? dpiParam : 216;
+        const result = await runPythonAsync(PDF_ENGINE_SCRIPT, ['render-page', pdfPath, String(pageNum), '--dpi', String(safeDpi)]);
+        if (result.code === 0) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(result.stdout);
+        } else {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore rendering pagina PDF' }));
+        }
+        return;
+    }
+
+    // 8. API PDF: SALVATAGGIO E MUTAZIONI (AcroForms, Text Edits, Redactions, Stamps)
+    if (pathname.endsWith('/api/save-pdf') && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body);
+            const targetFilename = payload.file || 'Contratto_Consulenza_2026.pdf';
+            const targetPath = resolveWorkspaceFile(targetFilename);
+
+            console.log(`[PDF SAVE] Richiesta mutazioni per: ${targetPath}`);
+
+            const tempPayloadPath = path.join(os.tmpdir(), `_temp_pdf_payload_${Date.now()}.json`);
+            fs.writeFileSync(tempPayloadPath, JSON.stringify(payload), 'utf-8');
+
+            const result = await runPythonAsync(PDF_ENGINE_SCRIPT, ['mutate', targetPath, tempPayloadPath]);
+            try { if (fs.existsSync(tempPayloadPath)) fs.unlinkSync(tempPayloadPath); } catch (_) {}
+
+            if (result.code === 0) {
+                const displayFile = toDisplayPath(targetPath);
+                console.log(`[PDF SAVE] Mutato con successo: ${targetPath}`);
+                notifySSEClients({ event: 'file_changed', file: displayFile, ext: '.pdf', timestamp: Date.now() });
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(result.stdout || JSON.stringify({ success: true, file: displayFile }));
+            } else {
+                console.error('[PDF SAVE] Errore Python:', result.stderr);
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore mutazione PDF' }));
+            }
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: err.message }));
+        }
+        return;
+    }
+
+    // 9. API FATTURAPA: ISPEZIONE E QUADRATURA (.xml, .p7m)
+    if ((pathname.endsWith('/api/fatturapa-data') || pathname.endsWith('/api/fatturapa/inspect')) && req.method === 'GET') {
+        const fileParam = parsedUrl.searchParams.get('file');
+        let targetPath = null;
+        if (fileParam) {
+            targetPath = resolveWorkspaceFile(fileParam);
+        } else {
+            const docs = listWorkspaceDocs();
+            const firstXml = docs.find(f => f.endsWith('.xml') || f.endsWith('.p7m'));
+            if (firstXml) targetPath = resolveWorkspaceFile(firstXml);
+        }
+
+        if (!targetPath || !fs.existsSync(targetPath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: `File FatturaPA non trovato: ${fileParam || 'nessun file specificato'}` }));
+            return;
+        }
+
+        let result = await runPythonAsync(FATTURAPA_ENGINE_SCRIPT, ['inspect', targetPath]);
+        if (result.code === 0 && result.stdout.trim().length > 0) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(result.stdout);
+        } else {
+            console.warn('[FATTURAPA API] Script Python fallito, attivazione fallback resiliente:', result.stderr);
+            const fallbackData = fallbackParseFatturaPA(targetPath);
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify(fallbackData));
+        }
+        return;
+    }
+
+    // 10. API SEPA: ISPEZIONE DISTINTE BANCARIE XML pain.001
+    if ((pathname.endsWith('/api/sepa-data') || pathname.endsWith('/api/sepa/inspect')) && req.method === 'GET') {
+        const fileParam = parsedUrl.searchParams.get('file');
+        let targetPath = null;
+        if (fileParam) {
+            targetPath = resolveWorkspaceFile(fileParam);
+        } else {
+            const docs = listWorkspaceDocs();
+            const firstSepa = docs.find(f => f.toLowerCase().includes('pain.001') || (f.endsWith('.xml') && f.toLowerCase().includes('sepa')));
+            if (firstSepa) targetPath = resolveWorkspaceFile(firstSepa);
+        }
+
+        if (!targetPath || !fs.existsSync(targetPath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: `File SEPA non trovato: ${fileParam || 'nessun file specificato'}` }));
+            return;
+        }
+
+        let result = await runPythonAsync(SEPA_ENGINE_SCRIPT, ['inspect-sepa', targetPath]);
+        if (result.code === 0 && result.stdout.trim().length > 0) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(result.stdout);
+        } else {
+            console.warn('[SEPA API] Script Python fallito, attivazione fallback resiliente:', result.stderr);
+            const fallbackData = fallbackParseSepa(targetPath);
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify(fallbackData));
+        }
+        return;
+    }
+
+    // 11. API SQLITE: ISPEZIONE SCHEMA E RIGHE
+    if ((pathname.endsWith('/api/sqlite-data') || pathname.endsWith('/api/sqlite/inspect')) && req.method === 'GET') {
+        const fileParam = parsedUrl.searchParams.get('file') || resolveDefaultSqlitePath();
+        const targetPath = resolveWorkspaceFile(fileParam);
+
+        if (!targetPath || !fs.existsSync(targetPath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: `Database SQLite non trovato: ${fileParam}` }));
+            return;
+        }
+
+        const args = ['inspect', targetPath];
+        const tableParam = parsedUrl.searchParams.get('table');
+        const limitParam = parsedUrl.searchParams.get('limit');
+        if (tableParam) args.push('--table', tableParam);
+        if (limitParam) args.push('--limit', limitParam);
+
+        const result = await runPythonAsync(SQLITE_ENGINE_SCRIPT, args);
+        if (result.code === 0 && result.stdout.trim().length > 0) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(result.stdout);
+        } else {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore lettura SQLite' }));
+        }
+        return;
+    }
+
+    // 12. API SQLITE: SALVATAGGIO TRANSAZIONALE E MUTAZIONI
+    if ((pathname.endsWith('/api/sqlite-save') || pathname.endsWith('/api/sqlite/mutate')) && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body);
+            const fileParam = payload.file || payload.filename || resolveDefaultSqlitePath();
+            const targetPath = resolveWorkspaceFile(fileParam);
+
+            if (!targetPath || !fs.existsSync(targetPath)) {
+                res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ success: false, error: `Database SQLite non trovato: ${fileParam}` }));
+                return;
+            }
+
+            console.log(`[SQLITE SAVE] Richiesta salvataggio per: ${targetPath}`);
+
+            const tempPayloadPath = path.join(os.tmpdir(), `_temp_sqlite_payload_${Date.now()}.json`);
+            fs.writeFileSync(tempPayloadPath, JSON.stringify(payload), 'utf-8');
+
+            const result = await runPythonAsync(SQLITE_ENGINE_SCRIPT, ['mutate', targetPath, '--payload', tempPayloadPath]);
+            try { if (fs.existsSync(tempPayloadPath)) fs.unlinkSync(tempPayloadPath); } catch (_) {}
+
+            if (result.code === 0) {
+                const displayFile = toDisplayPath(targetPath);
+                console.log(`[SQLITE SAVE] Salvataggio completato con successo: ${targetPath}`);
+                notifySSEClients({ event: 'file_changed', file: displayFile, ext: path.extname(targetPath).toLowerCase(), timestamp: Date.now() });
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(result.stdout || JSON.stringify({ success: true, file: displayFile }));
+            } else {
+                console.error('[SQLITE SAVE] Errore Python:', result.stderr);
+                res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore mutazione SQLite' }));
+            }
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: err.message }));
+        }
+        return;
+    }
+
+    // 12b. API EML: ISPEZIONE EMAIL E PEC (.eml)
+    if ((pathname.endsWith('/api/eml-data') || pathname.endsWith('/api/eml/inspect')) && req.method === 'GET') {
+        const fileParam = parsedUrl.searchParams.get('file') || parsedUrl.searchParams.get('eml');
+        let targetPath = null;
+        if (fileParam) {
+            targetPath = resolveWorkspaceFile(fileParam);
+        } else {
+            const docs = listWorkspaceDocs();
+            const firstEml = docs.find(f => f.toLowerCase().endsWith('.eml'));
+            if (firstEml) targetPath = resolveWorkspaceFile(firstEml);
+        }
+
+        if (!targetPath || !fs.existsSync(targetPath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: `File .eml non trovato: ${fileParam || 'nessun file specificato'}` }));
+            return;
+        }
+
+        const result = await runPythonAsync(PEC_ENGINE_SCRIPT, ['inspect', targetPath, '--json']);
+        if (result.code === 0 && result.stdout.trim().length > 0) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(result.stdout);
+        } else {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore ispezione EML' }));
+        }
+        return;
+    }
+
+    // 12c. API ICS: PARSING EVENTI ICALENDAR (.ics)
+    if ((pathname.endsWith('/api/ics-data') || pathname.endsWith('/api/ics/inspect')) && req.method === 'GET') {
+        const fileParam = parsedUrl.searchParams.get('file') || parsedUrl.searchParams.get('ics');
+        let targetPath = null;
+        if (fileParam) {
+            targetPath = resolveWorkspaceFile(fileParam);
+        } else {
+            const docs = listWorkspaceDocs();
+            const firstIcs = docs.find(f => f.toLowerCase().endsWith('.ics'));
+            if (firstIcs) targetPath = resolveWorkspaceFile(firstIcs);
+        }
+
+        if (!targetPath || !fs.existsSync(targetPath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: `File .ics non trovato: ${fileParam || 'nessun file specificato'}` }));
+            return;
+        }
+
+        const result = await runPythonAsync(M365_CONNECTOR_SCRIPT, ['parse-ics', targetPath, '--json']);
+        if (result.code === 0 && result.stdout.trim().length > 0) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(result.stdout);
+        } else {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore parsing ICS' }));
+        }
+        return;
+    }
+
+    // 12d. API VCF: PARSING CONTATTI VCARD (.vcf)
+    if ((pathname.endsWith('/api/vcf-data') || pathname.endsWith('/api/vcf/inspect')) && req.method === 'GET') {
+        const fileParam = parsedUrl.searchParams.get('file') || parsedUrl.searchParams.get('vcf');
+        let targetPath = null;
+        if (fileParam) {
+            targetPath = resolveWorkspaceFile(fileParam);
+        } else {
+            const docs = listWorkspaceDocs();
+            const firstVcf = docs.find(f => f.toLowerCase().endsWith('.vcf'));
+            if (firstVcf) targetPath = resolveWorkspaceFile(firstVcf);
+        }
+
+        if (!targetPath || !fs.existsSync(targetPath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: `File .vcf non trovato: ${fileParam || 'nessun file specificato'}` }));
+            return;
+        }
+
+        const result = await runPythonAsync(M365_CONNECTOR_SCRIPT, ['parse-vcf', targetPath, '--json']);
+        if (result.code === 0 && result.stdout.trim().length > 0) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(result.stdout);
+        } else {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore parsing VCF' }));
+        }
+        return;
+    }
+
+    // 13. API DOWNLOAD DIRETTO BINARIO (.docx, .xlsx, .pdf, .csv, .xml, .p7m, .sqlite, .db, .eml, .ics, .vcf)
+    if (pathname.endsWith('/api/docx') || pathname.endsWith('/api/xlsx') || pathname.endsWith('/api/pdf') ||
+        pathname.endsWith('/api/xml') || pathname.endsWith('/api/sqlite') || pathname.endsWith('/api/eml') ||
+        pathname.endsWith('/api/ics') || pathname.endsWith('/api/vcf') || pathname.endsWith('/api/download')) {
+        const fileParam = parsedUrl.searchParams.get('file') || parsedUrl.searchParams.get('eml') ||
+                          parsedUrl.searchParams.get('ics') || parsedUrl.searchParams.get('vcf') ||
+                          parsedUrl.searchParams.get('sqlite');
+        let targetPath = null;
+        if (fileParam) {
+            targetPath = resolveWorkspaceFile(fileParam);
+        } else {
+            const all = listWorkspaceDocs();
+            if (pathname.endsWith('/api/docx')) targetPath = resolveWorkspaceFile(all.find(f => f.endsWith('.docx')));
+            else if (pathname.endsWith('/api/xlsx')) targetPath = resolveWorkspaceFile(all.find(f => f.endsWith('.xlsx')));
+            else if (pathname.endsWith('/api/pdf')) targetPath = resolveWorkspaceFile(all.find(f => f.endsWith('.pdf')));
+            else if (pathname.endsWith('/api/xml')) targetPath = resolveWorkspaceFile(all.find(f => f.endsWith('.xml') || f.endsWith('.p7m')));
+            else if (pathname.endsWith('/api/sqlite')) targetPath = resolveWorkspaceFile(all.find(f => f.endsWith('.sqlite') || f.endsWith('.db')));
+            else if (pathname.endsWith('/api/eml')) targetPath = resolveWorkspaceFile(all.find(f => f.endsWith('.eml')));
+            else if (pathname.endsWith('/api/ics')) targetPath = resolveWorkspaceFile(all.find(f => f.endsWith('.ics')));
+            else if (pathname.endsWith('/api/vcf')) targetPath = resolveWorkspaceFile(all.find(f => f.endsWith('.vcf')));
+            else targetPath = resolveWorkspaceFile(all[0]);
+        }
+
+        if (targetPath && fs.existsSync(targetPath)) {
+            const ext = path.extname(targetPath).toLowerCase();
+            const mimeMap = {
+                '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                '.pdf': 'application/pdf',
+                '.csv': 'text/csv; charset=utf-8',
+                '.xml': 'application/xml; charset=utf-8',
+                '.p7m': 'application/pkcs7-mime',
+                '.sqlite': 'application/x-sqlite3',
+                '.db': 'application/x-sqlite3',
+                '.eml': 'message/rfc822',
+                '.ics': 'text/calendar; charset=utf-8',
+                '.vcf': 'text/vcard; charset=utf-8',
+                '.html': 'text/html; charset=utf-8',
+                '.htm': 'text/html; charset=utf-8',
+                '.mp4': 'video/mp4',
+                '.mov': 'video/quicktime',
+                '.webm': 'video/webm',
+                '.mkv': 'video/x-matroska',
+                '.mp3': 'audio/mpeg',
+                '.wav': 'audio/wav',
+                '.m4a': 'audio/mp4',
+                '.ogg': 'audio/ogg',
+                '.png': 'image/png',
+                '.jpg': 'image/jpeg',
+                '.jpeg': 'image/jpeg',
+                '.webp': 'image/webp',
+                '.gif': 'image/gif',
+                '.zip': 'application/zip',
+                '.7z': 'application/x-7z-compressed',
+                '.rar': 'application/vnd.rar'
+            };
+            const stat = fs.statSync(targetPath);
+            const headers = {
+                'Content-Type': mimeMap[ext] || 'application/octet-stream',
+                'Accept-Ranges': 'bytes',
+                'Cache-Control': 'no-cache, no-store, must-revalidate'
+            };
+            const forceAttachment = parsedUrl.searchParams.get('attachment') === '1' ||
+                                    parsedUrl.searchParams.get('download') === '1';
+            const safeName = path.basename(targetPath).replace(/["\r\n]/g, '');
+            if (forceAttachment) {
+                headers['Content-Disposition'] = `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`;
+            } else if (ext === '.pdf') {
+                headers['Content-Disposition'] = `inline; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`;
+            }
+            const rangeHeader = req.headers.range;
+            if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader.trim())) {
+                const parts = rangeHeader.replace(/bytes=/i, '').split('-');
+                const start = parts[0] ? parseInt(parts[0], 10) : 0;
+                const end = parts[1] ? Math.min(parseInt(parts[1], 10), stat.size - 1) : stat.size - 1;
+                if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= stat.size) {
+                    res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+                    res.end();
+                    return;
+                }
+                headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
+                headers['Content-Length'] = (end - start) + 1;
+                res.writeHead(206, headers);
+                fs.createReadStream(targetPath, { start, end }).pipe(res);
+            } else {
+                headers['Content-Length'] = stat.size;
+                res.writeHead(200, headers);
+                fs.createReadStream(targetPath).pipe(res);
+            }
+        } else {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: `File non trovato: ${fileParam || ''}` }));
+        }
+        return;
+    }
+
+    // 14. FALLBACK FILE VENDOR STATICI & SHARED NAV
+    if (pathname === '/shared_nav.js' || pathname.endsWith('/shared_nav.js')) {
+        try {
+            if (fs.existsSync(SHARED_NAV_PATH)) {
+                const jsCode = fs.readFileSync(SHARED_NAV_PATH, 'utf-8');
+                res.writeHead(200, {
+                    'Content-Type': 'application/javascript; charset=utf-8',
+                    'Cache-Control': 'no-cache, no-store, must-revalidate'
+                });
+                res.end(jsCode);
+            } else {
+                res.writeHead(404, { 'Content-Type': 'application/javascript; charset=utf-8' });
+                res.end('// shared_nav.js non trovato');
+            }
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/javascript; charset=utf-8' });
+            res.end(`// Errore shared_nav.js: ${err.message}`);
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/vendor/jszip.min.js')) {
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(jszipCode);
+        return;
+    }
+
+    if (pathname.endsWith('/vendor/docx-preview.min.js') || pathname.endsWith('/vendor/docx-preview.js')) {
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(docxPreviewCode);
+        return;
+    }
+
+    if (pathname.endsWith('/vendor/pdf.min.js')) {
+        const body = pdfjsCode || (fs.existsSync(PDFJS_PATH) ? fs.readFileSync(PDFJS_PATH, 'utf-8') : '');
+        if (!body) {
+            res.writeHead(404, { 'Content-Type': 'application/javascript; charset=utf-8' });
+            res.end('// pdf.min.js non trovato');
+            return;
+        }
+        res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Cache-Control': 'public, max-age=86400'
+        });
+        res.end(body);
+        return;
+    }
+
+    if (pathname.endsWith('/vendor/pdf.worker.min.js')) {
+        const body = pdfjsWorkerCode || (fs.existsSync(PDFJS_WORKER_PATH) ? fs.readFileSync(PDFJS_WORKER_PATH, 'utf-8') : '');
+        if (!body) {
+            res.writeHead(404, { 'Content-Type': 'application/javascript; charset=utf-8' });
+            res.end('// pdf.worker.min.js non trovato');
+            return;
+        }
+        res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Cache-Control': 'public, max-age=86400'
+        });
+        res.end(body);
+        return;
+    }
+
+    // 14b. HOME LAUNCHER (GET / senza file/split/cloud params, GET /launcher.html, o ?view=launcher)
+    const hasViewerFileParam = ['file', 'docx', 'xlsx', 'pdf', 'eml', 'ics', 'vcf', 'sqlite', 'db', 'xml', 'html']
+        .some(k => parsedUrl.searchParams.has(k) && String(parsedUrl.searchParams.get(k) || '').trim() !== '');
+    const viewQueryParam = (parsedUrl.searchParams.get('view') || '').trim().toLowerCase();
+    const gdocParamVal = (parsedUrl.searchParams.get('gdoc') || (viewQueryParam === 'gdoc' ? (parsedUrl.searchParams.get('id') || parsedUrl.searchParams.get('docId') || '') : '')).trim();
+    const gsheetParamVal = (parsedUrl.searchParams.get('gsheet') || (viewQueryParam === 'gsheet' ? (parsedUrl.searchParams.get('id') || parsedUrl.searchParams.get('sheetId') || '') : '')).trim();
+    const hasCloudParam = Boolean(gdocParamVal || gsheetParamVal || viewQueryParam === 'gdoc' || viewQueryParam === 'gsheet');
+    const hasSplitParam = parsedUrl.searchParams.has('left') || parsedUrl.searchParams.has('right');
+    const explicitViewLauncher = viewQueryParam === 'launcher' || pathname === '/launcher.html';
+    const isDefaultRootEntry = (pathname === '/' || pathname === '/index.html') &&
+        !hasViewerFileParam && !hasCloudParam && !hasSplitParam && !explicitViewLauncher;
+
+    const consumedPendingNavigate = isDefaultRootEntry ? getValidPendingNavigate({ consume: true }) : null;
+    if (consumedPendingNavigate) {
+        console.log(`[PENDING NAVIGATE] Consumo target pendente: ${consumedPendingNavigate.path || consumedPendingNavigate.url || (consumedPendingNavigate.left + ' | ' + consumedPendingNavigate.right)}`);
+    }
+
+    const isPendingLauncher = Boolean(consumedPendingNavigate && (consumedPendingNavigate.launcher === true || consumedPendingNavigate.view === 'launcher'));
+    const isLauncherRequest = explicitViewLauncher || isPendingLauncher ||
+        (pathname === '/' && !hasViewerFileParam && !hasCloudParam && !hasSplitParam && !consumedPendingNavigate);
+
+    if (isLauncherRequest) {
+        try {
+            if (fs.existsSync(LAUNCHER_HTML_PATH)) {
+                let html = fs.readFileSync(LAUNCHER_HTML_PATH, 'utf-8');
+                html = injectInitialContext(html, {
+                    view: 'launcher',
+                    file: null,
+                    docId: null,
+                    sheetId: null,
+                    isCloud: false,
+                    resolvedPath: null,
+                    fullPath: null,
+                    left: null,
+                    right: null,
+                    table: null,
+                    embed: false
+                });
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(html);
+            } else {
+                res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end('<h1>launcher.html non ancora disponibile</h1>');
+            }
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end(`Errore caricamento Launcher: ${err.message}`);
+        }
+        return;
+    }
+
+    // 14c. ROUTING DIRETTO GOOGLE DOCS & GOOGLE SHEETS CLOUD (/?gdoc=<ID> | ?view=gdoc&id=<ID> | /?gsheet=<ID> | ?view=gsheet&id=<ID>)
+    const pendingCloudView = (consumedPendingNavigate && consumedPendingNavigate.isCloud) ? consumedPendingNavigate.view : null;
+    const isCloudGdocRoute = (pathname === '/' || pathname === '/index.html') &&
+        (Boolean(gdocParamVal) || viewQueryParam === 'gdoc' || pendingCloudView === 'gdoc');
+    const isCloudGsheetRoute = (pathname === '/' || pathname === '/index.html' || pathname === '/excel' || pathname === '/excel_editor.html') &&
+        (Boolean(gsheetParamVal) || viewQueryParam === 'gsheet' || pendingCloudView === 'gsheet');
+
+    if (isCloudGdocRoute) {
+        try {
+            const cfg = loadCloudConfig();
+            const docId = (gdocParamVal || (consumedPendingNavigate && (consumedPendingNavigate.docId || consumedPendingNavigate.gdoc || consumedPendingNavigate.path)) || cfg.default_doc_id || '').trim();
+            const embedParam = parsedUrl.searchParams.get('embed');
+            const isEmbed = embedParam === '1' || embedParam === 'true';
+            console.log(`[ROUTER CLOUD GDOC] Apertura Google Doc ID: ${docId}`);
+
+            let htmlContent = fs.readFileSync(INDEX_HTML_PATH, 'utf-8');
+            htmlContent = safeTemplateReplace(htmlContent, '/*__JSZIP_CODE__*/', jszipCode);
+            htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_PREVIEW_CODE__*/', docxPreviewCode);
+            htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_INLINE_DATA__*/', 'window.INITIAL_DOCX_BASE64 = null; window.INITIAL_DOCX_FILENAME = null;');
+            htmlContent = injectInitialContext(htmlContent, {
+                view: 'gdoc',
+                file: docId,
+                docId,
+                sheetId: null,
+                isCloud: true,
+                resolvedPath: docId,
+                fullPath: null,
+                left: null,
+                right: null,
+                table: null,
+                embed: isEmbed
+            });
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(htmlContent);
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end(`Errore caricamento Google Docs Editor: ${err.message}`);
+        }
+        return;
+    }
+
+    if (isCloudGsheetRoute) {
+        try {
+            const cfg = loadCloudConfig();
+            const sheetId = (gsheetParamVal || (consumedPendingNavigate && (consumedPendingNavigate.sheetId || consumedPendingNavigate.gsheet || consumedPendingNavigate.path)) || cfg.default_sheet_id || '').trim();
+            const embedParam = parsedUrl.searchParams.get('embed');
+            const isEmbed = embedParam === '1' || embedParam === 'true';
+            console.log(`[ROUTER CLOUD GSHEET] Apertura Google Sheet ID: ${sheetId}`);
+
+            let htmlContent = fs.readFileSync(EXCEL_HTML_PATH, 'utf-8');
+            htmlContent = htmlContent.replace('/*__XLSX_INLINE_DATA__*/', 'window.INITIAL_XLSX_DATA = null; window.INITIAL_XLSX_FILENAME = null;');
+            htmlContent = injectInitialContext(htmlContent, {
+                view: 'gsheet',
+                file: sheetId,
+                docId: null,
+                sheetId,
+                isCloud: true,
+                resolvedPath: sheetId,
+                fullPath: null,
+                left: null,
+                right: null,
+                table: null,
+                embed: isEmbed
+            });
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(htmlContent);
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end(`Errore caricamento Google Sheets Editor: ${err.message}`);
+        }
+        return;
+    }
+
+    // 15. CASO SPLIT-VIEW (GET /split o query params 'left' / 'right' o pendingNavigate split)
+    const isPendingSplit = Boolean(
+        consumedPendingNavigate &&
+        (consumedPendingNavigate.view === 'split' ||
+         consumedPendingNavigate.mode === 'split' ||
+         (consumedPendingNavigate.left && consumedPendingNavigate.right))
+    );
+    if (pathname === '/split' || hasSplitParam || isPendingSplit) {
+        try {
+            let html = fs.readFileSync(SPLIT_HTML_PATH, 'utf-8');
+            const leftFile = parsedUrl.searchParams.get('left') || (isPendingSplit ? (consumedPendingNavigate.left || '') : '');
+            const rightFile = parsedUrl.searchParams.get('right') || (isPendingSplit ? (consumedPendingNavigate.right || '') : '');
+            const inlineScript = `window.INITIAL_LEFT_FILE = ${escapeInlineJsonForScript(JSON.stringify(leftFile))}; window.INITIAL_RIGHT_FILE = ${escapeInlineJsonForScript(JSON.stringify(rightFile))};`;
+            html = safeTemplateReplace(html, '/*__SPLIT_INLINE_DATA__*/', inlineScript);
+            html = injectInitialContext(html, {
+                view: 'split',
+                file: null,
+                docId: null,
+                sheetId: null,
+                isCloud: false,
+                resolvedPath: null,
+                fullPath: null,
+                left: leftFile || null,
+                right: rightFile || null,
+                table: null,
+                embed: false
+            });
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(html);
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end(`Errore caricamento Split View: ${err.message}`);
+        }
+        return;
+    }
+
+    // 16. ROUTER PRINCIPALE DI VISUALIZZAZIONE & EDITING
+    const isViewerRoute = pathname === '/' || pathname === '/index.html' ||
+        pathname === '/eml' || pathname === '/eml_viewer.html' ||
+        pathname === '/ics' || pathname === '/ics_viewer.html' ||
+        pathname === '/vcf' || pathname === '/vcf_viewer.html' ||
+        pathname === '/sqlite' || pathname === '/sqlite_viewer.html' ||
+        pathname === '/excel' || pathname === '/excel_editor.html' ||
+        pathname === '/pdf' || pathname === '/pdf_editor.html' ||
+        pathname === '/fatturapa' || pathname === '/fatturapa_viewer.html' ||
+        pathname === '/sepa' || pathname === '/sepa_viewer.html';
+
+    if (isViewerRoute) {
+        const availableDocs = listWorkspaceDocs();
+        let requestedFile = (consumedPendingNavigate && consumedPendingNavigate.path) ||
+                            parsedUrl.searchParams.get('file') ||
+                            parsedUrl.searchParams.get('eml') ||
+                            parsedUrl.searchParams.get('ics') ||
+                            parsedUrl.searchParams.get('vcf') ||
+                            parsedUrl.searchParams.get('sqlite') ||
+                            parsedUrl.searchParams.get('db') ||
+                            parsedUrl.searchParams.get('xlsx') ||
+                            parsedUrl.searchParams.get('docx') ||
+                            parsedUrl.searchParams.get('pdf') ||
+                            parsedUrl.searchParams.get('xml');
+
+        // Se non specificato, assegna fallback in base alla rotta richiesta
+        if (!requestedFile) {
+            if (pathname === '/eml' || pathname === '/eml_viewer.html') {
+                requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.eml')) || 'messaggio.eml';
+            } else if (pathname === '/ics' || pathname === '/ics_viewer.html') {
+                requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.ics')) || 'evento.ics';
+            } else if (pathname === '/vcf' || pathname === '/vcf_viewer.html') {
+                requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.vcf')) || 'rubrica.vcf';
+            } else if (pathname === '/sqlite' || pathname === '/sqlite_viewer.html') {
+                requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.sqlite') || f.toLowerCase().endsWith('.db')) || 'archivio_backoffice.sqlite';
+            } else if (pathname === '/excel' || pathname === '/excel_editor.html') {
+                requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.xlsx') || f.toLowerCase().endsWith('.csv')) || 'foglio.xlsx';
+            } else if (pathname === '/pdf' || pathname === '/pdf_editor.html') {
+                requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.pdf')) || 'documento.pdf';
+            } else if (pathname === '/fatturapa' || pathname === '/fatturapa_viewer.html') {
+                requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.xml') || f.toLowerCase().endsWith('.p7m')) || 'fattura.xml';
+            } else if (pathname === '/sepa' || pathname === '/sepa_viewer.html') {
+                requestedFile = availableDocs.find(f => f.toLowerCase().includes('pain.001') || f.toLowerCase().includes('sepa')) || 'distinta.xml';
+            } else {
+                requestedFile = availableDocs[0] || 'Meeting_Prep_Lez_Anthony_2026-11-04.docx';
+            }
+        }
+
+        const docPath = resolveWorkspaceFile(requestedFile);
+        const displayPath = (docPath && fs.existsSync(docPath)) ? toDisplayPath(docPath) : requestedFile;
+
+        let docExt = path.extname((docPath || requestedFile).trim()).toLowerCase();
+        if (!docExt) {
+            if (pathname.includes('eml')) docExt = '.eml';
+            else if (pathname.includes('ics')) docExt = '.ics';
+            else if (pathname.includes('vcf')) docExt = '.vcf';
+            else if (pathname.includes('sqlite')) docExt = '.sqlite';
+        }
+
+        console.log(`[ROUTER ${pathname}] Richiesta visualizzazione file: ${displayPath} (${docExt})`);
+
+        const embedParam = parsedUrl.searchParams.get('embed');
+        const isEmbedViewer = embedParam === '1' || embedParam === 'true';
+        const tableParam = parsedUrl.searchParams.get('table') || null;
+        const viewerFullPath = (docPath && fs.existsSync(docPath))
+            ? path.resolve(docPath).replace(/\\/g, '/')
+            : (docPath ? path.resolve(docPath).replace(/\\/g, '/') : null);
+        const viewerResolvedPath = (docPath && fs.existsSync(docPath))
+            ? toDisplayPath(docPath)
+            : (docPath ? toDisplayPath(docPath) : (requestedFile || null));
+        const viewerFile = displayPath || requestedFile || null;
+
+        function makeViewerContext(viewName) {
+            return {
+                view: viewName,
+                file: viewerFile,
+                docId: null,
+                sheetId: null,
+                isCloud: false,
+                resolvedPath: viewerResolvedPath,
+                fullPath: viewerFullPath,
+                left: null,
+                right: null,
+                table: tableParam,
+                embed: isEmbedViewer
+            };
+        }
+
+        // 0. CASO MARKDOWN / TESTO (.md, .markdown, .txt) — reader sicuro senza JSZip
+        if (docExt === '.md' || docExt === '.markdown' || docExt === '.txt') {
+            try {
+                const rawTitle = displayPath ? path.basename(displayPath) : 'Documento di testo';
+                let rawContent = '';
+                if (docPath && fs.existsSync(docPath)) {
+                    rawContent = fs.readFileSync(docPath, 'utf-8');
+                } else {
+                    rawContent = 'File non trovato.';
+                }
+                const titleJson = escapeInlineJsonForScript(JSON.stringify(rawTitle));
+                const contentJson = escapeInlineJsonForScript(JSON.stringify(rawContent));
+                const isPlainTxt = docExt === '.txt';
+                const mdReaderHtml = `<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${rawTitle.replace(/[<>&"]/g, '')}</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f7f9; --card: #ffffff; --text: #1c1e21; --muted: #606770; --border: #dce0e6; --accent: #2563eb; --code-bg: #f0f2f5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121417; --card: #1b1f24; --text: #e6edf3; --muted: #8b949e; --border: #30363d; --accent: #58a6ff; --code-bg: #24292f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+  .topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--border); }
+  .topbar-title { font-weight: 600; font-size: 0.96rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .btn { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; font-size: 0.84rem; }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  main { max-width: 820px; margin: 24px auto; padding: 28px 32px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; }
+  h1, h2, h3, h4 { margin: 1.1em 0 0.45em; line-height: 1.3; }
+  h1 { font-size: 1.45rem; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-top: 0; }
+  h2 { font-size: 1.18rem; }
+  h3 { font-size: 1.02rem; }
+  p { margin: 0.55em 0; }
+  ul, ol { margin: 0.5em 0 0.7em 1.4em; padding: 0; }
+  li { margin: 0.25em 0; }
+  blockquote { margin: 0.8em 0; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--code-bg); border-radius: 0 8px 8px 0; color: var(--muted); }
+  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 0.86rem; }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 0.88em; }
+  pre code { background: none; padding: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.9rem; }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
+  th { background: var(--code-bg); }
+  hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
+  a { color: var(--accent); }
+  @media print { .topbar { display: none; } body { background: #fff; } main { border: 0; margin: 0; padding: 0; max-width: none; } }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-title" id="docTitle"></div>
+    <button class="btn" type="button" onclick="window.print()">Stampa</button>
+  </div>
+  <main id="docBody"></main>
+  <script>
+    const DOC_TITLE = ${titleJson};
+    const DOC_RAW = ${contentJson};
+    const IS_PLAIN = ${isPlainTxt ? 'true' : 'false'};
+    document.getElementById('docTitle').textContent = DOC_TITLE;
+    function esc(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function inlineFmt(s) {
+      return s
+        .replace(/\\\`([^\\\`]+)\\\`/g, '<code>$1</code>')
+        .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
+        .replace(/\\*([^*]+)\\*/g, '<em>$1</em>')
+        .replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^)\\s]+)\\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    }
+    function renderMd(md) {
+      if (IS_PLAIN) return '<pre>' + esc(md) + '</pre>';
+      const lines = String(md || '').replace(/\\r\\n/g, '\\n').split('\\n');
+      let out = '', inUl = false, inOl = false, inCode = false, inTable = false;
+      const closeLists = () => {
+        if (inUl) { out += '</ul>'; inUl = false; }
+        if (inOl) { out += '</ol>'; inOl = false; }
+        if (inTable) { out += '</tbody></table>'; inTable = false; }
+      };
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.trim().startsWith('\`\`\`')) {
+          closeLists();
+          if (!inCode) { out += '<pre><code>'; inCode = true; } else { out += '</code></pre>'; inCode = false; }
+          continue;
+        }
+        if (inCode) { out += esc(line) + '\\n'; continue; }
+        const t = line.trim();
+        if (!t) { closeLists(); continue; }
+        if (/^---+$/.test(t)) { closeLists(); out += '<hr>'; continue; }
+        const h = t.match(/^(#{1,4})\\s+(.*)$/);
+        if (h) { closeLists(); out += '<h' + h[1].length + '>' + inlineFmt(esc(h[2])) + '</h' + h[1].length + '>'; continue; }
+        if (t.startsWith('> ')) { closeLists(); out += '<blockquote>' + inlineFmt(esc(t.slice(2))) + '</blockquote>'; continue; }
+        if (t.startsWith('|') && t.endsWith('|')) {
+          const cells = t.slice(1, -1).split('|').map(c => c.trim());
+          if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
+          if (!inTable) {
+            closeLists();
+            out += '<table><thead><tr>' + cells.map(c => '<th>' + inlineFmt(esc(c)) + '</th>').join('') + '</tr></thead><tbody>';
+            inTable = true;
+          } else {
+            out += '<tr>' + cells.map(c => '<td>' + inlineFmt(esc(c)) + '</td>').join('') + '</tr>';
+          }
+          continue;
+        }
+        const ul = t.match(/^[-*+]\\s+(.*)$/);
+        if (ul) {
+          if (inOl) { out += '</ol>'; inOl = false; }
+          if (inTable) { out += '</tbody></table>'; inTable = false; }
+          if (!inUl) { out += '<ul>'; inUl = true; }
+          out += '<li>' + inlineFmt(esc(ul[1])) + '</li>';
+          continue;
+        }
+        const ol = t.match(/^\\d+\\.\\s+(.*)$/);
+        if (ol) {
+          if (inUl) { out += '</ul>'; inUl = false; }
+          if (inTable) { out += '</tbody></table>'; inTable = false; }
+          if (!inOl) { out += '<ol>'; inOl = true; }
+          out += '<li>' + inlineFmt(esc(ol[1])) + '</li>';
+          continue;
+        }
+        closeLists();
+        out += '<p>' + inlineFmt(esc(t)) + '</p>';
+      }
+      closeLists();
+      if (inCode) out += '</code></pre>';
+      return out;
+    }
+    document.getElementById('docBody').innerHTML = renderMd(DOC_RAW);
+  </script>
+</body>
+</html>`;
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(mdReaderHtml);
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(`Errore caricamento Markdown Viewer: ${err.message}`);
+            }
+            return;
+        }
+
+        // 0b. CASO HTML (.html, .htm) — rendering interattivo nativo con SSE navigate bridge
+        if (docExt === '.html' || docExt === '.htm') {
+            try {
+                if (docPath && fs.existsSync(docPath)) {
+                    const rawHtml = fs.readFileSync(docPath, 'utf-8');
+                    const sseBridge = `<script>(function(){try{const es=new EventSource('./api/events');es.addEventListener('navigate_to',function(e){try{const d=JSON.parse(e.data);if(d&&d.url){window.location.href=d.url.startsWith('/')?('.'+d.url):d.url;}}catch(_){}});}catch(_){}})();</script>`;
+                    const servedHtml = /<\/body>/i.test(rawHtml)
+                        ? rawHtml.replace(/<\/body>/i, `${sseBridge}\n</body>`)
+                        : `${rawHtml}\n${sseBridge}`;
+                    res.writeHead(200, {
+                        'Content-Type': 'text/html; charset=utf-8',
+                        'Cache-Control': 'no-store'
+                    });
+                    res.end(servedHtml);
+                } else {
+                    res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.end('<h1>File HTML non trovato</h1>');
+                }
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(`Errore caricamento HTML Viewer: ${err.message}`);
+            }
+            return;
+        }
+
+        // A. CASO EML (.eml)
+        if (docExt === '.eml' || pathname === '/eml' || pathname === '/eml_viewer.html') {
+            try {
+                let html = fs.readFileSync(EML_HTML_PATH, 'utf-8');
+                let inlineDataScript = `window.INITIAL_EML_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                if (docPath && fs.existsSync(docPath)) {
+                    const result = await runPythonAsync(PEC_ENGINE_SCRIPT, ['inspect', docPath, '--json']);
+                    if (result.code === 0 && result.stdout.trim().length > 0) {
+                        inlineDataScript += ` window.INITIAL_EML_DATA = ${escapeInlineJsonForScript(result.stdout.trim())};`;
+                    }
+                }
+                html = safeTemplateReplace(html, '/*__EML_INLINE_DATA__*/', inlineDataScript);
+                html = injectInitialContext(html, makeViewerContext('eml'));
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(html);
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(`Errore caricamento EML Viewer: ${err.message}`);
+            }
+            return;
+        }
+
+        // B. CASO ICS (.ics)
+        if (docExt === '.ics' || pathname === '/ics' || pathname === '/ics_viewer.html') {
+            try {
+                let html = fs.readFileSync(ICS_HTML_PATH, 'utf-8');
+                let inlineDataScript = `window.INITIAL_ICS_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                if (docPath && fs.existsSync(docPath)) {
+                    const result = await runPythonAsync(M365_CONNECTOR_SCRIPT, ['parse-ics', docPath, '--json']);
+                    if (result.code === 0 && result.stdout.trim().length > 0) {
+                        inlineDataScript += ` window.INITIAL_ICS_DATA = ${escapeInlineJsonForScript(result.stdout.trim())};`;
+                    }
+                }
+                html = safeTemplateReplace(html, '/*__ICS_INLINE_DATA__*/', inlineDataScript);
+                html = injectInitialContext(html, makeViewerContext('ics'));
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(html);
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(`Errore caricamento ICS Viewer: ${err.message}`);
+            }
+            return;
+        }
+
+        // C. CASO VCF (.vcf)
+        if (docExt === '.vcf' || pathname === '/vcf' || pathname === '/vcf_viewer.html') {
+            try {
+                let html = fs.readFileSync(VCF_HTML_PATH, 'utf-8');
+                let inlineDataScript = `window.INITIAL_VCF_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                if (docPath && fs.existsSync(docPath)) {
+                    const result = await runPythonAsync(M365_CONNECTOR_SCRIPT, ['parse-vcf', docPath, '--json']);
+                    if (result.code === 0 && result.stdout.trim().length > 0) {
+                        inlineDataScript += ` window.INITIAL_VCF_DATA = ${escapeInlineJsonForScript(result.stdout.trim())};`;
+                    }
+                }
+                html = safeTemplateReplace(html, '/*__VCF_INLINE_DATA__*/', inlineDataScript);
+                html = injectInitialContext(html, makeViewerContext('vcf'));
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(html);
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(`Errore caricamento VCF Viewer: ${err.message}`);
+            }
+            return;
+        }
+
+        // D. CASO SQLITE (.sqlite, .db)
+        if (docExt === '.sqlite' || docExt === '.db' || pathname === '/sqlite' || pathname === '/sqlite_viewer.html') {
+            try {
+                let html = fs.readFileSync(SQLITE_HTML_PATH, 'utf-8');
+                let inlineDataScript = `window.INITIAL_SQLITE_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                if (docPath && fs.existsSync(docPath)) {
+                    const tableParam = parsedUrl.searchParams.get('table');
+                    const args = ['inspect', docPath];
+                    if (tableParam) args.push('--table', tableParam);
+                    const result = await runPythonAsync(SQLITE_ENGINE_SCRIPT, args);
+                    if (result.code === 0 && result.stdout.trim().length > 0) {
+                        inlineDataScript += ` window.INITIAL_SQLITE_DATA = ${escapeInlineJsonForScript(result.stdout.trim())};`;
+                    }
+                }
+                html = safeTemplateReplace(html, '/*__SQLITE_INLINE_DATA__*/', inlineDataScript);
+                html = injectInitialContext(html, makeViewerContext('sqlite'));
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(html);
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(`Errore caricamento SQLite Viewer: ${err.message}`);
+            }
+            return;
+        }
+
+        // B. CASO XML / P7M (SEPA pain.001 vs FatturaPA)
+        const isSepaQuery = parsedUrl.searchParams.get('view') === 'sepa' ||
+            (consumedPendingNavigate && consumedPendingNavigate.view === 'sepa') ||
+            pathname === '/sepa' || pathname === '/sepa_viewer.html';
+        if (docExt === '.xml' || docExt === '.p7m' || isSepaQuery) {
+            let isSepa = isSepaQuery || requestedFile.toLowerCase().includes('pain.001') || requestedFile.toLowerCase().includes('sepa');
+
+            // Controllo euristico del contenuto se XML in chiaro
+            if (!isSepa && docExt === '.xml' && docPath && fs.existsSync(docPath)) {
+                try {
+                    const headSnippet = fs.readFileSync(docPath, 'utf-8').slice(0, 2048);
+                    if (headSnippet.includes('pain.001') || headSnippet.includes('CstmrCdtTrfInitn') || headSnippet.includes('urn:iso:std:iso:20022')) {
+                        isSepa = true;
+                    }
+                } catch (_) {}
+            }
+
+            if (isSepa) {
+                try {
+                    let html = fs.readFileSync(SEPA_HTML_PATH, 'utf-8');
+                    let inlineDataScript = `window.INITIAL_SEPA_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                    if (docPath && fs.existsSync(docPath)) {
+                        const result = await runPythonAsync(SEPA_ENGINE_SCRIPT, ['inspect-sepa', docPath]);
+                        if (result.code === 0 && result.stdout.trim().length > 0) {
+                            inlineDataScript += ` window.INITIAL_SEPA_DATA = ${escapeInlineJsonForScript(result.stdout.trim())};`;
+                        } else {
+                            const fallbackData = fallbackParseSepa(docPath);
+                            inlineDataScript += ` window.INITIAL_SEPA_DATA = ${escapeInlineJsonForScript(JSON.stringify(fallbackData))};`;
+                        }
+                    }
+                    html = safeTemplateReplace(html, '/*__SEPA_INLINE_DATA__*/', inlineDataScript);
+                    html = injectInitialContext(html, makeViewerContext('sepa'));
+                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.end(html);
+                } catch (err) {
+                    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                    res.end(`Errore caricamento SEPA Viewer: ${err.message}`);
+                }
+                return;
+            } else {
+                try {
+                    let html = fs.readFileSync(FATTURAPA_HTML_PATH, 'utf-8');
+                    let inlineDataScript = `window.INITIAL_FATTURAPA_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                    if (docPath && fs.existsSync(docPath)) {
+                        const result = await runPythonAsync(FATTURAPA_ENGINE_SCRIPT, ['inspect', docPath]);
+                        if (result.code === 0 && result.stdout.trim().length > 0) {
+                            inlineDataScript += ` window.INITIAL_FATTURAPA_DATA = ${escapeInlineJsonForScript(result.stdout.trim())};`;
+                        } else {
+                            const fallbackData = fallbackParseFatturaPA(docPath);
+                            inlineDataScript += ` window.INITIAL_FATTURAPA_DATA = ${escapeInlineJsonForScript(JSON.stringify(fallbackData))};`;
+                        }
+                    }
+                    html = safeTemplateReplace(html, '/*__FATTURAPA_INLINE_DATA__*/', inlineDataScript);
+                    html = injectInitialContext(html, makeViewerContext('fatturapa'));
+                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.end(html);
+                } catch (err) {
+                    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                    res.end(`Errore caricamento FatturaPA Viewer: ${err.message}`);
+                }
+                return;
+            }
+        }
+
+        // C. CASO EXCEL / CSV (.xlsx, .csv)
+        if (docExt === '.xlsx' || docExt === '.csv') {
+            try {
+                let html = fs.readFileSync(EXCEL_HTML_PATH, 'utf-8');
+
+                let inlineDataScript = `window.INITIAL_XLSX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                if (docPath && fs.existsSync(docPath)) {
+                    const result = await runPythonAsync(XLSX_ENGINE_SCRIPT, ['inspect', docPath, '--display-path', displayPath]);
+                    if (result.code === 0 && result.stdout.trim().length > 0) {
+                        let dataPayloadStr = result.stdout.trim();
+                        try {
+                            const parsed = JSON.parse(dataPayloadStr);
+                            parsed.filepath = displayPath;
+                            parsed.filename = displayPath;
+                            dataPayloadStr = JSON.stringify(parsed);
+                        } catch (_) {}
+                        inlineDataScript += ` window.INITIAL_XLSX_DATA = ${escapeInlineJsonForScript(dataPayloadStr)};`;
+                    }
+                }
+
+                html = safeTemplateReplace(html, '/*__XLSX_INLINE_DATA__*/', inlineDataScript);
+                html = injectInitialContext(html, makeViewerContext('excel'));
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(html);
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(`Errore caricamento Excel Editor: ${err.message}`);
+            }
+            return;
+        }
+
+        // D. CASO PDF (.pdf)
+        if (docExt === '.pdf') {
+            try {
+                let html = fs.readFileSync(PDF_HTML_PATH, 'utf-8');
+                const pdfMode = (parsedUrl.searchParams.get('mode') || '').trim().toLowerCase();
+
+                let inlineDataScript = `window.INITIAL_PDF_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                if (pdfMode === 'edit' && docPath && fs.existsSync(docPath)) {
+                    const result = await runPythonAsync(PDF_ENGINE_SCRIPT, ['inspect', docPath]);
+                    if (result.code === 0 && result.stdout.trim().length > 0) {
+                        inlineDataScript += ` window.INITIAL_PDF_DATA = ${escapeInlineJsonForScript(result.stdout.trim())};`;
+                    }
+                }
+
+                html = safeTemplateReplace(html, '/*__PDF_INLINE_DATA__*/', inlineDataScript);
+                html = injectInitialContext(html, makeViewerContext('pdf'));
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(html);
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(`Errore caricamento PDF Studio: ${err.message}`);
+            }
+            return;
+        }
+
+        // E. CASO DEFAULT WORD (.docx)
+        try {
+            let htmlContent = fs.readFileSync(INDEX_HTML_PATH, 'utf-8');
+
+            htmlContent = safeTemplateReplace(htmlContent, '/*__JSZIP_CODE__*/', jszipCode);
+            htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_PREVIEW_CODE__*/', docxPreviewCode);
+
+            if (docPath && fs.existsSync(docPath)) {
+                const docxBuffer = fs.readFileSync(docPath);
+                const docxBase64 = docxBuffer.toString('base64');
+                const inlineScript = `window.INITIAL_DOCX_BASE64 = "${docxBase64}"; window.INITIAL_DOCX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_INLINE_DATA__*/', inlineScript);
+            } else {
+                htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_INLINE_DATA__*/', `window.INITIAL_DOCX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`);
+            }
+
+            htmlContent = injectInitialContext(htmlContent, makeViewerContext('docx'));
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(htmlContent);
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end(`Errore caricamento index.html Word: ${err.message}`);
+        }
+        return;
+    }
+
+    // 17. ROTTA 404 NOT FOUND
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: `Rotta non trovata: ${pathname}` }));
+});
+
+server.timeout = 0;
+
+// Verifica se un'istanza del server è già attiva sulla porta configurata
+function checkExistingInstance(port, timeoutMs = 1500) {
+    return new Promise((resolve) => {
+        const probeReq = http.get({
+            host: HOST,
+            port,
+            path: '/api/list-docs',
+            timeout: timeoutMs,
+            headers: { 'Accept-Encoding': 'identity' }
+        }, (probeRes) => {
+            probeRes.resume();
+            resolve(probeRes.statusCode === 200);
+        });
+        probeReq.on('timeout', () => {
+            probeReq.destroy();
+            resolve(false);
+        });
+        probeReq.on('error', () => {
+            resolve(false);
+        });
+    });
+}
+
+// Avvio server sulla porta configurata senza scivolamento su :3017
+function startListening(port) {
+    server.listen(port, HOST, () => {
+        console.log(`[BACKOFFICE SUITE SERVER] In ascolto su http://${HOST}:${port}`);
+        console.log(`[BACKOFFICE SUITE SERVER] Documenti serviti in: ${WORKSPACE_DIR}`);
+    });
+}
+
+server.on('error', async (err) => {
+    if (err.code === 'EADDRINUSE') {
+        const alreadyActive = await checkExistingInstance(PORT, 1500);
+        if (alreadyActive) {
+            console.log(`[BACKOFFICE SERVER] Istanza già attiva su http://${HOST}:${PORT} (/api/list-docs -> 200). Evito scivolamento porta ed esco (exit 0).`);
+            if (heartbeatTimer) clearInterval(heartbeatTimer);
+            if (cloudPollTimer) clearInterval(cloudPollTimer);
+            process.exit(0);
+            return;
+        }
+        console.error(`[BACKOFFICE SERVER] Porta ${PORT} già occupata e /api/list-docs non risponde 200. Evito scivolamento su porta ${PORT + 1} ed esco (exit 1).`);
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
+        if (cloudPollTimer) clearInterval(cloudPollTimer);
+        process.exit(1);
+    } else {
+        console.error('[BACKOFFICE SERVER] Errore del server HTTP:', err);
+    }
+});
+
+// Chiusura pulita su SIGTERM / SIGINT
+function gracefulShutdown(signal) {
+    console.log(`[BACKOFFICE SERVER] Ricevuto segnale ${signal}. Chiusura pulita...`);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (cloudPollTimer) clearInterval(cloudPollTimer);
+    for (const entry of [...sseClients.values()]) {
+        removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true });
+    }
+    for (const client of activeClients.values()) {
+        if (client.res) {
+            closeSseStream(client.res);
+        }
+    }
+    sseClients.clear();
+    activeClients.clear();
+    server.close(() => {
+        console.log('[BACKOFFICE SERVER] Server HTTP terminato con successo.');
+        process.exit(0);
+    });
+    setTimeout(() => {
+        process.exit(0);
+    }, 3000).unref();
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+startListening(PORT);

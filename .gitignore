@@ -1,0 +1,123 @@
+# ==============================================================================
+# SICUREZZA & CREDENZIALI (ZERO LEAK)
+# ==============================================================================
+# Token OAuth2 (Google Docs, Gmail, Google Calendar, Sheets, Drive)
+*token*.json
+token.json
+gmail_token.json
+calendar_token.json
+sheets_token.json
+
+# Segreti client Google OAuth e credenziali GCP
+credentials.json
+client_secret*.json
+!client_secret.json.example
+
+# Credenziali account email (contengono password in chiaro)
+email_accounts.json
+!email_accounts.json.example
+
+# Chiavi, vault cifrati e cache credenziali locali
+secrets.key
+**/secrets.key
+**/local_machine.json
+secrets.enc
+secrets_cache.json
+
+# Variabili d'ambiente locali
+.env
+.env.*
+!.env.example
+
+# ==============================================================================
+# AMBIENTE & CACHE PYTHON / NODE
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ==============================================================================
+# LOGS & TRACCE DI DEBUG
+# ==============================================================================
+*.log
+*.log.*
+bridge_debug.log
+extension_debug.log
+ahk_log.txt
+all_chat_ids.txt
+docx_preview_sidecar/server.log
+docx_preview_sidecar/win11_context_menu/pkg_preview/assets/
+ahk_suite/dock_settings.ini
+ahk_suite/dock_state.json
+ahk_suite/dock_cmd.json
+
+# ==============================================================================
+# SCRATCH & FILE TEMPORANEI / ARTEFATTI DI TEST
+# ==============================================================================
+scratch/
+scratch_doc_dump.json
+*.tmp
+*.bak
+
+# Installer offline pre-scaricati (binari pesanti esclusi da Git, pronti per USB)
+installer/packages/*
+!installer/packages/README.md
+
+# ==============================================================================
+# FILE PRIVATI & DOCUMENTI PERSONALI (CV, CONTRATTI, BUDGET, SCALETTE)
+# ==============================================================================
+# Documenti Word, Excel e PDF privati presenti nella root
+Contratto_Consulenza_*.pdf
+Preventivo_e_Budget_*.xlsx
+Meeting_Prep_*.docx
+Scalette_*.pdf
+Ho_fatto_un_errore_*.pdf
+# (I file di esempio/sample CV sono consentiti e tracciati come fixture di test)
+
+# File HTML generati contenenti testo completo dei documenti privati
+docx_preview_sidecar/*_RealWord_A4.html
+docx_preview_sidecar/*_PDF_Studio.html
+
+# ==============================================================================
+# IDE & SISTEMA OPERATIVO
+# ==============================================================================
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+.antigravity*
+.gemini/
+
+# ==============================================================================
+# CASSETTO TELEGRAM RUNTIME (DATI LIVE UTENTE)
+# ==============================================================================
+Inbox_Telegram/PKG_*
+Inbox_Telegram/Archivio/*
+Inbox_Telegram/.offset.json
+!Inbox_Telegram/.gitkeep
+events_pending/
+wait.lock
+routing_state.json
+
+# Configurazione locale workspace Engine/Utente (generata da setup_backoffice_env.py)
+.backoffice_workspace.json
+
+# ==============================================================================
+# DATI, CONFIGURAZIONI E PROCEDURE DELL'UTILIZZATORE (ISOLAMENTO CLIENTE)
+# ==============================================================================
+utente/*
+!utente/.gitkeep
+data/*.sqlite
+data/*.db
+!data/.gitkeep

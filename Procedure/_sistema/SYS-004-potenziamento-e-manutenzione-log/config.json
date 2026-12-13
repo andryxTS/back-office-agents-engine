@@ -1,0 +1,9 @@
+{
+  "brain_directory": "~/.gemini/antigravity/brain",
+  "max_file_reads_threshold": 2,
+  "max_turns_threshold": 6,
+  "command_failure_alert": true,
+  "repetition_cluster_threshold": 2,
+  "pending_notes_file": "manutentore/SEGNALAZIONI_PENDENTI.json",
+  "pending_notes_fallback": "utente/manutentore/SEGNALAZIONI_PENDENTI.json"
+}

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<p:FatturaElettronica versione="FPR01" xmlns:p="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2">
+  <FatturaElettronicaHeader>
+    <DatiTrasmissione>
+      <IdTrasmittente><IdPaese>IT</IdPaese><IdCodice>09876543211</IdCodice></IdTrasmittente>
+      <ProgressivoInvio>2026102</ProgressivoInvio>
+      <FormatoTrasmissione>FPR01</FormatoTrasmissione>
+      <CodiceDestinatario>M5UXCR1</CodiceDestinatario>
+    </DatiTrasmissione>
+    <CedentePrestatore>
+      <DatiAnagrafici>
+        <IdFiscaleIVA><IdPaese>IT</IdPaese><IdCodice>09876543211</IdCodice></IdFiscaleIVA>
+        <CodiceFiscale>09876543211</CodiceFiscale>
+        <Anagrafica><Denominazione>ClimaTech Distribuzione Climatizzazione S.p.A.</Denominazione></Anagrafica>
+        <RegimeFiscale>RF01</RegimeFiscale>
+      </DatiAnagrafici>
+      <Sede><Indirizzo>Viale dell'Industria 45</Indirizzo><CAP>37135</CAP><Comune>Verona</Comune><Provincia>VR</Provincia><Nazione>IT</Nazione></Sede>
+    </CedentePrestatore>
+    <CessionarioCommittente>
+      <DatiAnagrafici>
+        <IdFiscaleIVA><IdPaese>IT</IdPaese><IdCodice>02468135792</IdCodice></IdFiscaleIVA>
+        <CodiceFiscale>02468135792</CodiceFiscale>
+        <Anagrafica><Denominazione>Termoidraulica Rossi S.r.l.</Denominazione></Anagrafica>
+      </DatiAnagrafici>
+      <Sede><Indirizzo>Via dell'Artigianato 14</Indirizzo><CAP>35127</CAP><Comune>Padova</Comune><Provincia>PD</Provincia><Nazione>IT</Nazione></Sede>
+    </CessionarioCommittente>
+  </FatturaElettronicaHeader>
+  <FatturaElettronicaBody>
+    <DatiGenerali>
+      <DatiGeneraliDocumento>
+        <TipoDocumento>TD01</TipoDocumento>
+        <Divisa>EUR</Divisa>
+        <Data>2026-11-04</Data>
+        <Numero>2026/FT-102</Numero>
+        <ImportoTotaleDocumento>3172.00</ImportoTotaleDocumento>
+        <Causale>Fornitura unita motocondensante pompa di calore Daikin Altherma 3 H HT</Causale>
+      </DatiGeneraliDocumento>
+    </DatiGenerali>
+    <DatiBeniServizi>
+      <DettaglioLinee>
+        <NumeroLinea>1</NumeroLinea>
+        <CodiceArticolo><CodiceTipo>FORN</CodiceTipo><CodiceValore>DAIK-ALTH-16</CodiceValore></CodiceArticolo>
+        <Descrizione>Pompa di Calore Idronica Daikin Altherma 16kW R32 ad alta temperatura</Descrizione>
+        <Quantita>1.00</Quantita>
+        <PrezzoUnitario>2600.00</PrezzoUnitario>
+        <PrezzoTotale>2600.00</PrezzoTotale>
+        <AliquotaIVA>22.00</AliquotaIVA>
+      </DettaglioLinee>
+      <DatiRiepilogo>
+        <AliquotaIVA>22.00</AliquotaIVA>
+        <ImponibileImporto>2600.00</ImponibileImporto>
+        <Imposta>572.00</Imposta>
+      </DatiRiepilogo>
+    </DatiBeniServizi>
+  </FatturaElettronicaBody>
+</p:FatturaElettronica>
