@@ -206,6 +206,27 @@
     }
     .btn-sec:hover { background: #e2e8f0; }
     .btn-sm { padding: 5px 11px; font-size: 12px; }
+    .btn-pair {
+      display: inline-flex;
+      align-items: stretch;
+    }
+    .btn-pair > .btn:first-child {
+      border-top-right-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+    .btn-pair > .btn-copy-url {
+      border-top-left-radius: 0;
+      border-bottom-left-radius: 0;
+      border-left: none;
+      padding: 5px 9px;
+      font-size: 12px;
+      background: #e2e8f0;
+      color: #334155;
+      border: 1px solid var(--border);
+      border-left: 1px solid #cbd5e1;
+      cursor: pointer;
+    }
+    .btn-pair > .btn-copy-url:hover { background: #cbd5e1; }
     .form-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -321,7 +342,10 @@
             <div id="sshPubBox" class="check-meta" style="margin-top:8px;word-break:break-all;font-family:Consolas,monospace;display:none;"></div>
             <div class="actions-bar">
               <button class="btn btn-sec" onclick="generateEngineSshKey()">Genera &amp; Copia Chiave SSH Engine (RO)</button>
-              <button class="btn btn-sec" onclick="runStep('open-deploy-keys-url', {})">Apri GitHub Deploy Keys</button>
+              <span class="btn-pair">
+                <button class="btn btn-sec" onclick="runStep('open-deploy-keys-url', {})">Apri GitHub Deploy Keys</button>
+                <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://github.com/andryxTS/back-office-agents-suite/settings/keys')">📋</button>
+              </span>
               <button class="btn btn-sec" onclick="runStep('test-engine-ssh', {})">Testa Connessione SSH</button>
             </div>
           </div>
@@ -649,7 +673,7 @@
         let btn = '';
         if (!isOk) {
           if (info && info.key === 'antigravity' && !hasLocal) {
-            btn = `<button class="btn btn-sm" onclick="runStep('open-antigravity-download', {})">Scarica Antigravity</button>`;
+            btn = `<span class="btn-pair"><button class="btn btn-sm" onclick="runStep('open-antigravity-download', {})">Scarica Antigravity</button><button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://antigravity.google/download')">📋</button></span>`;
           } else if (hasLocal || hasWinget) {
             const pKey = (info && info.key) || '';
             const wId = (info && info.winget_id) || '';
@@ -889,6 +913,10 @@
               <input id="gmailAppEmail" type="email" placeholder="nome@gmail.com" value="${gmailAddrVal}" oninput="localStorage.setItem('bo_gmail_addr', this.value)" style="flex:1;min-width:190px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
               <input id="gmailAppPass" type="password" placeholder="Password app (16 caratteri)" value="${gmailSaved ? '****************' : ''}" data-saved="${gmailSaved ? '1' : '0'}" onfocus="if(this.dataset.saved==='1'){this.value='';this.dataset.saved='0';}" autocomplete="off" style="flex:1;min-width:190px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
               <button class="btn" style="padding:7px 12px;font-size:12px;" onclick="saveGmailAppPassword()">Salva nel Vault &amp; Testa IMAP</button>
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-gmail-apppasswords', {})">Apri App Passwords</button>
+                <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://myaccount.google.com/apppasswords')">📋</button>
+              </span>
             </div>
           </div>
         </div>
@@ -938,7 +966,10 @@
               Il nome del repository è precompilato ma modificabile (puoi lasciare quello proposto o cambiarlo liberamente).
             </div>
             <div class="actions-bar" style="margin-top:8px;">
-              <button class="btn btn-sec btn-sm" onclick="openGithubLogin()">Apri GitHub (Accedi / Crea con Google)</button>
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="openGithubLogin()">Apri GitHub (Accedi / Crea con Google)</button>
+                <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://github.com/login')">📋</button>
+              </span>
             </div>
             <div class="form-grid" style="margin-top:10px;margin-bottom:0;">
               <div>
@@ -964,7 +995,10 @@
               Clicca il pulsante qui sotto: apre automaticamente GitHub con nome repository e <strong>Private</strong> già selezionati. Lascia vuoti README / .gitignore / License e clicca <strong>Create repository</strong>, poi spunta la casella a sinistra.
             </div>
             <div class="actions-bar" style="margin-top:8px;">
-              <button class="btn btn-sec btn-sm" onclick="openUserGithubNew()">Apri Pagina "Crea Repo Privato" su GitHub</button>
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="openUserGithubNew()">Apri Pagina "Crea Repo Privato" su GitHub</button>
+                <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, getUserGithubNewUrl())">📋</button>
+              </span>
             </div>
           </div>
         </div>
@@ -982,7 +1016,10 @@
             </div>
             <div class="actions-bar" style="margin-top:8px;">
               <button class="btn btn-sec btn-sm" onclick="setupUserGithubSsh()">1. Genera &amp; Copia Chiave RW</button>
-              <button class="btn btn-sec btn-sm" onclick="openUserDeployKeys()">2. Apri Deploy Keys su GitHub</button>
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="openUserDeployKeys()">2. Apri Deploy Keys su GitHub</button>
+                <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="const u = getUserDeployKeysUrl(); if (u) copyUrlFeedback(this, u);">📋</button>
+              </span>
               ${ug.ssh_pubkey ? `<button class="btn btn-sec btn-sm" onclick="copyText('${ug.ssh_pubkey.replace(/'/g, "\\'")}')">Ricopia Chiave</button>` : ''}
             </div>
             ${ug.ssh_pubkey ? `<div class="check-meta" style="margin-top:6px;word-break:break-all;font-family:Consolas,monospace;background:#f8fafc;padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;">${ug.ssh_pubkey}</div>` : ''}
@@ -1016,10 +1053,14 @@
               <span class="pill ${remoteCopiedOk ? 'ok' : 'info'}">${remoteCopiedOk ? 'Copiato ✓' : 'Pronto'}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
-              Copia negli appunti lo script di avvio automatico (include clone HTTPS dell'Engine pubblico e sblocco sicuro del Vault) da incollare in <em>Antigravity Remote → Project Settings → Environment → Setup script</em>.
+              Copia negli appunti lo script di avvio automatico (include clone HTTPS dell'Engine pubblico e sblocco sicuro del Vault) e incollalo su <strong>Antigravity Web</strong> (<code>https://antigravity.google.com/</code>) → <em>Project Settings → Environment → Setup script</em>.
             </div>
             <div class="actions-bar" style="margin-top:8px;">
               <button class="btn btn-sec btn-sm" onclick="copyRemoteSetupScript()">Copia Setup Script negli Appunti</button>
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-antigravity-web', {})">Apri Antigravity Web (Remote)</button>
+                <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://antigravity.google.com/')">📋</button>
+              </span>
             </div>
           </div>
         </div>
@@ -1187,6 +1228,35 @@
       if (res && res.ok) {
         localStorage.setItem('bo_chk_tgbot', '1');
       }
+    }
+
+    async function copyUrlFeedback(btn, url) {
+      await copyText(url);
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = '✓';
+        setTimeout(() => { btn.textContent = orig; }, 1200);
+      }
+    }
+
+    function getUserGithubNewUrl() {
+      const repoEl = document.getElementById('ghRepoName');
+      const ug = (lastState && lastState.user_github) || {};
+      const repoName = (repoEl ? repoEl.value : '').trim() || ug.github_repo_name || ug.repo_name || 'back-office-utente-azienda';
+      return `https://github.com/new?name=${encodeURIComponent(repoName)}&visibility=private`;
+    }
+
+    function getUserDeployKeysUrl() {
+      const ownerEl = document.getElementById('ghUserOwner');
+      const repoEl = document.getElementById('ghRepoName');
+      const owner = (ownerEl ? ownerEl.value : '').trim();
+      const ug = (lastState && lastState.user_github) || {};
+      const repoName = (repoEl ? repoEl.value : '').trim() || ug.github_repo_name || ug.repo_name || '';
+      if (!owner) {
+        alert('Inserisci prima lo username GitHub del cliente nel passo 6.1.');
+        return '';
+      }
+      return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/settings/keys`;
     }
 
     async function openGithubLogin() {

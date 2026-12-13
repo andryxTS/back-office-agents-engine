@@ -1503,6 +1503,24 @@ function Invoke-WizardStep {
                 }
             }
         }
+        'open-antigravity-web' {
+            $agyWebUrl = 'https://antigravity.google.com/'
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata: $agyWebUrl"
+            } else {
+                Start-Process $agyWebUrl
+                Add-JobLog -LogList $logs -Message "Aperta interfaccia web Antigravity Remote: $agyWebUrl"
+            }
+        }
+        'open-gmail-apppasswords' {
+            $appPwUrl = 'https://myaccount.google.com/apppasswords'
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata: $appPwUrl"
+            } else {
+                Start-Process $appPwUrl
+                Add-JobLog -LogList $logs -Message "Aperta pagina Google App Passwords: $appPwUrl"
+            }
+        }
         'open-github-login' {
             $ghLoginUrl = 'https://github.com/login'
             if ($IsDryRun) {
