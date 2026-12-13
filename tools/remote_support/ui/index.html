@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- CONTROL_TOKEN -->
+  <title>Assistenza Remota — Back-Office</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f5f7;
+      --surface: #ffffff;
+      --surface-soft: #f5f5f7;
+      --border: rgba(60, 60, 67, 0.14);
+      --text: #1d1d1f;
+      --muted: #6e6e73;
+      --accent: #1d1d1f;
+      --accent-fg: #ffffff;
+      --blue: #0066cc;
+      --blue-bg: #eaf2ff;
+      --ok-bg: #ecfaf0;
+      --ok-fg: #1b7f46;
+      --warn-bg: #fff8e6;
+      --warn-fg: #9a6700;
+      --err-bg: #fff0f0;
+      --err-fg: #c92a2a;
+      --radius-md: 14px;
+      --radius-sm: 10px;
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #181817;
+        --surface: #232220;
+        --surface-soft: #2c2b28;
+        --border: rgba(230, 226, 218, 0.13);
+        --text: #ece8e0;
+        --muted: #a59f95;
+        --accent: #ece8e0;
+        --accent-fg: #181817;
+        --blue: #8bb8e8;
+        --blue-bg: #222e3d;
+        --ok-bg: #1f3327;
+        --ok-fg: #82cca0;
+        --warn-bg: #382e1d;
+        --warn-fg: #e6c17a;
+        --err-bg: #3a2324;
+        --err-fg: #e89698;
+      }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    .shell {
+      max-width: 460px;
+      margin: 0 auto;
+      padding: 18px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--blue-bg);
+      color: var(--blue);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .brand p {
+      margin: 1px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      background: var(--surface-soft);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .pill.is-ok { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
+    .pill.is-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
+    .pill.is-err { background: var(--err-bg); color: var(--err-fg); border-color: transparent; }
+    .pill.is-info { background: var(--blue-bg); color: var(--blue); border-color: transparent; }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .intro {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .mode-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .mode-opt {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 11px 12px;
+      border-radius: var(--radius-sm);
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .mode-opt:hover { background: var(--surface-soft); }
+    .mode-opt.is-selected {
+      border-color: var(--blue);
+      background: var(--blue-bg);
+    }
+    .mode-radio {
+      width: 16px;
+      height: 16px;
+      margin-top: 2px;
+      border-radius: 50%;
+      border: 2px solid var(--muted);
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mode-opt.is-selected .mode-radio {
+      border-color: var(--blue);
+    }
+    .mode-opt.is-selected .mode-radio::after {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--blue);
+    }
+    .mode-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .mode-desc {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      padding: 11px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: opacity 0.15s ease, transform 0.08s ease;
+    }
+    .btn:active { transform: scale(0.99); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      width: 100%;
+    }
+    .btn-secondary {
+      background: var(--surface-soft);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-danger {
+      background: var(--err-bg);
+      color: var(--err-fg);
+      border-color: transparent;
+      width: 100%;
+    }
+    .code-box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px 14px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .code-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .code-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 34px;
+      font-weight: 750;
+      letter-spacing: 0.12em;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+      user-select: all;
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: center;
+    }
+    .section-title {
+      font-size: 12px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin: 0;
+    }
+    .events-list {
+      max-height: 190px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .event-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface-soft);
+      font-size: 12.5px;
+    }
+    .event-main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .event-label {
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .event-time {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .empty-events {
+      font-size: 12.5px;
+      color: var(--muted);
+      text-align: center;
+      padding: 12px 6px;
+    }
+    .error-banner {
+      background: var(--err-bg);
+      color: var(--err-fg);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 12.5px;
+    }
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      color: var(--muted);
+      padding: 0 4px;
+    }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%);
+      background: var(--accent);
+      color: var(--accent-fg);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      z-index: 50;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell" id="app"></div>
+  <div id="toastHost"></div>
+
+  <script>
+    const TOKEN = document.querySelector('meta[name="rs-control-token"]')?.content || '';
+    const state = {
+      selectedMode: 'read_only',
+      busy: false,
+      snapshot: null,
+      toast: null,
+      toastTimer: null,
+    };
+
+    function esc(v) {
+      return String(v == null ? '' : v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function showToast(msg) {
+      if (state.toastTimer) clearTimeout(state.toastTimer);
+      state.toast = msg;
+      renderToast();
+      state.toastTimer = setTimeout(() => {
+        state.toast = null;
+        renderToast();
+      }, 2600);
+    }
+
+    function renderToast() {
+      const host = document.getElementById('toastHost');
+      host.innerHTML = state.toast ? `<div class="toast">${esc(state.toast)}</div>` : '';
+    }
+
+    function formatRemaining(expiresAt) {
+      if (!expiresAt) return '60 min';
+      const ms = new Date(expiresAt).getTime() - Date.now();
+      if (!Number.isFinite(ms) || ms <= 0) return 'In scadenza';
+      const mins = Math.ceil(ms / 60000);
+      return `${mins} min rimanenti`;
+    }
+
+    async function apiPost(path, body = {}) {
+      const res = await fetch(path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Control-Token': TOKEN,
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({ ok: false, error: 'Risposta non valida' }));
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `Errore ${res.status}`);
+      }
+      return data;
+    }
+
+    async function copyCode(code) {
+      try {
+        await navigator.clipboard.writeText(code);
+        showToast('Codice copiato negli appunti');
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = code;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast('Codice copiato negli appunti');
+      }
+    }
+
+    function render() {
+      const root = document.getElementById('app');
+      const s = state.snapshot || { status: 'idle', active: false, events: [] };
+      const isConnected = s.status === 'connected' && s.code;
+      const isConnecting = s.status === 'connecting' || state.busy;
+
+      let pillClass = '';
+      let pillText = 'Pronto';
+      if (isConnected) { pillClass = 'is-ok'; pillText = 'Sessione attiva'; }
+      else if (isConnecting) { pillClass = 'is-info'; pillText = 'Connessione…'; }
+      else if (s.status === 'error') { pillClass = 'is-err'; pillText = 'Errore'; }
+
+      const modeBadge = s.mode === 'full'
+        ? '<span class="pill is-warn">Intervento completo</span>'
+        : '<span class="pill is-info">Sola lettura</span>';
+
+      let bodyHtml = '';
+      if (!isConnected) {
+        bodyHtml = `
+          <div class="card">
+            <p class="intro">
+              Avvia una sessione temporanea (60 minuti) per consentire al manutentore di verificare il sistema.
+              File riservati e password restano sempre protetti e puoi disconnetterti in qualsiasi momento.
+            </p>
+            ${s.lastError ? `<div class="error-banner">${esc(s.lastError)}</div>` : ''}
+            <div class="mode-list">
+              <button type="button" class="mode-opt ${state.selectedMode === 'read_only' ? 'is-selected' : ''}" data-action="mode" data-mode="read_only">
+                <span class="mode-radio"></span>
+                <span>
+                  <div class="mode-title">Sola lettura (Consigliata)</div>
+                  <div class="mode-desc">Controllo stato, log e schermata. Nessuna modifica sul PC.</div>
+                </span>
+              </button>
+              <button type="button" class="mode-opt ${state.selectedMode === 'full' ? 'is-selected' : ''}" data-action="mode" data-mode="full">
+                <span class="mode-radio"></span>
+                <span>
+                  <div class="mode-title">Intervento completo</div>
+                  <div class="mode-desc">Consente al manutentore anche di eseguire comandi di riparazione.</div>
+                </span>
+              </button>
+            </div>
+            <button type="button" class="btn btn-primary" data-action="start" ${isConnecting ? 'disabled' : ''}>
+              ${isConnecting ? 'Apertura sessione…' : 'Avvia Assistenza Remota'}
+            </button>
+          </div>
+        `;
+      } else {
+        const events = Array.isArray(s.events) ? [...s.events].reverse() : [];
+        const eventsHtml = events.length === 0
+          ? '<div class="empty-events">In attesa di collegamento del manutentore…</div>'
+          : events.map((ev) => `
+              <div class="event-row">
+                <div class="event-main">
+                  <span class="event-label">${esc(ev.label || ev.method)}</span>
+                  <span class="event-time">${esc(ev.timeLabel || '')}</span>
+                </div>
+                <span class="pill ${ev.ok ? 'is-ok' : 'is-err'}">${ev.ok ? 'OK' : 'Errore'}</span>
+              </div>
+            `).join('');
+
+        bodyHtml = `
+          <div class="card">
+            <div class="code-box">
+              <div class="code-label">Comunica questo codice al manutentore</div>
+              <div class="code-value">${esc(s.code)}</div>
+              <button type="button" class="btn btn-secondary" data-action="copy" data-code="${esc(s.code)}">
+                Copia codice
+              </button>
+            </div>
+            <div class="meta-row">
+              ${modeBadge}
+              <span class="pill" id="remainingPill">${esc(formatRemaining(s.expiresAt))}</span>
+              <span class="pill">${Number(s.commandCount || 0)} operazioni</span>
+            </div>
+            <button type="button" class="btn btn-danger" data-action="stop" ${state.busy ? 'disabled' : ''}>
+              ${state.busy ? 'Chiusura in corso…' : 'Disconnetti subito'}
+            </button>
+          </div>
+
+          <div class="card">
+            <h2 class="section-title">Attività in tempo reale</h2>
+            <div class="events-list">${eventsHtml}</div>
+          </div>
+        `;
+      }
+
+      root.innerHTML = `
+        <div class="header">
+          <div class="brand">
+            <div class="brand-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="M9 12l2 2 4-4"/>
+              </svg>
+            </div>
+            <div>
+              <h1>Assistenza Remota</h1>
+              <p>Back-Office Suite</p>
+            </div>
+          </div>
+          <span class="pill ${pillClass}"><span class="dot"></span>${esc(pillText)}</span>
+        </div>
+        ${bodyHtml}
+        <div class="footer">
+          <span>PC: ${esc(s.hostname || '—')}</span>
+          <span>Sessione sicura temporanea</span>
+        </div>
+      `;
+    }
+
+    document.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-action]');
+      if (!btn) return;
+      const act = btn.getAttribute('data-action');
+      if (act === 'mode') {
+        state.selectedMode = btn.getAttribute('data-mode') || 'read_only';
+        render();
+        return;
+      }
+      if (act === 'copy') {
+        await copyCode(btn.getAttribute('data-code') || '');
+        return;
+      }
+      if (act === 'start') {
+        state.busy = true;
+        render();
+        try {
+          const res = await apiPost('/api/start', { mode: state.selectedMode });
+          state.snapshot = res;
+          showToast('Sessione aperta: comunica il codice');
+        } catch (err) {
+          showToast(err.message || 'Impossibile avviare la sessione');
+        } finally {
+          state.busy = false;
+          render();
+        }
+        return;
+      }
+      if (act === 'stop') {
+        state.busy = true;
+        render();
+        try {
+          const res = await apiPost('/api/stop');
+          state.snapshot = res;
+          showToast('Sessione disconnessa');
+        } catch (err) {
+          showToast(err.message || 'Errore durante la disconnessione');
+        } finally {
+          state.busy = false;
+          render();
+        }
+      }
+    });
+
+    setInterval(() => {
+      const el = document.getElementById('remainingPill');
+      if (el && state.snapshot?.expiresAt) {
+        el.textContent = formatRemaining(state.snapshot.expiresAt);
+      }
+    }, 15000);
+
+    async function boot() {
+      render();
+      try {
+        const res = await fetch('/api/status');
+        if (res.ok) {
+          state.snapshot = await res.json();
+          if (state.snapshot?.mode) state.selectedMode = state.snapshot.mode;
+          render();
+        }
+      } catch {
+        // SSE will sync
+      }
+
+      const es = new EventSource(`/api/events?token=${encodeURIComponent(TOKEN)}`);
+      es.addEventListener('state', (ev) => {
+        try {
+          state.snapshot = JSON.parse(ev.data);
+          render();
+        } catch {}
+      });
+      es.addEventListener('ended', () => {
+        showToast('Sessione chiusa dal manutentore o scaduta');
+      });
+    }
+
+    boot();
+  </script>
+</body>
+</html>

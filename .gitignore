@@ -121,3 +121,5 @@ utente/*
 data/*.sqlite
 data/*.db
 !data/.gitkeep
+
+.wrangler/

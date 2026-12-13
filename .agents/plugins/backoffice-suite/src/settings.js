@@ -20,6 +20,7 @@ const SECTIONS = [
   { id: "mailing_lists", label: "Newsletter & Disiscrizioni" },
   { id: "antispam", label: "Anti-Spam & Blacklist" },
   { id: "computer_use", label: "AI Computer Use" },
+  { id: "remote_support", label: "Assistenza Remota" },
 ];
 
 const EMAIL_PRESETS = {
@@ -55,6 +56,8 @@ const state = {
   pendingConfirm: null,
   proDirty: false,
   mlFilter: "all",
+  rsSelectedMode: "read_only",
+  rsPollTimer: null,
 };
 
 function esc(v) {
@@ -555,6 +558,7 @@ function renderTelegramSection(d) {
       </div>
     </div>
   `;
+  syncRsPolling();
 }
 
 function renderProfileSection(d) {
@@ -620,6 +624,7 @@ function renderProfileSection(d) {
       </div>
     </div>
   `;
+  syncRsPolling();
 }
 
 function renderEmailVaultSection(d) {
@@ -755,6 +760,7 @@ function renderEmailVaultSection(d) {
       </div>
     </div>
   `;
+  syncRsPolling();
 }
 
 function renderAutomationsSection(d) {
@@ -936,6 +942,7 @@ function renderAutomationsSection(d) {
       </div>
     </div>
   `;
+  syncRsPolling();
 }
 
 function renderProactiveSection(d) {
@@ -1057,6 +1064,7 @@ function renderProactiveSection(d) {
       </div>
     </div>
   `;
+  syncRsPolling();
 }
 
 const ML_STATUS_LABELS = {
@@ -1195,6 +1203,7 @@ function renderAntispamSection(d) {
       </div>
     </div>
   `;
+  syncRsPolling();
 }
 
 function renderMailingListsSection(d) {
@@ -1370,6 +1379,7 @@ function renderMailingListsSection(d) {
       </div>
     </div>
   `;
+  syncRsPolling();
 }
 
 // ============================================================================
@@ -1444,6 +1454,156 @@ function renderComputerUseSection(d) {
       </div>
     </div>
   `;
+  syncRsPolling();
+}
+
+function formatRsRemaining(expiresAt) {
+  if (!expiresAt) return "60 min";
+  const ms = new Date(expiresAt).getTime() - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return "In scadenza";
+  const mins = Math.ceil(ms / 60000);
+  return `${mins} min rimanenti`;
+}
+
+function syncRsPolling() {
+  const rs = state.data?.remote_support;
+  const shouldPoll = state.activeSection === "remote_support" && Boolean(rs?.active && rs?.code);
+  if (shouldPoll && !state.rsPollTimer) {
+    state.rsPollTimer = setInterval(async () => {
+      if (state.busy || state.activeSection !== "remote_support") return;
+      try {
+        const res = await app.callServerTool({
+          name: "bo_app_cfg_remote_support",
+          arguments: { op: "status" },
+        });
+        const sc = res?.structuredContent;
+        if (sc && sc.ok && sc.remote_support && state.data) {
+          state.data.remote_support = sc.remote_support;
+          render();
+          if (!sc.remote_support.active) {
+            clearInterval(state.rsPollTimer);
+            state.rsPollTimer = null;
+          }
+        }
+      } catch {
+        // silent poll
+      }
+    }, 4000);
+  } else if (!shouldPoll && state.rsPollTimer) {
+    clearInterval(state.rsPollTimer);
+    state.rsPollTimer = null;
+  }
+}
+
+function renderRemoteSupportSection(d) {
+  const rs = d.remote_support || { active: false, status: "idle", mode: "read_only", events: [] };
+  const isActive = Boolean(rs.active && rs.code);
+  const selectedMode = isActive ? (rs.mode || "read_only") : state.rsSelectedMode;
+  const events = Array.isArray(rs.events) ? [...rs.events].reverse() : [];
+
+  const mainCard = !isActive
+    ? `
+      <div class="settings-card">
+        <div class="settings-card-head">
+          <div>
+            <h3>Avvia una sessione di assistenza</h3>
+            <p class="settings-help">
+              Apri una sessione temporanea (60 minuti) per consentire al manutentore di controllare il sistema.
+              File riservati e password restano sempre protetti e puoi disconnetterti in qualsiasi momento.
+            </p>
+          </div>
+          <span class="badge">Pronto</span>
+        </div>
+        ${rs.lastError ? `<div class="rs-error-box">${esc(rs.lastError)}</div>` : ""}
+        <div class="rs-mode-grid">
+          <button type="button" class="rs-mode-card ${selectedMode === "read_only" ? "is-selected" : ""}" data-action="rs-select-mode" data-mode="read_only">
+            <div class="rs-mode-title">Sola lettura (Consigliata)</div>
+            <div class="rs-mode-desc">Controllo stato, log e schermata. Nessuna modifica sul computer.</div>
+          </button>
+          <button type="button" class="rs-mode-card ${selectedMode === "full" ? "is-selected" : ""}" data-action="rs-select-mode" data-mode="full">
+            <div class="rs-mode-title">Intervento completo</div>
+            <div class="rs-mode-desc">Consente al manutentore anche di eseguire comandi di riparazione.</div>
+          </button>
+        </div>
+        <div class="settings-actions-row">
+          <button type="button" class="btn btn-primary" data-action="rs-start" ${state.busy ? "disabled" : ""}>
+            ${state.busy ? "Apertura sessione…" : "Avvia Assistenza Remota"}
+          </button>
+        </div>
+      </div>
+    `
+    : `
+      <div class="settings-card">
+        <div class="settings-card-head">
+          <div>
+            <h3>Sessione di assistenza attiva</h3>
+            <p class="settings-help">Comunica questo codice al manutentore. Puoi chiudere la connessione in qualsiasi momento.</p>
+          </div>
+          <span class="badge is-ok">Connessa</span>
+        </div>
+        <div class="rs-code-panel">
+          <div class="rs-code-caption">Codice sessione</div>
+          <div class="rs-code-big">${esc(rs.code)}</div>
+          <div class="rs-code-meta">
+            <span class="badge ${rs.mode === "full" ? "is-warn" : "is-info"}">
+              ${rs.mode === "full" ? "Intervento completo" : "Sola lettura"}
+            </span>
+            <span class="badge">${esc(formatRsRemaining(rs.expiresAt))}</span>
+            <span class="badge">${Number(rs.commandCount || 0)} operazioni</span>
+          </div>
+          <div class="settings-actions-row" style="justify-content:center; margin-top:4px;">
+            <button type="button" class="btn btn-secondary" data-action="rs-copy-code" data-code="${esc(rs.code)}">Copia codice</button>
+            <button type="button" class="btn btn-secondary" data-action="rs-refresh" ${state.busy ? "disabled" : ""}>Aggiorna</button>
+            <button type="button" class="btn btn-danger" data-action="rs-stop" ${state.busy ? "disabled" : ""}>Disconnetti subito</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-card">
+        <div class="settings-card-head">
+          <div>
+            <h3>Attività del manutentore</h3>
+            <p class="settings-help">Elenco trasparente delle verifiche eseguite durante questa sessione.</p>
+          </div>
+        </div>
+        ${events.length === 0
+          ? `<div class="settings-empty">In attesa di collegamento del manutentore…</div>`
+          : `<div class="rs-events-list">${events.map((ev) => `
+              <div class="rs-event-row">
+                <div>
+                  <div class="rs-event-label">${esc(ev.label || ev.method)}</div>
+                  <div class="rs-event-time">${esc(ev.timeLabel || "")}</div>
+                </div>
+                <span class="badge ${ev.ok ? "is-ok" : "is-err"}">${ev.ok ? "OK" : "Errore"}</span>
+              </div>
+            `).join("")}</div>`
+        }
+      </div>
+    `;
+
+  return `
+    <div class="settings-section-head">
+      <h2>Assistenza Remota</h2>
+      <p>Collega temporaneamente il tuo computer con il manutentore in totale sicurezza.</p>
+    </div>
+    ${mainCard}
+    <div class="settings-card">
+      <div class="settings-card-head">
+        <div>
+          <h3>Finestra desktop separata</h3>
+          <p class="settings-help">
+            Utile anche quando Antigravity è chiuso o non si avvia. Puoi aprirla subito oppure creare un'icona dedicata sul Desktop.
+          </p>
+        </div>
+      </div>
+      <div class="settings-actions-row">
+        <button type="button" class="btn btn-secondary" data-action="rs-open-window" ${state.busy ? "disabled" : ""}>Apri finestra dedicata</button>
+        <button type="button" class="btn btn-secondary" data-action="rs-create-shortcut" ${state.busy ? "disabled" : ""}>
+          ${rs.desktopShortcutExists ? "Aggiorna collegamento Desktop" : "Crea collegamento sul Desktop"}
+        </button>
+      </div>
+    </div>
+  `;
 }
 
 function render() {
@@ -1477,6 +1637,7 @@ function render() {
   else if (state.activeSection === "mailing_lists") sectionHtml = renderMailingListsSection(d);
   else if (state.activeSection === "antispam") sectionHtml = renderAntispamSection(d);
   else if (state.activeSection === "computer_use") sectionHtml = renderComputerUseSection(d);
+  else if (state.activeSection === "remote_support") sectionHtml = renderRemoteSupportSection(d);
 
   root.innerHTML = `
     <div class="settings-shell">
@@ -1499,6 +1660,7 @@ function render() {
       </div>
     </div>
   `;
+  syncRsPolling();
 }
 
 // Delegation: click
@@ -1510,6 +1672,63 @@ document.addEventListener("click", async (ev) => {
   if (act === "switch-section") {
     state.activeSection = btn.getAttribute("data-section") || "general";
     state.pendingConfirm = null;
+    render();
+    return;
+  }
+  if (act === "rs-select-mode") {
+    state.rsSelectedMode = btn.getAttribute("data-mode") || "read_only";
+    render();
+    return;
+  }
+  if (act === "rs-copy-code") {
+    const code = btn.getAttribute("data-code") || "";
+    if (code) {
+      try {
+        await navigator.clipboard.writeText(code);
+        showToast("Codice copiato negli appunti.", "success");
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = code;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        showToast("Codice copiato negli appunti.", "success");
+      }
+    }
+    return;
+  }
+  if (act === "rs-start") {
+    const r = await callCfgTool("bo_app_cfg_remote_support", { op: "start", mode: state.rsSelectedMode });
+    if (r.remote_support && state.data) state.data.remote_support = r.remote_support;
+    showToast(r.message || r.error || "Sessione avviata.", r.ok ? "success" : "error");
+    render();
+    return;
+  }
+  if (act === "rs-stop") {
+    const r = await callCfgTool("bo_app_cfg_remote_support", { op: "stop" });
+    if (r.remote_support && state.data) state.data.remote_support = r.remote_support;
+    showToast(r.message || r.error || "Sessione disconnessa.", r.ok ? "success" : "error");
+    render();
+    return;
+  }
+  if (act === "rs-refresh") {
+    const r = await callCfgTool("bo_app_cfg_remote_support", { op: "status" });
+    if (r.remote_support && state.data) state.data.remote_support = r.remote_support;
+    render();
+    return;
+  }
+  if (act === "rs-open-window") {
+    const r = await callCfgTool("bo_app_cfg_remote_support", { op: "open_window" });
+    showToast(r.message || r.error || "Finestra aperta.", r.ok ? "success" : "error");
+    return;
+  }
+  if (act === "rs-create-shortcut") {
+    const r = await callCfgTool("bo_app_cfg_remote_support", { op: "create_shortcut" });
+    if (r.remote_support && state.data) state.data.remote_support = r.remote_support;
+    showToast(r.message || r.error || "Collegamento creato.", r.ok ? "success" : "error");
     render();
     return;
   }
