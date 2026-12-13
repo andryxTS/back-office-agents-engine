@@ -320,7 +320,15 @@ def run_autosync(
                 diff_res = _run_git(root, ["diff", "--cached", "--quiet"], timeout=15)
                 if diff_res["returncode"] == 1:
                     msg = f"chore(auto-sync): backup automatico {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-                    commit_res = _run_git(root, ["commit", "-m", msg], timeout=timeout)
+                    has_name = _run_git(root, ["config", "--get", "user.name"], timeout=10)["ok"]
+                    has_email = _run_git(root, ["config", "--get", "user.email"], timeout=10)["ok"]
+                    commit_cmd = []
+                    if not has_name:
+                        commit_cmd.extend(["-c", "user.name=Back-Office User"])
+                    if not has_email:
+                        commit_cmd.extend(["-c", "user.email=backoffice-user@local"])
+                    commit_cmd.extend(["commit", "-m", msg])
+                    commit_res = _run_git(root, commit_cmd, timeout=timeout)
                     if commit_res["ok"]:
                         committed = True
                         commit_files_count = len(safe_paths)

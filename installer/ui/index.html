@@ -476,7 +476,7 @@
       2: ['2. Repository & Profilo', 'Clona il repository Engine pubblico (HTTPS, branch release) e crea il repository utente.'],
       3: ['3. Dipendenze & Build', 'Installa pacchetti Python, sidecar Node, Playwright JS e pre-scarica il modello ONNX.'],
       4: ['4. Integrazioni Windows', 'Regole globali, avvio automatico anteprima documenti, AHK Dock, Tray, Menu Contestuale e Auto-Update.'],
-      5: ['5. Configura Antigravity', 'Checklist guidata: login, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, MCP browser, plugin Google, Gmail (facoltativo), WhatsApp/Telegram.'],
+      5: ['5. Configura Antigravity', 'Checklist guidata: login, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, modelli, indicatore quota, MCP browser, plugin Google, Gmail (facoltativo), WhatsApp/Telegram.'],
       6: ['6. Backup GitHub & Remoto', 'Crea il repository privato su GitHub del cliente, collega la Deploy Key RW, esegui il primo push, attiva Auto-Sync 3h, crea il progetto Back-Office Remoto e configura il Setup Script.'],
       7: ['7. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, canali, Staffetta Remote e smoke test).']
     };
@@ -604,6 +604,7 @@
         chk('turbo') &&
         chk('projfilter') &&
         chk('models') &&
+        chk('quotaind') &&
         w.chrome_devtools_mcp &&
         w.suite_plugins_enabled
       );
@@ -866,6 +867,13 @@
           <div>
             <div class="check-title">5e-ter. Impostazioni Modelli Antigravity: Orchestratore Neon Low &amp; Esecutore Hydrogen Low</div>
             <div class="check-meta">Imposta i modelli consigliati di Antigravity: <strong>Orchestratore → Neon Low</strong> ed <strong>Esecutore → Hydrogen Low</strong> (miglior equilibrio tra qualità, velocità e consumo).</div>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${chkState('quotaind')} onchange="onGuideCheck('quotaind', this.checked)" />
+          <div>
+            <div class="check-title">5e-quater. Settings → Appearance → Advanced: Attiva indicatore quota</div>
+            <div class="check-meta">Mostra sempre l'indicatore della quota disponibile nell'interfaccia di Antigravity (utile per monitorare i consumi in tempo reale).</div>
           </div>
         </div>
         <div class="guide-item">
