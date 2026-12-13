@@ -295,7 +295,7 @@ def ensure_kv_namespace(
     kv_title = f"BRIDGE_STATE_KV_{slug_token}"[:64]
 
     list_proc = active_runner(
-        [npx_bin, "wrangler", "kv", "namespace", "list"],
+        [npx_bin, "--yes", "wrangler", "kv", "namespace", "list"],
         cwd=str(active_bridge_dir),
         capture_output=True,
         text=True,
@@ -319,7 +319,7 @@ def ensure_kv_namespace(
                 pass
 
     create_proc = active_runner(
-        [npx_bin, "wrangler", "kv", "namespace", "create", kv_title],
+        [npx_bin, "--yes", "wrangler", "kv", "namespace", "create", kv_title],
         cwd=str(active_bridge_dir),
         capture_output=True,
         text=True,
@@ -372,7 +372,7 @@ def check_cloudflare_auth(
     npx_bin = _resolve_npx_executable()
     try:
         proc = active_runner(
-            [npx_bin, "wrangler", "whoami"],
+            [npx_bin, "--yes", "wrangler", "whoami"],
             cwd=str(active_bridge_dir),
             capture_output=True,
             text=True,
@@ -629,7 +629,7 @@ def provision_worker(
 
         # 1. Deploy del Worker
         deploy_proc = active_runner(
-            [npx_bin, "wrangler", "deploy", "-c", str(config_path)],
+            [npx_bin, "--yes", "wrangler", "deploy", "-c", str(config_path)],
             cwd=str(active_bridge_dir),
             capture_output=True,
             text=True,
@@ -646,6 +646,13 @@ def provision_worker(
                     "oppure imposta $env:CLOUDFLARE_ACCOUNT_ID (vedi l'elenco ID con 'npx wrangler whoami'). "
                     f"Dettaglio wrangler deploy (exit {deploy_proc.returncode}): {sanitized_deploy}"
                 )
+            if "workers.dev" in deploy_combined.lower() and "subdomain" in deploy_combined.lower():
+                raise RuntimeError(
+                    "Sottodominio gratuito *.workers.dev non ancora attivato su questo account Cloudflare: "
+                    "apri una volta 'Workers & Pages' su https://dash.cloudflare.com/?to=/:account/workers-and-pages "
+                    "per confermare il sottodominio, poi riprova. "
+                    f"Dettaglio wrangler deploy (exit {deploy_proc.returncode}): {sanitized_deploy}"
+                )
             raise RuntimeError(
                 f"wrangler deploy fallito (exit {deploy_proc.returncode}): "
                 f"{sanitized_deploy}"
@@ -660,7 +667,7 @@ def provision_worker(
 
         # 2. Imposta BRIDGE_SECRET via stdin (zero esposizione su CLI / stdout)
         secret_proc = active_runner(
-            [npx_bin, "wrangler", "secret", "put", "BRIDGE_SECRET", "-c", str(config_path)],
+            [npx_bin, "--yes", "wrangler", "secret", "put", "BRIDGE_SECRET", "-c", str(config_path)],
             cwd=str(active_bridge_dir),
             input=bridge_secret,
             capture_output=True,
@@ -720,7 +727,7 @@ def provision_worker(
         if logout_after and auth_info.get("method") != "api_token":
             try:
                 lo_proc = active_runner(
-                    [npx_bin, "wrangler", "logout"],
+                    [npx_bin, "--yes", "wrangler", "logout"],
                     cwd=str(active_bridge_dir),
                     capture_output=True,
                     text=True,

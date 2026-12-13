@@ -1557,11 +1557,30 @@ function Invoke-WizardStep {
                 }
             }
         }
+        'open-cloudflare-signup' {
+            $cfSignUpUrl = 'https://dash.cloudflare.com/sign-up'
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata: $cfSignUpUrl"
+            } else {
+                Start-Process $cfSignUpUrl
+                Add-JobLog -LogList $logs -Message "Aperta pagina registrazione/accesso Cloudflare: $cfSignUpUrl"
+            }
+        }
+        'open-cloudflare-workers' {
+            $cfWorkersUrl = 'https://dash.cloudflare.com/?to=/:account/workers-and-pages'
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata: $cfWorkersUrl"
+            } else {
+                Start-Process $cfWorkersUrl
+                Add-JobLog -LogList $logs -Message "Aperta dashboard Cloudflare Workers & Pages: $cfWorkersUrl"
+            }
+        }
         'provision-mail-bridge' {
             $cfApiTok = ''
             $cfAccId = ''
             $cfHosts = 'imap.gmail.com,smtp.gmail.com'
             $cfSlug = ''
+            $useBrowserOAuth = $false
             if ($null -ne $Params) {
                 if ($null -ne $Params.PSObject.Properties['api_token']) { $cfApiTok = ([string]$Params.api_token).Trim() }
                 if ($null -ne $Params.PSObject.Properties['account_id']) { $cfAccId = ([string]$Params.account_id).Trim() }
@@ -1569,6 +1588,7 @@ function Invoke-WizardStep {
                     $cfHosts = ([string]$Params.allowed_hosts).Trim()
                 }
                 if ($null -ne $Params.PSObject.Properties['slug']) { $cfSlug = ([string]$Params.slug).Trim() }
+                if ($null -ne $Params.PSObject.Properties['use_browser_oauth']) { $useBrowserOAuth = [bool]$Params.use_browser_oauth }
             }
             if ([string]::IsNullOrWhiteSpace($cfSlug)) {
                 $stCur = Get-InstallerState -CurrentBaseDir $BaseDir -FallbackEngineRoot $effEngine
@@ -1582,34 +1602,56 @@ function Invoke-WizardStep {
                 $ok = $false; $exitCode = 1
                 Add-JobLog -LogList $logs -Message 'Python o cartella Engine non trovati: completa prima gli Step 1-3.'
             } elseif ($IsDryRun) {
-                Add-JobLog -LogList $logs -Message "[DRY-RUN] Provisioning simulato Cloudflare Mail Bridge (slug=$cfSlug, hosts=$cfHosts, --auto-kv)."
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Provisioning simulato Cloudflare Mail Bridge (slug=$cfSlug, hosts=$cfHosts, oauth=$useBrowserOAuth, --auto-kv)."
             } else {
                 $provScript = Join-Path $effEngine 'infra\cloudflare_mail_bridge\provision_worker.py'
+                $bridgeDir = Join-Path $effEngine 'infra\cloudflare_mail_bridge'
                 $initKeyCode = 'import secrets; from pathlib import Path; from tools.workspace_paths import get_user_root; kp = get_user_root() / "config" / "secrets.key"; kp.parent.mkdir(parents=True, exist_ok=True); (not kp.exists()) and kp.write_text(secrets.token_hex(32), encoding="utf-8"); print("KEY_READY")'
                 $rKey = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $initKeyCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
                 if (-not $rKey.ok) {
                     $ok = $false; $exitCode = $rKey.exit_code
                 } else {
-                    $prevCfTok = $env:CLOUDFLARE_API_TOKEN
-                    $prevCfAcc = $env:CLOUDFLARE_ACCOUNT_ID
-                    try {
-                        if (-not [string]::IsNullOrWhiteSpace($cfApiTok)) { $env:CLOUDFLARE_API_TOKEN = $cfApiTok }
-                        if (-not [string]::IsNullOrWhiteSpace($cfAccId)) { $env:CLOUDFLARE_ACCOUNT_ID = $cfAccId }
-                        $provArgs = @($provScript, '--slug', $cfSlug, '--allowed-hosts', $cfHosts, '--auto-kv', '--logout-after', '--json')
-                        if (-not [string]::IsNullOrWhiteSpace($cfAccId)) { $provArgs += @('--account-id', $cfAccId) }
-                        Add-JobLog -LogList $logs -Message "Avvio provisioning Cloudflare Mail Bridge + KV per '$cfSlug'..."
-                        $rProv = Invoke-ProcessCapture -FilePath $pyExe -Arguments $provArgs -WorkingDirectory $effEngine -TimeoutSec 180 -LiveLogs $logs
-                        if (-not $rProv.ok) {
-                            $ok = $false; $exitCode = $rProv.exit_code
-                            Add-JobLog -LogList $logs -Message 'Provisioning Cloudflare non riuscito: verifica CLOUDFLARE_API_TOKEN (permessi Workers Scripts:Edit + Workers KV Storage:Edit) o Account ID.'
-                        } else {
-                            Add-JobLog -LogList $logs -Message 'Worker Cloudflare + KV creati e salvati nel Vault cifrato! Verifica Presence Heartbeat...'
-                            $hbCode = "import json, email_tool; r = email_tool.bridge_presence_heartbeat(owner='local_pc'); print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'error': r.get('error')}))"
-                            $null = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $hbCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
+                    $oauthReady = $true
+                    if ($useBrowserOAuth -and [string]::IsNullOrWhiteSpace($cfApiTok)) {
+                        $npxCmd = 'npx.cmd'
+                        if ($nodeExe) {
+                            $candNpx = Join-Path (Split-Path $nodeExe -Parent) 'npx.cmd'
+                            if (Test-Path -LiteralPath $candNpx -PathType Leaf) { $npxCmd = $candNpx }
                         }
-                    } finally {
-                        $env:CLOUDFLARE_API_TOKEN = $prevCfTok
-                        $env:CLOUDFLARE_ACCOUNT_ID = $prevCfAcc
+                        Add-JobLog -LogList $logs -Message 'Verifica sessione Cloudflare Wrangler...'
+                        $rWho = Invoke-ProcessCapture -FilePath $npxCmd -Arguments @('--yes', 'wrangler', 'whoami') -WorkingDirectory $bridgeDir -TimeoutSec 45
+                        if (-not $rWho.ok -or ($rWho.stdout -match 'not authenticated')) {
+                            Add-JobLog -LogList $logs -Message 'Apertura browser per autorizzare Cloudflare (clicca Allow / Consenti nella pagina che si apre)...'
+                            $rLog = Invoke-ProcessCapture -FilePath $npxCmd -Arguments @('--yes', 'wrangler', 'login') -WorkingDirectory $bridgeDir -TimeoutSec 180 -LiveLogs $logs
+                            if (-not $rLog.ok) {
+                                $oauthReady = $false
+                                $ok = $false; $exitCode = $rLog.exit_code
+                                Add-JobLog -LogList $logs -Message 'Accesso OAuth Cloudflare non completato nel browser. Riprova dopo aver effettuato login su Cloudflare.'
+                            }
+                        }
+                    }
+                    if ($oauthReady) {
+                        $prevCfTok = $env:CLOUDFLARE_API_TOKEN
+                        $prevCfAcc = $env:CLOUDFLARE_ACCOUNT_ID
+                        try {
+                            if (-not [string]::IsNullOrWhiteSpace($cfApiTok)) { $env:CLOUDFLARE_API_TOKEN = $cfApiTok }
+                            if (-not [string]::IsNullOrWhiteSpace($cfAccId)) { $env:CLOUDFLARE_ACCOUNT_ID = $cfAccId }
+                            $provArgs = @($provScript, '--slug', $cfSlug, '--allowed-hosts', $cfHosts, '--auto-kv', '--logout-after', '--json')
+                            if (-not [string]::IsNullOrWhiteSpace($cfAccId)) { $provArgs += @('--account-id', $cfAccId) }
+                            Add-JobLog -LogList $logs -Message "Avvio provisioning Cloudflare Mail Bridge + KV per '$cfSlug'..."
+                            $rProv = Invoke-ProcessCapture -FilePath $pyExe -Arguments $provArgs -WorkingDirectory $effEngine -TimeoutSec 180 -LiveLogs $logs
+                            if (-not $rProv.ok) {
+                                $ok = $false; $exitCode = $rProv.exit_code
+                                Add-JobLog -LogList $logs -Message 'Provisioning Cloudflare non riuscito: se è un account nuovo, apri prima Workers & Pages (passo 2) per attivare il sottodominio gratuito *.workers.dev, poi riprova.'
+                            } else {
+                                Add-JobLog -LogList $logs -Message 'Worker Cloudflare + KV creati e salvati nel Vault cifrato! Verifica Presence Heartbeat...'
+                                $hbCode = "import json, email_tool; r = email_tool.bridge_presence_heartbeat(owner='local_pc'); print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'error': r.get('error')}))"
+                                $null = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $hbCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
+                            }
+                        } finally {
+                            $env:CLOUDFLARE_API_TOKEN = $prevCfTok
+                            $env:CLOUDFLARE_ACCOUNT_ID = $prevCfAcc
+                        }
                     }
                 }
             }

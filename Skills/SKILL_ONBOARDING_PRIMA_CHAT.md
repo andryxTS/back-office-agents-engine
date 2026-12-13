@@ -116,7 +116,7 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
 2-bis. **Ponte Cloud & Presence Lease (`MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN`) [OBBLIGATORIO con Telegram Remoto]**:
    - Verifica prima se è già stato configurato allo Step `5k` dell'Installer GUI:
      `python -c "import email_tool; u,t=email_tool.resolve_bridge_endpoint(); print(bool(u and t))"`
-   - Se manca, **prima** di eseguire il push GitHub (Step 8), esegui il provisioning 1-comando del Worker Cloudflare con KV dedicato:
+   - Se manca, **prima** di eseguire il push GitHub (Step 8), guida/automatizza su `ChromeBackOffice :9223` la creazione dell'account **Cloudflare gratuito del cliente** (`https://dash.cloudflare.com/sign-up` → **Continue with Google** con l'account Google del cliente, conferma email anche via plugin `gmail`, apertura una tantum di **Workers & Pages** per attivare il sottodominio gratuito `*.workers.dev`), poi esegui `npx --yes wrangler login` (approvazione 1 clic nel browser) seguito da:
      `python infra/cloudflare_mail_bridge/provision_worker.py --slug <slug> --allowed-hosts "imap.gmail.com,smtp.gmail.com" --auto-kv --logout-after`
      *(Senza `MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` nel Vault condiviso, il PC acceso non può inviare il Presence Heartbeat e la VM remota invierebbe notifiche duplicate su Telegram anche mentre l'utente è al PC.)*
 3. **Prerequisito Obbligatorio PRIMA del Remoto — Backup GitHub del repo utente (Step 8)**:
