@@ -1201,24 +1201,43 @@
     });
   }
 
+  function ensureCiteInChatStyles() {
+    if (typeof global.document === 'undefined') return;
+    if (global.document.getElementById('agy-cite-chat-style')) return;
+    var style = global.document.createElement('style');
+    style.id = 'agy-cite-chat-style';
+    style.textContent = [
+      '.agy-cite-chat-btn{appearance:none;cursor:pointer;font-family:inherit;font-size:11px;font-weight:600;height:22px;padding:0 7px;border-radius:4px;border:1px solid rgba(147,197,253,0.45);background:rgba(59,130,246,0.22);color:inherit;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;flex-shrink:0;line-height:1;transition:background-color 0.12s ease;}',
+      '.agy-cite-chat-btn:hover{background:rgba(59,130,246,0.38);}',
+      '.agy-cite-chat-ico{font-size:12px;line-height:1;}',
+      '@media (max-width:780px){.agy-cite-chat-btn{width:24px;min-width:24px;padding:0;}.agy-cite-chat-label{display:none;}}',
+      '@media print{#agy-cite-chat-btn{display:none !important;}}'
+    ].join('\n');
+    (global.document.head || global.document.documentElement).appendChild(style);
+  }
+
   function mountCiteInChatButton() {
     if (typeof global.document === 'undefined') return;
     updateResolvedContext();
     if (currentContext.embed || !currentContext.view || currentContext.view === 'launcher') return;
     if (global.document.getElementById('agy-cite-chat-btn')) return;
 
+    var container =
+      global.document.querySelector('.titlebar-right') ||
+      global.document.querySelector('.toolbar-right') ||
+      global.document.querySelector('.header-actions') ||
+      global.document.querySelector('.split-ribbon');
+    if (!container) return;
+
+    ensureCiteInChatStyles();
+
     var btn = global.document.createElement('button');
     btn.id = 'agy-cite-chat-btn';
+    btn.className = 'agy-cite-chat-btn';
     btn.type = 'button';
-    btn.title = 'Allega il percorso di questo documento nella chat di Antigravity';
-    btn.textContent = '💬 Cita in chat';
-    btn.style.cssText = [
-      'appearance:none', 'cursor:pointer', 'font-family:inherit', 'font-size:12px',
-      'font-weight:600', 'padding:4px 10px', 'border-radius:6px',
-      'border:1px solid rgba(59,130,246,0.45)', 'background:rgba(37,99,235,0.12)',
-      'color:inherit', 'display:inline-flex', 'align-items:center', 'gap:5px',
-      'white-space:nowrap', 'flex-shrink:0'
-    ].join(';');
+    btn.title = 'Cita questo documento in chat';
+    btn.setAttribute('aria-label', 'Cita questo documento in chat');
+    btn.innerHTML = '<span class="agy-cite-chat-ico">💬</span><span class="agy-cite-chat-label">Cita</span>';
     btn.addEventListener('click', function () {
       updateResolvedContext();
       var targets = [];
@@ -1231,19 +1250,10 @@
       injectToChat(targets);
     });
 
-    var container =
-      global.document.querySelector('.toolbar-right') ||
-      global.document.querySelector('.header-actions') ||
-      global.document.querySelector('.toolbar') ||
-      global.document.querySelector('header');
-    if (container) {
+    if (container.classList && container.classList.contains('titlebar-right') && container.firstChild) {
+      container.insertBefore(btn, container.firstChild);
+    } else {
       container.appendChild(btn);
-    } else if (global.document.body) {
-      btn.style.position = 'fixed';
-      btn.style.top = '10px';
-      btn.style.right = '12px';
-      btn.style.zIndex = '9999';
-      global.document.body.appendChild(btn);
     }
   }
 

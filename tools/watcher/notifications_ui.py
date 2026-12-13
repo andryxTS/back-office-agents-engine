@@ -2325,6 +2325,15 @@ function humanStatus(ev) {
     if (ev.status === 'unread') return { text: 'Da verificare', cls: 'badge-warn', working: false };
     return { text: 'Gestito', cls: 'badge-ok', working: false };
   }
+  if (isMailingListDigestEvent(ev)) {
+    const mlExec = (payload && payload.ml_execution) || null;
+    const mlSt = mlExec ? String(mlExec.status || '') : '';
+    if (mlSt === 'running') return { text: 'Disiscrizione in corso...', cls: 'badge-unread', working: true };
+    if (mlSt === 'completed') return { text: 'Gestite', cls: 'badge-ok', working: false };
+    if (mlSt === 'error') return { text: 'Verifica richiesta', cls: 'badge-err', working: false };
+    if (ev.status === 'unread') return { text: 'Da gestire', cls: 'badge-warn', working: false };
+    return { text: 'Letto', cls: 'badge-ok', working: false };
+  }
   if (isProactiveEvent(ev)) {
     const pro = live.proactive || {};
     const deliv = pro.deliverable || payload.deliverable || {};
@@ -2844,6 +2853,20 @@ function renderMailingListDigestDetail(ev) {
   const meta = (sig && sig.metadata) || {};
   const items = Array.isArray(meta.items) ? meta.items : [];
   const cleanupDefault = Boolean(meta.cleanup_old_emails_default);
+  const mlExec = (ev.payload && ev.payload.ml_execution) || null;
+  const execStatus = mlExec ? String(mlExec.status || '') : '';
+  const isRunning = execStatus === 'running';
+  const isCompleted = execStatus === 'completed';
+  const isError = execStatus === 'error';
+  const isLocked = isRunning || isCompleted;
+  const decisionsMap = (mlExec && mlExec.decisions && typeof mlExec.decisions === 'object') ? mlExec.decisions : {};
+  const resultsById = {};
+  if (mlExec && Array.isArray(mlExec.results)) {
+    mlExec.results.forEach((r) => {
+      if (r && r.id != null) resultsById[String(r.id)] = r;
+    });
+  }
+  const cleanupChecked = mlExec ? Boolean(mlExec.cleanup_old_emails) : cleanupDefault;
 
   const rowsHtml = items.length
     ? items.map((it) => {
@@ -2851,12 +2874,42 @@ function renderMailingListDigestDetail(ev) {
         const isSusp = String(it.safety_level || '') === 'suspicious';
         const isOneClick = Boolean(it.one_click_post);
         const alts = Array.isArray(it.associated_alt_emails) ? it.associated_alt_emails : [];
-        const defChoice = isSusp ? 'ignore_spam' : 'unsubscribe';
-        const badgeHtml = isSusp
+        const savedChoice = decisionsMap[String(lid)] || '';
+        const defChoice = savedChoice || (isSusp ? 'ignore_spam' : 'unsubscribe');
+        const rowRes = resultsById[String(lid)] || null;
+
+        let badgeHtml = isSusp
           ? '<span class="pill" style="background:rgba(220,38,38,0.12);color:#dc2626;">⚠️ Sospetta — non cliccare</span>'
           : (isOneClick
               ? '<span class="pill" style="background:rgba(22,163,74,0.12);color:#16a34a;">Disiscrizione rapida</span>'
               : '<span class="pill">Pagina web</span>');
+        let rowOutcomeNote = '';
+        if (isLocked && savedChoice) {
+          if (savedChoice === 'whitelist') {
+            badgeHtml = '<span class="pill" style="background:rgba(22,163,74,0.14);color:#16a34a;">✓ Mantenuta</span>';
+          } else if (savedChoice === 'ignore_spam') {
+            badgeHtml = '<span class="pill" style="background:rgba(100,116,139,0.14);color:var(--muted);">Ignorata / Spam</span>';
+          } else if (savedChoice === 'unsubscribe') {
+            if (isRunning) {
+              badgeHtml = '<span class="pill" style="background:rgba(37,99,235,0.14);color:#2563eb;">In corso...</span>';
+            } else if (isCompleted) {
+              const out = String((rowRes && rowRes.outcome) || '');
+              if (out === 'success') {
+                badgeHtml = '<span class="pill" style="background:rgba(22,163,74,0.14);color:#16a34a;">✓ Disiscritta</span>';
+              } else if (out === 'suspicious_blocked') {
+                badgeHtml = '<span class="pill" style="background:rgba(220,38,38,0.14);color:#dc2626;">Bloccata (sospetta)</span>';
+              } else if (out === 'ambiguous_needs_ai') {
+                badgeHtml = '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">Verifica manuale</span>';
+              } else {
+                badgeHtml = '<span class="pill" style="background:rgba(220,38,38,0.14);color:#dc2626;">Non riuscita</span>';
+              }
+              if (rowRes && rowRes.detail && out !== 'success') {
+                rowOutcomeNote = `<div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">${esc(String(rowRes.detail))}</div>`;
+              }
+            }
+          }
+        }
+
         const altHtml = alts.length
           ? `<div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">Inoltrata da: <strong>${esc(alts.join(', '))}</strong></div>`
           : '';
@@ -2867,25 +2920,63 @@ function renderMailingListDigestDetail(ev) {
         const subjectTitleHtml = openMailHref
           ? `<a class="ml-email-link" href="${esc(openMailHref)}" target="_blank" rel="noopener" title="Apri l'ultima email ricevuta per valutarla">${esc(it.last_subject || '(Senza oggetto)')}</a>`
           : `${esc(it.last_subject || '(Senza oggetto)')}`;
+        const disAttr = isLocked ? 'disabled' : '';
         return `
-          <div class="ml-digest-row" data-ml-id="${lid}" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;display:flex;flex-direction:column;gap:6px;">
+          <div class="ml-digest-row" data-ml-id="${lid}" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;display:flex;flex-direction:column;gap:6px;${isLocked ? 'opacity:0.92;' : ''}">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
               <div>
                 <div style="font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${senderTitleHtml} <span style="font-weight:400;color:var(--muted);font-size:0.82rem;">(${esc(it.sender_email)})</span></div>
                 <div style="font-size:0.82rem;color:var(--muted);display:flex;align-items:center;gap:4px;flex-wrap:wrap;">${subjectTitleHtml} <span>· ${Number(it.seen_count || 1)} email</span></div>
                 ${altHtml}
+                ${rowOutcomeNote}
               </div>
               <div>${badgeHtml}</div>
             </div>
             <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:0.84rem;">
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="radio" name="ml_dec_${evId}_${lid}" value="unsubscribe" ${defChoice === 'unsubscribe' ? 'checked' : ''} /> Disiscrivimi</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="radio" name="ml_dec_${evId}_${lid}" value="whitelist" /> Mantieni (Approvata)</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="radio" name="ml_dec_${evId}_${lid}" value="ignore_spam" ${defChoice === 'ignore_spam' ? 'checked' : ''} /> Ignora / Spam</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="unsubscribe" ${defChoice === 'unsubscribe' ? 'checked' : ''} ${disAttr} /> Disiscrivimi</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="whitelist" ${defChoice === 'whitelist' ? 'checked' : ''} ${disAttr} /> Mantieni (Approvata)</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="ignore_spam" ${defChoice === 'ignore_spam' ? 'checked' : ''} ${disAttr} /> Ignora / Spam</label>
             </div>
           </div>
         `;
       }).join('')
     : '<div style="color:var(--muted);padding:12px 0;">Nessuna newsletter in attesa in questo riepilogo.</div>';
+
+  let statusBannerHtml = '';
+  if (isRunning) {
+    statusBannerHtml = `
+      <div style="padding:10px 12px;border-radius:10px;background:rgba(37,99,235,0.10);border:1px solid rgba(37,99,235,0.28);color:#1d4ed8;display:flex;align-items:flex-start;gap:10px;font-size:0.88rem;">
+        <span class="btn-spinner" style="margin-top:2px;flex-shrink:0;"></span>
+        <div>
+          <div style="font-weight:600;">${esc((mlExec && mlExec.message) || 'Disiscrizione in corso...')}</div>
+          <div style="font-size:0.8rem;opacity:0.85;margin-top:2px;">L'esito apparirà qui automaticamente al termine.</div>
+        </div>
+      </div>
+    `;
+  } else if (isCompleted) {
+    const hasFailures = Boolean(mlExec && Number(mlExec.failed || 0) > 0);
+    const bg = hasFailures ? 'rgba(217,119,6,0.10)' : 'rgba(22,163,74,0.10)';
+    const bd = hasFailures ? 'rgba(217,119,6,0.32)' : 'rgba(22,163,74,0.30)';
+    const col = hasFailures ? '#b45309' : '#15803d';
+    statusBannerHtml = `
+      <div style="padding:10px 12px;border-radius:10px;background:${bg};border:1px solid ${bd};color:${col};font-size:0.88rem;font-weight:600;">
+        ${hasFailures ? '⚠️ ' : '✓ '}${esc((mlExec && mlExec.message) || 'Operazione completata.')}
+      </div>
+    `;
+  } else if (isError) {
+    statusBannerHtml = `
+      <div style="padding:10px 12px;border-radius:10px;background:rgba(220,38,38,0.10);border:1px solid rgba(220,38,38,0.30);color:#b91c1c;font-size:0.88rem;font-weight:600;">
+        ⚠️ ${esc((mlExec && mlExec.message) || 'Si è verificato un problema durante la disiscrizione.')}
+      </div>
+    `;
+  }
+
+  let actionBtnHtml = `<button type="button" class="btn-primary" onclick="submitMailingListDigest(${evId}, this)">${isError ? 'Riprova' : 'Conferma ed esegui'}</button>`;
+  if (isRunning) {
+    actionBtnHtml = `<button type="button" class="btn-primary" disabled><span class="btn-spinner"></span><span>Disiscrizione in corso...</span></button>`;
+  } else if (isCompleted) {
+    actionBtnHtml = `<button type="button" class="btn-secondary" disabled>✓ Operazione completata</button>`;
+  }
 
   return `
     <div class="detail-card" id="ml-digest-card-${evId}">
@@ -2900,12 +2991,13 @@ function renderMailingListDigestDetail(ev) {
         ${rowsHtml}
       </div>
       <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
-        <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;cursor:pointer;">
-          <input type="checkbox" id="ml-cleanup-old-${evId}" ${cleanupDefault ? 'checked' : ''} />
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;cursor:${isLocked ? 'default' : 'pointer'};">
+          <input type="checkbox" id="ml-cleanup-old-${evId}" ${cleanupChecked ? 'checked' : ''} ${isLocked ? 'disabled' : ''} />
           Sposta nel Cestino anche le vecchie email delle liste disiscritte
         </label>
+        ${statusBannerHtml}
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn-primary" onclick="submitMailingListDigest(${evId}, this)">Conferma ed esegui in background</button>
+          ${actionBtnHtml}
         </div>
       </div>
     </div>
@@ -2926,17 +3018,35 @@ async function submitMailingListDigest(evId, btn) {
   });
   const cleanupEl = document.getElementById(`ml-cleanup-old-${evId}`);
   const cleanupOld = Boolean(cleanupEl && cleanupEl.checked);
-  await withButtonBusy(btn, 'Avvio in corso...', async () => {
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="btn-spinner"></span><span>Avvio in corso...</span>';
+  }
+  try {
     const res = await postJson('api/mailing-lists/confirm-digest', {
       event_id: Number(evId),
       decisions,
       cleanup_old_emails: cleanupOld,
     });
-    showMsg((res && (res.message || res.error)) || 'Operazione avviata in background.');
     if (res && res.ok) {
-      await loadState();
+      showMsg(res.message || 'Operazione avviata.');
+      await fetchState();
+      scheduleNextPoll();
+    } else {
+      showMsg((res && (res.message || res.error)) || 'Errore durante l\'avvio.');
+      if (btn && btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
     }
-  });
+  } catch (e) {
+    showMsg('Errore durante l\'avvio dell\'operazione.');
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  }
 }
 
 function renderDetail(ev, baseArchiveUrl) {
@@ -3288,7 +3398,8 @@ function buildRenderFingerprint(data, visible, activeEv, singleMode) {
       sc: e.live && e.live.scadenziario ? (e.live.scadenziario.total_count || 0) : null,
       ds: e.payload ? e.payload.draft_saved_at : null,
       es: e.payload ? e.payload.email_sent_at : null,
-      dm: e.payload ? e.payload.dismissed_at : null
+      dm: e.payload ? e.payload.dismissed_at : null,
+      ml: (e.payload && e.payload.ml_execution) ? `${e.payload.ml_execution.status || ''}:${e.payload.ml_execution.updated_at || ''}` : null
     }))
   });
 }
@@ -3545,7 +3656,10 @@ function scheduleNextPoll() {
   if (pollTimer) clearTimeout(pollTimer);
   const evs = (lastState && lastState.events) || [];
   const hasPending = Object.keys(pendingMessages).length > 0;
-  const active = hasPending || evs.some(e => e.live && (e.live.phase === 'starting' || e.live.phase === 'working' || e.live.phase === 'waiting_approval'));
+  const active = hasPending || evs.some(e =>
+    (e.live && (e.live.phase === 'starting' || e.live.phase === 'working' || e.live.phase === 'waiting_approval')) ||
+    (e.payload && e.payload.ml_execution && e.payload.ml_execution.status === 'running')
+  );
   pollTimer = setTimeout(async () => {
     await fetchState();
     scheduleNextPoll();

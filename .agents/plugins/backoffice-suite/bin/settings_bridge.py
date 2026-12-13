@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -929,6 +930,7 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
         "antispam": antispam_block,
         "computer_use": _build_computer_use_summary(user_root),
         "send_policy": spm.build_settings_summary(user_root=user_root),
+        "remote_support": _get_remote_support_status(),
     }
 
 
@@ -1932,6 +1934,7 @@ def action_manage_mailing_lists(payload: Dict[str, Any]) -> Dict[str, Any]:
     if op == "save_settings":
         for k in (
             "enabled",
+            "notify_on_telegram",
             "daily_digest_time",
             "grace_period_days",
             "max_attempts",
@@ -2279,6 +2282,293 @@ def action_save_send_policy(payload: Dict[str, Any]) -> Dict[str, Any]:
 # ------------------------------------------------------------------------------
 # Dispatcher CLI
 # ------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+# Azione 15: remote_support_action (Assistenza Remota — Cliente)
+# ------------------------------------------------------------------------------
+def _rs_state_file() -> Path:
+    return Path(tempfile.gettempdir()) / "backoffice_remote_support_state.json"
+
+
+def _rs_desktop_shortcut_path() -> Path:
+    return Path.home() / "Desktop" / "Assistenza Remota Back-Office.lnk"
+
+
+def _rs_pid_alive(pid: Any) -> bool:
+    try:
+        pid_int = int(pid)
+    except Exception:
+        return False
+    if pid_int <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int)
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == STILL_ACTIVE
+                return False
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid_int, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _get_remote_support_status() -> Dict[str, Any]:
+    shortcut_exists = _rs_desktop_shortcut_path().is_file()
+    state_path = _rs_state_file()
+    base_idle: Dict[str, Any] = {
+        "running": False,
+        "active": False,
+        "status": "idle",
+        "code": None,
+        "mode": "read_only",
+        "startedAt": None,
+        "expiresAt": None,
+        "hostname": os.environ.get("COMPUTERNAME") or "",
+        "username": os.environ.get("USERNAME") or "",
+        "commandCount": 0,
+        "events": [],
+        "lastError": None,
+        "controlPort": None,
+        "headless": False,
+        "desktopShortcutExists": shortcut_exists,
+    }
+    raw_state = _read_json(state_path, None)
+    if not isinstance(raw_state, dict):
+        return base_idle
+
+    pid = raw_state.get("pid")
+    port = raw_state.get("controlPort")
+    if not _rs_pid_alive(pid) or not port:
+        try:
+            if state_path.exists():
+                state_path.unlink()
+        except Exception:
+            pass
+        return base_idle
+
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{int(port)}/api/status", method="GET")
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict):
+            return {
+                "running": True,
+                "active": bool(data.get("active") or data.get("status") == "connected"),
+                "status": str(data.get("status") or "idle"),
+                "code": data.get("code"),
+                "mode": str(data.get("mode") or "read_only"),
+                "startedAt": data.get("startedAt"),
+                "expiresAt": data.get("expiresAt"),
+                "hostname": data.get("hostname") or base_idle["hostname"],
+                "username": data.get("username") or base_idle["username"],
+                "commandCount": int(data.get("commandCount") or 0),
+                "events": data.get("events") if isinstance(data.get("events"), list) else [],
+                "lastError": data.get("lastError"),
+                "controlPort": int(port),
+                "headless": bool(data.get("headless")),
+                "desktopShortcutExists": shortcut_exists,
+            }
+    except Exception:
+        pass
+
+    return base_idle
+
+
+def action_remote_support(payload: Dict[str, Any]) -> Dict[str, Any]:
+    op = str(payload.get("op") or "status").strip().lower()
+
+    if op == "status":
+        return {"ok": True, "remote_support": _get_remote_support_status()}
+
+    if op == "start":
+        mode = str(payload.get("mode") or "read_only").strip().lower()
+        if mode not in ("read_only", "full"):
+            mode = "read_only"
+
+        cur = _get_remote_support_status()
+        if cur.get("active") and cur.get("code"):
+            return {
+                "ok": True,
+                "message": "Sessione di assistenza già attiva.",
+                "remote_support": cur,
+            }
+
+        gui_server = ENGINE_ROOT / "tools" / "remote_support" / "gui_server.mjs"
+        if not gui_server.is_file():
+            return {"ok": False, "error": "Modulo Assistenza Remota non trovato."}
+
+        node_exe = shutil.which("node") or "node"
+        creationflags = 0
+        if sys.platform == "win32":
+            creationflags = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
+        try:
+            subprocess.Popen(
+                [node_exe, str(gui_server), "--headless", "--auto-start", "--mode", mode],
+                cwd=str(ENGINE_ROOT),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+                close_fds=True,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"Impossibile avviare il servizio di assistenza: {exc}"}
+
+        deadline = time.time() + 10.0
+        latest = _get_remote_support_status()
+        while time.time() < deadline:
+            time.sleep(0.35)
+            latest = _get_remote_support_status()
+            if latest.get("active") and latest.get("code"):
+                return {
+                    "ok": True,
+                    "message": "Sessione di assistenza avviata.",
+                    "remote_support": latest,
+                }
+            if latest.get("status") == "error" and latest.get("lastError"):
+                return {
+                    "ok": False,
+                    "error": str(latest.get("lastError")),
+                    "remote_support": latest,
+                }
+
+        return {
+            "ok": False,
+            "error": "Timeout durante l'apertura della sessione di assistenza. Riprova tra qualche secondo.",
+            "remote_support": latest,
+        }
+
+    if op == "stop":
+        state_path = _rs_state_file()
+        raw_state = _read_json(state_path, None)
+        if isinstance(raw_state, dict):
+            port = raw_state.get("controlPort")
+            token = raw_state.get("controlToken") or ""
+            pid = raw_state.get("pid")
+            if port and token:
+                try:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{int(port)}/api/stop",
+                        data=b"{}",
+                        method="POST",
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-Control-Token": str(token),
+                        },
+                    )
+                    with urllib.request.urlopen(req, timeout=4.0) as resp:
+                        resp.read()
+                except Exception:
+                    pass
+            # Attendi chiusura pulita fino a 2.5s
+            deadline = time.time() + 2.5
+            while time.time() < deadline and _rs_pid_alive(pid):
+                time.sleep(0.2)
+            if _rs_pid_alive(pid) and raw_state.get("headless"):
+                try:
+                    if sys.platform == "win32":
+                        subprocess.run(
+                            ["taskkill", "/PID", str(int(pid)), "/F"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            timeout=4,
+                        )
+                    else:
+                        os.kill(int(pid), 15)
+                except Exception:
+                    pass
+            if not _rs_pid_alive(pid):
+                try:
+                    if state_path.exists():
+                        state_path.unlink()
+                except Exception:
+                    pass
+
+        return {
+            "ok": True,
+            "message": "Sessione di assistenza disconnessa.",
+            "remote_support": _get_remote_support_status(),
+        }
+
+    if op == "open_window":
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Finestra desktop disponibile solo su Windows."}
+        vbs_path = ENGINE_ROOT / "tools" / "remote_support" / "Avvia_Assistenza_Remota.vbs"
+        if not vbs_path.is_file():
+            return {"ok": False, "error": "Launcher finestra Assistenza Remota non trovato."}
+        try:
+            subprocess.Popen(
+                ["wscript.exe", "//B", "//NoLogo", str(vbs_path)],
+                cwd=str(vbs_path.parent),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return {
+                "ok": True,
+                "message": "Finestra Assistenza Remota aperta.",
+                "remote_support": _get_remote_support_status(),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"Impossibile aprire la finestra: {exc}"}
+
+    if op == "create_shortcut":
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Collegamento Desktop disponibile solo su Windows."}
+        ps_script = ENGINE_ROOT / "tools" / "remote_support" / "crea_collegamento_desktop.ps1"
+        if not ps_script.is_file():
+            return {"ok": False, "error": "Script collegamento Desktop non trovato."}
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(ps_script),
+                    "-Json",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            out = (proc.stdout or "").strip()
+            res_obj = json.loads(out) if out else {}
+            if proc.returncode == 0 and res_obj.get("ok"):
+                return {
+                    "ok": True,
+                    "message": "Collegamento creato sul Desktop.",
+                    "remote_support": _get_remote_support_status(),
+                }
+            return {
+                "ok": False,
+                "error": res_obj.get("error") or (proc.stderr or "").strip() or "Impossibile creare il collegamento.",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"Errore creazione collegamento: {exc}"}
+
+    return {"ok": False, "error": f"Operazione non supportata: {op}"}
+
+
 ACTIONS = {
     "load_all": action_load_all,
     "save_watcher": action_save_watcher,
@@ -2295,6 +2585,7 @@ ACTIONS = {
     "manage_antispam": action_manage_antispam,
     "save_computer_use": action_save_computer_use,
     "save_send_policy": action_save_send_policy,
+    "remote_support_action": action_remote_support,
 }
 
 

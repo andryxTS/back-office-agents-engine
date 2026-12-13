@@ -1036,6 +1036,91 @@ try {
     console.warn('[BACKOFFICE SERVER] Watcher non disponibile:', e.message);
 }
 
+// Active Local File Stat Poller (1.5s): garantisce hot-reload SSE anche su file virtuali
+// (Google Drive G:\, SMB/NAS, percorsi esterni alle root configurate) dove fs.watch non emette eventi.
+const activeFileStats = new Map();
+const lastSelfSaveAt = new Map();
+let isLocalStatPolling = false;
+
+function normalizeStatKey(absPath) {
+    return path.resolve(absPath).toLowerCase();
+}
+
+function markSelfSaved(absPath) {
+    if (!absPath) return;
+    try {
+        lastSelfSaveAt.set(normalizeStatKey(absPath), Date.now());
+    } catch (_) {}
+}
+
+async function pollActiveLocalFiles() {
+    if (isLocalStatPolling || activeClients.size === 0) return;
+    isLocalStatPolling = true;
+    try {
+        const activePaths = new Map();
+        for (const c of activeClients.values()) {
+            if (!c || c.isCloud) continue;
+            const candidates = [c.fullPath, c.file, c.left, c.right];
+            for (const raw of candidates) {
+                if (!raw || typeof raw !== 'string') continue;
+                const resolved = resolveWorkspaceFile(raw);
+                if (!resolved) continue;
+                const key = normalizeStatKey(resolved);
+                if (!activePaths.has(key)) {
+                    activePaths.set(key, resolved);
+                }
+            }
+        }
+
+        for (const key of [...activeFileStats.keys()]) {
+            if (!activePaths.has(key)) {
+                activeFileStats.delete(key);
+            }
+        }
+
+        for (const [key, absPath] of activePaths.entries()) {
+            try {
+                const st = await fs.promises.stat(absPath);
+                if (!st.isFile()) continue;
+                const prev = activeFileStats.get(key);
+                const curr = { mtimeMs: st.mtimeMs, size: st.size };
+                if (!prev) {
+                    activeFileStats.set(key, curr);
+                    continue;
+                }
+                if (curr.mtimeMs !== prev.mtimeMs || curr.size !== prev.size) {
+                    activeFileStats.set(key, curr);
+                    const selfTs = lastSelfSaveAt.get(key) || 0;
+                    if (Date.now() - selfTs < 1800) {
+                        continue;
+                    }
+                    const displayFile = toDisplayPath(absPath);
+                    const ext = path.extname(absPath).toLowerCase();
+                    console.log(`[STAT POLLER] Modifica rilevata su file attivo ${displayFile}. Invio SSE...`);
+                    notifySSEClients({
+                        event: 'file_changed',
+                        file: displayFile,
+                        fullPath: absPath.replace(/\\/g, '/'),
+                        ext,
+                        mtimeMs: st.mtimeMs,
+                        size: st.size,
+                        timestamp: Date.now()
+                    });
+                }
+            } catch (_) {
+                // File temporaneamente in scrittura/lock: riprova al tick successivo
+            }
+        }
+    } finally {
+        isLocalStatPolling = false;
+    }
+}
+
+const localStatPollTimer = setInterval(pollActiveLocalFiles, 1500);
+if (typeof localStatPollTimer.unref === 'function') {
+    localStatPollTimer.unref();
+}
+
 function broadcastSse(data, eventName = null) {
     const payload = eventName
         ? `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`
@@ -3063,6 +3148,44 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
+    if (pathname.endsWith('/api/print-file')) {
+        try {
+            const fileParam = (parsedUrl.searchParams.get('file') || '').trim();
+            const dryRun = parsedUrl.searchParams.get('dryRun') === '1';
+            const targetPath = resolveWorkspaceFile(fileParam);
+            if (!targetPath || !fs.existsSync(targetPath)) {
+                sendJson(res, 404, { ok: false, error: `File non trovato: ${fileParam}` });
+                return;
+            }
+            const winPath = path.resolve(targetPath);
+            if (!fs.statSync(winPath).isFile()) {
+                sendJson(res, 400, { ok: false, error: 'Impossibile stampare una cartella.' });
+                return;
+            }
+            const ext = path.extname(winPath).toLowerCase();
+            if (!SAFE_OPEN_NATIVE_EXTS.has(ext)) {
+                sendJson(res, 403, { ok: false, error: `Stampa diretta bloccata per sicurezza (${ext || 'senza estensione'}).` });
+                return;
+            }
+            const encFile = encodeURIComponent(fileParam || winPath.replace(/\\/g, '/'));
+            const printUrl = ext === '.pdf'
+                ? `http://127.0.0.1:${PORT}/pdf_editor.html?file=${encFile}&autoprint=1`
+                : `http://127.0.0.1:${PORT}/?file=${encFile}&autoprint=1`;
+            if (!dryRun) {
+                const child = spawn('explorer.exe', [printUrl], {
+                    windowsHide: true,
+                    detached: true,
+                    stdio: 'ignore'
+                });
+                child.unref();
+            }
+            sendJson(res, 200, { ok: true, opened: !dryRun, dryRun, url: printUrl, path: winPath });
+        } catch (err) {
+            sendJson(res, 500, { ok: false, error: err.message });
+        }
+        return;
+    }
+
     if (pathname.endsWith('/api/reveal') || pathname.endsWith('/api/download-page')) {
         try {
             const isDownloadPage = pathname.endsWith('/api/download-page');
@@ -3266,9 +3389,10 @@ const server = http.createServer(async (req, res) => {
             try { if (fs.existsSync(tempHtmlPath)) fs.unlinkSync(tempHtmlPath); } catch (_) {}
 
             if (result.code === 0) {
+                markSelfSaved(targetDocxPath);
                 const displayFile = toDisplayPath(targetDocxPath);
                 console.log(`[WORD SAVE] Salvato con successo: ${targetDocxPath}`);
-                notifySSEClients({ event: 'file_changed', file: displayFile, ext: '.docx', timestamp: Date.now() });
+                notifySSEClients({ event: 'file_changed', file: displayFile, fullPath: targetDocxPath.replace(/\\/g, '/'), ext: '.docx', timestamp: Date.now() });
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ success: true, file: displayFile, timestamp: Date.now() }));
             } else {
@@ -3330,9 +3454,10 @@ const server = http.createServer(async (req, res) => {
             try { if (fs.existsSync(tempPayloadPath)) fs.unlinkSync(tempPayloadPath); } catch (_) {}
 
             if (result.code === 0) {
+                markSelfSaved(targetPath);
                 const displayFile = toDisplayPath(targetPath);
                 console.log(`[EXCEL SAVE] Salvato con successo: ${targetPath}`);
-                notifySSEClients({ event: 'file_changed', file: displayFile, ext: path.extname(targetPath).toLowerCase() || '.xlsx', timestamp: Date.now() });
+                notifySSEClients({ event: 'file_changed', file: displayFile, fullPath: targetPath.replace(/\\/g, '/'), ext: path.extname(targetPath).toLowerCase() || '.xlsx', timestamp: Date.now() });
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(result.stdout || JSON.stringify({ success: true, file: displayFile }));
             } else {
@@ -3707,7 +3832,8 @@ const server = http.createServer(async (req, res) => {
             const headers = {
                 'Content-Type': mimeMap[ext] || 'application/octet-stream',
                 'Accept-Ranges': 'bytes',
-                'Cache-Control': 'no-cache, no-store, must-revalidate'
+                'Cache-Control': 'no-cache, no-store, must-revalidate',
+                'X-File-Mtime': String(stat.mtimeMs)
             };
             const forceAttachment = parsedUrl.searchParams.get('attachment') === '1' ||
                                     parsedUrl.searchParams.get('download') === '1';

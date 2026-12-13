@@ -717,14 +717,14 @@ const TOOLS = [
   {
     name: 'bo_open_settings',
     description:
-      'Apre le Impostazioni Back-Office per gestire controlli automatici, fascia silenziosa, passaggio PC/Telegram, stato live e orari Telegram Cloud, utenti Telegram, profilo aziendale, caselle email/PEC, credenziali Vault, avvisi personalizzati, scadenziario e assistente proattivo.',
+      'Apre le Impostazioni Back-Office per gestire controlli automatici, fascia silenziosa, passaggio PC/Telegram, stato live e orari Telegram Cloud, utenti Telegram, profilo aziendale, caselle email/PEC, credenziali Vault, avvisi personalizzati, scadenziario, assistente proattivo e assistenza remota.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         section: {
           type: 'string',
-          enum: ['general', 'telegram', 'profile', 'email', 'automations', 'proactive', 'mailing_lists', 'antispam', 'computer_use'],
+          enum: ['general', 'telegram', 'profile', 'email', 'automations', 'proactive', 'mailing_lists', 'antispam', 'computer_use', 'remote_support'],
           description: 'Sezione iniziale da mostrare (default: general).',
         },
       },
@@ -815,6 +815,12 @@ const TOOLS = [
   {
     name: 'bo_app_cfg_save_watcher',
     description: 'Salva impostazioni controlli automatici, fascia silenziosa, triage, scadenziario e assistente proattivo.',
+    inputSchema: { type: 'object', additionalProperties: true, properties: {} },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'bo_app_cfg_remote_support',
+    description: 'Avvia, controlla o interrompe la sessione di assistenza remota lato cliente.',
     inputSchema: { type: 'object', additionalProperties: true, properties: {} },
     _meta: { ui: { visibility: ['app'] } },
   },
@@ -1381,15 +1387,25 @@ function buildDeskSummaryText(structured) {
 // -----------------------------------------------------------------------------
 // Dispatcher tools/call
 // -----------------------------------------------------------------------------
+function extractPathArg(args) {
+  if (!args || typeof args !== 'object') return '';
+  for (const key of ['path', 'filePath', 'file_path', 'file']) {
+    if (typeof args[key] === 'string' && args[key].trim()) {
+      return args[key].trim();
+    }
+  }
+  return '';
+}
+
 async function handleToolCall(name, rawArgs) {
   const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
 
   if (name === 'bo_file_card') {
-    const rawPath = typeof args?.path === 'string' ? args.path.trim() : '';
+    const rawPath = extractPathArg(args);
     if (!rawPath || rawPath.includes('..')) {
       return {
         isError: true,
-        content: [{ type: 'text', text: 'Percorso file non valido.' }],
+        content: [{ type: 'text', text: 'Percorso file non valido o mancante (passare il parametro "path" con il percorso assoluto locale).' }],
       };
     }
     const resolved = path.resolve(rawPath);
@@ -1411,7 +1427,7 @@ async function handleToolCall(name, rawArgs) {
   }
 
   if (name === 'bo_app_get_file_preview') {
-    const rawPath = typeof args?.path === 'string' ? args.path.trim() : '';
+    const rawPath = extractPathArg(args);
     if (!rawPath || rawPath.includes('..')) {
       return {
         isError: true,
@@ -1436,7 +1452,7 @@ async function handleToolCall(name, rawArgs) {
   }
 
   if (name === 'bo_app_reveal_file' || name === 'bo_app_open_native') {
-    const rawPath = typeof args?.path === 'string' ? args.path.trim() : '';
+    const rawPath = extractPathArg(args);
     if (!rawPath || rawPath.includes('..')) {
       return { isError: true, content: [{ type: 'text', text: 'Percorso file non valido.' }] };
     }
@@ -1465,7 +1481,7 @@ async function handleToolCall(name, rawArgs) {
   }
 
   if (name === 'bo_app_copy_to_downloads') {
-    const rawPath = typeof args?.path === 'string' ? args.path.trim() : '';
+    const rawPath = extractPathArg(args);
     if (!rawPath || rawPath.includes('..')) {
       return { isError: true, content: [{ type: 'text', text: 'Percorso file non valido.' }] };
     }
@@ -1665,6 +1681,7 @@ async function handleToolCall(name, rawArgs) {
     bo_app_cfg_manage_antispam: ['manage_antispam', 30000],
     bo_app_cfg_save_computer_use: ['save_computer_use', 15000],
     bo_app_cfg_save_send_policy: ['save_send_policy', 15000],
+    bo_app_cfg_remote_support: ['remote_support_action', 20000],
   };
 
   if (Object.prototype.hasOwnProperty.call(SETTINGS_APP_TOOL_MAP, name)) {

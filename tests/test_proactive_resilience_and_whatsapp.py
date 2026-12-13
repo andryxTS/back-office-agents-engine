@@ -65,6 +65,37 @@ class TestProactiveResilienceAndWhatsApp(unittest.TestCase):
         rome_summer = sts._resolve_proactive_now("Europe/Rome", utc_now=utc_summer)
         self.assertEqual(rome_summer, datetime.datetime(2026, 7, 10, 9, 5, 0))
 
+    def test_europe_rome_fallback_tz_no_recursion_and_dst_transitions(self) -> None:
+        tz = sts._EuropeRomeFallbackTZ()
+        # Winter CET (+1): 2026-12-13 18:05 UTC -> 19:05 CET
+        dt_w = datetime.datetime(2026, 12, 13, 18, 5, 0, tzinfo=datetime.timezone.utc).astimezone(tz)
+        self.assertEqual((dt_w.hour, dt_w.minute, dt_w.tzname()), (19, 5, "CET"))
+        self.assertEqual(dt_w.utcoffset(), datetime.timedelta(hours=1))
+        self.assertEqual(dt_w.dst(), datetime.timedelta(hours=0))
+        self.assertAlmostEqual(
+            datetime.datetime(2026, 12, 13, 19, 5, 0, tzinfo=tz).timestamp(),
+            datetime.datetime(2026, 12, 13, 18, 5, 0, tzinfo=datetime.timezone.utc).timestamp(),
+            places=2,
+        )
+
+        # Summer CEST (+2): 2026-07-10 07:05 UTC -> 09:05 CEST
+        dt_s = datetime.datetime(2026, 7, 10, 7, 5, 0, tzinfo=datetime.timezone.utc).astimezone(tz)
+        self.assertEqual((dt_s.hour, dt_s.minute, dt_s.tzname()), (9, 5, "CEST"))
+        self.assertEqual(dt_s.utcoffset(), datetime.timedelta(hours=2))
+        self.assertEqual(dt_s.dst(), datetime.timedelta(hours=1))
+
+        # Spring forward 2026-03-29: 00:59 UTC -> 01:59 CET; 01:00 UTC -> 03:00 CEST
+        dt_pre_dst = datetime.datetime(2026, 3, 29, 0, 59, 0, tzinfo=datetime.timezone.utc).astimezone(tz)
+        dt_post_dst = datetime.datetime(2026, 3, 29, 1, 0, 0, tzinfo=datetime.timezone.utc).astimezone(tz)
+        self.assertEqual((dt_pre_dst.hour, dt_pre_dst.minute, dt_pre_dst.tzname()), (1, 59, "CET"))
+        self.assertEqual((dt_post_dst.hour, dt_post_dst.minute, dt_post_dst.tzname()), (3, 0, "CEST"))
+
+        # Fall back 2026-10-25: 00:30 UTC -> 02:30 CEST (fold=0); 01:30 UTC -> 02:30 CET (fold=1)
+        dt_fb0 = datetime.datetime(2026, 10, 25, 0, 30, 0, tzinfo=datetime.timezone.utc).astimezone(tz)
+        dt_fb1 = datetime.datetime(2026, 10, 25, 1, 30, 0, tzinfo=datetime.timezone.utc).astimezone(tz)
+        self.assertEqual((dt_fb0.hour, dt_fb0.minute, dt_fb0.fold, dt_fb0.tzname()), (2, 30, 0, "CEST"))
+        self.assertEqual((dt_fb1.hour, dt_fb1.minute, dt_fb1.fold, dt_fb1.tzname()), (2, 30, 1, "CET"))
+
     def test_zero_loss_prompt_includes_action_prompt_notes_and_user_request(self) -> None:
         item = {
             "id": "todo_test_eva",
@@ -306,6 +337,134 @@ class TestProactiveResilienceAndWhatsApp(unittest.TestCase):
             m_chrome.assert_called_once()
             self.assertEqual(m_chrome.call_args[0][0][0], "show")
             m_hide.assert_not_called()
+
+    def test_whatsapp_tool_dispatch_policy_ambiguity_and_auto_record(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        parser = wt.build_parser()
+
+        # 1. require_confirmation=True senza --confirm-send -> esegue draft con needs_confirmation=True
+        args_req = parser.parse_args(["dispatch", "--chat", "Eli", "--text", "Ciao"])
+        buf = io.StringIO()
+        with (
+            mock.patch.object(wt, "is_cdp_running", return_value=True),
+            mock.patch.object(wt, "ensure_chrome_hidden", return_value=None),
+            mock.patch.object(wt, "cancel_chrome_idle_stop", return_value=None),
+            mock.patch.object(wt, "enforce_chrome_hidden"),
+            mock.patch.object(
+                wt,
+                "_check_whatsapp_send_policy",
+                return_value={
+                    "channel": "whatsapp",
+                    "require_confirmation": True,
+                    "should_offer_auto_send": True,
+                    "prompt_count": 0,
+                    "max_prompts": 5,
+                    "suggested_hint": "Hint test",
+                },
+            ),
+            mock.patch.object(
+                wt,
+                "run_node_cdp",
+                return_value=(0, {"ok": True, "logged_in": True, "action": "draft", "draft_prepared": True, "sent": False}),
+            ) as m_cdp,
+            redirect_stdout(buf),
+        ):
+            rc = wt.cmd_dispatch(args_req)
+        self.assertEqual(rc, 0)
+        self.assertEqual(m_cdp.call_args[0][0]["action"], "draft")
+        out1 = json.loads(buf.getvalue())
+        self.assertFalse(out1["sent"])
+        self.assertTrue(out1["needs_confirmation"])
+        self.assertEqual(out1["confirmation_reason"], "require_confirmation")
+
+        # 2. require_confirmation=False -> esegue send con guardAmbiguousRecipient=True; se CDP degrada per ambiguità -> needs_confirmation=True
+        args_auto = parser.parse_args(["dispatch", "--chat", "Marco", "--text", "Ciao"])
+        buf2 = io.StringIO()
+        with (
+            mock.patch.object(wt, "is_cdp_running", return_value=True),
+            mock.patch.object(wt, "ensure_chrome_hidden", return_value=None),
+            mock.patch.object(wt, "cancel_chrome_idle_stop", return_value=None),
+            mock.patch.object(wt, "enforce_chrome_hidden"),
+            mock.patch.object(
+                wt,
+                "_check_whatsapp_send_policy",
+                return_value={
+                    "channel": "whatsapp",
+                    "require_confirmation": False,
+                    "should_offer_auto_send": False,
+                    "prompt_count": 1,
+                    "max_prompts": 5,
+                    "suggested_hint": None,
+                },
+            ),
+            mock.patch.object(
+                wt,
+                "run_node_cdp",
+                return_value=(
+                    0,
+                    {
+                        "ok": True,
+                        "logged_in": True,
+                        "action": "draft",
+                        "requested_action": "send",
+                        "draft_prepared": True,
+                        "sent": False,
+                        "blocked_reason": "ambiguous_recipient",
+                        "ambiguity_reason": "partial_name_match",
+                        "chat": {"id": "123@c.us", "title": "Marco Rossi"},
+                    },
+                ),
+            ) as m_cdp2,
+            redirect_stdout(buf2),
+        ):
+            rc2 = wt.cmd_dispatch(args_auto)
+        self.assertEqual(rc2, 0)
+        self.assertEqual(m_cdp2.call_args[0][0]["action"], "send")
+        self.assertTrue(m_cdp2.call_args[0][0]["guardAmbiguousRecipient"])
+        out2 = json.loads(buf2.getvalue())
+        self.assertFalse(out2["sent"])
+        self.assertTrue(out2["needs_confirmation"])
+        self.assertEqual(out2["confirmation_reason"], "ambiguous_recipient")
+
+        # 3. --confirm-send con should_offer_auto_send=True -> invia senza guard e auto-registra prompt
+        args_conf = parser.parse_args(["dispatch", "--chat-id", "123@c.us", "--text", "Ciao", "--confirm-send"])
+        buf3 = io.StringIO()
+        with (
+            mock.patch.object(wt, "is_cdp_running", return_value=True),
+            mock.patch.object(wt, "ensure_chrome_hidden", return_value=None),
+            mock.patch.object(wt, "cancel_chrome_idle_stop", return_value=None),
+            mock.patch.object(wt, "enforce_chrome_hidden"),
+            mock.patch.object(
+                wt,
+                "_check_whatsapp_send_policy",
+                return_value={
+                    "channel": "whatsapp",
+                    "require_confirmation": True,
+                    "should_offer_auto_send": True,
+                    "prompt_count": 0,
+                    "max_prompts": 5,
+                    "suggested_hint": "Hint test",
+                },
+            ),
+            mock.patch("send_policy_manager.record_auto_send_prompt", return_value={"prompt_count": 1}) as m_rec,
+            mock.patch.object(
+                wt,
+                "run_node_cdp",
+                return_value=(0, {"ok": True, "logged_in": True, "action": "send", "sent": True}),
+            ) as m_cdp3,
+            redirect_stdout(buf3),
+        ):
+            rc3 = wt.cmd_dispatch(args_conf)
+        self.assertEqual(rc3, 0)
+        self.assertEqual(m_cdp3.call_args[0][0]["action"], "send")
+        self.assertFalse(m_cdp3.call_args[0][0]["guardAmbiguousRecipient"])
+        m_rec.assert_called_once_with("whatsapp")
+        out3 = json.loads(buf3.getvalue())
+        self.assertTrue(out3["sent"])
+        self.assertTrue(out3["send_policy"]["prompt_recorded"])
+        self.assertEqual(out3["send_policy"]["suggested_hint"], "Hint test")
 
 
 if __name__ == "__main__":

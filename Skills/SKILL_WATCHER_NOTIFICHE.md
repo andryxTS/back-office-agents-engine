@@ -129,7 +129,7 @@ Quando l'utente chiede in linguaggio naturale *"avvisami quando arriva l'email s
 
 ## 5. Disiscrizione Automatica Mailing List (`tools/mailing_list_manager.py`)
 
-- **Attiva di default** e gestibile dalla sezione dedicata **Newsletter & Disiscrizioni** in *Impostazioni Back-Office* (`bo_open_settings(section="mailing_lists")`).
+- **Attiva di default** (solo su PC / Centro Notifiche; `notify_on_telegram: false` di default, nessun avviso su Telegram) e gestibile dalla sezione dedicata **Newsletter & Disiscrizioni** in *Impostazioni Back-Office* (`bo_open_settings(section="mailing_lists")`).
 - **Separazione Engine vs Utente**: configurazione in `<USER_ROOT>/config/mailing_list_config.json`, database persistente in `<USER_ROOT>/data/mailing_lists.sqlite` (ispezionabile nella Data Grid).
 - **Rilevamento 0-token + Email Inoltranti**: `email_sensor.py` estrae link di disiscrizione da header (`List-Unsubscribe`, `List-Unsubscribe-Post`, `List-ID`) e footer HTML completo, più eventuali email alternative inoltranti (`Delivered-To`, `X-Original-To`, `X-Forwarded-To`, `Received`, footer), proteggendo automaticamente Rubrica, PEC, banche, OTP e FatturaPA/SDI.
 - **Anti-Phishing & Cascata a 3 Livelli**: le liste sospette (`auth_fail`, Spamhaus DBL, dominio `< 45gg`, shortener, IP nudi) non vengono mai cliccate. Per le liste approvate nel riepilogo giornaliero (1 volta al giorno, default `18:00`): Tier 1 **One-Click POST RFC 8058** (0 token) ➔ Tier 2 **`mailto:`** allineato ➔ Tier 3 **`tools/mailing_list_browser.cjs`** su `ChromeBackOffice :9223` in contesto incognito isolato (Zero Pop-up, doppia disiscrizione su email principale + inoltrante associata, stop immediato su login/CAPTCHA).

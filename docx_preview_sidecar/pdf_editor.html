@@ -833,11 +833,35 @@
 
       .pdf-titlebar,
       .pdf-ribbon,
+      .pdfjs-toolbar,
       .pdf-statusbar,
       .stamp-popover,
       .loading-overlay,
-      .sticky-note-popup {
+      .sticky-note-popup,
+      #agy-cite-chat-btn {
         display: none !important;
+      }
+
+      .native-pdf-container,
+      .pdfjs-viewer-desk {
+        height: auto !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        display: block !important;
+      }
+
+      .pdfjs-page-wrap {
+        margin: 0 auto !important;
+        box-shadow: none !important;
+        page-break-after: always;
+        break-after: page;
+      }
+
+      .pdfjs-page-wrap:last-child {
+        page-break-after: auto;
+        break-after: auto;
       }
 
       .pdf-desk {
@@ -2236,15 +2260,57 @@
         });
       }
       document.getElementById('pdfjsFitWidth')?.addEventListener('click', () => fitPdfjsWidth());
-      document.getElementById('pdfjsDownload')?.addEventListener('click', () => {
+      document.getElementById('pdfjsDownload')?.addEventListener('click', async () => {
+        const btn = document.getElementById('pdfjsDownload');
+        const origText = btn ? btn.textContent : '⬇️ Scarica';
+        if (state.currentFile) {
+          try {
+            const resp = await fetch(getApiUrl(`api/copy-downloads?file=${encodeURIComponent(state.currentFile)}`));
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && data.ok) {
+              if (statusInfo) statusInfo.textContent = `✅ Salvato in Download: ${data.dest_name || state.currentFile}`;
+              if (btn) {
+                btn.textContent = '✓ Salvato';
+                setTimeout(() => { btn.textContent = origText; }, 2200);
+              }
+              return;
+            }
+          } catch (_) {}
+        }
+        try {
+          const resp = await fetch(getApiUrl(`api/pdf?file=${encodeURIComponent(state.currentFile)}&download=1`));
+          if (resp.ok) {
+            const blob = await resp.blob();
+            const objUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = objUrl;
+            a.download = (state.currentFile || 'documento.pdf').split(/[\\/]/).pop();
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+            return;
+          }
+        } catch (_) {}
         const a = document.createElement('a');
-        a.href = getApiUrl(`api/pdf?file=${encodeURIComponent(state.currentFile)}`);
+        a.href = getApiUrl(`api/pdf?file=${encodeURIComponent(state.currentFile)}&download=1`);
         a.download = (state.currentFile || 'documento.pdf').split(/[\\/]/).pop();
         document.body.appendChild(a);
         a.click();
         a.remove();
       });
       document.getElementById('pdfjsPrint')?.addEventListener('click', async () => {
+        const isEmbeddedHost = window.self !== window.top || /\/gateway\/v\d+\/sidecars\//i.test(window.location.pathname);
+        if (isEmbeddedHost && state.currentFile) {
+          try {
+            const resp = await fetch(getApiUrl(`api/print-file?file=${encodeURIComponent(state.currentFile)}`));
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && data.ok) {
+              if (statusInfo) statusInfo.textContent = '🖨️ Finestra di stampa aperta nel browser...';
+              return;
+            }
+          } catch (_) {}
+        }
         if (!pdfjsDoc || !pdfjsViewerDesk) { window.print(); return; }
         const wraps = Array.from(pdfjsViewerDesk.querySelectorAll('.pdfjs-page-wrap'));
         for (let i = 0; i < wraps.length; i++) {
@@ -2308,6 +2374,16 @@
           const fitScale = Math.max(0.5, Math.min(2.0, availW / vp1.width));
           const targetPage = Number.isFinite(pageNum) && pageNum > 0 ? pageNum : 1;
           await rebuildPdfjsPages(fitScale, targetPage);
+          if (new URLSearchParams(window.location.search).get('autoprint') === '1' && window.self === window.top && !window._agyPdfAutoPrinted) {
+            window._agyPdfAutoPrinted = true;
+            const wraps = Array.from(pdfjsViewerDesk.querySelectorAll('.pdfjs-page-wrap'));
+            for (let i = 0; i < wraps.length; i++) {
+              if (wraps[i].dataset.rendered !== '1') {
+                await renderPdfjsPageIntoWrap(doc, i + 1, wraps[i], fitScale, myGen);
+              }
+            }
+            setTimeout(() => window.print(), 300);
+          }
         } catch (err) {
           if (myGen === pdfjsRenderGen) {
             console.error('[PDF STUDIO] Errore PDF.js:', err);

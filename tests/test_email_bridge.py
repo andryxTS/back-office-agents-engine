@@ -1841,6 +1841,60 @@ class TestProvisionWorker(unittest.TestCase):
         )
         self.assertNotIn("cf-token-multi-account-test", data["error"])
 
+    def test_auto_kv_no_vault_and_secret_out_file(self):
+        captured_toml = []
+
+        def _fake_runner(cmd, **kwargs):
+            cmd_list = list(cmd)
+            if "kv" in cmd_list and "list" in cmd_list:
+                return subprocess.CompletedProcess(
+                    args=cmd_list,
+                    returncode=0,
+                    stdout='[{"id": "existing12345678", "title": "BRIDGE_STATE_KV_OTHER"}]',
+                    stderr="",
+                )
+            if "kv" in cmd_list and "create" in cmd_list:
+                return subprocess.CompletedProcess(
+                    args=cmd_list,
+                    returncode=0,
+                    stdout='[[kv_namespaces]]\nbinding = "BRIDGE_STATE_KV"\nid = "newkv1234567890ab"',
+                    stderr="",
+                )
+            if "deploy" in cmd_list:
+                cfg_idx = cmd_list.index("-c") + 1
+                captured_toml.append(Path(cmd_list[cfg_idx]).read_text(encoding="utf-8"))
+                return subprocess.CompletedProcess(
+                    args=cmd_list,
+                    returncode=0,
+                    stdout="Published mail-bridge-elisa\n  https://mail-bridge-elisa.testacct.workers.dev",
+                    stderr="",
+                )
+            if "secret" in cmd_list and "put" in cmd_list:
+                return subprocess.CompletedProcess(args=cmd_list, returncode=0, stdout="Success", stderr="")
+            raise AssertionError(f"Comando inatteso: {cmd_list}")
+
+        sec_out = self.tmp_dir / "elisa_sec_out.json"
+        res = provision_worker_mod.provision_worker(
+            slug="elisa",
+            allowed_hosts="imap.gmail.com,smtp.gmail.com",
+            auto_kv=True,
+            skip_vault=True,
+            secret_out_file=str(sec_out),
+            skip_auth_check=True,
+            bridge_dir=self.mock_bridge_dir,
+            runner=_fake_runner,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["kv_namespace_id"], "newkv1234567890ab")
+        self.assertFalse(res["vault_updated"])
+        self.assertEqual(res["bridge_url"], "https://mail-bridge-elisa.testacct.workers.dev")
+        self.assertTrue(captured_toml and 'id = "newkv1234567890ab"' in captured_toml[0])
+        self.assertTrue(sec_out.is_file())
+        sec_data = json.loads(sec_out.read_text(encoding="utf-8"))
+        self.assertEqual(sec_data["bridge_url"], "https://mail-bridge-elisa.testacct.workers.dev")
+        self.assertEqual(sec_data["kv_namespace_id"], "newkv1234567890ab")
+        self.assertGreaterEqual(len(sec_data["bridge_token"]), 20)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

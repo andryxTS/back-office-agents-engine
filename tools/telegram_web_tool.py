@@ -30,6 +30,12 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(TOOLS_DIR)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+if TOOLS_DIR not in sys.path:
+    sys.path.insert(0, TOOLS_DIR)
+
 CHROME_TOOL = os.path.join(TOOLS_DIR, "chrome_backoffice.py")
 CDP_SCRIPT = os.path.join(TOOLS_DIR, "telegram_web_cdp.cjs")
 TELEGRAM_URL = "https://web.telegram.org/k/"
@@ -518,6 +524,345 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0 if rc == 0 and res.get("ok") else 1
 
 
+def _check_telegram_send_policy() -> Dict[str, Any]:
+    try:
+        try:
+            import send_policy_manager as spm  # type: ignore
+        except ImportError:
+            from tools import send_policy_manager as spm  # type: ignore
+        return spm.get_channel_policy("telegram")
+    except Exception as exc:
+        return {
+            "channel": "telegram",
+            "label": "Telegram",
+            "require_confirmation": True,
+            "auto_send_allowed": False,
+            "prompt_count": 0,
+            "max_prompts": 5,
+            "should_offer_auto_send": False,
+            "suggested_hint": None,
+            "policy_error": str(exc),
+        }
+
+
+def _format_send_policy_payload(pol: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "channel": "telegram",
+        "require_confirmation": bool(pol.get("require_confirmation", True)),
+        "should_offer_auto_send": bool(pol.get("should_offer_auto_send", False)),
+        "prompt_count": int(pol.get("prompt_count") or 0),
+        "max_prompts": int(pol.get("max_prompts") or 5),
+        "suggested_hint": pol.get("suggested_hint"),
+    }
+    if pol.get("policy_error"):
+        out["policy_error"] = pol["policy_error"]
+    return out
+
+
+def _maybe_record_telegram_prompt(pol: Dict[str, Any], no_record_prompt: bool = False) -> Dict[str, Any]:
+    out = _format_send_policy_payload(pol)
+    if pol.get("should_offer_auto_send") and not no_record_prompt:
+        try:
+            try:
+                import send_policy_manager as spm  # type: ignore
+            except ImportError:
+                from tools import send_policy_manager as spm  # type: ignore
+            spm.record_auto_send_prompt("telegram")
+            out["prompt_recorded"] = True
+        except Exception as exc:
+            out["prompt_record_error"] = str(exc)
+    return out
+
+
+def _collect_files(args: argparse.Namespace) -> Tuple[List[str], Optional[str]]:
+    raw_list: List[str] = []
+    if getattr(args, "file", None):
+        raw_list.extend(args.file)
+    if getattr(args, "files", None):
+        raw_list.extend(args.files)
+    resolved: List[str] = []
+    for raw in raw_list:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        p: str
+        try:
+            import workspace_paths as wp  # type: ignore
+            p = str(wp.resolve_uri(s).resolve())
+        except Exception:
+            p = os.path.abspath(os.path.expanduser(s))
+        if not os.path.isfile(p):
+            return [], f"File allegato non trovato: {p}"
+        resolved.append(p)
+    return resolved, None
+
+
+def _read_text_arg(args: argparse.Namespace) -> Tuple[str, Optional[str]]:
+    text_val = getattr(args, "text", None) or ""
+    text_file = getattr(args, "text_file", None)
+    if text_file:
+        try:
+            with open(text_file, "r", encoding="utf-8") as fh:
+                text_val = fh.read()
+        except OSError as exc:
+            return "", f"Impossibile leggere --text-file: {exc}"
+    return str(text_val), None
+
+
+def cmd_draft(args: argparse.Namespace) -> int:
+    port = args.port
+    if not args.chat and not args.chat_id:
+        print_json({"ok": False, "sent": False, "error": "Specifica --chat oppure --chat-id."})
+        return 1
+    text_val, text_err = _read_text_arg(args)
+    if text_err:
+        print_json({"ok": False, "sent": False, "error": text_err})
+        return 1
+    files, file_err = _collect_files(args)
+    if file_err:
+        print_json({"ok": False, "sent": False, "error": file_err})
+        return 1
+    if not text_val.strip() and not files:
+        print_json({"ok": False, "sent": False, "error": "Specifica --text/--text-file oppure almeno un --file."})
+        return 1
+
+    was_running = is_cdp_running(port)
+    ensure_chrome_hidden(port)
+    cancel_chrome_idle_stop(port)
+    rc = 1
+    res: Dict[str, Any] = {}
+    try:
+        rc, res = run_node_cdp(
+            {
+                "action": "draft",
+                "port": port,
+                "chat": args.chat,
+                "chatId": args.chat_id,
+                "text": text_val,
+                "files": files,
+                "openChat": bool(args.show),
+            },
+            timeout=45,
+        )
+        if args.show:
+            show_args = ["show", "--port", str(port), "--url", TELEGRAM_URL]
+            if getattr(args, "dock", False):
+                show_args.append("--dock")
+            show_rc, show_res = run_chrome_tool(show_args, timeout=15)
+            res["window_shown"] = show_rc == 0
+            res["show_details"] = show_res
+        else:
+            res["window_shown"] = False
+    finally:
+        if not args.show:
+            enforce_chrome_hidden(
+                port,
+                only_if_offscreen=was_running,
+                idle_stop_minutes=IDLE_STOP_MINUTES,
+                armed_by="telegram_web_tool",
+            )
+
+    res["sent"] = False
+    pol = _check_telegram_send_policy()
+    res["send_policy"] = _format_send_policy_payload(pol)
+    if not res.get("logged_in"):
+        res["action_required"] = f"Sessione Telegram Web non collegata. Esegui `python tools/telegram_web_tool.py login --port {port}`."
+        print_json(res)
+        return 1
+    print_json(res)
+    return 0 if rc == 0 and res.get("ok") else 1
+
+
+def cmd_send(args: argparse.Namespace) -> int:
+    port = args.port
+    if not args.chat and not args.chat_id:
+        print_json({"ok": False, "sent": False, "error": "Specifica --chat oppure --chat-id."})
+        return 1
+    text_val, text_err = _read_text_arg(args)
+    if text_err:
+        print_json({"ok": False, "sent": False, "error": text_err})
+        return 1
+    files, file_err = _collect_files(args)
+    if file_err:
+        print_json({"ok": False, "sent": False, "error": file_err})
+        return 1
+    if not text_val.strip() and not files:
+        print_json({"ok": False, "sent": False, "error": "Specifica --text/--text-file oppure almeno un --file."})
+        return 1
+
+    confirm_send = bool(getattr(args, "confirm_send", False))
+    pol = _check_telegram_send_policy()
+    if pol.get("require_confirmation", True) and not confirm_send:
+        print_json(
+            {
+                "ok": False,
+                "sent": False,
+                "blocked_by": "send_policy_guardrail",
+                "require_confirmation": True,
+                "error": (
+                    "Conferma invio richiesta per Telegram (Safe Drafts attivo). "
+                    "Prepara prima una bozza con `draft` oppure passa `--confirm-send` dopo conferma esplicita dell'utente."
+                ),
+            }
+        )
+        return 2
+
+    was_running = is_cdp_running(port)
+    ensure_chrome_hidden(port)
+    cancel_chrome_idle_stop(port)
+    guard_ambiguous = bool(not confirm_send and not args.chat_id)
+    cdp_timeout = max(60, 45 + 30 * len(files))
+    rc = 1
+    res: Dict[str, Any] = {}
+    try:
+        rc, res = run_node_cdp(
+            {
+                "action": "send",
+                "port": port,
+                "chat": args.chat,
+                "chatId": args.chat_id,
+                "text": text_val,
+                "files": files,
+                "asPhoto": bool(getattr(args, "as_photo", False)),
+                "guardAmbiguousRecipient": guard_ambiguous,
+            },
+            timeout=cdp_timeout,
+        )
+    finally:
+        enforce_chrome_hidden(
+            port,
+            only_if_offscreen=was_running,
+            idle_stop_minutes=IDLE_STOP_MINUTES,
+            armed_by="telegram_web_tool",
+        )
+
+    if res.get("blocked_reason") == "ambiguous_recipient":
+        res["sent"] = False
+        res["needs_confirmation"] = True
+        res["confirmation_reason"] = "ambiguous_recipient"
+        res["send_policy"] = _format_send_policy_payload(pol)
+        print_json(res)
+        return 0
+
+    if rc == 0 and res.get("ok") and res.get("sent") and confirm_send:
+        res["send_policy"] = _maybe_record_telegram_prompt(
+            pol,
+            no_record_prompt=bool(getattr(args, "no_record_prompt", False)),
+        )
+    else:
+        res["send_policy"] = _format_send_policy_payload(pol)
+
+    if not res.get("logged_in"):
+        res["action_required"] = f"Sessione Telegram Web non collegata. Esegui `python tools/telegram_web_tool.py login --port {port}`."
+        print_json(res)
+        return 1
+    print_json(res)
+    return 0 if rc == 0 and res.get("ok") else 1
+
+
+def cmd_dispatch(args: argparse.Namespace) -> int:
+    port = args.port
+    if not args.chat and not args.chat_id:
+        print_json({"ok": False, "sent": False, "error": "Specifica --chat oppure --chat-id."})
+        return 1
+    text_val, text_err = _read_text_arg(args)
+    if text_err:
+        print_json({"ok": False, "sent": False, "error": text_err})
+        return 1
+    files, file_err = _collect_files(args)
+    if file_err:
+        print_json({"ok": False, "sent": False, "error": file_err})
+        return 1
+    if not text_val.strip() and not files:
+        print_json({"ok": False, "sent": False, "error": "Specifica --text/--text-file oppure almeno un --file."})
+        return 1
+
+    confirm_send = bool(getattr(args, "confirm_send", False))
+    show_win = bool(getattr(args, "show", False))
+    pol = _check_telegram_send_policy()
+    if confirm_send:
+        cdp_action = "send"
+        guard_ambiguous = False
+    elif pol.get("require_confirmation", True):
+        cdp_action = "draft"
+        guard_ambiguous = False
+    else:
+        cdp_action = "send"
+        guard_ambiguous = bool(not args.chat_id)
+
+    was_running = is_cdp_running(port)
+    ensure_chrome_hidden(port)
+    cancel_chrome_idle_stop(port)
+    cdp_timeout = max(60, 45 + 30 * len(files))
+    rc = 1
+    res: Dict[str, Any] = {}
+    try:
+        rc, res = run_node_cdp(
+            {
+                "action": cdp_action,
+                "port": port,
+                "chat": args.chat,
+                "chatId": args.chat_id,
+                "text": text_val,
+                "files": files,
+                "asPhoto": bool(getattr(args, "as_photo", False)),
+                "openChat": bool(cdp_action == "draft" and show_win),
+                "guardAmbiguousRecipient": guard_ambiguous,
+            },
+            timeout=cdp_timeout,
+        )
+        if cdp_action == "draft" and show_win:
+            show_args = ["show", "--port", str(port), "--url", TELEGRAM_URL]
+            if getattr(args, "dock", False):
+                show_args.append("--dock")
+            show_rc, show_res = run_chrome_tool(show_args, timeout=15)
+            res["window_shown"] = show_rc == 0
+            res["show_details"] = show_res
+        elif cdp_action == "draft":
+            res["window_shown"] = False
+    finally:
+        if not (cdp_action == "draft" and show_win):
+            enforce_chrome_hidden(
+                port,
+                only_if_offscreen=was_running,
+                idle_stop_minutes=IDLE_STOP_MINUTES,
+                armed_by="telegram_web_tool",
+            )
+
+    if not res.get("logged_in"):
+        res["send_policy"] = _format_send_policy_payload(pol)
+        res["action_required"] = f"Sessione Telegram Web non collegata. Esegui `python tools/telegram_web_tool.py login --port {port}`."
+        print_json(res)
+        return 1
+
+    if cdp_action == "draft":
+        res["sent"] = False
+        res["needs_confirmation"] = True
+        res["confirmation_reason"] = "require_confirmation"
+        res["send_policy"] = _format_send_policy_payload(pol)
+        print_json(res)
+        return 0 if rc == 0 and res.get("ok") else 1
+
+    if res.get("blocked_reason") == "ambiguous_recipient":
+        res["sent"] = False
+        res["needs_confirmation"] = True
+        res["confirmation_reason"] = "ambiguous_recipient"
+        res["send_policy"] = _format_send_policy_payload(pol)
+        print_json(res)
+        return 0
+
+    res["needs_confirmation"] = False
+    if rc == 0 and res.get("ok") and res.get("sent") and confirm_send:
+        res["send_policy"] = _maybe_record_telegram_prompt(
+            pol,
+            no_record_prompt=bool(getattr(args, "no_record_prompt", False)),
+        )
+    else:
+        res["send_policy"] = _format_send_policy_payload(pol)
+    print_json(res)
+    return 0 if rc == 0 and res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="telegram_web_tool.py",
@@ -580,6 +925,46 @@ def build_parser() -> argparse.ArgumentParser:
     p_se.add_argument("--limit", type=int, default=50)
     p_se.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_se.set_defaults(func=cmd_search)
+
+    p_dr = sub.add_parser("draft", help="Prepara una bozza Telegram Web su ChromeBackOffice (:9223) senza inviarla.")
+    p_dr.add_argument("--chat", type=str, default=None, help="Nome, @username o parte del titolo chat.")
+    p_dr.add_argument("--chat-id", type=str, default=None, help="peerId esatto.")
+    p_dr.add_argument("--text", type=str, default=None, help="Testo della bozza.")
+    p_dr.add_argument("--text-file", type=str, default=None, help="Percorso file UTF-8 contenente il testo.")
+    p_dr.add_argument("--file", action="append", default=None, help="Percorso file da allegare (ripetibile).")
+    p_dr.add_argument("--files", nargs="+", default=None, help="Elenco percorsi file da allegare.")
+    p_dr.add_argument("--show", action="store_true", help="Mostra ChromeBackOffice (solo su richiesta utente).")
+    p_dr.add_argument("--dock", action="store_true", help="Affianca con Antigravity Dock (con --show).")
+    p_dr.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_dr.set_defaults(func=cmd_draft)
+
+    p_sd = sub.add_parser("send", help="Invia testo e/o uno o più file via Telegram Web (rispetta send_policy.json).")
+    p_sd.add_argument("--chat", type=str, default=None, help="Nome, @username o parte del titolo chat.")
+    p_sd.add_argument("--chat-id", type=str, default=None, help="peerId esatto.")
+    p_sd.add_argument("--text", type=str, default=None, help="Testo o didascalia del messaggio.")
+    p_sd.add_argument("--text-file", type=str, default=None, help="Percorso file UTF-8 contenente il testo.")
+    p_sd.add_argument("--file", action="append", default=None, help="Percorso file da inviare come documento (ripetibile).")
+    p_sd.add_argument("--files", nargs="+", default=None, help="Elenco percorsi file da inviare.")
+    p_sd.add_argument("--as-photo", action="store_true", help="Invia immagini compresse come media invece che come documento.")
+    p_sd.add_argument("--confirm-send", action="store_true", help="Conferma esplicita dell'utente per invio reale.")
+    p_sd.add_argument("--no-record-prompt", action="store_true", help="Non registrare il promemoria invio diretto.")
+    p_sd.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_sd.set_defaults(func=cmd_send)
+
+    p_dp = sub.add_parser("dispatch", help="Comando unico 1-call: rispetta send_policy.json e invia testo/allegati multipli o prepara bozza.")
+    p_dp.add_argument("--chat", type=str, default=None, help="Nome, @username o parte del titolo chat.")
+    p_dp.add_argument("--chat-id", type=str, default=None, help="peerId esatto.")
+    p_dp.add_argument("--text", type=str, default=None, help="Testo o didascalia.")
+    p_dp.add_argument("--text-file", type=str, default=None, help="Percorso file UTF-8 contenente il testo.")
+    p_dp.add_argument("--file", action="append", default=None, help="Percorso file da allegare (ripetibile).")
+    p_dp.add_argument("--files", nargs="+", default=None, help="Elenco percorsi file da allegare.")
+    p_dp.add_argument("--as-photo", action="store_true", help="Invia immagini compresse come media invece che come documento.")
+    p_dp.add_argument("--confirm-send", action="store_true", help="Conferma esplicita dell'utente per invio reale.")
+    p_dp.add_argument("--show", action="store_true", help="Mostra finestra se viene preparata una bozza.")
+    p_dp.add_argument("--dock", action="store_true", help="Affianca con Antigravity Dock (con --show).")
+    p_dp.add_argument("--no-record-prompt", action="store_true", help="Non registrare il promemoria invio diretto.")
+    p_dp.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_dp.set_defaults(func=cmd_dispatch)
 
     return parser
 

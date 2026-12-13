@@ -2108,75 +2108,103 @@ def cmd_send_document(args: argparse.Namespace) -> int:
         )
         return 1
 
-    raw_file = str(args.file).strip()
-    try:
-        file_path = workspace_paths.resolve_uri(raw_file).resolve()
-    except Exception:
-        file_path = Path(raw_file).expanduser().resolve()
+    raw_files: list[str] = []
+    if getattr(args, "file", None):
+        if isinstance(args.file, list):
+            raw_files.extend(args.file)
+        else:
+            raw_files.append(str(args.file))
+    if getattr(args, "files", None):
+        raw_files.extend(args.files)
 
-    if not file_path.is_file():
-        print(json.dumps({"ok": False, "error": f"File not found: {file_path}"}, ensure_ascii=False), flush=True)
+    resolved_files: list[Path] = []
+    for rf in raw_files:
+        s = str(rf or "").strip()
+        if not s:
+            continue
+        try:
+            fp = workspace_paths.resolve_uri(s).resolve()
+        except Exception:
+            fp = Path(s).expanduser().resolve()
+        if not fp.is_file():
+            print(json.dumps({"ok": False, "error": f"File not found: {fp}"}, ensure_ascii=False), flush=True)
+            return 1
+        resolved_files.append(fp)
+
+    if not resolved_files:
+        print(json.dumps({"ok": False, "error": "At least one --file or --files path is required"}, ensure_ascii=False), flush=True)
         return 1
 
-    fields: dict[str, str] = {"chat_id": chat_id}
-    if getattr(args, "caption", None):
-        fields["caption"] = str(args.caption)[:1024]
-    if getattr(args, "reply_to", None) is not None:
-        fields["reply_to_message_id"] = str(args.reply_to)
-
     retry_delays = (1.0, 2.0, 4.0)
-    last_error: str | None = None
-    for attempt in range(len(retry_delays) + 1):
-        try:
-            resp = telegram_api_upload(token, "sendDocument", fields, "document", file_path, timeout=30)
-            if resp.get("ok"):
-                try:
-                    st_dir = get_state_dir(getattr(args, "state_dir", None))
-                    dt_dir = get_data_dir(st_dir, getattr(args, "data_dir", None))
-                    bot_role_doc = str(getattr(args, "bot", "auto") or "auto").strip().lower()
-                    if bot_role_doc not in ("assistant", "manager"):
-                        bot_role_doc = "assistant"
-                    doc_obj = (resp.get("result") or {}).get("document") or {}
-                    doc_fid = str(doc_obj.get("file_id") or "").strip()
-                    doc_fname = str(doc_obj.get("file_name") or file_path.name).strip()
-                    media_list = (
-                        [{"type": "document", "file_id": doc_fid, "filename": doc_fname}]
-                        if doc_fid
-                        else [{"type": "document", "filename": doc_fname}]
-                    )
-                    append_session_handover(
-                        dt_dir,
-                        direction="out",
-                        chat_id=chat_id,
-                        bot_role=bot_role_doc,
-                        text=str(getattr(args, "caption", "") or ""),
-                        media=media_list,
-                    )
-                except Exception:
-                    pass
-            print(json.dumps(resp, ensure_ascii=False), flush=True)
-            return 0 if resp.get("ok") else 1
-        except urllib.error.HTTPError as exc:
-            last_error = f"HTTP {exc.code}: {exc.reason}"
-            if exc.code >= 500 and attempt < len(retry_delays):
-                time.sleep(retry_delays[attempt])
-                continue
-            break
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last_error = str(exc)
-            if attempt < len(retry_delays):
-                time.sleep(retry_delays[attempt])
-                continue
-            break
+    results: list[dict[str, Any]] = []
+    for idx, file_path in enumerate(resolved_files):
+        fields: dict[str, str] = {"chat_id": chat_id}
+        if getattr(args, "caption", None) and idx == len(resolved_files) - 1:
+            fields["caption"] = str(args.caption)[:1024]
+        if getattr(args, "reply_to", None) is not None and idx == 0:
+            fields["reply_to_message_id"] = str(args.reply_to)
 
-    print(
-        json.dumps(
-            {"ok": False, "error": last_error or "sendDocument failed", "attempts": len(retry_delays) + 1},
-            ensure_ascii=False,
-        ),
-        flush=True,
-    )
-    return 1
+        last_error: str | None = None
+        sent_resp: dict[str, Any] | None = None
+        for attempt in range(len(retry_delays) + 1):
+            try:
+                resp = telegram_api_upload(token, "sendDocument", fields, "document", file_path, timeout=30)
+                if resp.get("ok"):
+                    try:
+                        st_dir = get_state_dir(getattr(args, "state_dir", None))
+                        dt_dir = get_data_dir(st_dir, getattr(args, "data_dir", None))
+                        bot_role_doc = str(getattr(args, "bot", "auto") or "auto").strip().lower()
+                        if bot_role_doc not in ("assistant", "manager"):
+                            bot_role_doc = "assistant"
+                        doc_obj = (resp.get("result") or {}).get("document") or {}
+                        doc_fid = str(doc_obj.get("file_id") or "").strip()
+                        doc_fname = str(doc_obj.get("file_name") or file_path.name).strip()
+                        media_list = (
+                            [{"type": "document", "file_id": doc_fid, "filename": doc_fname}]
+                            if doc_fid
+                            else [{"type": "document", "filename": doc_fname}]
+                        )
+                        append_session_handover(
+                            dt_dir,
+                            direction="out",
+                            chat_id=chat_id,
+                            bot_role=bot_role_doc,
+                            text=fields.get("caption", ""),
+                            media=media_list,
+                        )
+                    except Exception:
+                        pass
+                sent_resp = resp
+                break
+            except urllib.error.HTTPError as exc:
+                last_error = f"HTTP {exc.code}: {exc.reason}"
+                if exc.code >= 500 and attempt < len(retry_delays):
+                    time.sleep(retry_delays[attempt])
+                    continue
+                break
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_error = str(exc)
+                if attempt < len(retry_delays):
+                    time.sleep(retry_delays[attempt])
+                    continue
+                break
+
+        if sent_resp is None or not sent_resp.get("ok"):
+            err_payload = {
+                "ok": False,
+                "file": str(file_path),
+                "error": (sent_resp or {}).get("description") or last_error or "sendDocument failed",
+                "sent_before_error": len(results),
+            }
+            print(json.dumps(err_payload, ensure_ascii=False), flush=True)
+            return 1
+        results.append(sent_resp)
+
+    if len(results) == 1:
+        print(json.dumps(results[0], ensure_ascii=False), flush=True)
+    else:
+        print(json.dumps({"ok": True, "count": len(results), "results": results}, ensure_ascii=False), flush=True)
+    return 0
 
 
 def cmd_notify(args: argparse.Namespace) -> int:
@@ -2671,9 +2699,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--users-file", default=None, help="Explicit path to config/telegram_users.json for fallback chat_id")
     p_send.add_argument("--bot", choices=["auto", "assistant", "manager"], default="auto", help="Bot profile to send from (default: auto)")
 
-    p_send_doc = sub.add_parser("send-document", help="Send a file/PDF document to Telegram")
+    p_send_doc = sub.add_parser("send-document", help="Send one or more file/PDF documents to Telegram")
     p_send_doc.add_argument("--chat-id", default=None, help="Target Telegram chat_id (optional; falls back to routing_state.json or allowed_senders)")
-    p_send_doc.add_argument("--file", required=True, help="Path (or user:///runtime:// URI) of the document to send")
+    p_send_doc.add_argument("--file", action="append", default=None, help="Path (or user:///runtime:// URI) of a document to send (repeatable)")
+    p_send_doc.add_argument("--files", nargs="+", default=None, help="Multiple file paths/URIs to send sequentially")
     p_send_doc.add_argument("--caption", default=None, help="Optional caption (max 1024 chars)")
     p_send_doc.add_argument("--reply-to", type=int, default=None, help="Optional message_id to reply to")
     p_send_doc.add_argument("--users-file", default=None, help="Explicit path to config/telegram_users.json for fallback chat_id")

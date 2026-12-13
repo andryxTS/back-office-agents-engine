@@ -45,23 +45,38 @@ def _last_sunday_of_month(year: int, month: int) -> int:
 class _EuropeRomeFallbackTZ(datetime.tzinfo):
     """Pure-stdlib EU CET/CEST timezone (last Sunday Mar 01:00 UTC -> Oct 01:00 UTC)."""
 
-    def _is_dst(self, dt: Optional[datetime.datetime]) -> bool:
+    def _is_dst_local(self, dt: Optional[datetime.datetime]) -> bool:
         if dt is None:
             return False
-        utc_dt = dt.replace(tzinfo=datetime.timezone.utc) if dt.tzinfo is None else dt.astimezone(datetime.timezone.utc)
-        year = utc_dt.year
-        dst_start = datetime.datetime(year, 3, _last_sunday_of_month(year, 3), 1, 0, tzinfo=datetime.timezone.utc)
-        dst_end = datetime.datetime(year, 10, _last_sunday_of_month(year, 10), 1, 0, tzinfo=datetime.timezone.utc)
-        return dst_start <= utc_dt < dst_end
+        naive = dt.replace(tzinfo=None)
+        year = naive.year
+        dst_start = datetime.datetime(year, 3, _last_sunday_of_month(year, 3), 2, 0)
+        dst_end_hour = 3 if getattr(dt, "fold", 0) == 0 else 2
+        dst_end = datetime.datetime(year, 10, _last_sunday_of_month(year, 10), dst_end_hour, 0)
+        return dst_start <= naive < dst_end
 
     def utcoffset(self, dt: Optional[datetime.datetime]) -> datetime.timedelta:
-        return datetime.timedelta(hours=2 if self._is_dst(dt) else 1)
+        return datetime.timedelta(hours=2 if self._is_dst_local(dt) else 1)
 
     def dst(self, dt: Optional[datetime.datetime]) -> datetime.timedelta:
-        return datetime.timedelta(hours=1 if self._is_dst(dt) else 0)
+        return datetime.timedelta(hours=1 if self._is_dst_local(dt) else 0)
 
     def tzname(self, dt: Optional[datetime.datetime]) -> str:
-        return "CEST" if self._is_dst(dt) else "CET"
+        return "CEST" if self._is_dst_local(dt) else "CET"
+
+    def fromutc(self, dt: datetime.datetime) -> datetime.datetime:
+        if not isinstance(dt, datetime.datetime):
+            raise TypeError("fromutc() requires a datetime argument")
+        if dt.tzinfo is not self:
+            raise ValueError("dt.tzinfo is not self")
+        naive_utc = dt.replace(tzinfo=None)
+        year = naive_utc.year
+        dst_start_utc = datetime.datetime(year, 3, _last_sunday_of_month(year, 3), 1, 0)
+        dst_end_utc = datetime.datetime(year, 10, _last_sunday_of_month(year, 10), 1, 0)
+        if dst_start_utc <= naive_utc < dst_end_utc:
+            return (naive_utc + datetime.timedelta(hours=2)).replace(tzinfo=self, fold=0)
+        fold = 1 if (dst_end_utc <= naive_utc < dst_end_utc + datetime.timedelta(hours=1)) else 0
+        return (naive_utc + datetime.timedelta(hours=1)).replace(tzinfo=self, fold=fold)
 
 
 def _resolve_proactive_tz(tz_name: Optional[str] = None) -> datetime.tzinfo:

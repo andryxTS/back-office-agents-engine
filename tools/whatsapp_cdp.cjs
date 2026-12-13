@@ -142,7 +142,7 @@ async function main() {
         return false;
       },
       null,
-      { timeout: waitMs, polling: 400 }
+      { timeout: waitMs, polling: 150 }
     )
     .then((h) => h.jsonValue())
     .catch(() => ({ status: "loading_or_unknown" }));
@@ -167,13 +167,22 @@ async function main() {
 
     if (action === "draft" || action === "send") {
       const isSendAction = action === "send";
+      const guardAmbiguousRecipient = Boolean(cfg.guardAmbiguousRecipient);
       const draftText = String(cfg.text || "");
       const rawPhone = String(cfg.phone || "").replace(/\D+/g, "");
+      const tResolve0 = Date.now();
       const resolved = await page.evaluate(
-        (params) => {
+        async (params) => {
           const ChatColMod = window.require("WAWebChatCollection");
           const ChatCol = ChatColMod && (ChatColMod.ChatCollection || ChatColMod.default || ChatColMod);
-          const chatsNow = ChatCol && typeof ChatCol.getModelsArray === "function" ? ChatCol.getModelsArray() : [];
+          const normalizeAlphaNum = (s) =>
+            String(s || "")
+              .normalize("NFKD")
+              .replace(/[\u0300-\u036f]/g, "")
+              .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+              .replace(/\s+/g, " ")
+              .trim()
+              .toLowerCase();
           const serializeWid = (w) => {
             if (!w) return null;
             if (typeof w === "string") return w;
@@ -184,7 +193,13 @@ async function main() {
           };
           const getTitle = (c) => {
             const ct = (c && c.contact) || {};
-            return c.formattedTitle || c.name || ct.name || ct.pushname || ct.shortName || serializeWid(c.id) || "";
+            return c.formattedTitle || c.name || ct.name || ct.pushname || ct.shortName || ct.verifiedName || serializeWid(c.id) || "";
+          };
+          const getChatLastT = (c) => {
+            if (!c) return 0;
+            if (typeof c.t === "number") return c.t;
+            const last = c.msgs && typeof c.msgs.last === "function" ? c.msgs.last() : null;
+            return last && typeof last.t === "number" ? last.t : 0;
           };
           const extractDigits = (c) => {
             if (!c) return "";
@@ -201,49 +216,142 @@ async function main() {
             }
             return "";
           };
-          let target = null;
-          if (params.chatId) {
-            target =
-              chatsNow.find((c) => serializeWid(c.id) === params.chatId) ||
-              chatsNow.find((c) => c.contact && serializeWid(c.contact.phoneNumber) === params.chatId) ||
-              (ChatCol && typeof ChatCol.get === "function" ? ChatCol.get(params.chatId) : null);
-          } else if (params.chat) {
-            const q = String(params.chat).toLowerCase().trim();
-            const tokens = q.split(/\s+/).filter(Boolean);
-            const scored = chatsNow
-              .map((c) => {
-                const ct = c.contact || {};
-                const cands = [c.formattedTitle, c.name, ct.name, ct.pushname, ct.shortName, serializeWid(c.id), serializeWid(ct.phoneNumber)]
-                  .filter((x) => typeof x === "string" && x.trim())
-                  .map((x) => x.toLowerCase().trim());
-                let best = 0;
-                for (const cd of cands) {
-                  if (cd === q) best = Math.max(best, 100);
-                  else if (cd.startsWith(q)) best = Math.max(best, 80);
-                  else if (cd.includes(q)) best = Math.max(best, 60);
-                  else if (tokens.length > 1 && tokens.every((tk) => cd.includes(tk))) best = Math.max(best, 40);
-                }
-                return { c, score: best };
-              })
-              .filter((x) => x.score > 0)
-              .sort((a, b) => b.score - a.score);
-            if (scored.length > 0) target = scored[0].c;
-          } else if (params.phoneDigits) {
-            target = chatsNow.find((c) => extractDigits(c) === params.phoneDigits) || null;
+          const findTarget = (chatsList) => {
+            if (params.chatId) {
+              const t =
+                chatsList.find((c) => serializeWid(c.id) === params.chatId) ||
+                chatsList.find((c) => c.contact && serializeWid(c.contact.phoneNumber) === params.chatId) ||
+                (ChatCol && typeof ChatCol.get === "function" ? ChatCol.get(params.chatId) : null);
+              return { target: t || null, score: t ? 100 : 0, exactMatchCount: t ? 1 : 0, otherMatchedChats: [] };
+            }
+            if (params.chat) {
+              const q = String(params.chat).toLowerCase().trim();
+              const normQ = normalizeAlphaNum(params.chat);
+              const tokens = q.split(/\s+/).filter(Boolean);
+              const normTokens = normQ ? normQ.split(/\s+/).filter(Boolean) : [];
+              const scored = chatsList
+                .map((c) => {
+                  const ct = c.contact || {};
+                  const pnSer = serializeWid(ct.phoneNumber);
+                  const pnUser = ct.phoneNumber && typeof ct.phoneNumber === "object" ? ct.phoneNumber.user : null;
+                  const titleNoSpace = typeof c.formattedTitle === "string" ? c.formattedTitle.replace(/\s+/g, "") : null;
+                  const cands = [
+                    c.formattedTitle,
+                    titleNoSpace,
+                    c.name,
+                    ct.name,
+                    ct.pushname,
+                    ct.shortName,
+                    ct.verifiedName,
+                    serializeWid(c.id),
+                    pnSer,
+                    pnUser,
+                  ]
+                    .filter((x) => typeof x === "string" && x.trim())
+                    .map((x) => x.toLowerCase().trim());
+                  let best = 0;
+                  for (const cd of cands) {
+                    const normCd = normalizeAlphaNum(cd);
+                    if (cd === q || (normQ && normCd && normCd === normQ)) best = Math.max(best, 100);
+                    else if (
+                      cd.split(/\s+/)[0] === q ||
+                      (normQ && normCd && normCd.split(/\s+/)[0] === normQ)
+                    ) {
+                      best = Math.max(best, 95);
+                    } else if (cd.startsWith(q) || (normQ && normCd && normCd.startsWith(normQ))) {
+                      best = Math.max(best, 80);
+                    } else if (cd.includes(q) || (normQ && normCd && normCd.includes(normQ))) {
+                      best = Math.max(best, 60);
+                    } else if (
+                      (tokens.length > 1 && tokens.every((tk) => cd.includes(tk))) ||
+                      (normTokens.length > 1 && normCd && normTokens.every((tk) => normCd.includes(tk)))
+                    ) {
+                      best = Math.max(best, 40);
+                    }
+                  }
+                  return { c, score: best, lastT: getChatLastT(c) };
+                })
+                .filter((x) => x.score > 0)
+                .sort((a, b) => (b.score - a.score) || (b.lastT - a.lastT));
+              if (scored.length > 0) {
+                const exactMatchCount = scored.filter((x) => x.score === 100).length;
+                const otherMatchedChats = scored
+                  .slice(1, 6)
+                  .filter((x) => x.score >= 60)
+                  .map((x) => ({
+                    id: serializeWid(x.c.id),
+                    title: getTitle(x.c),
+                    phone: extractDigits(x.c),
+                    score: x.score,
+                    lastT: x.lastT,
+                  }));
+                return { target: scored[0].c, score: scored[0].score, exactMatchCount, otherMatchedChats };
+              }
+              return { target: null, score: 0, exactMatchCount: 0, otherMatchedChats: [] };
+            }
+            if (params.phoneDigits) {
+              const t = chatsList.find((c) => extractDigits(c) === params.phoneDigits) || null;
+              return { target: t, score: t ? 100 : 0, exactMatchCount: t ? 1 : 0, otherMatchedChats: [] };
+            }
+            return { target: null, score: 0, exactMatchCount: 0, otherMatchedChats: [] };
+          };
+
+          let chatsNow = ChatCol && typeof ChatCol.getModelsArray === "function" ? ChatCol.getModelsArray() : [];
+          let foundRes = findTarget(chatsNow);
+          if (
+            ChatCol &&
+            typeof ChatCol.getModelsArray === "function" &&
+            chatsNow.length < 30 &&
+            (!foundRes.target || params.guardAmbiguousRecipient || (!params.chatId && foundRes.score < 95))
+          ) {
+            let prevLen = chatsNow.length;
+            let stableTicks = 0;
+            const stabilizeDeadline = Date.now() + 3000;
+            while (Date.now() < stabilizeDeadline) {
+              await new Promise((r) => setTimeout(r, 200));
+              chatsNow = ChatCol.getModelsArray();
+              foundRes = findTarget(chatsNow);
+              if (
+                foundRes.target &&
+                (chatsNow.length >= 30 || params.chatId || (!params.guardAmbiguousRecipient && foundRes.score >= 95))
+              ) {
+                break;
+              }
+              if (chatsNow.length === prevLen && chatsNow.length > 0) {
+                stableTicks++;
+                if (stableTicks >= 2) break;
+              } else {
+                prevLen = chatsNow.length;
+                stableTicks = 0;
+              }
+            }
           }
+
+          const target = foundRes.target;
           if (!target && !params.phoneDigits) {
-            return { found: false };
+            return { found: false, chatsCount: chatsNow.length };
           }
           const phoneDigits = params.phoneDigits || extractDigits(target);
           return {
             found: true,
+            hasChatModel: Boolean(target),
+            isAlreadyActive: Boolean(target && target.active),
             chatId: target ? serializeWid(target.id) : (phoneDigits ? `${phoneDigits}@c.us` : ""),
             title: target ? getTitle(target) : phoneDigits,
             phone: phoneDigits,
+            matchScore: foundRes.score || (params.phoneDigits ? 100 : 0),
+            exactMatchCount: foundRes.exactMatchCount || (params.phoneDigits ? 1 : 0),
+            otherMatchedChats: foundRes.otherMatchedChats || [],
           };
         },
-        { chat: cfg.chat || "", chatId: cfg.chatId || "", phoneDigits: rawPhone }
+        {
+          chat: cfg.chat || "",
+          chatId: cfg.chatId || "",
+          phoneDigits: rawPhone,
+          guardAmbiguousRecipient: guardAmbiguousRecipient,
+        }
       );
+      const tResolveMs = Date.now() - tResolve0;
 
       if (!resolved.found) {
         console.log(
@@ -251,11 +359,11 @@ async function main() {
             {
               ok: false,
               logged_in: true,
-              action: "draft",
+              action: action,
               draft_prepared: false,
               sent: false,
               error: `Nessuna chat trovata per "${cfg.chat || cfg.chatId || cfg.phone || ""}".`,
-              timings_ms: { total: Date.now() - t0 },
+              timings_ms: { total: Date.now() - t0, resolve: tResolveMs },
             },
             null,
             2
@@ -265,66 +373,60 @@ async function main() {
         return;
       }
 
+      const otherMatches = Array.isArray(resolved.otherMatchedChats) ? resolved.otherMatchedChats : [];
+      let downgradedToDraft = false;
+      let ambiguityReason = null;
+      if (isSendAction && guardAmbiguousRecipient && !cfg.chatId && !rawPhone) {
+        const queryTokens = String(cfg.chat || "").trim().split(/\s+/).filter(Boolean);
+        const isUnequivocal =
+          (resolved.matchScore === 100 && resolved.exactMatchCount === 1) ||
+          (queryTokens.length >= 2 && resolved.matchScore >= 80 && otherMatches.length === 0);
+        if (!isUnequivocal) {
+          downgradedToDraft = true;
+          ambiguityReason =
+            resolved.exactMatchCount > 1 || (resolved.matchScore < 100 && otherMatches.length > 0)
+              ? "multiple_matches"
+              : "partial_name_match";
+        }
+      }
+      const effectiveSendAction = isSendAction && !downgradedToDraft;
+
       const phoneDigits = String(resolved.phone || "").replace(/\D+/g, "");
       const waUrl = phoneDigits
         ? `https://web.whatsapp.com/send?phone=${phoneDigits}&text=${encodeURIComponent(draftText)}`
         : "https://web.whatsapp.com";
 
-      if (phoneDigits) {
-        // Riusa la STESSA tab (evita il conflitto "WhatsApp è aperto in un'altra finestra")
-        await page.goto(waUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
-        const draftReady = await page
-          .waitForFunction(
-            () => {
-              const composer = document.querySelector('footer div[contenteditable="true"], div[contenteditable="true"][data-tab="10"]');
-              if (composer) return { ok: true, text: composer.innerText || "" };
-              const bodyTxt = (document.body && document.body.innerText) || "";
-              if (/numero di telefono condiviso.*non è valido|phone number shared via url is invalid/i.test(bodyTxt)) {
-                return { ok: false, error: "Numero di telefono non valido su WhatsApp." };
-              }
-              return false;
-            },
-            null,
-            { timeout: 20000, polling: 350 }
-          )
-          .then((h) => h.jsonValue())
-          .catch(() => ({ ok: false, error: "Timeout caricamento casella di scrittura WhatsApp Web." }));
+      const composerSel = 'footer div[contenteditable="true"], div[contenteditable="true"][data-tab="10"]';
+      const tOpen0 = Date.now();
+      let openMethod = "in_spa";
+      let inSpaOk = false;
 
-        if (!draftReady.ok) {
-          console.log(
-            JSON.stringify(
-              {
-                ok: false,
-                logged_in: true,
-                action: "draft",
-                draft_prepared: false,
-                sent: false,
-                chat: { id: resolved.chatId, title: resolved.title, phone: phoneDigits },
-                whatsapp_url: waUrl,
-                error: draftReady.error || "Impossibile preparare la bozza.",
-                timings_ms: { total: Date.now() - t0 },
-              },
-              null,
-              2
-            )
-          );
-          exitCode = 1;
-          return;
-        }
-      } else {
-        // Fallback per gruppi o chat senza phoneDigits: apertura interna + inserimento testo senza invio
+      if (resolved.hasChatModel && resolved.chatId) {
+        // Fast-path in-SPA: apre la chat direttamente in RAM senza ricaricare WhatsApp Web (< 500ms)
         const opened = await page.evaluate(async (cid) => {
           try {
             const ChatColMod = window.require("WAWebChatCollection");
             const ChatCol = ChatColMod && (ChatColMod.ChatCollection || ChatColMod.default || ChatColMod);
             const chat = ChatCol && typeof ChatCol.get === "function" ? ChatCol.get(cid) : null;
-            const CmdMod = window.require("WAWebCmd");
-            const Cmd = CmdMod && (CmdMod.Cmd || CmdMod.default || CmdMod);
-            if (chat && Cmd && typeof Cmd.openChatBottom === "function") {
-              await Cmd.openChatBottom(chat);
+            if (!chat) return false;
+            const composer = document.querySelector('footer div[contenteditable="true"], div[contenteditable="true"][data-tab="10"]');
+            if (chat.active && composer) {
               return true;
             }
-            if (chat && Cmd && typeof Cmd.openChatAt === "function") {
+            const CmdMod = window.require("WAWebCmd");
+            const Cmd = CmdMod && (CmdMod.Cmd || CmdMod.default || CmdMod);
+            if (Cmd && typeof Cmd.openChatBottom === "function") {
+              try {
+                await Cmd.openChatBottom(chat);
+                return true;
+              } catch (_) {
+                try {
+                  await Cmd.openChatBottom({ chat });
+                  return true;
+                } catch (_) {}
+              }
+            }
+            if (Cmd && typeof Cmd.openChatAt === "function") {
               await Cmd.openChatAt(chat);
               return true;
             }
@@ -332,18 +434,95 @@ async function main() {
           return false;
         }, resolved.chatId);
 
-        if (!opened) {
+        if (opened) {
+          try {
+            await page.waitForSelector(composerSel, { timeout: 3500 });
+            const currentText = await page.evaluate((sel) => {
+              const el = document.querySelector(sel);
+              return el ? String(el.innerText || el.textContent || "") : "";
+            }, composerSel);
+            const normCurrent = currentText.replace(/\r\n/g, "\n").trim();
+            const normTarget = draftText.replace(/\r\n/g, "\n").trim();
+            if (normCurrent !== normTarget) {
+              await page.locator(composerSel).first().click({ force: true, timeout: 2500 });
+              if (normCurrent.length > 0) {
+                await page.keyboard.press("Control+A");
+                await page.keyboard.press("Backspace");
+              }
+              const lines = draftText.split(/\r?\n/);
+              for (let i = 0; i < lines.length; i++) {
+                if (lines[i]) {
+                  await page.keyboard.insertText(lines[i]);
+                }
+                if (i < lines.length - 1) {
+                  await page.keyboard.down("Shift");
+                  await page.keyboard.press("Enter");
+                  await page.keyboard.up("Shift");
+                }
+              }
+            }
+            inSpaOk = true;
+          } catch (_) {
+            inSpaOk = false;
+          }
+        }
+      }
+
+      if (!inSpaOk) {
+        if (phoneDigits) {
+          openMethod = "goto_fallback";
+          // Fallback per nuovi numeri mai chattati o se il fast-path in-SPA non riesce
+          await page.goto(waUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+          const draftReady = await page
+            .waitForFunction(
+              () => {
+                const composer = document.querySelector('footer div[contenteditable="true"], div[contenteditable="true"][data-tab="10"]');
+                if (composer) return { ok: true, text: composer.innerText || "" };
+                const bodyTxt = (document.body && document.body.innerText) || "";
+                if (/numero di telefono condiviso.*non è valido|phone number shared via url is invalid/i.test(bodyTxt)) {
+                  return { ok: false, error: "Numero di telefono non valido su WhatsApp." };
+                }
+                return false;
+              },
+              null,
+              { timeout: 20000, polling: 150 }
+            )
+            .then((h) => h.jsonValue())
+            .catch(() => ({ ok: false, error: "Timeout caricamento casella di scrittura WhatsApp Web." }));
+
+          if (!draftReady.ok) {
+            console.log(
+              JSON.stringify(
+                {
+                  ok: false,
+                  logged_in: true,
+                  action: action,
+                  draft_prepared: false,
+                  sent: false,
+                  chat: { id: resolved.chatId, title: resolved.title, phone: phoneDigits },
+                  whatsapp_url: waUrl,
+                  error: draftReady.error || "Impossibile preparare la bozza.",
+                  timings_ms: { total: Date.now() - t0, resolve: tResolveMs, open_and_fill: Date.now() - tOpen0, method: openMethod },
+                },
+                null,
+                2
+              )
+            );
+            exitCode = 1;
+            return;
+          }
+        } else {
           console.log(
             JSON.stringify(
               {
                 ok: false,
                 logged_in: true,
-                action: "draft",
+                action: action,
                 draft_prepared: false,
                 sent: false,
                 chat: { id: resolved.chatId, title: resolved.title, phone: "" },
                 error: "Impossibile aprire la chat selezionata su WhatsApp Web.",
-                timings_ms: { total: Date.now() - t0 },
+                timings_ms: { total: Date.now() - t0, resolve: tResolveMs, open_and_fill: Date.now() - tOpen0, method: openMethod },
               },
               null,
               2
@@ -352,66 +531,56 @@ async function main() {
           exitCode = 1;
           return;
         }
-        const composerSel = 'footer div[contenteditable="true"], div[contenteditable="true"][data-tab="10"]';
-        await page.waitForSelector(composerSel, { timeout: 10000 });
-        await page.click(composerSel);
-        const lines = draftText.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-          if (lines[i]) {
-            await page.keyboard.insertText(lines[i]);
-          }
-          if (i < lines.length - 1) {
-            await page.keyboard.down("Shift");
-            await page.keyboard.press("Enter");
-            await page.keyboard.up("Shift");
-          }
-        }
       }
+      const tOpenMs = Date.now() - tOpen0;
 
-      if (!isSendAction) {
+      if (!effectiveSendAction) {
         // DIVIETO ASSOLUTO DI INVIO: mai cliccare Send né premere Enter!
-        console.log(
-          JSON.stringify(
-            {
-              ok: true,
-              logged_in: true,
-              action: "draft",
-              draft_prepared: true,
-              sent: false,
-              chat: { id: resolved.chatId, title: resolved.title, phone: phoneDigits },
-              whatsapp_url: waUrl,
-              timings_ms: { total: Date.now() - t0 },
-            },
-            null,
-            2
-          )
-        );
+        const draftPayload = {
+          ok: true,
+          logged_in: true,
+          action: "draft",
+          draft_prepared: true,
+          sent: false,
+          match_score: resolved.matchScore,
+          chat: { id: resolved.chatId, title: resolved.title, phone: phoneDigits },
+          otherMatchedChats: otherMatches,
+          whatsapp_url: waUrl,
+          timings_ms: { total: Date.now() - t0, resolve: tResolveMs, open_and_fill: tOpenMs, method: openMethod },
+        };
+        if (downgradedToDraft) {
+          draftPayload.requested_action = "send";
+          draftPayload.needs_confirmation = true;
+          draftPayload.blocked_reason = "ambiguous_recipient";
+          draftPayload.ambiguity_reason = ambiguityReason;
+        }
+        console.log(JSON.stringify(draftPayload, null, 2));
         return;
       }
 
-      // Invio esplicito autorizzato (policy invio diretto o --confirm-send verificato dal wrapper Python)
-      const composerSel = 'footer div[contenteditable="true"], div[contenteditable="true"][data-tab="10"]';
-      const sendBtnSelectors = [
+      // Invio esplicito autorizzato (policy invio diretto inequivocabile o --confirm-send verificato dal wrapper Python)
+      const tSend0 = Date.now();
+      const combinedSendSel = [
         'footer button[aria-label="Invia"]',
         'footer button[aria-label="Send"]',
         'button[data-testid="compose-btn-send"]',
         'footer span[data-icon="wds-ic-send-filled"]',
         'footer span[data-icon="send"]',
-      ];
+      ].join(", ");
       let clickedSend = false;
-      for (const sel of sendBtnSelectors) {
-        try {
-          const loc = page.locator(sel).first();
-          if (await loc.isVisible({ timeout: 600 })) {
-            await loc.click({ timeout: 3000 });
-            clickedSend = true;
-            break;
-          }
-        } catch (_) {}
-      }
+      try {
+        const hasSendBtn = await page.evaluate((sel) => {
+          const el = document.querySelector(sel);
+          return Boolean(el && (el.offsetParent !== null || el.getBoundingClientRect().width > 0));
+        }, combinedSendSel);
+        if (hasSendBtn) {
+          await page.locator(combinedSendSel).first().click({ force: true, timeout: 2500 });
+          clickedSend = true;
+        }
+      } catch (_) {}
       if (!clickedSend) {
         try {
-          await page.click(composerSel, { timeout: 3000 });
+          await page.locator(composerSel).first().click({ force: true, timeout: 2500 });
         } catch (_) {}
         await page.keyboard.press("Enter");
       }
@@ -426,9 +595,10 @@ async function main() {
           }, composerSel);
           if (!remaining) break;
         } catch (_) {}
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 80));
       }
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, 120));
+      const tSendMs = Date.now() - tSend0;
 
       console.log(
         JSON.stringify(
@@ -440,7 +610,7 @@ async function main() {
             sent: true,
             chat: { id: resolved.chatId, title: resolved.title, phone: phoneDigits },
             whatsapp_url: waUrl,
-            timings_ms: { total: Date.now() - t0 },
+            timings_ms: { total: Date.now() - t0, resolve: tResolveMs, open_and_fill: tOpenMs, send_click: tSendMs, method: openMethod },
           },
           null,
           2

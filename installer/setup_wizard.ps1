@@ -627,9 +627,11 @@ function Get-InstallerState {
     $vaultGmailPass = $false
     $vaultGmailEmail = ''
     $vaultTgToken = $false
+    $vaultBridgeSaved = $false
+    $vaultBridgeUrl = ''
     if ($pyExe -and $enginePresent) {
         try {
-            $vCode = "import json; from tools import credentials_manager as cm, workspace_paths as wp; c = cm.load_secrets_cache() or {}; env = c.get('env') or {}; prof_p = wp.get_user_config_dir() / 'profilo_azienda.json'; prof = json.loads(prof_p.read_text(encoding='utf-8')) if prof_p.exists() else {}; accs = (prof.get('canali') or {}).get('email') or prof.get('email_accounts') or []; gm = next((a.get('email','') for a in accs if isinstance(a, dict) and (a.get('alias')=='gmail_principale' or a.get('provider')=='gmail')), ''); print(json.dumps({'gmail_pass': bool(str(env.get('EMAIL_PASS_GMAIL_PRINCIPALE','')).strip()), 'gmail_email': gm, 'tg_token': bool(str(env.get('TELEGRAM_BOT_TOKEN','')).strip())}))"
+            $vCode = "import json; from tools import credentials_manager as cm, workspace_paths as wp; c = cm.load_secrets_cache() or {}; env = c.get('env') or {}; prof_p = wp.get_user_config_dir() / 'profilo_azienda.json'; prof = json.loads(prof_p.read_text(encoding='utf-8')) if prof_p.exists() else {}; accs = (prof.get('canali') or {}).get('email') or (prof.get('canali_comunicazione') or {}).get('email_accounts') or prof.get('email_accounts') or []; gm = next((a.get('email','') for a in accs if isinstance(a, dict) and (a.get('alias')=='gmail_principale' or a.get('provider')=='gmail')), ''); b_url = str(env.get('MAIL_BRIDGE_URL','')).strip(); b_tok = str(env.get('MAIL_BRIDGE_TOKEN','')).strip(); print(json.dumps({'gmail_pass': bool(str(env.get('EMAIL_PASS_GMAIL_PRINCIPALE','')).strip()), 'gmail_email': gm, 'tg_token': bool(str(env.get('TELEGRAM_BOT_TOKEN','')).strip()), 'mail_bridge_saved': bool(b_url and b_tok), 'mail_bridge_url': b_url}))"
             $rV = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $vCode) -WorkingDirectory $effEngine -TimeoutSec 6
             if ($rV.ok -and -not [string]::IsNullOrWhiteSpace($rV.stdout)) {
                 $vObj = $rV.stdout | ConvertFrom-Json
@@ -637,6 +639,8 @@ function Get-InstallerState {
                     $vaultGmailPass = [bool]$vObj.gmail_pass
                     if ($null -ne $vObj.gmail_email) { $vaultGmailEmail = [string]$vObj.gmail_email }
                     $vaultTgToken = [bool]$vObj.tg_token
+                    $vaultBridgeSaved = [bool]$vObj.mail_bridge_saved
+                    if ($null -ne $vObj.mail_bridge_url) { $vaultBridgeUrl = [string]$vObj.mail_bridge_url }
                 }
             }
         } catch {
@@ -759,6 +763,8 @@ function Get-InstallerState {
             gmail_app_password_saved = $vaultGmailPass
             gmail_email              = $vaultGmailEmail
             telegram_bot_token_saved = $vaultTgToken
+            mail_bridge_saved        = $vaultBridgeSaved
+            mail_bridge_url          = $vaultBridgeUrl
         }
         health      = [ordered]@{
             sidecar_3016_online = $sidecarOnline
@@ -1499,6 +1505,111 @@ function Invoke-WizardStep {
                         $ok = $false; $exitCode = $rCred.exit_code
                     } else {
                         Add-JobLog -LogList $logs -Message 'Token Bot Telegram salvato nel Vault cifrato!'
+                    }
+                }
+            }
+        }
+        'save-mail-bridge' {
+            $bUrl = ''
+            $bTok = ''
+            if ($null -ne $Params) {
+                if ($null -ne $Params.PSObject.Properties['url']) { $bUrl = ([string]$Params.url).Trim().TrimEnd('/') }
+                if ($null -ne $Params.PSObject.Properties['token']) { $bTok = ([string]$Params.token).Trim() }
+            }
+            if ([string]::IsNullOrWhiteSpace($bUrl) -or -not ($bUrl -match '^https://[A-Za-z0-9._-]+(?:/.*)?$')) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'URL Mail Bridge non valido (formato atteso: https://mail-bridge-<slug>.<subdominio>.workers.dev).'
+            } elseif ([string]::IsNullOrWhiteSpace($bTok) -or $bTok.Length -lt 16) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Token Mail Bridge non valido (minimo 16 caratteri).'
+            } elseif (-not $pyExe -or -not (Test-Path -LiteralPath $effEngine -PathType Container)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Python o cartella Engine non trovati: completa prima gli Step 1-3.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Salvataggio simulato MAIL_BRIDGE_URL ($bUrl) e MAIL_BRIDGE_TOKEN nel Vault cifrato."
+            } else {
+                $credScript = Join-Path $effEngine 'tools\credentials_manager.py'
+                $initKeyCode = 'import secrets; from pathlib import Path; from tools.workspace_paths import get_user_root; kp = get_user_root() / "config" / "secrets.key"; kp.parent.mkdir(parents=True, exist_ok=True); (not kp.exists()) and kp.write_text(secrets.token_hex(32), encoding="utf-8"); print("KEY_READY")'
+                $rKey = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $initKeyCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
+                if (-not $rKey.ok) {
+                    $ok = $false; $exitCode = $rKey.exit_code
+                } else {
+                    [void]$logs.Add("> python tools/credentials_manager.py set --section env --name MAIL_BRIDGE_URL --value $bUrl --sync-cache --portable")
+                    $rUrl = Invoke-ProcessCapture -FilePath $pyExe -Arguments @(
+                        $credScript, 'set', '--section', 'env', '--name', 'MAIL_BRIDGE_URL', '--value', $bUrl, '--sync-cache', '--portable'
+                    ) -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
+                    [void]$logs.Add('> python tools/credentials_manager.py set --section env --name MAIL_BRIDGE_TOKEN --value ****** --sync-cache --portable')
+                    $rTok = Invoke-ProcessCapture -FilePath $pyExe -Arguments @(
+                        $credScript, 'set', '--section', 'env', '--name', 'MAIL_BRIDGE_TOKEN', '--value', $bTok, '--sync-cache', '--portable'
+                    ) -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
+                    if (-not $rUrl.ok -or -not $rTok.ok) {
+                        $ok = $false; $exitCode = if (-not $rUrl.ok) { $rUrl.exit_code } else { $rTok.exit_code }
+                    } else {
+                        Add-JobLog -LogList $logs -Message 'MAIL_BRIDGE_URL e MAIL_BRIDGE_TOKEN salvati nel Vault cifrato! Test Presence Heartbeat in corso...'
+                        $hbCode = "import json, email_tool; r = email_tool.bridge_presence_heartbeat(owner='local_pc'); print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'error': r.get('error')}))"
+                        $rHb = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $hbCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
+                        if ($rHb.ok -and $rHb.stdout -match '"ok":\s*true') {
+                            Add-JobLog -LogList $logs -Message 'Presence Heartbeat verificato con successo (PC <-> Telegram Remoto attivo)!'
+                        } else {
+                            Add-JobLog -LogList $logs -Message 'Credenziali salvate nel Vault, ma il test Presence non ha risposto ok (verifica URL/token o connessione internet).'
+                        }
+                    }
+                }
+            }
+        }
+        'provision-mail-bridge' {
+            $cfApiTok = ''
+            $cfAccId = ''
+            $cfHosts = 'imap.gmail.com,smtp.gmail.com'
+            $cfSlug = ''
+            if ($null -ne $Params) {
+                if ($null -ne $Params.PSObject.Properties['api_token']) { $cfApiTok = ([string]$Params.api_token).Trim() }
+                if ($null -ne $Params.PSObject.Properties['account_id']) { $cfAccId = ([string]$Params.account_id).Trim() }
+                if ($null -ne $Params.PSObject.Properties['allowed_hosts'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.allowed_hosts)) {
+                    $cfHosts = ([string]$Params.allowed_hosts).Trim()
+                }
+                if ($null -ne $Params.PSObject.Properties['slug']) { $cfSlug = ([string]$Params.slug).Trim() }
+            }
+            if ([string]::IsNullOrWhiteSpace($cfSlug)) {
+                $stCur = Get-InstallerState -CurrentBaseDir $BaseDir -FallbackEngineRoot $effEngine
+                if ($null -ne $stCur.user_github -and -not [string]::IsNullOrWhiteSpace([string]$stCur.user_github.slug)) {
+                    $cfSlug = [string]$stCur.user_github.slug
+                } else {
+                    $cfSlug = 'cliente'
+                }
+            }
+            if (-not $pyExe -or -not (Test-Path -LiteralPath $effEngine -PathType Container)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Python o cartella Engine non trovati: completa prima gli Step 1-3.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Provisioning simulato Cloudflare Mail Bridge (slug=$cfSlug, hosts=$cfHosts, --auto-kv)."
+            } else {
+                $provScript = Join-Path $effEngine 'infra\cloudflare_mail_bridge\provision_worker.py'
+                $initKeyCode = 'import secrets; from pathlib import Path; from tools.workspace_paths import get_user_root; kp = get_user_root() / "config" / "secrets.key"; kp.parent.mkdir(parents=True, exist_ok=True); (not kp.exists()) and kp.write_text(secrets.token_hex(32), encoding="utf-8"); print("KEY_READY")'
+                $rKey = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $initKeyCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
+                if (-not $rKey.ok) {
+                    $ok = $false; $exitCode = $rKey.exit_code
+                } else {
+                    $prevCfTok = $env:CLOUDFLARE_API_TOKEN
+                    $prevCfAcc = $env:CLOUDFLARE_ACCOUNT_ID
+                    try {
+                        if (-not [string]::IsNullOrWhiteSpace($cfApiTok)) { $env:CLOUDFLARE_API_TOKEN = $cfApiTok }
+                        if (-not [string]::IsNullOrWhiteSpace($cfAccId)) { $env:CLOUDFLARE_ACCOUNT_ID = $cfAccId }
+                        $provArgs = @($provScript, '--slug', $cfSlug, '--allowed-hosts', $cfHosts, '--auto-kv', '--logout-after', '--json')
+                        if (-not [string]::IsNullOrWhiteSpace($cfAccId)) { $provArgs += @('--account-id', $cfAccId) }
+                        Add-JobLog -LogList $logs -Message "Avvio provisioning Cloudflare Mail Bridge + KV per '$cfSlug'..."
+                        $rProv = Invoke-ProcessCapture -FilePath $pyExe -Arguments $provArgs -WorkingDirectory $effEngine -TimeoutSec 180 -LiveLogs $logs
+                        if (-not $rProv.ok) {
+                            $ok = $false; $exitCode = $rProv.exit_code
+                            Add-JobLog -LogList $logs -Message 'Provisioning Cloudflare non riuscito: verifica CLOUDFLARE_API_TOKEN (permessi Workers Scripts:Edit + Workers KV Storage:Edit) o Account ID.'
+                        } else {
+                            Add-JobLog -LogList $logs -Message 'Worker Cloudflare + KV creati e salvati nel Vault cifrato! Verifica Presence Heartbeat...'
+                            $hbCode = "import json, email_tool; r = email_tool.bridge_presence_heartbeat(owner='local_pc'); print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'error': r.get('error')}))"
+                            $null = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $hbCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
+                        }
+                    } finally {
+                        $env:CLOUDFLARE_API_TOKEN = $prevCfTok
+                        $env:CLOUDFLARE_ACCOUNT_ID = $prevCfAcc
                     }
                 }
             }

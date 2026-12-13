@@ -30,6 +30,31 @@ function loadPlaywright() {
   );
 }
 
+function inferMimeType(filePath) {
+  const ext = path.extname(String(filePath || "")).toLowerCase();
+  const map = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".csv": "text/csv",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".zip": "application/zip",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
+    ".mp4": "video/mp4",
+  };
+  return map[ext] || "application/octet-stream";
+}
+
 function readConfigFromArgs() {
   const args = process.argv.slice(2);
   const idx = args.indexOf("--config-json");
@@ -156,6 +181,38 @@ async function main() {
         )
       );
       return;
+    }
+
+    const evalCfg = { ...cfg };
+    if (cfg.action === "send" && Array.isArray(cfg.files) && cfg.files.length > 0) {
+      const payloads = [];
+      for (const rawFile of cfg.files) {
+        const absPath = path.resolve(String(rawFile || "").trim());
+        if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+          throw new Error(`File allegato non trovato: ${absPath}`);
+        }
+        const buf = fs.readFileSync(absPath);
+        payloads.push({
+          name: path.basename(absPath),
+          path: absPath,
+          size: buf.length,
+          mime: inferMimeType(absPath),
+          base64: buf.toString("base64"),
+          asPhoto: Boolean(cfg.asPhoto),
+        });
+      }
+      evalCfg._filePayloads = payloads;
+    } else if (cfg.action === "draft" && Array.isArray(cfg.files) && cfg.files.length > 0) {
+      evalCfg._fileMeta = cfg.files.map((rawFile) => {
+        const absPath = path.resolve(String(rawFile || "").trim());
+        const exists = fs.existsSync(absPath) && fs.statSync(absPath).isFile();
+        return {
+          name: path.basename(absPath),
+          path: absPath,
+          size: exists ? fs.statSync(absPath).size : 0,
+          mime: inferMimeType(absPath),
+        };
+      });
     }
 
     const evalStart = Date.now();
@@ -554,10 +611,13 @@ async function main() {
                 peerType: top.peerType,
                 isGroup: top.isGroup,
               },
+              bestScore: scored[0].score,
+              secondScore: scored.length > 1 ? scored[1].score : 0,
               others: scored.slice(1, 6).map((x) => ({
                 id: String(x.row.peerId),
                 title: x.row.title,
                 username: x.row.username,
+                score: x.score,
               })),
             };
           }
@@ -867,8 +927,156 @@ async function main() {
         };
       }
 
+      if (params.action === "draft" || params.action === "send") {
+        const isSend = params.action === "send";
+        const resolved = await resolveTargetChat(params.chatId, params.chat);
+        const target = resolved.target;
+        const others = resolved.others || [];
+        if (!target) {
+          return {
+            logged_in: true,
+            sent: false,
+            error: `Nessuna chat trovata per "${params.chat || params.chatId || ""}".`,
+          };
+        }
+
+        const bestScore = resolved.bestScore != null ? resolved.bestScore : 100;
+        const secondScore = resolved.secondScore != null ? resolved.secondScore : 0;
+        if (isSend && params.guardAmbiguousRecipient && !params.chatId && (bestScore < 95 || secondScore >= 60)) {
+          return {
+            logged_in: true,
+            sent: false,
+            blocked_reason: "ambiguous_recipient",
+            chat: target,
+            otherMatchedChats: others,
+            message: `Destinatario potenzialmente ambiguo per "${params.chat || ""}". Conferma il contatto prima dell'invio.`,
+          };
+        }
+
+        const textVal = typeof params.text === "string" ? params.text : "";
+
+        if (!isSend) {
+          let draftSynced = false;
+          if (textVal.trim() && m.appDraftsManager && typeof m.appDraftsManager.syncDraft === "function") {
+            try {
+              await m.appDraftsManager.syncDraft({
+                peerId: target.peerId,
+                localDraft: {
+                  _: "draftMessage",
+                  message: textVal,
+                  date: Math.floor(Date.now() / 1000),
+                },
+                saveOnServer: true,
+                force: true,
+              });
+              draftSynced = true;
+            } catch (_) {}
+          }
+          if (params.openChat && window.appImManager && typeof window.appImManager.setInnerPeer === "function") {
+            try {
+              await window.appImManager.setInnerPeer({ peerId: target.peerId });
+            } catch (_) {}
+          }
+          return {
+            logged_in: true,
+            drafted: true,
+            draft_synced: draftSynced,
+            sent: false,
+            chat: target,
+            otherMatchedChats: others,
+            text: textVal,
+            files: params._fileMeta || [],
+          };
+        }
+
+        const filePayloads = Array.isArray(params._filePayloads) ? params._filePayloads : [];
+        if (!textVal.trim() && filePayloads.length === 0) {
+          return {
+            logged_in: true,
+            sent: false,
+            error: "Specifica almeno un testo (--text) oppure uno o più file (--file).",
+          };
+        }
+
+        const b64ToFile = (b64, name, mime) => {
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) {
+            bytes[i] = bin.charCodeAt(i);
+          }
+          return new File([bytes], name, { type: mime || "application/octet-stream" });
+        };
+
+        let beforeTopMid = 0;
+        try {
+          const hBefore = await m.appMessagesManager.getHistory({ peerId: target.peerId, limit: 5 });
+          const midsBefore = (hBefore && hBefore.history) || [];
+          if (midsBefore.length > 0) {
+            beforeTopMid = Math.max(...midsBefore.map((x) => Number(x) || 0));
+          }
+        } catch (_) {}
+
+        let expectedCount = 0;
+        if (filePayloads.length === 0) {
+          await m.appMessagesManager.sendText({ peerId: target.peerId, text: textVal });
+          expectedCount = 1;
+        } else {
+          let captionForFiles = textVal;
+          if (captionForFiles.length > 1024) {
+            await m.appMessagesManager.sendText({ peerId: target.peerId, text: captionForFiles });
+            expectedCount += 1;
+            captionForFiles = "";
+            await new Promise((r) => setTimeout(r, 300));
+          }
+          for (let i = 0; i < filePayloads.length; i++) {
+            const fp = filePayloads[i];
+            const fileObj = b64ToFile(fp.base64, fp.name, fp.mime);
+            const cap = i === filePayloads.length - 1 ? captionForFiles : "";
+            await m.appMessagesManager.sendFile({
+              peerId: target.peerId,
+              file: fileObj,
+              isMedia: Boolean(fp.asPhoto),
+              caption: cap,
+            });
+            expectedCount += 1;
+            if (i < filePayloads.length - 1) {
+              await new Promise((r) => setTimeout(r, 400));
+            }
+          }
+        }
+
+        let sentMessageIds = [];
+        const pollDeadline = Date.now() + 15000;
+        while (Date.now() < pollDeadline) {
+          try {
+            const hAfter = await m.appMessagesManager.getHistory({
+              peerId: target.peerId,
+              limit: Math.max(6, expectedCount + 4),
+            });
+            const midsAfter = (hAfter && hAfter.history) || [];
+            const newMids = midsAfter.filter((mid) => Number(mid) > beforeTopMid && Number.isInteger(Number(mid)));
+            if (newMids.length >= expectedCount) {
+              sentMessageIds = newMids.map((x) => Number(x));
+              break;
+            }
+          } catch (_) {}
+          await new Promise((r) => setTimeout(r, 500));
+        }
+
+        return {
+          logged_in: true,
+          sent: true,
+          chat: target,
+          otherMatchedChats: others,
+          text_sent: Boolean(textVal.trim()),
+          files_count: filePayloads.length,
+          files_sent: filePayloads.map((f) => ({ name: f.name, size: f.size, mime: f.mime })),
+          sent_message_ids: sentMessageIds,
+        };
+      }
+
       return { logged_in: true, error: `Azione non supportata: ${params.action}` };
-    }, cfg);
+    }, evalCfg);
 
     const evalMs = Date.now() - evalStart;
 

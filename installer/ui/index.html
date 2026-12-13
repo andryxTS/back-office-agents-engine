@@ -767,6 +767,8 @@
       const chkState = (k) => localStorage.getItem('bo_chk_' + k) === '1' ? 'checked' : '';
       const gmailSaved = !!v.gmail_app_password_saved;
       const tgSaved = !!v.telegram_bot_token_saved;
+      const mailBridgeSaved = !!v.mail_bridge_saved;
+      const mailBridgeUrlVal = (v.mail_bridge_url || '').replace(/"/g, '&quot;');
       const gmailAddrVal = (localStorage.getItem('bo_gmail_addr') || v.gmail_email || '').replace(/"/g, '&quot;');
       const ug = st.user_github || {};
       const ugRepoName = (localStorage.getItem('bo_gh_repo_name') || ug.github_repo_name || ug.repo_name || 'back-office-utente-azienda').replace(/"/g, '&quot;');
@@ -963,6 +965,32 @@
             </div>
           </div>
         </div>
+        <div class="guide-item" ${tgSaved && !mailBridgeSaved ? 'style="border-color:#f59e0b;background:#fffbeb;"' : ''}>
+          <input type="checkbox" ${mailBridgeSaved ? 'checked' : ''} disabled />
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">5k. Ponte Cloud &amp; Presenza PC↔Telegram (MAIL_BRIDGE_URL + Token)</div>
+              <span class="pill ${mailBridgeSaved ? 'ok' : (tgSaved ? 'warn' : 'info')}">${mailBridgeSaved ? 'Configurato ✓' : (tgSaved ? 'Richiesto per Telegram' : 'Consigliato per Remoto')}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              Permette al PC acceso di avvisare la VM remota Telegram (<strong>Presence Lease</strong>: zero notifiche doppie su Telegram mentre sei al PC) e consente alla VM remota di leggere/inviare email. <em>Completalo prima dello Step 6.4 così viene incluso nel Vault pushato su GitHub.</em>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
+              <input id="mailBridgeUrl" type="url" placeholder="https://mail-bridge-<slug>.<subdominio>.workers.dev" value="${mailBridgeUrlVal}" style="flex:1;min-width:220px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+              <input id="mailBridgeToken" type="password" placeholder="Token segreto Mail Bridge" value="${mailBridgeSaved ? '********************************' : ''}" data-saved="${mailBridgeSaved ? '1' : '0'}" onfocus="if(this.dataset.saved==='1'){this.value='';this.dataset.saved='0';}" autocomplete="off" style="flex:1;min-width:190px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+              <button class="btn" style="padding:7px 12px;font-size:12px;" onclick="saveMailBridge()">Salva nel Vault &amp; Testa Presence</button>
+            </div>
+            <details style="margin-top:8px;">
+              <summary style="cursor:pointer;font-size:12px;color:#1d4ed8;font-weight:600;">Oppure: Crea automaticamente Worker + KV su Cloudflare (1 Clic, zero tracce su disco)</summary>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
+                <input id="cfApiToken" type="password" placeholder="CLOUDFLARE_API_TOKEN (solo RAM, mai salvato)" autocomplete="off" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+                <input id="cfAccountId" type="text" placeholder="Cloudflare Account ID (opzionale)" style="flex:1;min-width:160px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+                <input id="cfAllowedHosts" type="text" placeholder="imap.gmail.com,smtp.gmail.com" value="imap.gmail.com,smtp.gmail.com" style="flex:1;min-width:180px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+                <button class="btn btn-sec" style="padding:7px 12px;font-size:12px;" onclick="provisionMailBridge()">Crea Worker + KV &amp; Salva nel Vault</button>
+              </div>
+            </details>
+          </div>
+        </div>
       `;
 
       document.getElementById('githubRemoteFlow').innerHTML = `
@@ -1052,7 +1080,8 @@
             <div class="check-meta" style="margin-top:8px;">
               Remote origin: <strong>${ug.remote_url ? 'Configurato ✓' : 'Mancante'}</strong> ·
               Primo Push su GitHub: <strong>${ug.first_push_ok ? 'Eseguito ✓' : 'Da eseguire'}</strong> ·
-              Auto-Sync 3h: <strong>${ug.autosync_task ? 'Attivo ✓' : 'Da attivare'}</strong>
+              Auto-Sync 3h: <strong>${ug.autosync_task ? 'Attivo ✓' : 'Da attivare'}</strong> ·
+              Mail Bridge / Presence: <strong>${mailBridgeSaved ? 'Configurato ✓' : (tgSaved ? '⚠️ Mancante (completa 5k prima del push!)' : 'Opzionale (5k)')}</strong>
             </div>
           </div>
         </div>
@@ -1296,6 +1325,38 @@
       if (res && res.ok) {
         localStorage.setItem('bo_chk_tgbot', '1');
       }
+    }
+
+    async function saveMailBridge() {
+      const urlEl = document.getElementById('mailBridgeUrl');
+      const tokEl = document.getElementById('mailBridgeToken');
+      const url = (urlEl ? urlEl.value : '').trim();
+      if (tokEl && tokEl.dataset.saved === '1') {
+        alert('Mail Bridge già salvato nel Vault. Clicca sul campo token e incollane uno nuovo solo se vuoi sostituirlo.');
+        return;
+      }
+      const token = (tokEl ? tokEl.value : '').trim();
+      if (!url || !url.startsWith('https://')) {
+        alert('Inserisci un URL Mail Bridge valido (es. https://mail-bridge-cliente.subdominio.workers.dev).');
+        return;
+      }
+      if (!token || token.length < 16) {
+        alert('Inserisci un token Mail Bridge valido (minimo 16 caratteri).');
+        return;
+      }
+      if (tokEl) tokEl.value = '';
+      await executeAsyncStep('save-mail-bridge', { url, token });
+    }
+
+    async function provisionMailBridge() {
+      const apiEl = document.getElementById('cfApiToken');
+      const accEl = document.getElementById('cfAccountId');
+      const hostsEl = document.getElementById('cfAllowedHosts');
+      const api_token = (apiEl ? apiEl.value : '').trim();
+      const account_id = (accEl ? accEl.value : '').trim();
+      const allowed_hosts = (hostsEl ? hostsEl.value : '').trim() || 'imap.gmail.com,smtp.gmail.com';
+      if (apiEl) apiEl.value = '';
+      await executeAsyncStep('provision-mail-bridge', { api_token, account_id, allowed_hosts });
     }
 
     async function copyUrlFeedback(btn, url) {

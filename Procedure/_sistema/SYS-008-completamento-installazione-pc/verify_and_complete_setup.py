@@ -204,6 +204,34 @@ def _check_chrome_devtools_mcp() -> bool:
         return False
 
 
+def _check_vault_channels() -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "telegram_bot_configured": False,
+        "mail_bridge_configured": False,
+        "mail_bridge_url": "",
+        "presence_bridge_missing": False,
+    }
+    try:
+        if str(ENGINE_ROOT) not in sys.path:
+            sys.path.insert(0, str(ENGINE_ROOT))
+        from tools import credentials_manager as cm  # type: ignore
+
+        cache = cm.load_secrets_cache() or {}
+        env_map = cache.get("env") if isinstance(cache, dict) else {}
+        if isinstance(env_map, dict):
+            tg_ok = bool(str(env_map.get("TELEGRAM_BOT_TOKEN") or "").strip())
+            b_url = str(env_map.get("MAIL_BRIDGE_URL") or "").strip()
+            b_tok = str(env_map.get("MAIL_BRIDGE_TOKEN") or "").strip()
+            bridge_ok = bool(b_url and b_tok)
+            out["telegram_bot_configured"] = tg_ok
+            out["mail_bridge_configured"] = bridge_ok
+            out["mail_bridge_url"] = b_url
+            out["presence_bridge_missing"] = bool(tg_ok and not bridge_ok)
+    except Exception:
+        pass
+    return out
+
+
 def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
     prog_files = Path(os.environ.get("ProgramFiles", ""))
     prog_x86 = Path(os.environ.get("ProgramFiles(x86)", ""))
@@ -372,6 +400,7 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
             "health": {
                 "sidecar_3016_online": sidecar_online,
             },
+            "channels": _check_vault_channels(),
         },
         "recommended_commands": recommended_commands,
     }

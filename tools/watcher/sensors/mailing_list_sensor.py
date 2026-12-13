@@ -24,8 +24,10 @@ for _p in (str(WATCHER_DIR), str(TOOLS_DIR)):
 
 try:
     from sensors.base import BaseSensor, RawSignal
+    from sensors.scheduled_task_sensor import DEFAULT_PROACTIVE_TZ, _resolve_proactive_now
 except ImportError:
     from .base import BaseSensor, RawSignal
+    from .scheduled_task_sensor import DEFAULT_PROACTIVE_TZ, _resolve_proactive_now
 
 import mailing_list_manager as mlm  # noqa: E402
 import workspace_paths  # noqa: E402
@@ -55,19 +57,21 @@ class MailingListDigestSensor(BaseSensor):
         dry_run: bool = False,
         force: bool = False,
         now_dt: Optional[datetime.datetime] = None,
+        timezone_name: str = DEFAULT_PROACTIVE_TZ,
     ) -> None:
         self.user_root = Path(user_root).resolve()
         self.store = store
         self.dry_run = bool(dry_run)
         self.force = bool(force)
         self._now_override = now_dt
+        self.timezone_name = str(timezone_name or DEFAULT_PROACTIVE_TZ).strip() or DEFAULT_PROACTIVE_TZ
 
     def poll(self) -> Dict[str, Any]:
         cfg = mlm.load_config(self.user_root)
         if not cfg.get("enabled", True):
             return {"signals": [], "diagnostics": {"enabled": False, "emitted": 0}}
 
-        now_dt = self._now_override or datetime.datetime.now()
+        now_dt = self._now_override or _resolve_proactive_now(self.timezone_name)
         today_iso = now_dt.strftime("%Y-%m-%d")
         hh, mm = _parse_hhmm(cfg.get("daily_digest_time"), (18, 0))
         target_dt = now_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)

@@ -1293,14 +1293,14 @@
       </a>
 
       <!-- SCARICA DOCX -->
-      <a id="btn-download" href="#" class="btn-top-icon" download="Documento.docx" title="Scarica copia del file .docx">
+      <a id="btn-download" href="#" class="btn-top-icon" download="Documento.docx" onclick="downloadCurrentDocx(event)" title="Scarica copia del file .docx">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
         </svg>
       </a>
 
       <!-- STAMPA / SALVA PDF -->
-      <button class="btn-top-icon" onclick="window.print()" title="Stampa o salva in PDF A4 nativo">
+      <button class="btn-top-icon" onclick="printCurrentDocx()" title="Stampa o salva in PDF A4 nativo">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>
         </svg>
@@ -2388,10 +2388,14 @@
 
       const url = getApiUrl(`api/docx?file=${encodeURIComponent(filename || currentDocxFilename)}&t=${Date.now()}`);
       try {
-        const response = await fetch(url);
+        const response = await fetch(url, { cache: "no-store" });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const buffer = await response.arrayBuffer();
         await renderDocxBuffer(buffer, filename || currentDocxFilename);
+        if (new URLSearchParams(window.location.search).get("autoprint") === "1" && window.self === window.top && !window._agyAutoPrinted) {
+          window._agyAutoPrinted = true;
+          setTimeout(() => window.print(), 350);
+        }
       } catch (err) {
         console.warn("Fetch fallback:", err.message);
         if (rawDocxBuffer) {
@@ -3319,13 +3323,53 @@
           return;
         }
 
-        if (evType === "file_changed" && (data.file === currentDocxFilename || isSameDocFile(data.file, currentDocxFilename))) {
+        const matchedLocal =
+          data.file === currentDocxFilename ||
+          isSameDocFile(data.file, currentDocxFilename) ||
+          (data.fullPath && isSameDocFile(data.fullPath, currentDocxFilename));
+        if (evType === "file_changed" && matchedLocal) {
           if (!isDirty) {
             showToast("Modifica esterna rilevata: aggiorno...");
             fetchAndRenderDocx(currentDocxFilename);
+          } else {
+            showToast("File aggiornato su disco: salva o ricarica per vedere la nuova versione", "⚠️", 4500);
           }
         }
       } catch (e) {}
+    }
+
+    async function downloadCurrentDocx(event) {
+      if (isGdocMode || !currentDocxFilename) return;
+      if (event) event.preventDefault();
+      try {
+        const resp = await fetch(getApiUrl(`api/copy-downloads?file=${encodeURIComponent(currentDocxFilename)}`));
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok) {
+          showToast(`Salvato in Download: ${data.dest_name || getDocBasename(currentDocxFilename)}`, "✓", 3000);
+          return;
+        }
+      } catch (_) {}
+      const a = document.createElement("a");
+      a.href = getApiUrl(`api/docx?file=${encodeURIComponent(currentDocxFilename)}&download=1`);
+      a.download = getDocBasename(currentDocxFilename) || "Documento.docx";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
+    async function printCurrentDocx() {
+      const isEmbedded = window.self !== window.top || /\/gateway\/v\d+\/sidecars\//i.test(window.location.pathname);
+      if (isEmbedded && !isGdocMode && currentDocxFilename) {
+        try {
+          const resp = await fetch(getApiUrl(`api/print-file?file=${encodeURIComponent(currentDocxFilename)}`));
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok && data.ok) {
+            showToast("Finestra di stampa aperta nel browser...", "🖨️", 3000);
+            return;
+          }
+        } catch (_) {}
+      }
+      window.print();
     }
 
     function initSSE() {

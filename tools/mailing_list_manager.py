@@ -76,6 +76,7 @@ except ImportError:
 DEFAULT_CONFIG: Dict[str, Any] = {
     "schema_version": "1.0",
     "enabled": True,
+    "notify_on_telegram": False,
     "daily_digest_time": "18:00",
     "grace_period_days": 4,
     "max_attempts": 3,

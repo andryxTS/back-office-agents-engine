@@ -277,6 +277,71 @@ def sanitize_text(text: str, secrets_to_redact: Optional[List[str]] = None) -> s
     return out
 
 
+def ensure_kv_namespace(
+    worker_name: str,
+    *,
+    bridge_dir: Optional[Path] = None,
+    env: Optional[Dict[str, str]] = None,
+    runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
+) -> str:
+    """Crea o riusa un KV Namespace dedicato `BRIDGE_STATE_KV_<SLUG>` su Cloudflare."""
+    active_bridge_dir = bridge_dir if bridge_dir is not None else BRIDGE_DIR
+    active_runner = runner if runner is not None else subprocess.run
+    active_env = env if env is not None else os.environ
+    npx_bin = _resolve_npx_executable()
+
+    raw_slug = worker_name[len("mail-bridge-"):] if worker_name.startswith("mail-bridge-") else worker_name
+    slug_token = re.sub(r"[^A-Z0-9]+", "_", raw_slug.upper()).strip("_") or "DEFAULT"
+    kv_title = f"BRIDGE_STATE_KV_{slug_token}"[:64]
+
+    list_proc = active_runner(
+        [npx_bin, "wrangler", "kv", "namespace", "list"],
+        cwd=str(active_bridge_dir),
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=False,
+        env=active_env,
+    )
+    if list_proc.returncode == 0 and list_proc.stdout:
+        clean_list = _ANSI_RE.sub("", list_proc.stdout).strip()
+        m_arr = re.search(r"\[.*\]", clean_list, re.DOTALL)
+        if m_arr:
+            try:
+                items = json.loads(m_arr.group(0))
+                if isinstance(items, list):
+                    for it in items:
+                        if isinstance(it, dict) and str(it.get("title") or "").strip() == kv_title:
+                            found_id = validate_kv_namespace_id(str(it.get("id") or "").strip())
+                            if found_id:
+                                return found_id
+            except Exception:
+                pass
+
+    create_proc = active_runner(
+        [npx_bin, "wrangler", "kv", "namespace", "create", kv_title],
+        cwd=str(active_bridge_dir),
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=False,
+        env=active_env,
+    )
+    combined = _ANSI_RE.sub("", f"{create_proc.stdout or ''}\n{create_proc.stderr or ''}")
+    if create_proc.returncode != 0:
+        raise RuntimeError(
+            f"wrangler kv namespace create {kv_title} fallito (exit {create_proc.returncode}): {combined.strip()}"
+        )
+    m_id = re.search(r'"id"\s*:\s*"([a-zA-Z0-9_-]{8,128})"', combined) or re.search(
+        r'\bid\s*=\s*"([a-zA-Z0-9_-]{8,128})"', combined
+    )
+    if not m_id:
+        raise RuntimeError(
+            f"KV Namespace '{kv_title}' creato ma impossibile estrarre l'ID dall'output di Wrangler: {combined.strip()}"
+        )
+    return validate_kv_namespace_id(m_id.group(1)) or m_id.group(1)
+
+
 def _resolve_npx_executable() -> str:
     if os.name == "nt":
         return shutil.which("npx.cmd") or shutil.which("npx") or "npx.cmd"
@@ -426,6 +491,9 @@ def provision_worker(
     allow_smtp_send: bool = True,
     compatibility_date: str = DEFAULT_COMPATIBILITY_DATE,
     kv_namespace_id: Optional[str] = None,
+    auto_kv: bool = False,
+    skip_vault: bool = False,
+    secret_out_file: Optional[str] = None,
     sync_up: bool = False,
     logout_after: bool = False,
     keep_toml: bool = False,
@@ -445,12 +513,13 @@ def provision_worker(
     worker_name = resolve_worker_name(slug=slug, explicit_name=name)
     validated_hosts = validate_allowed_hosts(allowed_hosts)
     validated_kv_id = validate_kv_namespace_id(kv_namespace_id)
+    toml_kv_preview = validated_kv_id or ("AUTO_KV_PENDING" if (auto_kv and dry_run) else None)
     toml_content = render_wrangler_toml(
         worker_name=worker_name,
         allowed_hosts=validated_hosts,
         allow_smtp_send=allow_smtp_send,
         compatibility_date=compatibility_date,
-        kv_namespace_id=validated_kv_id,
+        kv_namespace_id=toml_kv_preview,
     )
 
     active_env = dict(env if env is not None else os.environ)
@@ -507,6 +576,8 @@ def provision_worker(
             "bridge_url": None,
             "allowed_hosts": validated_hosts,
             "allow_smtp_send": allow_smtp_send,
+            "kv_namespace_id": validated_kv_id,
+            "auto_kv": bool(auto_kv),
             "auth_method": auth_info["method"],
             "account_id_configured": account_id_configured,
             "vault_updated": False,
@@ -515,6 +586,21 @@ def provision_worker(
             "dry_run": True,
             "toml_preview": toml_content,
         }
+
+    if auto_kv and not validated_kv_id:
+        validated_kv_id = ensure_kv_namespace(
+            worker_name,
+            bridge_dir=active_bridge_dir,
+            env=active_env,
+            runner=active_runner,
+        )
+        toml_content = render_wrangler_toml(
+            worker_name=worker_name,
+            allowed_hosts=validated_hosts,
+            allow_smtp_send=allow_smtp_send,
+            compatibility_date=compatibility_date,
+            kv_namespace_id=validated_kv_id,
+        )
 
     npx_bin = _resolve_npx_executable()
     bridge_secret = secrets.token_urlsafe(36)
@@ -591,18 +677,36 @@ def provision_worker(
             )
 
         # 3. Salva nel Vault cifrato in memoria (--portable + --sync-cache + opzionale --sync-up)
-        vault_res = _save_bridge_credentials_to_vault(
-            bridge_url=bridge_url,
-            bridge_secret=bridge_secret,
-            vault_file=vault_file,
-            key=key,
-            key_file=key_file,
-            sync_up=sync_up,
-            drive_folder=drive_folder,
-        )
-        vault_updated = bool(vault_res["vault_updated"])
-        synced_to_drive = bool(vault_res["synced_to_drive"])
-        sync_error = vault_res.get("sync_error")
+        if not skip_vault:
+            vault_res = _save_bridge_credentials_to_vault(
+                bridge_url=bridge_url,
+                bridge_secret=bridge_secret,
+                vault_file=vault_file,
+                key=key,
+                key_file=key_file,
+                sync_up=sync_up,
+                drive_folder=drive_folder,
+            )
+            vault_updated = bool(vault_res["vault_updated"])
+            synced_to_drive = bool(vault_res["synced_to_drive"])
+            sync_error = vault_res.get("sync_error")
+
+        if secret_out_file:
+            out_p = Path(secret_out_file).expanduser().resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(
+                json.dumps(
+                    {
+                        "worker_name": worker_name,
+                        "bridge_url": bridge_url,
+                        "bridge_token": bridge_secret,
+                        "kv_namespace_id": validated_kv_id,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
 
     finally:
         # Pulizia file TOML temporaneo (salvo --keep-toml)
@@ -634,6 +738,7 @@ def provision_worker(
         "exit_code": 0 if ok else 1,
         "worker_name": worker_name,
         "bridge_url": bridge_url,
+        "kv_namespace_id": validated_kv_id,
         "allowed_hosts": validated_hosts,
         "allow_smtp_send": allow_smtp_send,
         "auth_method": auth_info["method"],
@@ -682,6 +787,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--kv-namespace-id",
         default=None,
         help="ID del KV Namespace Cloudflare per binding BRIDGE_STATE_KV (opzionale)",
+    )
+    parser.add_argument(
+        "--auto-kv",
+        action="store_true",
+        help="Crea o riusa automaticamente un KV Namespace dedicato BRIDGE_STATE_KV_<SLUG>",
+    )
+    parser.add_argument(
+        "--no-vault",
+        action="store_true",
+        help="Non aggiorna il Vault locale (utile per provisioning remoto di un cliente dal PC manutentore)",
+    )
+    parser.add_argument(
+        "--secret-out-file",
+        default=None,
+        help="Salva URL e token generati in un file JSON temporaneo (mai stampati su stdout)",
     )
     parser.add_argument(
         "--sync-up",
@@ -756,6 +876,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             allow_smtp_send=allow_smtp,
             compatibility_date=args.compatibility_date,
             kv_namespace_id=args.kv_namespace_id,
+            auto_kv=bool(args.auto_kv),
+            skip_vault=bool(args.no_vault),
+            secret_out_file=args.secret_out_file,
             sync_up=bool(args.sync_up),
             logout_after=bool(args.logout_after),
             keep_toml=bool(args.keep_toml),

@@ -276,6 +276,78 @@ class TestMailingListManager(unittest.TestCase):
 
         self.assertEqual(MailingListDigestSensor(self.ur, now_dt=now_1830 + datetime.timedelta(minutes=20)).poll()["signals"], [])
 
+    def test_newsletter_digest_disabled_on_remote_telegram_by_default(self) -> None:
+        import backoffice_watcher as bw
+        import state_store
+
+        cfg_default = mlm.load_config(self.ur)
+        self.assertFalse(cfg_default.get("notify_on_telegram", False))
+
+        sig = _build_eml_signal(headers={"List-Unsubscribe": "<https://negozio-esempio.it/unsub>"})
+        mlm.ingest_signal(self.ur, sig, skip_online=True)
+
+        now_1830 = datetime.datetime(2026, 12, 10, 18, 30, 0)
+        store_rem = state_store.WatcherStateStore(self.ur / "runtime" / "watcher_remote_test.sqlite")
+        bridge_dir = self.ur / "runtime" / "tg_bridge_test"
+        res_rem = bw.poll_proactive_once(
+            user_root=self.ur,
+            store=store_rem,
+            rules_cfg=rule_engine.DEFAULT_WATCHER_RULES,
+            dry_run=False,
+            no_notify=True,
+            remote_telegram=True,
+            bridge_state_dir=bridge_dir,
+            run_scheduled=False,
+            run_calendar=False,
+            run_digest=True,
+            run_mailing_lists=True,
+            now_dt=now_1830,
+        )
+        self.assertTrue(res_rem["sensors"].get("mailing_list_digest", {}).get("skipped_remote_telegram"))
+        self.assertEqual(res_rem["total_scanned"], 0)
+        self.assertEqual(res_rem["wakeups"], [])
+
+        # On PC (remote_telegram=False) it still emits normally
+        store_pc = state_store.WatcherStateStore(self.ur / "runtime" / "watcher_pc_test.sqlite")
+        res_pc = bw.poll_proactive_once(
+            user_root=self.ur,
+            store=store_pc,
+            rules_cfg=rule_engine.DEFAULT_WATCHER_RULES,
+            dry_run=False,
+            no_notify=True,
+            remote_telegram=False,
+            run_scheduled=False,
+            run_calendar=False,
+            run_digest=False,
+            run_mailing_lists=True,
+            now_dt=now_1830,
+        )
+        self.assertEqual(res_pc["total_scanned"], 1)
+        self.assertEqual(res_pc["results"][0]["source"], "mailing_list_digest")
+
+        # If explicitly opted in via notify_on_telegram=True, remote_telegram can emit
+        cfg_on = mlm.load_config(self.ur)
+        cfg_on["notify_on_telegram"] = True
+        mlm.save_config(self.ur, cfg_on)
+        now_next_day = datetime.datetime(2026, 12, 11, 18, 30, 0)
+        res_rem_on = bw.poll_proactive_once(
+            user_root=self.ur,
+            store=store_rem,
+            rules_cfg=rule_engine.DEFAULT_WATCHER_RULES,
+            dry_run=False,
+            no_notify=True,
+            remote_telegram=True,
+            bridge_state_dir=bridge_dir,
+            run_scheduled=False,
+            run_calendar=False,
+            run_digest=False,
+            run_mailing_lists=True,
+            now_dt=now_next_day,
+        )
+        self.assertEqual(res_rem_on["total_scanned"], 1)
+        self.assertEqual(len(res_rem_on["wakeups"]), 1)
+        self.assertTrue(res_rem_on["wakeups"][0].get("queued_telegram"))
+
     def test_gdpr_draft_disabled_by_default_and_safe_draft_when_enabled(self) -> None:
         sig = _build_eml_signal(headers={"List-Unsubscribe": "<https://negozio-esempio.it/unsub>"})
         rec = mlm.ingest_signal(self.ur, sig, skip_online=True)["record"]

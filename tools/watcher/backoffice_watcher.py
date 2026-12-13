@@ -1536,15 +1536,22 @@ def poll_proactive_once(
 
     if run_digest or run_mailing_lists:
         try:
-            ml_sensor = MailingListDigestSensor(
-                user_root=user_root,
-                store=store,
-                dry_run=dry_run,
-                now_dt=now_dt,
-            )
-            ml_out = ml_sensor.poll()
-            sensor_diags[ml_sensor.sensor_name] = ml_out.get("diagnostics", {})
-            all_signals.extend(ml_out.get("signals") or [])
+            ml_cfg_here = _ml_manager.load_config(user_root)
+            ml_allowed_here = (not remote_telegram) or bool(ml_cfg_here.get("notify_on_telegram", False))
+            if ml_allowed_here:
+                ml_tz_name = str(pro_cfg.get("timezone") or "Europe/Rome").strip() or "Europe/Rome"
+                ml_sensor = MailingListDigestSensor(
+                    user_root=user_root,
+                    store=store,
+                    dry_run=dry_run,
+                    now_dt=now_dt,
+                    timezone_name=ml_tz_name,
+                )
+                ml_out = ml_sensor.poll()
+                sensor_diags[ml_sensor.sensor_name] = ml_out.get("diagnostics", {})
+                all_signals.extend(ml_out.get("signals") or [])
+            else:
+                sensor_diags["mailing_list_digest"] = {"enabled": True, "skipped_remote_telegram": True, "emitted": 0}
         except Exception:
             pass
 
@@ -1687,6 +1694,12 @@ def poll_proactive_once(
                         daemon=True,
                     ).start()
             elif remote_telegram and not dry_run:
+                if (
+                    str(sig.source or "").lower() == "mailing_list_digest"
+                    and not bool(_ml_manager.load_config(user_root).get("notify_on_telegram", False))
+                ):
+                    store.update_wakeup_status(event_id, "skipped_pc_only")
+                    continue
                 ev_row = store.get_event(event_id)
                 if ev_row:
                     direct_ok = False
@@ -5309,6 +5322,20 @@ def cmd_run(
         remote_presence_cache: Dict[str, Any] = {"ts": 0.0, "local_pc_active": False}
         last_cal_events_ref: List[Optional[List[Dict[str, Any]]]] = [None]
         memory_digest_lock = threading.Lock()
+
+        def _is_remote_paused_by_local_pc(now_w: float) -> bool:
+            if not remote_telegram or ignore_presence:
+                return False
+            if (now_w - float(remote_presence_cache.get("ts") or 0.0)) >= 45.0:
+                try:
+                    import email_tool as _et_p  # type: ignore
+
+                    ps = _et_p.bridge_presence_status(owner="local_pc")
+                    remote_presence_cache["ts"] = now_w
+                    remote_presence_cache["local_pc_active"] = bool(ps.get("local_pc_active") is True)
+                except Exception:
+                    remote_presence_cache["ts"] = now_w
+            return bool(remote_presence_cache.get("local_pc_active"))
         if use_sidecar and not remote_telegram and not dry_run:
             try:
                 _cfg_boot_pro = (load_watcher_rules(get_rules_path(user_root)).get("proactive") or {})
@@ -5461,18 +5488,7 @@ def cmd_run(
                 sched_sec = max(15, int(sched_lcfg.get("poll_seconds") or 60))
                 if now_wall - last_sched_wall >= sched_sec:
                     last_sched_wall = now_wall
-                    skip_remote_sched = False
-                    if remote_telegram and not ignore_presence:
-                        if (now_wall - float(remote_presence_cache.get("ts") or 0.0)) >= 45.0:
-                            try:
-                                import email_tool as _et_p  # type: ignore
-
-                                ps = _et_p.bridge_presence_status(owner="local_pc")
-                                remote_presence_cache["ts"] = now_wall
-                                remote_presence_cache["local_pc_active"] = bool(ps.get("local_pc_active") is True)
-                            except Exception:
-                                remote_presence_cache["ts"] = now_wall
-                        skip_remote_sched = bool(remote_presence_cache.get("local_pc_active"))
+                    skip_remote_sched = _is_remote_paused_by_local_pc(now_wall)
                     if remote_telegram and not skip_remote_sched and not dry_run and (now_wall - last_remote_git_pull_wall) >= 300.0:
                         last_remote_git_pull_wall = now_wall
                         try:
@@ -5509,57 +5525,62 @@ def cmd_run(
                 cal_sec = max(60, int(cal_lcfg.get("poll_minutes") or 15) * 60)
                 if now_wall - last_cal_wall >= cal_sec:
                     last_cal_wall = now_wall
-                    try:
-                        cal_res = poll_proactive_once(
-                            user_root=user_root,
-                            store=store,
-                            rules_cfg=cfg_loop,
-                            dry_run=dry_run,
-                            no_notify=remote_telegram,
-                            notify_url=center_url_ref[0],
-                            on_auto_prepare=auto_cb_pro,
-                            remote_telegram=remote_telegram,
-                            bridge_state_dir=bridge_state_dir,
-                            run_scheduled=False,
-                            run_calendar=True,
-                            run_digest=False,
-                            meeting_active=meeting_active_ref[0],
-                        )
-                        meeting_active_ref[0] = bool(cal_res.get("meeting_active"))
-                        if isinstance(cal_res.get("calendar_events"), list):
-                            last_cal_events_ref[0] = cal_res["calendar_events"]
-                        if not meeting_active_ref[0] and not remote_telegram and not dry_run:
-                            _flush_deferred_toasts(store, logger, center_url_ref[0])
-                        _sync_badge()
-                    except Exception as exc:
-                        logger.warning("Errore poll calendar: %s", exc)
+                    if not _is_remote_paused_by_local_pc(now_wall):
+                        try:
+                            cal_res = poll_proactive_once(
+                                user_root=user_root,
+                                store=store,
+                                rules_cfg=cfg_loop,
+                                dry_run=dry_run,
+                                no_notify=remote_telegram,
+                                notify_url=center_url_ref[0],
+                                on_auto_prepare=auto_cb_pro,
+                                remote_telegram=remote_telegram,
+                                bridge_state_dir=bridge_state_dir,
+                                run_scheduled=False,
+                                run_calendar=True,
+                                run_digest=False,
+                                meeting_active=meeting_active_ref[0],
+                            )
+                            meeting_active_ref[0] = bool(cal_res.get("meeting_active"))
+                            if isinstance(cal_res.get("calendar_events"), list):
+                                last_cal_events_ref[0] = cal_res["calendar_events"]
+                            if not meeting_active_ref[0] and not remote_telegram and not dry_run:
+                                _flush_deferred_toasts(store, logger, center_url_ref[0])
+                            _sync_badge()
+                        except Exception as exc:
+                            logger.warning("Errore poll calendar: %s", exc)
             dd_lcfg = pro_loop_cfg.get("daily_digest") if isinstance(pro_loop_cfg.get("daily_digest"), dict) else {}
             sf_lcfg = pro_loop_cfg.get("stale_followups") if isinstance(pro_loop_cfg.get("stale_followups"), dict) else {}
             ml_lcfg = _ml_manager.load_config(user_root)
-            if dd_lcfg.get("enabled", False) or sf_lcfg.get("enabled", False) or ml_lcfg.get("enabled", True):
+            ml_enabled_here = bool(ml_lcfg.get("enabled", True)) and (
+                (not remote_telegram) or bool(ml_lcfg.get("notify_on_telegram", False))
+            )
+            if dd_lcfg.get("enabled", False) or sf_lcfg.get("enabled", False) or ml_enabled_here:
                 if now_wall - last_digest_wall >= 600:
                     last_digest_wall = now_wall
-                    try:
-                        poll_proactive_once(
-                            user_root=user_root,
-                            store=store,
-                            rules_cfg=cfg_loop,
-                            dry_run=dry_run,
-                            no_notify=remote_telegram,
-                            notify_url=center_url_ref[0],
-                            on_auto_prepare=auto_cb_pro,
-                            remote_telegram=remote_telegram,
-                            bridge_state_dir=bridge_state_dir,
-                            run_scheduled=False,
-                            run_calendar=False,
-                            run_digest=bool(dd_lcfg.get("enabled", False) or sf_lcfg.get("enabled", False)),
-                            run_mailing_lists=bool(ml_lcfg.get("enabled", True)),
-                            calendar_events_override=last_cal_events_ref[0],
-                            meeting_active=meeting_active_ref[0],
-                        )
-                        _sync_badge()
-                    except Exception as exc:
-                        logger.warning("Errore poll proactive_digest: %s", exc)
+                    if not _is_remote_paused_by_local_pc(now_wall):
+                        try:
+                            poll_proactive_once(
+                                user_root=user_root,
+                                store=store,
+                                rules_cfg=cfg_loop,
+                                dry_run=dry_run,
+                                no_notify=remote_telegram,
+                                notify_url=center_url_ref[0],
+                                on_auto_prepare=auto_cb_pro,
+                                remote_telegram=remote_telegram,
+                                bridge_state_dir=bridge_state_dir,
+                                run_scheduled=False,
+                                run_calendar=False,
+                                run_digest=bool(dd_lcfg.get("enabled", False) or sf_lcfg.get("enabled", False)),
+                                run_mailing_lists=ml_enabled_here,
+                                calendar_events_override=last_cal_events_ref[0],
+                                meeting_active=meeting_active_ref[0],
+                            )
+                            _sync_badge()
+                        except Exception as exc:
+                            logger.warning("Errore poll proactive_digest: %s", exc)
             kb_lcfg = pro_loop_cfg.get("keep_bidirectional") if isinstance(pro_loop_cfg.get("keep_bidirectional"), dict) else {}
             if kb_lcfg.get("enabled", False) and not remote_telegram and not dry_run:
                 kb_sec = max(300, int(kb_lcfg.get("interval_minutes") or 15) * 60)
@@ -5584,7 +5605,8 @@ def cmd_run(
                         last_triage_wall = now_wall
                         try:
                             if remote_telegram:
-                                _enqueue_remote_triage_batch()
+                                if not _is_remote_paused_by_local_pc(now_wall):
+                                    _enqueue_remote_triage_batch()
                             else:
                                 _run_doubtful_triage_batch()
                         except Exception as exc:
@@ -5771,11 +5793,13 @@ def cmd_run(
 
             def _on_mailing_list_confirm_digest(data: Dict[str, Any]) -> Dict[str, Any]:
                 ev_id_raw = data.get("event_id")
+                ev_id = int(ev_id_raw) if (ev_id_raw is not None and str(ev_id_raw).isdigit()) else None
                 decisions = data.get("decisions") or []
                 cleanup_old = bool(data.get("cleanup_old_emails", False))
                 ml_store = _ml_manager.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=user_root))
                 cfg_ml = _ml_manager.load_config(user_root)
                 approved_ids: List[int] = []
+                decisions_map: Dict[str, str] = {}
                 whitelisted_cnt = 0
                 ignored_cnt = 0
 
@@ -5799,21 +5823,66 @@ def cmd_run(
                                 "added_at": _ml_manager._now_iso(),
                                 "source": "digest",
                             })
+                        decisions_map[str(lid)] = "whitelist"
                         whitelisted_cnt += 1
                     elif choice == "ignore_spam":
                         ml_store.set_status(lid, "ignored_suspicious", auto_spam_move=True, result_note="Segnata come sospetta/ignorata dall'utente.")
+                        decisions_map[str(lid)] = "ignore_spam"
                         ignored_cnt += 1
                     elif choice == "unsubscribe":
                         ml_store.set_status(lid, "approved_queued")
+                        decisions_map[str(lid)] = "unsubscribe"
                         approved_ids.append(lid)
 
                 _ml_manager.save_config(user_root, cfg_ml)
                 ml_store.mark_digest_confirmed(datetime.datetime.now().strftime("%Y-%m-%d"))
-                if ev_id_raw is not None and str(ev_id_raw).isdigit():
-                    store.mark_read(int(ev_id_raw))
+
+                now_iso = _ml_manager._now_iso()
+                has_bg = bool(approved_ids and not dry_run)
+                extra_parts: List[str] = []
+                if whitelisted_cnt:
+                    extra_parts.append(f"{whitelisted_cnt} approvata" if whitelisted_cnt == 1 else f"{whitelisted_cnt} approvate")
+                if ignored_cnt:
+                    extra_parts.append(f"{ignored_cnt} ignorata" if ignored_cnt == 1 else f"{ignored_cnt} ignorate")
+                extra_suffix = f" ({', '.join(extra_parts)})" if extra_parts else ""
+
+                if has_bg:
+                    init_msg = (
+                        f"Disiscrizione in corso per {len(approved_ids)} newsletter{extra_suffix}..."
+                    )
+                else:
+                    if approved_ids:
+                        init_msg = f"Scelte salvate: {len(approved_ids)} newsletter in coda{extra_suffix}."
+                    elif extra_parts:
+                        init_msg = f"Scelte salvate: {', '.join(extra_parts)}."
+                    else:
+                        init_msg = "Nessuna azione da eseguire."
+
+                ml_exec: Dict[str, Any] = {
+                    "status": "running" if has_bg else "completed",
+                    "started_at": now_iso,
+                    "updated_at": now_iso,
+                    "completed_at": None if has_bg else now_iso,
+                    "cleanup_old_emails": cleanup_old,
+                    "decisions": decisions_map,
+                    "approved_count": len(approved_ids),
+                    "whitelisted_count": whitelisted_cnt,
+                    "ignored_count": ignored_cnt,
+                    "processed": 0 if has_bg else len(approved_ids),
+                    "succeeded": 0,
+                    "failed": 0,
+                    "cleaned_old_emails": 0,
+                    "results": [],
+                    "message": init_msg,
+                    "error": None,
+                }
+
+                if ev_id is not None:
+                    store.update_event_payload(ev_id, {"ml_execution": ml_exec})
+                    store.mark_read(ev_id)
                     _sync_badge()
 
-                if approved_ids and not dry_run:
+                if has_bg:
                     def _bg_unsub() -> None:
                         try:
                             res_b = _ml_manager.execute_unsubscribe_batch(
@@ -5823,14 +5892,48 @@ def cmd_run(
                             )
                             ok_n = int(res_b.get("succeeded") or 0)
                             tot_n = int(res_b.get("processed") or len(approved_ids))
-                            if not remote_telegram:
-                                win_notify.send_windows_toast(
-                                    title="Pulizia newsletter completata",
-                                    body=f"Disiscrizione completata su {ok_n} liste su {tot_n}.",
-                                    launch_url=center_url_ref[0],
+                            failed_n = max(0, tot_n - ok_n)
+                            cleaned_n = int(res_b.get("cleaned_old_emails") or 0)
+                            done_iso = _ml_manager._now_iso()
+                            done_msg = f"Completato: disiscrizione riuscita su {ok_n} di {tot_n} newsletter{extra_suffix}."
+                            if cleaned_n > 0:
+                                done_msg += f" {cleaned_n} vecchie email spostate nel Cestino."
+                            if ev_id is not None:
+                                store.update_event_payload(
+                                    ev_id,
+                                    {
+                                        "ml_execution": {
+                                            **ml_exec,
+                                            "status": "completed",
+                                            "updated_at": done_iso,
+                                            "completed_at": done_iso,
+                                            "processed": tot_n,
+                                            "succeeded": ok_n,
+                                            "failed": failed_n,
+                                            "cleaned_old_emails": cleaned_n,
+                                            "results": res_b.get("results") or [],
+                                            "message": done_msg,
+                                            "error": None,
+                                        }
+                                    },
                                 )
                         except Exception as exc_u:
                             logger.warning("Errore esecuzione batch disiscrizione: %s", exc_u)
+                            if ev_id is not None:
+                                err_iso = _ml_manager._now_iso()
+                                store.update_event_payload(
+                                    ev_id,
+                                    {
+                                        "ml_execution": {
+                                            **ml_exec,
+                                            "status": "error",
+                                            "updated_at": err_iso,
+                                            "completed_at": err_iso,
+                                            "message": "Si è verificato un problema durante la disiscrizione.",
+                                            "error": str(exc_u),
+                                        }
+                                    },
+                                )
                     threading.Thread(target=_bg_unsub, daemon=True).start()
 
                 return {
@@ -5838,10 +5941,8 @@ def cmd_run(
                     "approved_count": len(approved_ids),
                     "whitelisted_count": whitelisted_cnt,
                     "ignored_count": ignored_cnt,
-                    "message": (
-                        f"Avviata in background la disiscrizione da {len(approved_ids)} liste"
-                        + (f" ({whitelisted_cnt} approvate, {ignored_cnt} ignorate)." if (whitelisted_cnt or ignored_cnt) else ".")
-                    ),
+                    "ml_execution": ml_exec,
+                    "message": init_msg,
                 }
 
             def _on_mailing_list_trigger_digest() -> Dict[str, Any]:

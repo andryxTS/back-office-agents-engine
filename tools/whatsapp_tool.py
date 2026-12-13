@@ -10,6 +10,9 @@ Comandi CLI:
   chats       Elenca le chat recenti o filtra per --query
   transcript  Estrae il transcript di una chat (--today | --days N | --since YYYY-MM-DD | --export-audio DIR)
   search      Cerca testo nei messaggi di una chat o delle chat recenti
+  draft       Prepara una bozza sicura su WhatsApp Web senza mai inviare
+  send        Invia un messaggio (richiede --confirm-send o invio diretto abilitato)
+  dispatch    Comando unico 1-call: legge send_policy.json, invia se diretto+inequivocabile o prepara bozza
 """
 
 import argparse
@@ -30,12 +33,20 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(TOOLS_DIR)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+if TOOLS_DIR not in sys.path:
+    sys.path.insert(0, TOOLS_DIR)
+
 CHROME_TOOL = os.path.join(TOOLS_DIR, "chrome_backoffice.py")
 CDP_SCRIPT = os.path.join(TOOLS_DIR, "whatsapp_cdp.cjs")
 WHATSAPP_URL = "https://web.whatsapp.com"
 DEFAULT_PORT = 9223
 IDLE_STOP_MINUTES = 10
 NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
@@ -120,6 +131,7 @@ def enforce_chrome_hidden(
     only_if_offscreen: bool = False,
     idle_stop_minutes: Optional[float] = None,
     armed_by: str = "whatsapp_tool",
+    wait: bool = False,
 ) -> None:
     args = ["hide", "--port", str(int(port))]
     if only_if_offscreen:
@@ -127,7 +139,29 @@ def enforce_chrome_hidden(
     if idle_stop_minutes is not None and float(idle_stop_minutes) > 0:
         args.extend(["--idle-stop", str(idle_stop_minutes), "--armed-by", armed_by])
     try:
-        run_chrome_tool(args, timeout=12)
+        if wait:
+            run_chrome_tool(args, timeout=12)
+        else:
+            cmd = [sys.executable, CHROME_TOOL, *args]
+            if sys.platform == "win32":
+                creationflags = NO_WINDOW_FLAGS | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                    close_fds=True,
+                )
+            else:
+                subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                    close_fds=True,
+                )
     except Exception:
         pass
 
@@ -581,6 +615,8 @@ def cmd_draft(args: argparse.Namespace) -> int:
             )
 
     res["sent"] = False
+    pol = _check_whatsapp_send_policy()
+    res["send_policy"] = _format_send_policy_payload(pol)
     if not res.get("logged_in"):
         res["action_required"] = f"Sessione WhatsApp non collegata. Esegui `python tools/whatsapp_tool.py login --port {port}`."
         print_json(res)
@@ -591,9 +627,12 @@ def cmd_draft(args: argparse.Namespace) -> int:
 
 def _check_whatsapp_send_policy() -> Dict[str, Any]:
     try:
-        from tools import send_policy_manager as spm
+        try:
+            import send_policy_manager as spm  # type: ignore
+        except ImportError:
+            from tools import send_policy_manager as spm  # type: ignore
         return spm.get_channel_policy("whatsapp")
-    except Exception:
+    except Exception as exc:
         return {
             "channel": "whatsapp",
             "label": "WhatsApp",
@@ -603,7 +642,37 @@ def _check_whatsapp_send_policy() -> Dict[str, Any]:
             "max_prompts": 5,
             "should_offer_auto_send": False,
             "suggested_hint": None,
+            "policy_error": str(exc),
         }
+
+
+def _format_send_policy_payload(pol: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "channel": "whatsapp",
+        "require_confirmation": bool(pol.get("require_confirmation", True)),
+        "should_offer_auto_send": bool(pol.get("should_offer_auto_send", False)),
+        "prompt_count": int(pol.get("prompt_count") or 0),
+        "max_prompts": int(pol.get("max_prompts") or 5),
+        "suggested_hint": pol.get("suggested_hint"),
+    }
+    if pol.get("policy_error"):
+        out["policy_error"] = pol["policy_error"]
+    return out
+
+
+def _maybe_record_whatsapp_prompt(pol: Dict[str, Any], no_record_prompt: bool = False) -> Dict[str, Any]:
+    out = _format_send_policy_payload(pol)
+    if pol.get("should_offer_auto_send") and not no_record_prompt:
+        try:
+            try:
+                import send_policy_manager as spm  # type: ignore
+            except ImportError:
+                from tools import send_policy_manager as spm  # type: ignore
+            spm.record_auto_send_prompt("whatsapp")
+            out["prompt_recorded"] = True
+        except Exception as exc:
+            out["prompt_record_error"] = str(exc)
+    return out
 
 
 def cmd_send(args: argparse.Namespace) -> int:
@@ -625,8 +694,9 @@ def cmd_send(args: argparse.Namespace) -> int:
         print_json({"ok": False, "sent": False, "error": "Specifica --text oppure --text-file con il testo del messaggio."})
         return 1
 
+    confirm_send = bool(getattr(args, "confirm_send", False))
     pol = _check_whatsapp_send_policy()
-    if pol.get("require_confirmation", True) and not getattr(args, "confirm_send", False):
+    if pol.get("require_confirmation", True) and not confirm_send:
         print_json(
             {
                 "ok": False,
@@ -645,6 +715,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     ensure_chrome_hidden(port)
     cancel_chrome_idle_stop(port)
 
+    guard_ambiguous = bool(not confirm_send and not args.chat_id and not args.phone)
     rc = 1
     res: Dict[str, Any] = {}
     try:
@@ -656,6 +727,7 @@ def cmd_send(args: argparse.Namespace) -> int:
                 "chatId": args.chat_id,
                 "phone": args.phone,
                 "text": text_val,
+                "guardAmbiguousRecipient": guard_ambiguous,
             },
             timeout=45,
         )
@@ -667,18 +739,129 @@ def cmd_send(args: argparse.Namespace) -> int:
             armed_by="whatsapp_tool",
         )
 
-    res["send_policy"] = {
-        "channel": "whatsapp",
-        "require_confirmation": bool(pol.get("require_confirmation", True)),
-        "should_offer_auto_send": bool(pol.get("should_offer_auto_send", False)),
-        "prompt_count": int(pol.get("prompt_count") or 0),
-        "max_prompts": int(pol.get("max_prompts") or 5),
-        "suggested_hint": pol.get("suggested_hint"),
-    }
+    if res.get("blocked_reason") == "ambiguous_recipient":
+        res["sent"] = False
+        res["needs_confirmation"] = True
+        res["confirmation_reason"] = "ambiguous_recipient"
+        res["send_policy"] = _format_send_policy_payload(pol)
+        print_json(res)
+        return 0
+
+    if rc == 0 and res.get("ok") and res.get("sent") and confirm_send:
+        res["send_policy"] = _maybe_record_whatsapp_prompt(
+            pol,
+            no_record_prompt=bool(getattr(args, "no_record_prompt", False)),
+        )
+    else:
+        res["send_policy"] = _format_send_policy_payload(pol)
+
     if not res.get("logged_in"):
         res["action_required"] = f"Sessione WhatsApp non collegata. Esegui `python tools/whatsapp_tool.py login --port {port}`."
         print_json(res)
         return 1
+    print_json(res)
+    return 0 if rc == 0 and res.get("ok") else 1
+
+
+def cmd_dispatch(args: argparse.Namespace) -> int:
+    """Comando unico 1-call: legge send_policy.json, invia se consentito e inequivocabile oppure prepara bozza."""
+    port = args.port
+    if not args.chat and not args.chat_id and not args.phone:
+        print_json({"ok": False, "sent": False, "error": "Specifica --chat, --chat-id oppure --phone."})
+        return 1
+
+    text_val = args.text or ""
+    if args.text_file:
+        try:
+            with open(args.text_file, "r", encoding="utf-8") as fh:
+                text_val = fh.read()
+        except OSError as exc:
+            print_json({"ok": False, "sent": False, "error": f"Impossibile leggere --text-file: {exc}"})
+            return 1
+    if not str(text_val).strip():
+        print_json({"ok": False, "sent": False, "error": "Specifica --text oppure --text-file con il testo del messaggio."})
+        return 1
+
+    confirm_send = bool(getattr(args, "confirm_send", False))
+    show_win = bool(getattr(args, "show", False))
+    pol = _check_whatsapp_send_policy()
+    if confirm_send:
+        cdp_action = "send"
+        guard_ambiguous = False
+    elif pol.get("require_confirmation", True):
+        cdp_action = "draft"
+        guard_ambiguous = False
+    else:
+        cdp_action = "send"
+        guard_ambiguous = bool(not args.chat_id and not args.phone)
+
+    was_running = is_cdp_running(port)
+    ensure_chrome_hidden(port)
+    cancel_chrome_idle_stop(port)
+
+    rc = 1
+    res: Dict[str, Any] = {}
+    try:
+        rc, res = run_node_cdp(
+            {
+                "action": cdp_action,
+                "port": port,
+                "chat": args.chat,
+                "chatId": args.chat_id,
+                "phone": args.phone,
+                "text": text_val,
+                "guardAmbiguousRecipient": guard_ambiguous,
+            },
+            timeout=45,
+        )
+        if cdp_action == "draft" and show_win:
+            show_args = ["show", "--port", str(port), "--url", WHATSAPP_URL]
+            if getattr(args, "dock", False):
+                show_args.append("--dock")
+            show_rc, show_res = run_chrome_tool(show_args, timeout=15)
+            res["window_shown"] = show_rc == 0
+            res["show_details"] = show_res
+        elif cdp_action == "draft":
+            res["window_shown"] = False
+    finally:
+        if not (cdp_action == "draft" and show_win):
+            enforce_chrome_hidden(
+                port,
+                only_if_offscreen=was_running,
+                idle_stop_minutes=IDLE_STOP_MINUTES,
+                armed_by="whatsapp_tool",
+            )
+
+    if not res.get("logged_in"):
+        res["send_policy"] = _format_send_policy_payload(pol)
+        res["action_required"] = f"Sessione WhatsApp non collegata. Esegui `python tools/whatsapp_tool.py login --port {port}`."
+        print_json(res)
+        return 1
+
+    if cdp_action == "draft":
+        res["sent"] = False
+        res["needs_confirmation"] = True
+        res["confirmation_reason"] = "require_confirmation"
+        res["send_policy"] = _format_send_policy_payload(pol)
+        print_json(res)
+        return 0 if rc == 0 and res.get("ok") else 1
+
+    if res.get("blocked_reason") == "ambiguous_recipient":
+        res["sent"] = False
+        res["needs_confirmation"] = True
+        res["confirmation_reason"] = "ambiguous_recipient"
+        res["send_policy"] = _format_send_policy_payload(pol)
+        print_json(res)
+        return 0
+
+    res["needs_confirmation"] = False
+    if rc == 0 and res.get("ok") and res.get("sent") and confirm_send:
+        res["send_policy"] = _maybe_record_whatsapp_prompt(
+            pol,
+            no_record_prompt=bool(getattr(args, "no_record_prompt", False)),
+        )
+    else:
+        res["send_policy"] = _format_send_policy_payload(pol)
     print_json(res)
     return 0 if rc == 0 and res.get("ok") else 1
 
@@ -773,8 +956,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_sd.add_argument("--text", type=str, default=None, help="Testo del messaggio da inviare.")
     p_sd.add_argument("--text-file", type=str, default=None, help="Percorso file UTF-8 contenente il testo del messaggio.")
     p_sd.add_argument("--confirm-send", action="store_true", help="Conferma esplicita dell'utente per invio reale.")
+    p_sd.add_argument("--no-record-prompt", action="store_true", help="Non registrare automaticamente il promemoria invio diretto.")
     p_sd.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_sd.set_defaults(func=cmd_send)
+
+    p_dp = sub.add_parser("dispatch", help="Comando unico 1-call: rispetta send_policy.json e guardrail nomi parziali (invia o prepara bozza).")
+    p_dp.add_argument("--chat", type=str, default=None, help="Nome o parte del nome contatto/gruppo.")
+    p_dp.add_argument("--chat-id", type=str, default=None, help="ID chat esatto (@lid, @c.us, @g.us).")
+    p_dp.add_argument("--phone", type=str, default=None, help="Numero di telefono destinatario (es. 39335...).")
+    p_dp.add_argument("--text", type=str, default=None, help="Testo del messaggio.")
+    p_dp.add_argument("--text-file", type=str, default=None, help="Percorso file UTF-8 contenente il testo del messaggio.")
+    p_dp.add_argument("--confirm-send", action="store_true", help="Conferma esplicita dell'utente per invio reale.")
+    p_dp.add_argument("--show", action="store_true", help="Mostra finestra se viene preparata una bozza (solo su richiesta utente).")
+    p_dp.add_argument("--dock", action="store_true", help="Affianca con Antigravity Dock (con --show).")
+    p_dp.add_argument("--no-record-prompt", action="store_true", help="Non registrare automaticamente il promemoria invio diretto.")
+    p_dp.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_dp.set_defaults(func=cmd_dispatch)
 
     return parser
 
