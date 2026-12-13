@@ -1496,6 +1496,15 @@ function Invoke-WizardStep {
                 }
             }
         }
+        'open-github-login' {
+            $ghLoginUrl = 'https://github.com/login'
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata: $ghLoginUrl"
+            } else {
+                Start-Process $ghLoginUrl
+                Add-JobLog -LogList $logs -Message "Aperta pagina GitHub Login: scegli 'Continue with Google' con l'account Google del cliente per accedere o creare l'account."
+            }
+        }
         'open-user-github-new' {
             $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
             $rName = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['repo_name'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.repo_name)) {

@@ -853,10 +853,11 @@
           <input type="checkbox" ${gmailSaved || localStorage.getItem('bo_chk_gapppass') === '1' ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_gapppass', this.checked ? '1' : '0')" />
           <div style="flex:1;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <div class="check-title">5h. (Solo se usa @gmail.com) Password per le app Gmail (notifiche email)</div>
-              <span class="pill ${gmailSaved ? 'ok' : 'info'}">${gmailSaved ? 'Salvata nel Vault' : 'Opz. Gmail'}</span>
+              <div class="check-title">5h. (Facoltativo — solo se usa @gmail.com) Password per le app Gmail</div>
+              <span class="pill ${gmailSaved ? 'ok' : 'info'}">${gmailSaved ? 'Salvata nel Vault' : 'Facoltativo'}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
+              <em>Facoltativo: se il cliente non usa <code>@gmail.com</code>, ignora questo punto — non blocca il semaforo verde.</em><br/>
               1. Apri direttamente <code>myaccount.google.com/apppasswords</code> <em>(controlla in alto a destra di essere sull'account Gmail giusto; solo se Google dice che l'impostazione non è disponibile, attiva prima la Verifica in 2 passaggi su <code>myaccount.google.com/security</code>)</em>.<br/>
               2. Scrivi come nome app <strong>BackOffice</strong> e clicca <strong>Crea</strong>: copia la <strong>password da 16 caratteri</strong>.<br/>
               3. Incollala qui sotto: verrà cifrata nel Vault locale e usata automaticamente da Email Watcher e Antigravity (senza mai doverla incollare in chat).
@@ -908,13 +909,15 @@
               <span class="pill ${ugOk ? 'ok' : 'warn'}">${ugOk ? 'Configurato' : 'Obbligatorio'}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
-              Senza il repository privato <code>${ugRepoName}</code> su GitHub del cliente, Antigravity Remote non può accedere a profilo, procedure e Vault cifrato.
+              Senza il repository privato <code>${ugRepoName}</code> su GitHub del cliente, Antigravity Remote non può accedere a profilo, procedure e Vault cifrato.<br/>
+              <strong>0.</strong> Se il cliente non ha ancora un account GitHub, clicca <strong>0. Accedi / Crea Account GitHub (con Google)</strong> → scegli <strong>Continue with Google</strong> con l'account Google del cliente, scegli uno username e inseriscilo qui sotto. Poi segui i passaggi 1 → 4.
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
               <input id="ghUserOwner" type="text" placeholder="Username GitHub cliente (es. elisa-rossi)" value="${ugOwnerVal}" oninput="localStorage.setItem('bo_gh_owner', this.value)" style="flex:1;min-width:210px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
               <span class="path-chip">${ugRepoName}</span>
             </div>
             <div class="actions-bar" style="margin-top:8px;">
+              <button class="btn btn-sec btn-sm" onclick="openGithubLogin()">0. Accedi / Crea Account GitHub (con Google)</button>
               <button class="btn btn-sec btn-sm" onclick="openUserGithubNew()">1. Crea Repo Privato su GitHub</button>
               <button class="btn btn-sec btn-sm" onclick="setupUserGithubSsh()">2. Genera &amp; Copia Deploy Key (RW)</button>
               <button class="btn btn-sec btn-sm" onclick="openUserDeployKeys()">Apri Deploy Keys (spunta Allow write access)</button>
@@ -1093,6 +1096,10 @@
       if (res && res.ok) {
         localStorage.setItem('bo_chk_tgbot', '1');
       }
+    }
+
+    async function openGithubLogin() {
+      await executeAsyncStep('open-github-login', {});
     }
 
     async function openUserGithubNew() {
