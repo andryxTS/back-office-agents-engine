@@ -270,7 +270,10 @@
       <span>5. Configura Antigravity</span><span id="dot5" class="dot"></span>
     </button>
     <button class="nav-item" onclick="showStep(6)">
-      <span>6. Prima Chat &amp; Onboarding</span><span id="dot6" class="dot"></span>
+      <span>6. Backup GitHub &amp; Remoto</span><span id="dot6" class="dot"></span>
+    </button>
+    <button class="nav-item" onclick="showStep(7)">
+      <span>7. Prima Chat &amp; Onboarding</span><span id="dot7" class="dot"></span>
     </button>
     <div class="sidebar-footer">
       <button class="btn btn-sec" onclick="refreshState()">Aggiorna Stato</button>
@@ -391,12 +394,26 @@
           <button class="btn btn-sec" onclick="refreshState()">Ricontrolla Impostazioni</button>
         </div>
         <div class="step-nav-footer">
-          <button class="btn" onclick="showStep(6)">Prossimo Step: Prima Chat &amp; Onboarding →</button>
+          <button class="btn btn-sec" onclick="showStep(6)">Prossimo Step: Backup GitHub &amp; Remoto →</button>
         </div>
       </div>
     </section>
 
     <section id="step6" class="step-panel">
+      <div class="card">
+        <div class="callout">
+          <strong>Perché serve questo passaggio (OBBLIGATORIO per Antigravity Remote e Bot Telegram):</strong><br/>
+          Il repository privato su GitHub del cliente salva profilo, procedure e Vault cifrato (<code>secrets.enc</code>) e permette ad Antigravity Remote di lavorarci in sicurezza. Segui i 5 passaggi nell'ordine: i pulsanti aprono automaticamente GitHub nel browser.
+        </div>
+        <div id="githubRemoteFlow">Caricamento stato GitHub...</div>
+        <div class="step-nav-footer">
+          <button class="btn btn-sec" onclick="showStep(5)">← Torna a Step 5</button>
+          <button class="btn btn-sec" onclick="showStep(7)">Prossimo Step: Prima Chat &amp; Onboarding →</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="step7" class="step-panel">
       <div class="card">
         <div id="healthList">Caricamento stato...</div>
         <div class="callout" style="margin-top:12px;">
@@ -435,8 +452,9 @@
       2: ['2. Repository & Profilo', 'Clona il repository Engine pubblico (HTTPS, branch release) e crea il repository utente.'],
       3: ['3. Dipendenze & Build', 'Installa pacchetti Python, sidecar Node, Playwright JS e pre-scarica il modello ONNX.'],
       4: ['4. Integrazioni Windows', 'Regole globali, avvio automatico anteprima documenti, AHK Dock, Tray, Menu Contestuale e Auto-Update.'],
-      5: ['5. Configura Antigravity', 'Checklist guidata: impostazioni Antigravity, plugin Google, App Password Gmail, Bot Telegram e repository GitHub privato obbligatorio per Antigravity Remote.'],
-      6: ['6. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, App Password Gmail, canali e smoke test).']
+      5: ['5. Configura Antigravity', 'Checklist guidata: login, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, MCP browser, plugin Google, Gmail (facoltativo), WhatsApp/Telegram.'],
+      6: ['6. Backup GitHub & Remoto', 'Crea il repository privato su GitHub del cliente, collega la Deploy Key RW, esegui il primo push, attiva Auto-Sync 3h e copia il Setup Script per Antigravity Remote.'],
+      7: ['7. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, canali, Staffetta Remote e smoke test).']
     };
 
     const ONBOARDING_PROMPT =
@@ -551,7 +569,6 @@
       const h = st.health || {};
       const chk = (k) => localStorage.getItem('bo_chk_' + k) === '1';
       const ug = st.user_github || {};
-      const step5kOk = !!(ug.remote_url && ug.autosync_task);
       const step5Ok = !!(
         chk('login') &&
         chk('proj') &&
@@ -564,20 +581,23 @@
         chk('projfilter') &&
         chk('models') &&
         w.chrome_devtools_mcp &&
-        w.suite_plugins_enabled &&
-        step5kOk
+        w.suite_plugins_enabled
       );
-      const step6Ok = !!(
+      const step6Ok = !!(ug.ssh_key_ok && ug.remote_url && ug.first_push_ok && ug.autosync_task);
+      const promptCopied = localStorage.getItem('bo_step7_prompt_copied') === '1' || localStorage.getItem('bo_step6_prompt_copied') === '1';
+      const step7Ok = !!(
         lastStepBaseOk.s1 &&
         lastStepBaseOk.s2 &&
         lastStepBaseOk.s3 &&
         lastStepBaseOk.s4 &&
         step5Ok &&
+        step6Ok &&
         h.sidecar_3016_online &&
-        localStorage.getItem('bo_step6_prompt_copied') === '1'
+        promptCopied
       );
       setDot('dot5', step5Ok ? 'ok' : 'warn');
       setDot('dot6', step6Ok ? 'ok' : 'warn');
+      setDot('dot7', step7Ok ? 'ok' : 'warn');
     }
 
     function onGuideCheck(key, checked) {
@@ -724,9 +744,12 @@
       const tgSaved = !!v.telegram_bot_token_saved;
       const gmailAddrVal = (localStorage.getItem('bo_gmail_addr') || v.gmail_email || '').replace(/"/g, '&quot;');
       const ug = st.user_github || {};
-      const ugRepoName = ug.repo_name || 'back-office-utente-azienda';
+      const ugRepoName = (localStorage.getItem('bo_gh_repo_name') || ug.github_repo_name || ug.repo_name || 'back-office-utente-azienda').replace(/"/g, '&quot;');
       const ugOwnerVal = (localStorage.getItem('bo_gh_owner') || ug.github_owner || '').replace(/"/g, '&quot;');
-      const ugOk = !!(ug.remote_url && ug.autosync_task);
+      const ghCreatedOk = !!(ug.first_push_ok || localStorage.getItem('bo_chk_gh_created') === '1');
+      const keyReadyOk = !!(ug.ssh_key_ok && ug.remote_url);
+      const pushAndSyncOk = !!(ug.first_push_ok && ug.autosync_task);
+      const remoteCopiedOk = localStorage.getItem('bo_chk_remote_setup_copied') === '1';
 
       document.getElementById('agyChecklist').innerHTML = `
         <div class="guide-item">
@@ -901,35 +924,103 @@
             </div>
           </div>
         </div>
-        <div class="guide-item" style="border-color:#93c5fd;background:#eff6ff;">
-          <input type="checkbox" ${ugOk ? 'checked' : ''} disabled />
+      `;
+
+      document.getElementById('githubRemoteFlow').innerHTML = `
+        <div class="guide-item">
           <div style="flex:1;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <div class="check-title">5k. Repository GitHub Privato Utente, Auto-Sync 3h &amp; Setup Script Remoto (OBBLIGATORIO per Antigravity Remote e Bot Telegram)</div>
-              <span class="pill ${ugOk ? 'ok' : 'warn'}">${ugOk ? 'Configurato' : 'Obbligatorio'}</span>
+              <div class="check-title">6.1 Account GitHub del Cliente &amp; Nome Repository</div>
+              <span class="pill ${ugOwnerVal ? 'ok' : 'warn'}">${ugOwnerVal ? 'Username inserito ✓' : 'Da compilare'}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
-              Senza il repository privato <code>${ugRepoName}</code> su GitHub del cliente, Antigravity Remote non può accedere a profilo, procedure e Vault cifrato.<br/>
-              <strong>0.</strong> Se il cliente non ha ancora un account GitHub, clicca <strong>0. Accedi / Crea Account GitHub (con Google)</strong> → scegli <strong>Continue with Google</strong> con l'account Google del cliente, scegli uno username e inseriscilo qui sotto. Poi segui i passaggi 1 → 4.
-            </div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
-              <input id="ghUserOwner" type="text" placeholder="Username GitHub cliente (es. elisa-rossi)" value="${ugOwnerVal}" oninput="localStorage.setItem('bo_gh_owner', this.value)" style="flex:1;min-width:210px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
-              <span class="path-chip">${ugRepoName}</span>
+              Se il cliente non ha ancora un account GitHub, clicca il pulsante qui sotto (si apre automaticamente nel browser), scegli <strong>Continue with Google</strong> con l'account Google del cliente, scegli uno username e incollalo qui sotto.<br/>
+              Il nome del repository è precompilato ma modificabile (puoi lasciare quello proposto o cambiarlo liberamente).
             </div>
             <div class="actions-bar" style="margin-top:8px;">
-              <button class="btn btn-sec btn-sm" onclick="openGithubLogin()">0. Accedi / Crea Account GitHub (con Google)</button>
-              <button class="btn btn-sec btn-sm" onclick="openUserGithubNew()">1. Crea Repo Privato su GitHub</button>
-              <button class="btn btn-sec btn-sm" onclick="setupUserGithubSsh()">2. Genera &amp; Copia Deploy Key (RW)</button>
-              <button class="btn btn-sec btn-sm" onclick="openUserDeployKeys()">Apri Deploy Keys (spunta Allow write access)</button>
-              <button class="btn btn-sm" onclick="pushAndAutosyncUserRepo()">3. Verifica SSH, Primo Push &amp; Auto-Sync (3h)</button>
-              <button class="btn btn-sec btn-sm" onclick="copyRemoteSetupScript()">4. Copia Setup Script Antigravity Remote</button>
+              <button class="btn btn-sec btn-sm" onclick="openGithubLogin()">Apri GitHub (Accedi / Crea con Google)</button>
             </div>
-            <div class="check-meta" style="margin-top:6px;">
-              Deploy Key RW: <strong>${ug.ssh_key_ok ? 'Pronta' : 'Da generare'}</strong> ·
-              Remote origin: <strong>${ug.remote_url ? 'Configurato' : 'Mancante'}</strong> ·
-              Auto-Sync 3h: <strong>${ug.autosync_task ? 'Attivo' : 'Da attivare'}</strong>
+            <div class="form-grid" style="margin-top:10px;margin-bottom:0;">
+              <div>
+                <label for="ghUserOwner">Username GitHub cliente</label>
+                <input id="ghUserOwner" type="text" placeholder="es. elisa-rossi" value="${ugOwnerVal}" oninput="localStorage.setItem('bo_gh_owner', this.value)" />
+              </div>
+              <div>
+                <label for="ghRepoName">Nome Repository Privato (modificabile)</label>
+                <input id="ghRepoName" type="text" placeholder="back-office-utente-azienda" value="${ugRepoName}" oninput="localStorage.setItem('bo_gh_repo_name', this.value)" />
+              </div>
             </div>
-            ${ug.ssh_pubkey ? `<div class="check-meta" style="margin-top:6px;word-break:break-all;font-family:Consolas,monospace;background:#fff;padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;">${ug.ssh_pubkey}</div>` : ''}
+          </div>
+        </div>
+
+        <div class="guide-item">
+          <input type="checkbox" ${ghCreatedOk ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_gh_created', this.checked ? '1' : '0'); refreshState();" />
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">6.2 Crea il Repository Privato Vuoto su GitHub</div>
+              <span class="pill ${ghCreatedOk ? 'ok' : 'warn'}">${ghCreatedOk ? 'Fatto ✓' : 'Da fare'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              Clicca il pulsante qui sotto: apre automaticamente GitHub con nome repository e <strong>Private</strong> già selezionati. Lascia vuoti README / .gitignore / License e clicca <strong>Create repository</strong>, poi spunta la casella a sinistra.
+            </div>
+            <div class="actions-bar" style="margin-top:8px;">
+              <button class="btn btn-sec btn-sm" onclick="openUserGithubNew()">Apri Pagina "Crea Repo Privato" su GitHub</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="guide-item">
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">6.3 Genera Chiave di Accesso (Deploy Key RW) e Incollala su GitHub</div>
+              <span class="pill ${keyReadyOk ? 'ok' : 'warn'}">${keyReadyOk ? 'Chiave pronta ✓' : 'Da fare'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              1. Clicca <strong>1. Genera &amp; Copia Chiave RW</strong> (genera la chiave sul PC, collega il repository e la copia già negli appunti).<br/>
+              2. Clicca <strong>2. Apri Deploy Keys su GitHub</strong> (apre automaticamente la pagina <em>Settings → Deploy keys</em> del repository).<br/>
+              3. Su GitHub clicca <strong>Add deploy key</strong> → Titolo <code>BackOffice PC</code> → incolla (<code>Ctrl+V</code>) in <strong>Key</strong> → <strong>SPUNTA "Allow write access"</strong> → clicca <strong>Add key</strong>.
+            </div>
+            <div class="actions-bar" style="margin-top:8px;">
+              <button class="btn btn-sec btn-sm" onclick="setupUserGithubSsh()">1. Genera &amp; Copia Chiave RW</button>
+              <button class="btn btn-sec btn-sm" onclick="openUserDeployKeys()">2. Apri Deploy Keys su GitHub</button>
+              ${ug.ssh_pubkey ? `<button class="btn btn-sec btn-sm" onclick="copyText('${ug.ssh_pubkey.replace(/'/g, "\\'")}')">Ricopia Chiave</button>` : ''}
+            </div>
+            ${ug.ssh_pubkey ? `<div class="check-meta" style="margin-top:6px;word-break:break-all;font-family:Consolas,monospace;background:#f8fafc;padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;">${ug.ssh_pubkey}</div>` : ''}
+          </div>
+        </div>
+
+        <div class="guide-item">
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">6.4 Testa Connessione, Primo Push &amp; Auto-Sync (3h)</div>
+              <span class="pill ${pushAndSyncOk ? 'ok' : 'warn'}">${pushAndSyncOk ? 'Completato ✓' : 'Da fare'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              Con un clic verifica la chiave SSH su GitHub, converte il Vault in formato portabile, esegue il primo push dei dati utente e attiva il backup automatico ogni 3 ore.
+            </div>
+            <div class="actions-bar" style="margin-top:8px;">
+              <button class="btn" onclick="pushAndAutosyncUserRepo()">Testa Connessione, Fai Primo Push &amp; Attiva Auto-Sync (3h)</button>
+            </div>
+            <div class="check-meta" style="margin-top:8px;">
+              Remote origin: <strong>${ug.remote_url ? 'Configurato ✓' : 'Mancante'}</strong> ·
+              Primo Push su GitHub: <strong>${ug.first_push_ok ? 'Eseguito ✓' : 'Da eseguire'}</strong> ·
+              Auto-Sync 3h: <strong>${ug.autosync_task ? 'Attivo ✓' : 'Da attivare'}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="guide-item">
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">6.5 Setup Script per Antigravity Remote (1 Clic)</div>
+              <span class="pill ${remoteCopiedOk ? 'ok' : 'info'}">${remoteCopiedOk ? 'Copiato ✓' : 'Pronto'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              Copia negli appunti lo script di avvio automatico (include clone HTTPS dell'Engine pubblico e sblocco sicuro del Vault) da incollare in <em>Antigravity Remote → Project Settings → Environment → Setup script</em>.
+            </div>
+            <div class="actions-bar" style="margin-top:8px;">
+              <button class="btn btn-sec btn-sm" onclick="copyRemoteSetupScript()">Copia Setup Script negli Appunti</button>
+            </div>
           </div>
         </div>
       `;
@@ -1103,43 +1194,59 @@
     }
 
     async function openUserGithubNew() {
+      const repoEl = document.getElementById('ghRepoName');
       const ug = (lastState && lastState.user_github) || {};
-      await executeAsyncStep('open-user-github-new', { repo_name: ug.repo_name || '' });
+      const repoName = (repoEl ? repoEl.value : '').trim() || ug.github_repo_name || ug.repo_name || '';
+      if (repoName) localStorage.setItem('bo_gh_repo_name', repoName);
+      await executeAsyncStep('open-user-github-new', { repo_name: repoName });
     }
 
     async function setupUserGithubSsh() {
       const ownerEl = document.getElementById('ghUserOwner');
+      const repoEl = document.getElementById('ghRepoName');
       const owner = (ownerEl ? ownerEl.value : '').trim();
+      const ug = (lastState && lastState.user_github) || {};
+      const repoName = (repoEl ? repoEl.value : '').trim() || ug.github_repo_name || ug.repo_name || '';
       if (!owner) {
-        alert('Inserisci prima lo username GitHub del cliente.');
+        alert('Inserisci prima lo username GitHub del cliente nel passo 6.1.');
         return;
       }
       localStorage.setItem('bo_gh_owner', owner);
-      const ug = (lastState && lastState.user_github) || {};
-      await executeAsyncStep('setup-user-github-ssh', { owner, slug: ug.slug || '' });
+      if (repoName) localStorage.setItem('bo_gh_repo_name', repoName);
+      await executeAsyncStep('setup-user-github-ssh', { owner, slug: ug.slug || '', repo_name: repoName });
     }
 
     async function openUserDeployKeys() {
       const ownerEl = document.getElementById('ghUserOwner');
+      const repoEl = document.getElementById('ghRepoName');
       const owner = (ownerEl ? ownerEl.value : '').trim();
+      const ug = (lastState && lastState.user_github) || {};
+      const repoName = (repoEl ? repoEl.value : '').trim() || ug.github_repo_name || ug.repo_name || '';
       if (!owner) {
-        alert('Inserisci prima lo username GitHub del cliente.');
+        alert('Inserisci prima lo username GitHub del cliente nel passo 6.1.');
         return;
       }
       localStorage.setItem('bo_gh_owner', owner);
-      const ug = (lastState && lastState.user_github) || {};
-      await executeAsyncStep('open-user-deploy-keys', { owner, repo_name: ug.repo_name || '' });
+      if (repoName) localStorage.setItem('bo_gh_repo_name', repoName);
+      await executeAsyncStep('open-user-deploy-keys', { owner, repo_name: repoName });
     }
 
     async function pushAndAutosyncUserRepo() {
       const ownerEl = document.getElementById('ghUserOwner');
+      const repoEl = document.getElementById('ghRepoName');
       const owner = (ownerEl ? ownerEl.value : '').trim();
+      const repoName = (repoEl ? repoEl.value : '').trim();
       if (owner) localStorage.setItem('bo_gh_owner', owner);
-      await executeAsyncStep('push-and-autosync-user-repo', { owner });
+      if (repoName) localStorage.setItem('bo_gh_repo_name', repoName);
+      await executeAsyncStep('push-and-autosync-user-repo', { owner, repo_name: repoName });
     }
 
     async function copyRemoteSetupScript() {
-      await executeAsyncStep('copy-remote-setup-script', {});
+      const res = await executeAsyncStep('copy-remote-setup-script', {});
+      if (res && res.ok) {
+        localStorage.setItem('bo_chk_remote_setup_copied', '1');
+        refreshState();
+      }
     }
 
     async function copyOnboardingPrompt() {
@@ -1149,7 +1256,7 @@
       } catch (e) {
         document.getElementById('copyMsg').textContent = 'Copia manualmente: ' + ONBOARDING_PROMPT;
       }
-      localStorage.setItem('bo_step6_prompt_copied', '1');
+      localStorage.setItem('bo_step7_prompt_copied', '1');
       updateDynamicDots();
     }
 

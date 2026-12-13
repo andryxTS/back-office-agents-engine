@@ -682,14 +682,19 @@ function Get-InstallerState {
     $userSshPubText = if ($userSshKeyOk) { (Get-Content -LiteralPath $userSshPub -Raw -Encoding UTF8 -ErrorAction SilentlyContinue).Trim() } else { '' }
     $userRemoteUrl = ''
     $userGithubOwner = ''
+    $userGithubRepoName = $userRepoName
+    $userFirstPushOk = $false
     if ($gitExe -and $primaryUserRepo -and (Test-Path -LiteralPath (Join-Path $primaryUserRepo '.git'))) {
         $rRem = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $primaryUserRepo, 'remote', 'get-url', 'origin') -TimeoutSec 6
         if ($rRem.ok -and -not [string]::IsNullOrWhiteSpace($rRem.stdout)) {
             $userRemoteUrl = $rRem.stdout.Trim()
-            if ($userRemoteUrl -match '[:/]([A-Za-z0-9_.-]+)/back-office-utente-[A-Za-z0-9_-]+(?:\.git)?$') {
+            if ($userRemoteUrl -match '[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?$') {
                 $userGithubOwner = $Matches[1]
+                $userGithubRepoName = $Matches[2]
             }
         }
+        $rHead = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $primaryUserRepo, 'rev-parse', '--verify', 'refs/remotes/origin/main') -TimeoutSec 6
+        if ($rHead.ok) { $userFirstPushOk = $true }
     }
     $userAutosyncTaskOk = $false
     try {
@@ -761,11 +766,13 @@ function Get-InstallerState {
         user_github = [ordered]@{
             slug                = $userSlug
             repo_name           = $userRepoName
+            github_repo_name    = $userGithubRepoName
             user_repo_path      = $primaryUserRepo
             ssh_key_ok          = $userSshKeyOk
             ssh_pubkey          = $userSshPubText
             remote_url          = $userRemoteUrl
             github_owner        = $userGithubOwner
+            first_push_ok       = $userFirstPushOk
             autosync_task       = $userAutosyncTaskOk
             secrets_key_present = $userSecretsKeyOk
         }
@@ -1530,9 +1537,19 @@ function Invoke-WizardStep {
             } else {
                 [string]$stU.user_github.slug
             }
+            $targetRepoName = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['repo_name'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.repo_name)) {
+                ([string]$Params.repo_name).Trim()
+            } elseif ($stU.user_github.github_repo_name) {
+                [string]$stU.user_github.github_repo_name
+            } else {
+                "back-office-utente-$uSlug"
+            }
             if ([string]::IsNullOrWhiteSpace($owner) -or -not ($owner -match '^[A-Za-z0-9_.-]+$')) {
                 $ok = $false; $exitCode = 1
                 Add-JobLog -LogList $logs -Message 'Inserisci uno username GitHub valido (es. mario-rossi).'
+            } elseif (-not ($targetRepoName -match '^[A-Za-z0-9_.-]+$')) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Nome repository GitHub non valido (usa solo lettere, numeri, - o _).'
             } elseif ([string]::IsNullOrWhiteSpace($uSlug)) {
                 $ok = $false; $exitCode = 1
                 Add-JobLog -LogList $logs -Message 'Repository utente non trovato: completa prima lo Step 2.'
@@ -1540,9 +1557,9 @@ function Invoke-WizardStep {
                 $ok = $false; $exitCode = 1
                 Add-JobLog -LogList $logs -Message 'Python o setup_backoffice_env.py non trovati.'
             } elseif ($IsDryRun) {
-                Add-JobLog -LogList $logs -Message "[DRY-RUN] Generazione simulata Deploy Key RW per $owner/back-office-utente-$uSlug."
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Generazione simulata Deploy Key RW per $owner/$targetRepoName."
             } else {
-                $repoSsh = "$owner/back-office-utente-$uSlug"
+                $repoSsh = "$owner/$targetRepoName"
                 [void]$logs.Add("> python tools/setup_backoffice_env.py setup-ssh-key --slug $uSlug --repo-ssh $repoSsh --json")
                 $rSsh = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($setupScript, 'setup-ssh-key', '--slug', $uSlug, '--repo-ssh', $repoSsh, '--json') -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
                 if (-not $rSsh.ok) {
@@ -1552,7 +1569,7 @@ function Invoke-WizardStep {
                     if (Test-Path -LiteralPath $pubKeyPath -PathType Leaf) {
                         $pubTxt = (Get-Content -LiteralPath $pubKeyPath -Raw -Encoding UTF8).Trim()
                         try { Set-Clipboard -Value $pubTxt } catch {}
-                        Add-JobLog -LogList $logs -Message "Deploy Key RW generata e copiata negli appunti! Aggiungila su GitHub con 'Allow write access' spuntato."
+                        Add-JobLog -LogList $logs -Message "OK: Chiave RW generata e GIA' COPIATA negli appunti! Ora clicca '2. Apri Deploy Keys su GitHub', incollala e spunta 'Allow write access'."
                     }
                 }
             }
@@ -1580,9 +1597,11 @@ function Invoke-WizardStep {
         }
         'push-and-autosync-user-repo' {
             $owner = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['owner']) { ([string]$Params.owner).Trim() } else { '' }
+            $reqRepoName = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['repo_name']) { ([string]$Params.repo_name).Trim() } else { '' }
             $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
             $uDir = [string]$stU.user_github.user_repo_path
             $uSlug = [string]$stU.user_github.slug
+            $targetRepoName = if (-not [string]::IsNullOrWhiteSpace($reqRepoName)) { $reqRepoName } elseif ($stU.user_github.github_repo_name) { [string]$stU.user_github.github_repo_name } else { "back-office-utente-$uSlug" }
             if ([string]::IsNullOrWhiteSpace($uDir) -or [string]::IsNullOrWhiteSpace($uSlug)) {
                 $ok = $false; $exitCode = 1
                 Add-JobLog -LogList $logs -Message 'Repository utente non trovato: completa prima lo Step 2.'
@@ -1590,15 +1609,15 @@ function Invoke-WizardStep {
                 $ok = $false; $exitCode = 1
                 Add-JobLog -LogList $logs -Message 'Git o Python non trovati.'
             } elseif ($IsDryRun) {
-                Add-JobLog -LogList $logs -Message "[DRY-RUN] Verifica SSH, push iniziale e installazione AntigravityUserGitAutoSync per $uSlug."
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Verifica SSH, push iniziale e installazione AntigravityUserGitAutoSync per $uSlug ($targetRepoName)."
             } else {
                 $sshExe = Resolve-ExePath -Names @('ssh.exe') -Candidates @(
                     (Join-Path $env:WINDIR 'System32\OpenSSH\ssh.exe'),
                     (Join-Path $env:ProgramFiles 'Git\usr\bin\ssh.exe')
                 )
                 $curRem = [string]$stU.user_github.remote_url
-                if ([string]::IsNullOrWhiteSpace($curRem) -and -not [string]::IsNullOrWhiteSpace($owner) -and ($owner -match '^[A-Za-z0-9_.-]+$')) {
-                    $rSsh = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($setupScript, 'setup-ssh-key', '--slug', $uSlug, '--repo-ssh', "$owner/back-office-utente-$uSlug", '--json') -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
+                if (-not [string]::IsNullOrWhiteSpace($owner) -and ($owner -match '^[A-Za-z0-9_.-]+$') -and ($targetRepoName -match '^[A-Za-z0-9_.-]+$') -and ([string]::IsNullOrWhiteSpace($curRem) -or -not ($curRem -like "*$owner/$targetRepoName*"))) {
+                    $rSsh = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($setupScript, 'setup-ssh-key', '--slug', $uSlug, '--repo-ssh', "$owner/$targetRepoName", '--json') -WorkingDirectory $effEngine -TimeoutSec 30 -LiveLogs $logs
                     if (-not $rSsh.ok) { $ok = $false; $exitCode = $rSsh.exit_code }
                 }
                 if ($ok) {
