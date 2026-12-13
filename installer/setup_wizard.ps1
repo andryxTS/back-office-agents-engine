@@ -1744,6 +1744,32 @@ function Invoke-WizardStep {
                 }
             }
         }
+        'copy-telegram-automations-prompt' {
+            Set-JobProgress -JobRef $JobRef -TaskLabel 'Lettura e copia Prompt Staffetta Telegram...'
+            $skillPath = Join-Path $effEngine 'Skills\SKILL_TELEGRAM_BRIDGE.md'
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message '[DRY-RUN] Lettura e copia negli appunti del Prompt Ufficiale 4 Automazioni Telegram da SKILL_TELEGRAM_BRIDGE.md.'
+            } elseif (-not (Test-Path -LiteralPath $skillPath -PathType Leaf)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message "File non trovato: $skillPath"
+            } else {
+                $rawSkill = Get-Content -LiteralPath $skillPath -Raw -Encoding UTF8
+                $m = [regex]::Match($rawSkill, '(?s)####\s+Template Prompt Ufficiale Cloud Automations.*?````text\r?\n(.*?)\r?\n````')
+                if (-not $m.Success -or [string]::IsNullOrWhiteSpace($m.Groups[1].Value)) {
+                    $ok = $false; $exitCode = 1
+                    Add-JobLog -LogList $logs -Message 'Impossibile estrarre il Template Prompt Ufficiale da SKILL_TELEGRAM_BRIDGE.md.'
+                } else {
+                    $promptTxt = $m.Groups[1].Value.Trim()
+                    try {
+                        Set-ClipboardTextSafe -Text $promptTxt
+                        Add-JobLog -LogList $logs -Message 'Prompt Ufficiale Staffetta Telegram copiato negli appunti! Incollalo nelle 4 Automazioni (08:00, 12:00, 16:00, 20:00 — Remote — Back-Office Remoto — Flash).'
+                    } catch {
+                        $ok = $false; $exitCode = 1
+                        Add-JobLog -LogList $logs -Message "Errore copia negli appunti: $($_.Exception.Message)"
+                    }
+                }
+            }
+        }
         default {
             $ok = $false; $exitCode = 1; [void]$logs.Add("Step sconosciuto: $Step")
         }

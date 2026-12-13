@@ -148,6 +148,7 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
      python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG" 2>&1 || true
      ```
 5. **Creazione delle 4 Automazioni della Staffetta del Listener Telegram (`08:00 / 12:00 / 16:00 / 20:00 → 22:58`, Opzione C — OBBLIGATORIO perché il bot risponda)**:
+   - *(Controllo preliminare: se le 4 Automazioni sono già state create allo Step `6.7` dell'Installer GUI, verifica solo che risultino attive su `Remote` / `Back-Office Remoto` / `Flash` senza duplicarle.)*
    - **SPECIFICAZIONE IMPORTANTISSIMA**: tutte e 4 le automazioni vanno impostate su **`Remote`** (MAI in locale / *This Computer*), agganciate al progetto remoto **`Back-Office Remoto`** e con modello **`Flash`**.
    - Crea le **4 automazioni giornaliere** alle **`08:00`**, **`12:00`**, **`16:00`** e **`20:00`** (fuso `Europe/Rome`).
    - Leggi [`SKILL_TELEGRAM_BRIDGE.md`](./SKILL_TELEGRAM_BRIDGE.md) (Sez. 2.5) e **fornisci direttamente in chat il Template Prompt Ufficiale pronto da copiare** (in blocco da 4 backtick) da inserire nelle 4 automazioni (o per generarle tramite prompt in *Automations*).

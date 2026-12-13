@@ -427,7 +427,7 @@
       <div class="card">
         <div class="callout">
           <strong>Perché serve questo passaggio (OBBLIGATORIO per Antigravity Remote e Bot Telegram):</strong><br/>
-          Il repository privato su GitHub del cliente salva profilo, procedure e Vault cifrato (<code>secrets.enc</code>) e permette ad Antigravity Remote di lavorarci in sicurezza. Segui i 6 passaggi nell'ordine: i pulsanti aprono automaticamente GitHub e Antigravity Web nel browser.
+          Il repository privato su GitHub del cliente salva profilo, procedure e Vault cifrato (<code>secrets.enc</code>) e permette ad Antigravity Remote di lavorarci in sicurezza. Segui i passaggi nell'ordine (6.1–6.6 obbligatori; 6.7 se il cliente usa il Bot Telegram): i pulsanti aprono automaticamente GitHub e Antigravity Web nel browser.
         </div>
         <div id="githubRemoteFlow">Caricamento stato GitHub...</div>
         <div class="step-nav-footer">
@@ -776,6 +776,7 @@
       const pushAndSyncOk = !!(ug.first_push_ok && ug.autosync_task);
       const remoteProjectOk = localStorage.getItem('bo_chk_remote_project') === '1';
       const remoteCopiedOk = localStorage.getItem('bo_chk_remote_setup_copied') === '1';
+      const tgAutomationsOk = localStorage.getItem('bo_chk_tg_automations') === '1';
       const fullUserRepoLabel = ugOwnerVal ? `${ugOwnerVal}/${ugRepoName}` : ugRepoName;
 
       document.getElementById('agyChecklist').innerHTML = `
@@ -1105,6 +1106,32 @@
             </div>
           </div>
         </div>
+
+        <div class="guide-item">
+          <input type="checkbox" ${tgAutomationsOk ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_tg_automations', this.checked ? '1' : '0'); if (lastState) renderState(lastState); else updateDynamicDots();" />
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">6.7 (Facoltativo — solo se usa Bot Telegram) Crea le 4 Automazioni della Staffetta</div>
+              <span class="pill ${tgAutomationsOk ? 'ok' : 'info'}">${tgAutomationsOk ? 'Configurate ✓' : 'Facoltativo — Telegram'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;">
+              <em>Se il cliente non usa il Bot Telegram, ignora questo punto — non blocca il semaforo verde.</em><br/>
+              1. Apri <strong>Automations</strong> su <strong>Antigravity Web</strong> (<code>https://antigravity.google.com/</code>) o nell'app desktop.<br/>
+              2. Clicca <strong>Copia Prompt Ufficiale Staffetta Telegram</strong> qui sotto <em>(letto direttamente da <code>Skills/SKILL_TELEGRAM_BRIDGE.md</code>)</em>.<br/>
+              3. Crea <strong>4 automazioni giornaliere</strong> impostate TASSATIVAMENTE così:<br/>
+              &nbsp;&nbsp;• <strong>Orari</strong>: <strong><code>08:00</code></strong>, <strong><code>12:00</code></strong>, <strong><code>16:00</code></strong>, <strong><code>20:00</code></strong> (ogni giorno, fuso <code>Europe/Rome</code> — copertura <code>08:00 → 22:58</code>).<br/>
+              &nbsp;&nbsp;• <strong>Ambiente</strong>: <strong><code>Remote</code></strong> <em>(MAI This Computer)</em> · <strong>Progetto</strong>: <strong><code>Back-Office Remoto</code></strong> · <strong>Modello</strong>: <strong><code>Flash</code></strong>.<br/>
+              &nbsp;&nbsp;• <strong>Prompt</strong>: incolla (<code>Ctrl+V</code>) lo stesso identico prompt ufficiale in tutte e 4, poi spunta la casella a sinistra.
+            </div>
+            <div class="actions-bar" style="margin-top:8px;">
+              <button id="btnCopyTgAutomationsPrompt" class="btn btn-sec btn-sm" onclick="copyTelegramAutomationsPrompt(this)">Copia Prompt Ufficiale Staffetta Telegram</button>
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-antigravity-web', {})">Apri Antigravity Web (Remote)</button>
+                <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://antigravity.google.com/')">📋</button>
+              </span>
+            </div>
+          </div>
+        </div>
       `;
 
       document.getElementById('healthList').innerHTML =
@@ -1383,6 +1410,35 @@
             if (bNow) bNow.textContent = 'Copia Setup Script negli Appunti';
           }, 3000);
         }
+      }
+    }
+
+    async function copyTelegramAutomationsPrompt(btn) {
+      if (btn) btn.textContent = '⏳ Copia in corso...';
+      const res = await executeAsyncStep('copy-telegram-automations-prompt', {});
+      const b = document.getElementById('btnCopyTgAutomationsPrompt') || btn;
+      if (res && res.ok) {
+        if (b) {
+          b.textContent = '✓ Prompt Staffetta copiato negli appunti!';
+          b.style.background = '#dcfce7';
+          b.style.color = '#166534';
+          b.style.borderColor = '#86efac';
+          setTimeout(() => {
+            const bNow = document.getElementById('btnCopyTgAutomationsPrompt') || b;
+            if (bNow) {
+              bNow.textContent = 'Copia Prompt Ufficiale Staffetta Telegram';
+              bNow.style.background = '';
+              bNow.style.color = '';
+              bNow.style.borderColor = '';
+            }
+          }, 3000);
+        }
+      } else if (b) {
+        b.textContent = '❌ Errore copia — vedi log sotto';
+        setTimeout(() => {
+          const bNow = document.getElementById('btnCopyTgAutomationsPrompt') || b;
+          if (bNow) bNow.textContent = 'Copia Prompt Ufficiale Staffetta Telegram';
+        }, 3000);
       }
     }
 
