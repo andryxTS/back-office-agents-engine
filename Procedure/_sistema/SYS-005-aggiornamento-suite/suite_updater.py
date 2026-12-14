@@ -606,6 +606,35 @@ def run_git_pull(ws: Path, cfg: Dict[str, Any], skip_pull: bool = False) -> Dict
     else:
         branch = "main"
 
+    if branch == "release":
+        st_tracked = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=str(engine_root),
+            capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
+        prebuilt_dirty: List[str] = []
+        for ln in st_tracked.stdout.splitlines():
+            if not ln.strip():
+                continue
+            raw = ln[3:].strip() if len(ln) >= 3 else ln.strip()
+            if " -> " in raw:
+                raw = raw.split(" -> ", 1)[1].strip()
+            norm = raw.strip('"').replace("\\", "/")
+            if norm.startswith(".agents/plugins/computer-use/bin/prebuilt/"):
+                prebuilt_dirty.append(norm)
+        if prebuilt_dirty:
+            subprocess.run(
+                ["git", "checkout", "--", *prebuilt_dirty],
+                cwd=str(engine_root),
+                capture_output=True, text=True, encoding="utf-8", errors="replace"
+            )
+            st_re = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=str(engine_root),
+                capture_output=True, text=True, encoding="utf-8", errors="replace"
+            )
+            dirty_lines = [ln for ln in st_re.stdout.splitlines() if ln.strip()]
+
     pull = subprocess.run(
         ["git", "pull", "--ff-only", remote, branch],
         cwd=str(engine_root),

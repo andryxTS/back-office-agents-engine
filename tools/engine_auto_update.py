@@ -87,6 +87,12 @@ AUTO_RESETTABLE_PREBUILT_FILES = frozenset({
     ".agents/plugins/computer-use/bin/prebuilt/PiPHost.exe",
     ".agents/plugins/computer-use/bin/prebuilt/StopOverlay.exe",
 })
+AUTO_RESETTABLE_PREBUILT_PREFIX = ".agents/plugins/computer-use/bin/prebuilt/"
+
+
+def _is_auto_resettable_prebuilt(path: str) -> bool:
+    norm = path.strip().replace("\\", "/")
+    return norm in AUTO_RESETTABLE_PREBUILT_FILES or norm.startswith(AUTO_RESETTABLE_PREBUILT_PREFIX)
 
 
 def _parse_porcelain_path(line: str) -> str:
@@ -570,7 +576,7 @@ def run_engine_update(
         dirty_tracked = [ln for ln in st_res["stdout"].splitlines() if ln.strip()]
         if dirty_tracked:
             dirty_paths = [_parse_porcelain_path(ln) for ln in dirty_tracked]
-            if dirty_paths and all(p in AUTO_RESETTABLE_PREBUILT_FILES for p in dirty_paths):
+            if dirty_paths and all(_is_auto_resettable_prebuilt(p) for p in dirty_paths):
                 if dry_run:
                     dirty_tracked = []
                 else:
