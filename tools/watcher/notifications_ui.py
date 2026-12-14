@@ -2898,6 +2898,12 @@ function renderMailingListDigestDetail(ev) {
                 badgeHtml = '<span class="pill" style="background:rgba(22,163,74,0.14);color:#16a34a;">✓ Disiscritta</span>';
               } else if (out === 'suspicious_blocked') {
                 badgeHtml = '<span class="pill" style="background:rgba(220,38,38,0.14);color:#dc2626;">Bloccata (sospetta)</span>';
+              } else if (out === 'requires_login') {
+                badgeHtml = '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">Richiede accesso</span>';
+              } else if (out === 'captcha_blocked') {
+                badgeHtml = '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">Verifica anti-bot</span>';
+              } else if (out === 'env_error') {
+                badgeHtml = '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">Riprova più tardi</span>';
               } else if (out === 'ambiguous_needs_ai') {
                 badgeHtml = '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">Verifica manuale</span>';
               } else {

@@ -100,7 +100,10 @@ const pythonExe = resolvePythonExecutable();
 
 const child = spawn(pythonExe, ['-u', watcherScript, 'run', '--sidecar', ...process.argv.slice(2)], {
   cwd: engineRoot,
-  env: process.env,
+  env: {
+    ...process.env,
+    BACKOFFICE_NODE_EXE: (process.env.BACKOFFICE_NODE_EXE || '').trim() || process.execPath,
+  },
   stdio: 'inherit',
   windowsHide: true
 });

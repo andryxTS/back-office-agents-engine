@@ -479,6 +479,94 @@ class TestMailingListManager(unittest.TestCase):
         finally:
             server.stop()
 
+    def test_resolve_node_exe_fnm_and_env_override(self) -> None:
+        from unittest import mock
+
+        fake_appdata = Path(self._tmp.name) / "appdata"
+        fnm_v18 = fake_appdata / "fnm" / "node-versions" / "v18.19.0" / "installation"
+        fnm_v20 = fake_appdata / "fnm" / "node-versions" / "v20.20.2" / "installation"
+        fnm_v18.mkdir(parents=True, exist_ok=True)
+        fnm_v20.mkdir(parents=True, exist_ok=True)
+        (fnm_v18 / "node.exe").write_text("", encoding="utf-8")
+        (fnm_v20 / "node.exe").write_text("", encoding="utf-8")
+        (fnm_v20 / "npm.cmd").write_text("", encoding="utf-8")
+        (fnm_v20 / "npx.cmd").write_text("", encoding="utf-8")
+
+        fake_override = Path(self._tmp.name) / "custom_node" / "node.exe"
+        fake_override.parent.mkdir(parents=True, exist_ok=True)
+        fake_override.write_text("", encoding="utf-8")
+        (fake_override.parent / "npx.cmd").write_text("", encoding="utf-8")
+
+        clean_env = {
+            "APPDATA": str(fake_appdata),
+            "LOCALAPPDATA": str(Path(self._tmp.name) / "empty_local"),
+            "ProgramFiles": str(Path(self._tmp.name) / "empty_pf"),
+            "USERPROFILE": str(Path(self._tmp.name) / "empty_home"),
+        }
+        with mock.patch.object(workspace_paths.sys, "platform", "win32"), \
+             mock.patch.object(workspace_paths.shutil, "which", return_value=None), \
+             mock.patch.dict(os.environ, clean_env, clear=True):
+            found_node = workspace_paths.resolve_node_exe("node")
+            self.assertEqual(Path(found_node or ""), fnm_v20 / "node.exe")
+            found_npm = workspace_paths.resolve_node_exe("npm")
+            self.assertEqual(Path(found_npm or ""), fnm_v20 / "npm.cmd")
+
+        with mock.patch.object(workspace_paths.sys, "platform", "win32"), \
+             mock.patch.object(workspace_paths.shutil, "which", return_value=None), \
+             mock.patch.dict(os.environ, {**clean_env, "BACKOFFICE_NODE_EXE": str(fake_override)}, clear=True):
+            self.assertEqual(Path(workspace_paths.resolve_node_exe("node") or ""), fake_override)
+            self.assertEqual(Path(workspace_paths.resolve_node_exe("npx") or ""), fake_override.parent / "npx.cmd")
+
+    def test_env_error_does_not_increment_attempt_count(self) -> None:
+        sig = _build_eml_signal(
+            sender="Portal Alerts <alerts@portale-test.it>",
+            headers={"List-Unsubscribe": "<https://portale-test.it/unsubscribe>"},
+        )
+        res = mlm.ingest_signal(self.ur, sig, skip_online=True)
+        self.assertIsNotNone(res)
+        lid = int(res["record"]["id"])
+        store = mlm.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=self.ur))
+
+        for _ in range(4):
+            updated = store.record_attempt(
+                lid,
+                method="browser_script",
+                outcome="env_error",
+                emails_used=["info@azienda-test.it"],
+                target_url="https://portale-test.it/unsubscribe",
+                detail="Browser automatico temporaneamente non disponibile.",
+            )
+            self.assertIsNotNone(updated)
+            self.assertEqual(updated["attempt_count"], 0)
+            self.assertEqual(updated["status"], "pending_review")
+
+    def test_tier3_missing_node_returns_env_error_without_burning_attempt(self) -> None:
+        from unittest import mock
+
+        sig = _build_eml_signal(
+            sender="Web News <news@sito-web-only.it>",
+            headers={"List-Unsubscribe": "<https://sito-web-only.it/unsub>"},
+        )
+        res = mlm.ingest_signal(self.ur, sig, skip_online=True)
+        self.assertIsNotNone(res)
+        lid = int(res["record"]["id"])
+
+        with mock.patch.object(workspace_paths, "resolve_node_exe", return_value=None):
+            batch_res = mlm.execute_unsubscribe_batch(self.ur, list_ids=[lid])
+
+        self.assertTrue(batch_res["ok"])
+        self.assertEqual(batch_res["succeeded"], 0)
+        self.assertEqual(len(batch_res["results"]), 1)
+        row_res = batch_res["results"][0]
+        self.assertEqual(row_res["outcome"], "env_error")
+        self.assertNotIn("WinError", row_res.get("detail", ""))
+
+        store = mlm.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=self.ur))
+        rec = store.get_by_id(lid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["attempt_count"], 0)
+        self.assertEqual(rec["status"], "pending_review")
+
 
 if __name__ == "__main__":
     unittest.main()

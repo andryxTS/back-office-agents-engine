@@ -39,6 +39,8 @@ if REPO_ROOT not in sys.path:
 if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
+import workspace_paths  # noqa: E402
+
 CHROME_TOOL = os.path.join(TOOLS_DIR, "chrome_backoffice.py")
 CDP_SCRIPT = os.path.join(TOOLS_DIR, "whatsapp_cdp.cjs")
 WHATSAPP_URL = "https://web.whatsapp.com"
@@ -167,7 +169,7 @@ def enforce_chrome_hidden(
 
 
 def run_node_cdp(config: Dict[str, Any], timeout: int = 45) -> Tuple[int, Dict[str, Any]]:
-    node_exe = shutil.which("node") or "node"
+    node_exe = workspace_paths.resolve_node_exe("node") or "node"
     cmd = [node_exe, CDP_SCRIPT, "--config-json", json.dumps(config, ensure_ascii=False)]
     proc = subprocess.run(
         cmd,

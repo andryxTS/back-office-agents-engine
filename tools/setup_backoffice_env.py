@@ -46,6 +46,7 @@ if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 
 from tools.workspace_paths import (
+    resolve_node_exe,
     get_engine_root,
     get_local_machine_config_path,
     get_user_root,
@@ -1075,19 +1076,7 @@ def cmd_install_playwright(args: argparse.Namespace) -> Tuple[int, Dict[str, Any
     existing_ver = _read_playwright_version(tools_dir)
     force = bool(getattr(args, "force", False))
 
-    npm_bin = shutil.which("npm.cmd") or shutil.which("npm")
-    if not npm_bin and sys.platform == "win32":
-        for env_key, rel in (
-            ("ProgramFiles", r"nodejs\npm.cmd"),
-            ("LOCALAPPDATA", r"Programs\nodejs\npm.cmd"),
-            ("NVM_SYMLINK", "npm.cmd"),
-        ):
-            base_val = os.environ.get(env_key, "").strip()
-            if base_val:
-                cand = Path(base_val) / rel
-                if cand.is_file():
-                    npm_bin = str(cand)
-                    break
+    npm_bin = resolve_node_exe("npm")
     cmd = [
         npm_bin or "npm",
         "--prefix",
@@ -1251,22 +1240,7 @@ def cmd_install_global_agents(args: argparse.Namespace) -> Tuple[int, Dict[str, 
 
 
 def _resolve_npx_executable() -> str:
-    if sys.platform != "win32":
-        return shutil.which("npx") or "npx"
-    candidates: List[Path] = []
-    pf = os.environ.get("ProgramFiles", "")
-    la = os.environ.get("LOCALAPPDATA", "")
-    nvm = os.environ.get("NVM_SYMLINK", "")
-    if pf:
-        candidates.append(Path(pf) / "nodejs" / "npx.cmd")
-    if la:
-        candidates.append(Path(la) / "Programs" / "nodejs" / "npx.cmd")
-    if nvm:
-        candidates.append(Path(nvm) / "npx.cmd")
-    for c in candidates:
-        if c.is_file():
-            return str(c)
-    return shutil.which("npx.cmd") or shutil.which("npx") or "npx.cmd"
+    return resolve_node_exe("npx") or ("npx.cmd" if sys.platform == "win32" else "npx")
 
 
 def cmd_install_mcp_config(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:

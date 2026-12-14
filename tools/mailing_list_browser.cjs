@@ -36,7 +36,18 @@ const CAPTCHA_RE =
   /g-recaptcha|h-captcha|cf-turnstile|challenges\.cloudflare\.com|verify you are human|non sono un robot|i am not a robot|captcha/i;
 
 const LOGIN_RE =
-  /sign in to manage|log in to manage|accedi al tuo account|effettua l['’]accesso|inserisci la password|login required/i;
+  /sign in to manage|log in to manage|accedi al tuo account|effettua l['’]accesso|inserisci la password|login required|sign in with your|usa il tuo account|accedi per continuare|sign in to your account/i;
+
+const SSO_LOGIN_HOST_RE =
+  /(?:^|\.)(?:login\.live\.com|login\.microsoftonline\.com|account\.live\.com|accounts\.google\.com|appleid\.apple\.com|id\.atlassian\.com|auth0\.com|okta\.com)$/i;
+
+const LOGIN_PATH_RE =
+  /\/(?:sign[-_]?in|log[-_]?in|auth(?:enticate)?|oauth2?\/authorize|sso)(?:\/|\?|$)/i;
+
+const LOGIN_TITLE_RE = /^(?:sign\s*in|log\s*in|accedi|login|accesso)\b/i;
+
+const UNSUB_CONTEXT_RE =
+  /unsubscribe|disiscriv|preferenz|opt[- ]?out|email\s+settings|mailing\s+list/i;
 
 const SUCCESS_RE =
   /sei stato disiscritto|disiscrizione (?:avvenuta|completata|confermata)|cancellazione (?:avvenuta|completata|confermata)|rimosso dalla (?:lista|newsletter)|non riceverai pi[uù]|you have been unsubscribed|successfully unsubscribed|unsubscribed from|you are now unsubscribed|preferences (?:have been )?saved|preferenze salvate|removed from (?:our|this) (?:list|mailing)|opt[- ]?out (?:confirmed|successful|complete)/i;
@@ -80,10 +91,17 @@ function isBlockedHost(rawUrl) {
 }
 
 async function detectPageGuards(page) {
+  const currentUrl = page.url() || '';
   const info = await page.evaluate(() => {
     const text = (document.body && document.body.innerText) || '';
     const html = (document.documentElement && document.documentElement.innerHTML) || '';
+    const title = (document.title || '').trim();
     const hasPwd = Boolean(document.querySelector('input[type="password"]:not([disabled])'));
+    const hasEmailOrUserInput = Boolean(
+      document.querySelector(
+        'input[type="email"]:not([disabled]), input[name*="login" i]:not([disabled]), input[name*="user" i]:not([disabled]), input[name*="email" i]:not([disabled])'
+      )
+    );
     const hasCaptchaEl = Boolean(
       document.querySelector(
         '.g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"]'
@@ -92,7 +110,9 @@ async function detectPageGuards(page) {
     return {
       text: text.slice(0, 6000),
       htmlSnippet: html.slice(0, 12000),
+      title,
       hasPwd,
+      hasEmailOrUserInput,
       hasCaptchaEl,
     };
   });
@@ -100,10 +120,23 @@ async function detectPageGuards(page) {
   if (info.hasCaptchaEl || CAPTCHA_RE.test(info.text) || CAPTCHA_RE.test(info.htmlSnippet)) {
     return { guard: 'captcha_blocked', text: info.text };
   }
-  if (info.hasPwd && LOGIN_RE.test(info.text)) {
+  if (info.hasPwd) {
     return { guard: 'requires_login', text: info.text };
   }
-  if (info.hasPwd) {
+  try {
+    const parsedUrl = new URL(currentUrl);
+    const host = (parsedUrl.hostname || '').toLowerCase();
+    const pathname = parsedUrl.pathname || '';
+    if (SSO_LOGIN_HOST_RE.test(host)) {
+      return { guard: 'requires_login', text: info.text };
+    }
+    if (LOGIN_PATH_RE.test(pathname) && (LOGIN_RE.test(info.text) || info.hasEmailOrUserInput)) {
+      return { guard: 'requires_login', text: info.text };
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  if (LOGIN_TITLE_RE.test(info.title) && info.hasEmailOrUserInput && !UNSUB_CONTEXT_RE.test(info.title)) {
     return { guard: 'requires_login', text: info.text };
   }
   return { guard: null, text: info.text };
@@ -261,7 +294,7 @@ async function processTarget(context, target) {
           detail:
             res.outcome === 'captcha_blocked'
               ? 'Pagina protetta da verifica anti-bot (CAPTCHA): interrotta in sicurezza.'
-              : 'La pagina richiede accesso con password: interrotta in sicurezza.',
+              : "La pagina richiede l'accesso al tuo account (login): interrotta in sicurezza.",
           emails_submitted: submitted,
           page_excerpt: lastExcerpt,
         };
@@ -321,7 +354,11 @@ async function main() {
       JSON.stringify({
         ok: false,
         error: err.message,
-        results: targets.map((t) => ({ id: t.id, outcome: 'failed', detail: 'Playwright non disponibile.' })),
+        results: targets.map((t) => ({
+          id: t.id,
+          outcome: 'env_error',
+          detail: 'Browser automatico temporaneamente non disponibile. Riprova più tardi.',
+        })),
       })
     );
     process.exit(0);
@@ -353,8 +390,8 @@ async function main() {
             ? results
             : targets.map((t) => ({
                 id: t.id,
-                outcome: 'failed',
-                detail: `Connessione Chrome Back-Office fallita: ${err && err.message ? err.message : String(err)}`,
+                outcome: 'env_error',
+                detail: 'Impossibile avviare il browser automatico in questo momento. Riprova più tardi.',
               })),
       })
     );

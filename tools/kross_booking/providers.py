@@ -24,6 +24,14 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+try:
+    from tools.workspace_paths import resolve_node_exe
+except ImportError:
+    from workspace_paths import resolve_node_exe  # type: ignore
+
+_NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+_SUBPROCESS_KWARGS: Dict[str, Any] = {"creationflags": _NO_WINDOW_FLAGS} if _NO_WINDOW_FLAGS else {}
+
 
 DEFAULT_V5_BASE_URL = "https://apiapp.krossbooking.com/v5"
 DEFAULT_V5_APP_API_KEY = "apf6phf4eeb70da55fa972e3b7g403d4"
@@ -594,11 +602,13 @@ class CdpFallbackProvider(KrossProvider):
                         capture_output=True,
                         text=True,
                         timeout=20,
+                        **_SUBPROCESS_KWARGS,
                     )
                 if cdp_script.is_file():
+                    node_exe = resolve_node_exe("node") or "node"
                     res = subprocess.run(
                         [
-                            "node",
+                            node_exe,
                             str(cdp_script),
                             "--url",
                             self.portal_url,
@@ -609,6 +619,7 @@ class CdpFallbackProvider(KrossProvider):
                         capture_output=True,
                         text=True,
                         timeout=45,
+                        **_SUBPROCESS_KWARGS,
                     )
                     if res.stdout.strip():
                         try:

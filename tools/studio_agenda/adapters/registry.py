@@ -458,7 +458,12 @@ class CdpReadOnlyAdapter(StudioAdapter):
         cmd = [sys.executable, str(chrome_tool), action]
         if url:
             cmd.extend(["--url", url])
-        subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=20)
+        sub_kwargs: Dict[str, Any] = (
+            {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+            if sys.platform == "win32" and getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            else {}
+        )
+        subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=20, **sub_kwargs)
 
     def _invoke_cdp(self, mode: str, out_dir: Path, url_override: Optional[str] = None, wait_ms: int = 5000) -> Dict[str, Any]:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -468,8 +473,9 @@ class CdpReadOnlyAdapter(StudioAdapter):
 
         self._run_chrome_helper("start")
         try:
+            node_exe = workspace_paths.resolve_node_exe("node") or "node"
             cmd = [
-                "node",
+                node_exe,
                 str(script_path),
                 "--url",
                 portal_url,
@@ -482,12 +488,18 @@ class CdpReadOnlyAdapter(StudioAdapter):
             ]
             if override_path.is_file():
                 cmd.extend(["--adapter-config", str(override_path)])
+            sub_kwargs: Dict[str, Any] = (
+                {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+                if sys.platform == "win32" and getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                else {}
+            )
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 timeout=max(30, int(wait_ms / 1000) + 35),
+                **sub_kwargs,
             )
             stdout = (proc.stdout or "").strip()
             last_line = stdout.splitlines()[-1] if stdout else "{}"

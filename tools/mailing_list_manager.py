@@ -32,6 +32,7 @@ import email.policy
 import email.utils
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
@@ -63,6 +64,10 @@ WATCHER_DIR = TOOLS_DIR / "watcher"
 for _p in (str(TOOLS_DIR), str(WATCHER_DIR), str(ENGINE_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+logger = logging.getLogger(__name__)
+_NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+_SUBPROCESS_KWARGS: Dict[str, Any] = {"creationflags": _NO_WINDOW_FLAGS} if _NO_WINDOW_FLAGS else {}
 
 import workspace_paths  # noqa: E402
 import spam_filters  # noqa: E402
@@ -894,6 +899,9 @@ class MailingListStore:
         elif outcome == "ambiguous_needs_ai":
             new_status = "in_progress"
             next_attempt = int(row.get("attempt_count") or 0)  # non consuma tentativo prima del fallback AI
+        elif outcome == "env_error":
+            new_status = "pending_review"
+            next_attempt = int(row.get("attempt_count") or 0)  # errore tecnico locale: non consuma tentativi verso il mittente
         else:
             if next_attempt >= max(1, int(max_attempts)):
                 new_status = "abandoned_persistent"
@@ -1240,8 +1248,23 @@ def _run_tier3_browser_batch(
     browser_script = TOOLS_DIR / "mailing_list_browser.cjs"
     chrome_py = TOOLS_DIR / "chrome_backoffice.py"
     if not browser_script.is_file():
+        logger.warning("mailing_list_browser.cjs non trovato in %s", browser_script)
         return {
-            int(t["id"]): {"outcome": "failed", "detail": "Script browser non trovato."}
+            int(t["id"]): {
+                "outcome": "env_error",
+                "detail": "Browser automatico temporaneamente non disponibile. Riprova più tardi.",
+            }
+            for t in targets
+        }
+
+    node_exe = workspace_paths.resolve_node_exe("node")
+    if not node_exe:
+        logger.warning("Eseguibile Node.js non trovato (PATH/fnm/nvm/ProgramFiles) per Tier 3 mailing_list_browser.cjs")
+        return {
+            int(t["id"]): {
+                "outcome": "env_error",
+                "detail": "Browser automatico temporaneamente non disponibile. Riprova più tardi.",
+            }
             for t in targets
         }
 
@@ -1253,11 +1276,13 @@ def _run_tier3_browser_batch(
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 timeout=20,
                 check=False,
+                **_SUBPROCESS_KWARGS,
             )
-        except Exception:
-            pass
+        except Exception as exc_c:
+            logger.warning("Avvio ChromeBackOffice per disiscrizione fallito: %s", exc_c)
 
     tmp_in = Path(tempfile.gettempdir()) / f"ml_unsub_batch_{os.getpid()}.json"
     out_map: Dict[int, Dict[str, Any]] = {}
@@ -1265,22 +1290,65 @@ def _run_tier3_browser_batch(
         tmp_in.write_text(json.dumps({"targets": targets, "port": cdp_port}, ensure_ascii=False), encoding="utf-8")
         timeout_sec = max(35, min(240, 25 * len(targets) + 20))
         proc = subprocess.run(
-            ["node", str(browser_script), "--input", str(tmp_in), "--port", str(cdp_port)],
+            [node_exe, str(browser_script), "--input", str(tmp_in), "--port", str(cdp_port)],
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=timeout_sec,
             check=False,
+            **_SUBPROCESS_KWARGS,
         )
         raw_out = (proc.stdout or "").strip()
+        parsed: Optional[Dict[str, Any]] = None
         if raw_out:
-            parsed = json.loads(raw_out)
+            try:
+                cand = json.loads(raw_out)
+                if isinstance(cand, dict):
+                    parsed = cand
+            except json.JSONDecodeError:
+                for line in reversed(raw_out.splitlines()):
+                    sline = line.strip()
+                    if not sline or not sline.startswith("{"):
+                        continue
+                    try:
+                        cand = json.loads(sline)
+                        if isinstance(cand, dict) and ("results" in cand or "ok" in cand):
+                            parsed = cand
+                            break
+                    except json.JSONDecodeError:
+                        continue
+        if isinstance(parsed, dict):
+            if parsed.get("ok") is False and parsed.get("error"):
+                logger.warning("mailing_list_browser.cjs ha segnalato errore: %s", str(parsed.get("error"))[:500])
             for item in parsed.get("results") or []:
                 if isinstance(item, dict) and item.get("id") is not None:
                     out_map[int(item["id"])] = item
+        else:
+            err_snip = (proc.stderr or raw_out or "").strip()[:500]
+            logger.warning(
+                "mailing_list_browser.cjs output non valido (rc=%s): %s",
+                proc.returncode,
+                err_snip,
+            )
+            for t in targets:
+                out_map.setdefault(
+                    int(t["id"]),
+                    {
+                        "outcome": "env_error",
+                        "detail": "Impossibile aprire la pagina di disiscrizione in questo momento. Riprova più tardi.",
+                    },
+                )
     except Exception as exc:
+        logger.warning("Errore esecuzione Tier 3 mailing_list_browser.cjs: %s", exc)
         for t in targets:
-            out_map.setdefault(int(t["id"]), {"outcome": "failed", "detail": f"Errore browser: {exc}"})
+            out_map.setdefault(
+                int(t["id"]),
+                {
+                    "outcome": "env_error",
+                    "detail": "Impossibile aprire la pagina di disiscrizione in questo momento. Riprova più tardi.",
+                },
+            )
     finally:
         try:
             if tmp_in.is_file():
@@ -1294,6 +1362,7 @@ def _run_tier3_browser_batch(
                     capture_output=True,
                     timeout=8,
                     check=False,
+                    **_SUBPROCESS_KWARGS,
                 )
             except Exception:
                 pass
@@ -1416,7 +1485,10 @@ def execute_unsubscribe_batch(
         b_results = _run_tier3_browser_batch(b_targets)
         for rec, ems in browser_queue:
             lid = int(rec["id"])
-            br = b_results.get(lid) or {"outcome": "failed", "detail": "Nessuna risposta dal browser."}
+            br = b_results.get(lid) or {
+                "outcome": "env_error",
+                "detail": "Impossibile completare la verifica automatica della pagina. Riprova più tardi.",
+            }
             outcome = str(br.get("outcome") or "failed")
             detail = str(br.get("detail") or "")
             emails_done = br.get("emails_submitted") or ems

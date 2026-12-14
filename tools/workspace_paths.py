@@ -1110,6 +1110,149 @@ def resolve_engine_root_from_script(script_path: str | Path) -> Path:
     return get_engine_root()
 
 
+def _parse_semver_key(name: str) -> tuple[int, ...]:
+    """Converte un nome cartella versione (es. 'v20.20.2') in tupla numerica ordinabile."""
+    cleaned = str(name or "").strip()
+    if cleaned.lower().startswith("v"):
+        cleaned = cleaned[1:]
+    parts = []
+    for seg in cleaned.split("."):
+        num_str = ""
+        for ch in seg:
+            if ch.isdigit():
+                num_str += ch
+            else:
+                break
+        parts.append(int(num_str) if num_str else 0)
+    return tuple(parts) if parts else (0,)
+
+
+def resolve_node_exe(tool: str = "node") -> Optional[str]:
+    """
+    Risolve in modo deterministico l'eseguibile di Node.js (`node`, `npm`, `npx`),
+    anche da processi background/sidecar su Windows dove `fnm` o `nvm` non sono nel PATH statico.
+
+    Ordine di ricerca:
+    1. Variabile d'ambiente `BACKOFFICE_NODE_EXE` (o fratello nella stessa cartella per npm/npx).
+    2. `shutil.which(...)` sul PATH corrente.
+    3. Su Windows: alias/versioni `fnm`, `nvm-windows`, `Program Files\\nodejs`,
+       `LOCALAPPDATA\\Programs\\nodejs`, Volta e Scoop.
+    """
+    norm_tool = str(tool or "node").strip().lower()
+    if norm_tool.endswith((".exe", ".cmd")):
+        norm_tool = norm_tool.rsplit(".", 1)[0]
+
+    if sys.platform == "win32":
+        if norm_tool == "node":
+            filenames: tuple[str, ...] = ("node.exe",)
+        elif norm_tool == "npm":
+            filenames = ("npm.cmd", "npm.exe", "npm")
+        elif norm_tool == "npx":
+            filenames = ("npx.cmd", "npx.exe", "npx")
+        else:
+            filenames = (f"{norm_tool}.exe", f"{norm_tool}.cmd", norm_tool)
+    else:
+        filenames = (norm_tool,)
+
+    # 1. Override esplicito via BACKOFFICE_NODE_EXE (propagato anche dal launcher sidecar)
+    env_node = os.environ.get("BACKOFFICE_NODE_EXE", "").strip()
+    if env_node:
+        env_path = Path(env_node).expanduser()
+        if env_path.is_file():
+            if norm_tool == "node":
+                return str(env_path)
+            for fname in filenames:
+                sib = env_path.parent / fname
+                if sib.is_file():
+                    return str(sib)
+
+    # 2. Ricerca standard nel PATH corrente
+    for fname in filenames:
+        found = shutil.which(fname)
+        if found:
+            return found
+
+    if sys.platform != "win32":
+        return None
+
+    def _pick_in_dir(directory: Path) -> Optional[str]:
+        if not directory.is_dir():
+            return None
+        for fname in filenames:
+            cand = directory / fname
+            if cand.is_file():
+                return str(cand)
+        return None
+
+    appdata = os.environ.get("APPDATA", "").strip()
+    local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
+    fnm_dir = os.environ.get("FNM_DIR", "").strip()
+    nvm_symlink = os.environ.get("NVM_SYMLINK", "").strip()
+    nvm_home = os.environ.get("NVM_HOME", "").strip()
+    program_files = os.environ.get("ProgramFiles", "").strip()
+    user_profile = os.environ.get("USERPROFILE", "").strip() or str(Path.home())
+
+    # 3a. fnm default alias
+    fnm_roots = [
+        Path(p) for p in (fnm_dir, str(Path(appdata) / "fnm") if appdata else "", str(Path(local_appdata) / "fnm") if local_appdata else "")
+        if p
+    ]
+    for root in fnm_roots:
+        hit = _pick_in_dir(root / "aliases" / "default")
+        if hit:
+            return hit
+
+    # 3b. fnm node-versions (ordinati per semver decrescente)
+    for root in fnm_roots:
+        versions_dir = root / "node-versions"
+        if versions_dir.is_dir():
+            try:
+                subdirs = [d for d in versions_dir.iterdir() if d.is_dir() and not d.name.startswith(".")]
+                subdirs.sort(key=lambda d: _parse_semver_key(d.name), reverse=True)
+                for sub in subdirs:
+                    hit = _pick_in_dir(sub / "installation") or _pick_in_dir(sub)
+                    if hit:
+                        return hit
+            except OSError:
+                pass
+
+    # 3c. nvm-windows (symlink + cartelle versioni)
+    if nvm_symlink:
+        hit = _pick_in_dir(Path(nvm_symlink))
+        if hit:
+            return hit
+    nvm_roots = [Path(p) for p in (nvm_home, str(Path(appdata) / "nvm") if appdata else "") if p]
+    for root in nvm_roots:
+        if root.is_dir():
+            try:
+                subdirs = [d for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")]
+                subdirs.sort(key=lambda d: _parse_semver_key(d.name), reverse=True)
+                for sub in subdirs:
+                    hit = _pick_in_dir(sub)
+                    if hit:
+                        return hit
+            except OSError:
+                pass
+
+    # 3d. Installazioni standard MSI / winget / Volta / Scoop
+    static_dirs = []
+    if program_files:
+        static_dirs.append(Path(program_files) / "nodejs")
+    if local_appdata:
+        static_dirs.append(Path(local_appdata) / "Programs" / "nodejs")
+        static_dirs.append(Path(local_appdata) / "Volta" / "bin")
+    if user_profile:
+        static_dirs.append(Path(user_profile) / "scoop" / "apps" / "nodejs" / "current")
+        static_dirs.append(Path(user_profile) / "scoop" / "apps" / "nodejs-lts" / "current")
+
+    for d in static_dirs:
+        hit = _pick_in_dir(d)
+        if hit:
+            return hit
+
+    return None
+
+
 def collect_resolved_paths(
     user_root: Path | None = None,
     engine_root: Path | None = None,

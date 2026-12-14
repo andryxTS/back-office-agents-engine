@@ -864,8 +864,9 @@ def _sync_google_keep_cdp(
     batch_len = len(items) if items else 1
     sub_timeout = max(35, min(120, 25 + 3 * batch_len))
     try:
+        node_exe = workspace_paths.resolve_node_exe("node") or "node"
         proc = subprocess.run(
-            ["node", str(cdp_script)],
+            [node_exe, str(cdp_script)],
             input=json.dumps(payload, ensure_ascii=False),
             capture_output=True,
             text=True,
