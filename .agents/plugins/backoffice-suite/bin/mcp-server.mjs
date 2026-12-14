@@ -724,7 +724,7 @@ const TOOLS = [
       properties: {
         section: {
           type: 'string',
-          enum: ['general', 'telegram', 'profile', 'email', 'automations', 'proactive', 'mailing_lists', 'antispam', 'computer_use', 'remote_support'],
+          enum: ['general', 'telegram', 'profile', 'email', 'automations', 'proactive', 'mailing_lists', 'antispam', 'computer_use', 'remote_support', 'installer'],
           description: 'Sezione iniziale da mostrare (default: general).',
         },
       },
@@ -1683,6 +1683,15 @@ async function handleToolCall(name, rawArgs) {
     bo_app_cfg_save_send_policy: ['save_send_policy', 15000],
     bo_app_cfg_remote_support: ['remote_support_action', 20000],
   };
+
+  if (name === 'bo_app_cfg_load' && args && args._action === 'installer_export') {
+    const res = await runBridge('installer_export', args, 300000, SETTINGS_BRIDGE_PY_PATH);
+    return {
+      isError: !res.ok,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+      structuredContent: res,
+    };
+  }
 
   if (Object.prototype.hasOwnProperty.call(SETTINGS_APP_TOOL_MAP, name)) {
     const [actionName, timeoutMs] = SETTINGS_APP_TOOL_MAP[name];

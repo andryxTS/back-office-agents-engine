@@ -204,12 +204,16 @@ def _check_chrome_devtools_mcp() -> bool:
         return False
 
 
-def _check_vault_channels() -> Dict[str, Any]:
+def _check_vault_channels(skip_live_probe: bool = False) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "telegram_bot_configured": False,
         "mail_bridge_configured": False,
         "mail_bridge_url": "",
+        "mail_bridge_live_ok": False,
+        "mail_bridge_kv_configured": False,
+        "mail_bridge_error": "",
         "presence_bridge_missing": False,
+        "presence_kv_missing": False,
     }
     try:
         if str(ENGINE_ROOT) not in sys.path:
@@ -227,6 +231,27 @@ def _check_vault_channels() -> Dict[str, Any]:
             out["mail_bridge_configured"] = bridge_ok
             out["mail_bridge_url"] = b_url
             out["presence_bridge_missing"] = bool(tg_ok and not bridge_ok)
+
+            if bridge_ok and not skip_live_probe:
+                try:
+                    import email_tool  # type: ignore
+
+                    res = email_tool.bridge_presence_status(owner="local_pc", timeout=5)
+                    if not isinstance(res, dict):
+                        res = {}
+                    live_ok = bool(res.get("ok"))
+                    kv_ok = bool(live_ok and res.get("kv_configured"))
+                    out["mail_bridge_live_ok"] = live_ok
+                    out["mail_bridge_kv_configured"] = kv_ok
+                    if not kv_ok:
+                        out["presence_kv_missing"] = True
+                        out["mail_bridge_error"] = str(
+                            res.get("error")
+                            or ("BRIDGE_STATE_KV non collegato" if live_ok else "Worker non raggiungibile")
+                        )
+                except Exception as exc:
+                    out["presence_kv_missing"] = True
+                    out["mail_bridge_error"] = str(exc)
     except Exception:
         pass
     return out

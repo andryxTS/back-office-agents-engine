@@ -659,6 +659,8 @@ def _clean_placeholder(val: Any) -> str:
 # Azione 1: load_all
 # ------------------------------------------------------------------------------
 def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if str(payload.get("_action") or "").strip().lower() == "installer_export":
+        return action_installer_export(payload)
     user_root = _resolve_user_root(payload)
     rules_path = _get_rules_path(user_root)
 
@@ -916,8 +918,20 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
     # 9. Anti-Spam & Blacklist
     antispam_block = _build_antispam_summary(user_root)
 
+    # 10. Maintainer-only Installer USB / Folder Exporter
+    is_maintainer = _is_maintainer_environment(user_root)
+    installer_export_block = (
+        _build_installer_export_summary(
+            user_root,
+            skip_process_check=bool(payload.get("_skip_process_check")),
+        )
+        if is_maintainer
+        else None
+    )
+
     return {
         "ok": True,
+        "is_maintainer": is_maintainer,
         "watcher": watcher_block,
         "watcher_live": watcher_live,
         "keepalive": keepalive_block,
@@ -931,6 +945,7 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
         "computer_use": _build_computer_use_summary(user_root),
         "send_policy": spm.build_settings_summary(user_root=user_root),
         "remote_support": _get_remote_support_status(),
+        "installer_export": installer_export_block,
     }
 
 
@@ -2569,6 +2584,658 @@ def action_remote_support(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": False, "error": f"Operazione non supportata: {op}"}
 
 
+# ------------------------------------------------------------------------------
+# Azione 16: installer_export (Solo Manutentore — Copia Installer su USB/Cartella)
+# ------------------------------------------------------------------------------
+_INSTALLER_PKG_SLOTS: Tuple[Tuple[str, str], ...] = (
+    ("git", "Git"),
+    ("python", "Python 3.12"),
+    ("node", "Node.js LTS"),
+    ("ahk", "AutoHotkey v2"),
+    ("chrome", "Google Chrome"),
+    ("gdrive", "Google Drive"),
+    ("antigravity", "Antigravity 2.0"),
+)
+_INSTALLER_SKIP_NAMES = {".ds_store", "thumbs.db", "desktop.ini", "optimizer_seed.json"}
+_INSTALLER_SKIP_EXTS = {".tmp", ".bak"}
+
+
+def _is_maintainer_environment(user_root: Path) -> bool:
+    """True SOLO sull'ambiente Manutentore (mai sui PC cliente/mirror pubblico)."""
+    has_engine_markers = (
+        (ENGINE_ROOT / "Manutentore").is_dir()
+        and (ENGINE_ROOT / "Business_Plan_Agevolatore.md").is_file()
+        and (ENGINE_ROOT / ".agents" / "plugins" / "remote-support").is_dir()
+    )
+    if not has_engine_markers:
+        return False
+
+    head_file = ENGINE_ROOT / ".git" / "HEAD"
+    on_main_branch = False
+    if head_file.is_file():
+        try:
+            head_txt = head_file.read_text(encoding="utf-8", errors="ignore").strip()
+            on_main_branch = head_txt == "ref: refs/heads/main"
+        except Exception:
+            pass
+
+    user_meta = _read_json(user_root / ".backoffice-user.json", default={})
+    profile_slug = str(user_meta.get("profile") or "").strip().lower() if isinstance(user_meta, dict) else ""
+
+    if profile_slug == "sergon" or on_main_branch:
+        return True
+    if os.environ.get("BACKOFFICE_MAINTAINER_MODE", "").strip() == "1":
+        return True
+    return False
+
+
+def _fmt_size_bytes(size_bytes: int) -> str:
+    n = max(0, int(size_bytes or 0))
+    if n >= 1024 * 1024 * 1024:
+        return f"{n / (1024 ** 3):.2f} GB"
+    if n >= 1024 * 1024:
+        return f"{n / (1024 ** 2):.1f} MB"
+    if n >= 1024:
+        return f"{max(1, round(n / 1024))} KB"
+    return f"{n} B"
+
+
+def _get_installer_export_state_path(user_root: Path) -> Path:
+    return workspace_paths.get_runtime_dir(user_root=user_root) / "installer_export_state.json"
+
+
+def _iter_installer_core_files() -> List[Tuple[Path, Path]]:
+    """Restituisce coppie (src_abs, rel_path_from_export_root) per i file core dell'installer."""
+    items: List[Tuple[Path, Path]] = []
+    cmd_file = ENGINE_ROOT / "Installa_BackOffice.cmd"
+    if cmd_file.is_file():
+        items.append((cmd_file, Path("Installa_BackOffice.cmd")))
+
+    inst_dir = ENGINE_ROOT / "installer"
+    if inst_dir.is_dir():
+        for root_str, dirnames, filenames in os.walk(inst_dir):
+            cur = Path(root_str)
+            rel_from_inst = cur.relative_to(inst_dir)
+            dirnames[:] = [
+                d for d in dirnames
+                if d.lower() not in {"__pycache__", ".git"}
+                and not (rel_from_inst == Path(".") and d.lower() == "packages")
+            ]
+            for fn in filenames:
+                low = fn.lower()
+                if low in _INSTALLER_SKIP_NAMES or Path(low).suffix in _INSTALLER_SKIP_EXTS:
+                    continue
+                src = cur / fn
+                rel = Path("installer") / rel_from_inst / fn
+                items.append((src, rel))
+    return items
+
+
+def _iter_installer_package_files() -> List[Tuple[Path, Path]]:
+    """Restituisce coppie (src_abs, rel_path_from_export_root) per installer/packages/."""
+    items: List[Tuple[Path, Path]] = []
+    pkg_dir = ENGINE_ROOT / "installer" / "packages"
+    if not pkg_dir.is_dir():
+        return items
+    for root_str, dirnames, filenames in os.walk(pkg_dir):
+        cur = Path(root_str)
+        rel_from_pkg = cur.relative_to(pkg_dir)
+        dirnames[:] = [d for d in dirnames if d.lower() not in {"__pycache__", ".git"}]
+        for fn in filenames:
+            low = fn.lower()
+            if low in _INSTALLER_SKIP_NAMES or Path(low).suffix in _INSTALLER_SKIP_EXTS:
+                continue
+            src = cur / fn
+            rel = Path("installer") / "packages" / rel_from_pkg / fn
+            items.append((src, rel))
+    return items
+
+
+def _collect_installer_inventory() -> Dict[str, Any]:
+    core_files = _iter_installer_core_files()
+    core_size = 0
+    latest_mtime = 0.0
+    has_cmd = False
+    has_wizard = False
+    for src, rel in core_files:
+        try:
+            st = src.stat()
+            core_size += int(st.st_size)
+            if st.st_mtime > latest_mtime:
+                latest_mtime = float(st.st_mtime)
+        except OSError:
+            pass
+        rel_norm = str(rel).replace("\\", "/").lower()
+        if rel_norm == "installa_backoffice.cmd":
+            has_cmd = True
+        elif rel_norm == "installer/setup_wizard.ps1":
+            has_wizard = True
+
+    latest_mtime_label = ""
+    if latest_mtime > 0:
+        try:
+            dt = datetime.datetime.fromtimestamp(latest_mtime)
+            latest_mtime_label = dt.strftime("%d/%m/%Y %H:%M")
+        except Exception:
+            pass
+
+    pkg_files = _iter_installer_package_files()
+    pkg_total_size = 0
+    for src, _rel in pkg_files:
+        try:
+            pkg_total_size += int(src.stat().st_size)
+        except OSError:
+            pass
+
+    pkg_dir = ENGINE_ROOT / "installer" / "packages"
+    slots: List[Dict[str, Any]] = []
+    present_count = 0
+    for key, label in _INSTALLER_PKG_SLOTS:
+        sub = pkg_dir / key
+        bin_files: List[Path] = []
+        slot_bytes = 0
+        if sub.is_dir():
+            for child in sub.iterdir():
+                if child.is_file() and child.suffix.lower() in (".exe", ".msi"):
+                    bin_files.append(child)
+                    try:
+                        slot_bytes += int(child.stat().st_size)
+                    except OSError:
+                        pass
+        present = len(bin_files) > 0
+        if present:
+            present_count += 1
+        slots.append(
+            {
+                "key": key,
+                "label": label,
+                "present": present,
+                "file_name": bin_files[0].name if bin_files else "",
+                "size_bytes": slot_bytes,
+                "size_label": _fmt_size_bytes(slot_bytes) if slot_bytes > 0 else "",
+            }
+        )
+
+    return {
+        "core_ready": bool(has_cmd and has_wizard),
+        "core_files_count": len(core_files),
+        "core_size_bytes": core_size,
+        "core_size_label": _fmt_size_bytes(core_size),
+        "latest_mtime_label": latest_mtime_label,
+        "packages_files_count": len(pkg_files),
+        "packages_present_count": present_count,
+        "packages_total_slots": len(_INSTALLER_PKG_SLOTS),
+        "packages_size_bytes": pkg_total_size,
+        "packages_size_label": _fmt_size_bytes(pkg_total_size),
+        "slots": slots,
+    }
+
+
+def _inspect_windows_drive_root(letter: str, drive_kind: str) -> Optional[Dict[str, Any]]:
+    root = f"{letter.upper()}:\\"
+    if not os.path.isdir(root):
+        return None
+    label = ""
+    fs_name = ""
+    try:
+        import ctypes
+
+        vol_buf = ctypes.create_unicode_buffer(261)
+        fs_buf = ctypes.create_unicode_buffer(261)
+        ok = ctypes.windll.kernel32.GetVolumeInformationW(
+            ctypes.c_wchar_p(root),
+            vol_buf,
+            len(vol_buf),
+            None,
+            None,
+            None,
+            fs_buf,
+            len(fs_buf),
+        )
+        if ok:
+            label = str(vol_buf.value or "").strip()
+            fs_name = str(fs_buf.value or "").strip()
+    except Exception:
+        pass
+
+    try:
+        usage = shutil.disk_usage(root)
+        total_bytes = int(usage.total)
+        free_bytes = int(usage.free)
+    except OSError:
+        return None
+
+    root_p = Path(root)
+    existing_sub = root_p / "BackOffice_Installer" / "Installa_BackOffice.cmd"
+    existing_root = root_p / "Installa_BackOffice.cmd"
+    existing_path = ""
+    if existing_sub.is_file():
+        existing_path = str(existing_sub.parent)
+    elif existing_root.is_file():
+        existing_path = str(root_p)
+
+    return {
+        "letter": f"{letter.upper()}:",
+        "root": root,
+        "label": label or ("Disco USB" if drive_kind == "usb_disk" else "Chiavetta USB"),
+        "fs": fs_name or "USB",
+        "drive_kind": drive_kind,
+        "total_bytes": total_bytes,
+        "free_bytes": free_bytes,
+        "total_label": _fmt_size_bytes(total_bytes),
+        "free_label": _fmt_size_bytes(free_bytes),
+        "has_existing_installer": bool(existing_path),
+        "existing_path": existing_path,
+    }
+
+
+def _list_usb_drives(skip_ps: bool = False) -> List[Dict[str, Any]]:
+    if sys.platform != "win32":
+        return []
+
+    found_letters: Dict[str, str] = {}
+    try:
+        import ctypes
+
+        bitmask = int(ctypes.windll.kernel32.GetLogicalDrives())
+        for idx in range(26):
+            if not (bitmask & (1 << idx)):
+                continue
+            letter = chr(ord("A") + idx)
+            if letter in ("A", "B"):
+                continue
+            root = f"{letter}:\\"
+            dtype = int(ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root)))
+            if dtype == 2:  # DRIVE_REMOVABLE
+                found_letters[letter] = "removable"
+    except Exception:
+        pass
+
+    if not skip_ps:
+        try:
+            ps_cmd = (
+                "Get-Disk -ErrorAction SilentlyContinue | Where-Object { $_.BusType -eq 'USB' } "
+                "| Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } "
+                "| ForEach-Object { [string]$_.DriveLetter }"
+            )
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode == 0 and proc.stdout:
+                for ln in proc.stdout.splitlines():
+                    ch = ln.strip().upper()[:1]
+                    if ch and "C" <= ch <= "Z" and ch not in found_letters:
+                        found_letters[ch] = "usb_disk"
+        except Exception:
+            pass
+
+    drives: List[Dict[str, Any]] = []
+    for letter in sorted(found_letters.keys()):
+        info = _inspect_windows_drive_root(letter, found_letters[letter])
+        if info:
+            drives.append(info)
+    return drives
+
+
+def _build_installer_export_summary(user_root: Path, skip_process_check: bool = False) -> Dict[str, Any]:
+    quick_folders: List[Dict[str, str]] = []
+    for label, cand in (
+        ("Desktop", Path.home() / "Desktop"),
+        ("Download", Path.home() / "Downloads"),
+    ):
+        if cand.is_dir():
+            quick_folders.append({"label": label, "path": str(cand)})
+
+    last_export = _read_json(_get_installer_export_state_path(user_root), default=None)
+    if not isinstance(last_export, dict):
+        last_export = None
+
+    local_cfg = workspace_paths.load_local_machine_config(user_root=user_root)
+    opt_cfg = local_cfg.get("optimizer") if isinstance(local_cfg.get("optimizer"), dict) else {}
+    drop_key_val = str(opt_cfg.get("drop_key") or "").strip()
+    relay_url_val = str(opt_cfg.get("relay_url") or "https://backoffice-remote-support.sgaia.workers.dev").strip()
+    masked_dk = (
+        f"{drop_key_val[:6]}…{drop_key_val[-4:]}"
+        if len(drop_key_val) >= 12
+        else ("••••" if drop_key_val else "")
+    )
+
+    return {
+        "available": True,
+        "engine_root": str(ENGINE_ROOT),
+        "inventory": _collect_installer_inventory(),
+        "drives": _list_usb_drives(skip_ps=skip_process_check),
+        "quick_folders": quick_folders,
+        "last_export": last_export,
+        "optimizer_drop_key": {
+            "configured": bool(drop_key_val),
+            "value": drop_key_val,
+            "masked": masked_dk,
+            "relay_url": relay_url_val,
+            "config_path": str(workspace_paths.get_local_machine_config_path(user_root=user_root)),
+        },
+    }
+
+
+def _copy_file_resilient(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        try:
+            os.chmod(dst, 0o666)
+        except OSError:
+            pass
+    shutil.copyfile(src, dst)
+    try:
+        st = src.stat()
+        os.utime(dst, (st.st_atime, st.st_mtime))
+    except OSError:
+        pass
+
+
+def _browse_folder_windows(initial_dir: str = "") -> Dict[str, Any]:
+    if sys.platform != "win32":
+        return {"ok": False, "error": "Selettore cartelle nativo disponibile solo su Windows."}
+    safe_init = str(initial_dir or "").strip().replace("'", "''")
+    ps_script = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$owner = New-Object System.Windows.Forms.Form; "
+        "$owner.TopMost = $true; $owner.StartPosition = 'CenterScreen'; $owner.Width = 1; $owner.Height = 1; $owner.ShowInTaskbar = $false; "
+        "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        "$dlg.Description = 'Scegli la cartella o chiavetta USB dove copiare l''Installer Back-Office'; "
+        "$dlg.ShowNewFolderButton = $true; "
+        f"$initDir = '{safe_init}'; "
+        "if ($initDir -and (Test-Path -LiteralPath $initDir)) { $dlg.SelectedPath = $initDir }; "
+        "$res = $dlg.ShowDialog($owner); "
+        "$owner.Dispose(); "
+        "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath } else { Write-Output '__CANCELLED__' }"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-STA", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        out = (proc.stdout or "").strip()
+        if proc.returncode != 0:
+            return {"ok": False, "error": (proc.stderr or "").strip() or "Impossibile aprire il selettore cartelle."}
+        if not out or out == "__CANCELLED__":
+            return {"ok": True, "cancelled": True, "path": ""}
+        chosen = out.splitlines()[-1].strip()
+        return {"ok": True, "cancelled": False, "path": chosen}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "Selezione cartella scaduta per timeout."}
+    except Exception as exc:
+        return {"ok": False, "error": f"Errore apertura selettore cartelle: {exc}"}
+
+
+def _find_existing_ancestor(p: Path) -> Optional[Path]:
+    cur = p
+    for _ in range(32):
+        if cur.exists():
+            return cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+def action_installer_export(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    if not _is_maintainer_environment(user_root):
+        return {"ok": False, "error": "Funzione disponibile solo sull'ambiente Manutentore."}
+
+    op = str(payload.get("op") or "status").strip().lower()
+    skip_proc = bool(payload.get("_skip_process_check"))
+
+    if op in ("status", "refresh"):
+        summary = _build_installer_export_summary(user_root, skip_process_check=skip_proc)
+        n_drv = len(summary["drives"])
+        msg = (
+            f"Rilevate {n_drv} chiavette USB." if n_drv > 1
+            else ("Rilevata 1 chiavetta USB." if n_drv == 1 else "Stato aggiornato (nessuna chiavetta USB rilevata).")
+        )
+        return {"ok": True, "message": msg, "installer_export": summary}
+
+    if op == "browse_folder":
+        return _browse_folder_windows(str(payload.get("initial_dir") or ""))
+
+    if op == "open_folder":
+        raw_path = str(payload.get("path") or "").strip()
+        if not raw_path:
+            return {"ok": False, "error": "Percorso cartella mancante."}
+        target = Path(raw_path).expanduser()
+        if not target.exists():
+            return {"ok": False, "error": f"Cartella non trovata: {target}"}
+        if sys.platform != "win32":
+            return {"ok": True, "message": f"Cartella pronta: {target}"}
+        try:
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            subprocess.Popen(
+                ["explorer.exe", str(target)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=flags,
+            )
+            return {"ok": True, "message": "Cartella aperta in Esplora Risorse."}
+        except Exception:
+            try:
+                os.startfile(str(target))  # type: ignore[attr-defined]
+                return {"ok": True, "message": "Cartella aperta in Esplora Risorse."}
+            except Exception as exc:
+                return {"ok": False, "error": f"Impossibile aprire Esplora Risorse: {exc}"}
+
+    if op == "download_packages":
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Download pacchetti offline disponibile solo su Windows."}
+        dl_script = ENGINE_ROOT / "installer" / "download_offline_packages.ps1"
+        if not dl_script.is_file():
+            return {"ok": False, "error": f"Script non trovato: {dl_script}"}
+        try:
+            subprocess.Popen(
+                [
+                    "powershell.exe",
+                    "-NoExit",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(dl_script),
+                ],
+                cwd=str(ENGINE_ROOT),
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            )
+            return {
+                "ok": True,
+                "message": "Finestra di download pacchetti offline avviata. Al termine clicca 'Aggiorna stato'.",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"Impossibile avviare il download pacchetti: {exc}"}
+
+    if op == "save_drop_key":
+        new_key = str(payload.get("drop_key") or "").strip()
+        new_relay = str(payload.get("relay_url") or "").strip()
+        if new_key and len(new_key) < 8:
+            return {"ok": False, "error": "Chiave drop_key troppo corta (minimo 8 caratteri)."}
+        local_cfg = workspace_paths.load_local_machine_config(user_root=user_root)
+        opt_cfg = dict(local_cfg.get("optimizer") or {}) if isinstance(local_cfg.get("optimizer"), dict) else {}
+        opt_cfg["drop_key"] = new_key
+        if new_relay:
+            opt_cfg["relay_url"] = new_relay.rstrip("/")
+        elif not str(opt_cfg.get("relay_url") or "").strip():
+            opt_cfg["relay_url"] = "https://backoffice-remote-support.sgaia.workers.dev"
+        local_cfg["optimizer"] = opt_cfg
+        workspace_paths.save_local_machine_config(local_cfg, user_root=user_root)
+        msg = "Chiave drop_key salvata in local_machine.json." if new_key else "Chiave drop_key rimossa."
+        return {
+            "ok": True,
+            "message": msg,
+            "installer_export": _build_installer_export_summary(user_root, skip_process_check=skip_proc),
+        }
+
+    if op == "copy":
+        raw_dest_str = str(payload.get("destination") or "").strip()
+        if not raw_dest_str:
+            return {"ok": False, "error": "Inserisci o seleziona una cartella o chiavetta di destinazione."}
+
+        include_packages = bool(payload.get("include_packages", True))
+        create_subfolder = bool(payload.get("create_subfolder", True))
+        force_overwrite_packages = bool(payload.get("force_overwrite_packages", False))
+        include_drop_key = bool(payload.get("include_drop_key", True))
+
+        raw_dest = Path(raw_dest_str).expanduser()
+        if raw_dest.anchor and not Path(raw_dest.anchor).exists():
+            return {"ok": False, "error": f"Unità di destinazione non trovata o non montata: {raw_dest.anchor}"}
+        if raw_dest.exists() and raw_dest.is_file():
+            return {"ok": False, "error": "La destinazione selezionata è un file, non una cartella."}
+
+        if create_subfolder and raw_dest.name.lower() != "backoffice_installer":
+            target_dir = raw_dest / "BackOffice_Installer"
+        else:
+            target_dir = raw_dest
+
+        # Protezione anti-self-copy sul repository sorgente
+        try:
+            resolved_target = target_dir.resolve()
+            resolved_engine = ENGINE_ROOT.resolve()
+            resolved_inst = (ENGINE_ROOT / "installer").resolve()
+        except Exception as exc:
+            return {"ok": False, "error": f"Percorso destinazione non valido: {exc}"}
+
+        if (
+            resolved_target == resolved_engine
+            or resolved_target == resolved_inst
+            or str(resolved_target).lower().startswith(str(resolved_inst).lower() + os.sep)
+        ):
+            return {"ok": False, "error": "La cartella di destinazione non può coincidere con il repository sorgente."}
+
+        core_files = _iter_installer_core_files()
+        if not core_files:
+            return {"ok": False, "error": "File core dell'installer non trovati nel repository."}
+
+        pkg_files = _iter_installer_package_files() if include_packages else []
+
+        # Pianifica copia (core sempre aggiornati; packages con sync incrementale size + mtime <= 2.5s)
+        to_copy: List[Tuple[Path, Path, int]] = []
+        skipped_count = 0
+        net_bytes_needed = 0
+
+        for src, rel in core_files:
+            dst = target_dir / rel
+            src_size = int(src.stat().st_size)
+            dst_size = int(dst.stat().st_size) if dst.is_file() else 0
+            to_copy.append((src, dst, src_size))
+            net_bytes_needed += max(0, src_size - dst_size)
+
+        for src, rel in pkg_files:
+            dst = target_dir / rel
+            src_st = src.stat()
+            src_size = int(src_st.st_size)
+            if not force_overwrite_packages and dst.is_file():
+                try:
+                    dst_st = dst.stat()
+                    if int(dst_st.st_size) == src_size and abs(float(dst_st.st_mtime) - float(src_st.st_mtime)) <= 2.5:
+                        skipped_count += 1
+                        continue
+                    dst_size = int(dst_st.st_size)
+                except OSError:
+                    dst_size = 0
+            else:
+                dst_size = int(dst.stat().st_size) if dst.is_file() else 0
+            to_copy.append((src, dst, src_size))
+            net_bytes_needed += max(0, src_size - dst_size)
+
+        # Controllo spazio libero su disco PRIMA di iniziare
+        ancestor = _find_existing_ancestor(target_dir)
+        if ancestor is not None:
+            try:
+                free_bytes = int(shutil.disk_usage(ancestor).free)
+                margin_bytes = 10 * 1024 * 1024  # 10 MB margine sicurezza
+                if net_bytes_needed + margin_bytes > free_bytes:
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"Spazio insufficiente sulla destinazione: servono almeno "
+                            f"{_fmt_size_bytes(net_bytes_needed + margin_bytes)}, "
+                            f"disponibili {_fmt_size_bytes(free_bytes)}."
+                        ),
+                    }
+            except OSError:
+                pass
+
+        t0 = time.monotonic()
+        copied_count = 0
+        bytes_copied = 0
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for src, dst, src_size in to_copy:
+                _copy_file_resilient(src, dst)
+                copied_count += 1
+                bytes_copied += src_size
+        except Exception as exc:
+            return {"ok": False, "error": f"Errore durante la copia in '{target_dir}': {exc}"}
+
+        elapsed_sec = round(time.monotonic() - t0, 2)
+        if not (target_dir / "Installa_BackOffice.cmd").is_file() or not (target_dir / "installer" / "setup_wizard.ps1").is_file():
+            return {"ok": False, "error": "Copia incompleta: file principali dell'installer non verificati nella destinazione."}
+
+        # Seed automatico drop_key (solo nella cartella/USB esportata, MAI nel repo sorgente)
+        drop_key_bundled = False
+        seed_dst = target_dir / "installer" / "optimizer_seed.json"
+        try:
+            local_cfg = workspace_paths.load_local_machine_config(user_root=user_root)
+            opt_cfg = local_cfg.get("optimizer") if isinstance(local_cfg.get("optimizer"), dict) else {}
+            dk_val = str(opt_cfg.get("drop_key") or "").strip()
+            rl_val = str(opt_cfg.get("relay_url") or "https://backoffice-remote-support.sgaia.workers.dev").strip()
+            if include_drop_key and dk_val:
+                _atomic_write_json(seed_dst, {"relay_url": rl_val, "drop_key": dk_val})
+                copied_count += 1
+                drop_key_bundled = True
+            elif not include_drop_key and seed_dst.is_file():
+                seed_dst.unlink()
+        except Exception:
+            pass
+
+        export_record = {
+            "target_dir": str(target_dir),
+            "raw_destination": raw_dest_str,
+            "include_packages": include_packages,
+            "create_subfolder": create_subfolder,
+            "drop_key_bundled": drop_key_bundled,
+            "copied_count": copied_count,
+            "skipped_count": skipped_count,
+            "bytes_copied": bytes_copied,
+            "bytes_copied_label": _fmt_size_bytes(bytes_copied),
+            "elapsed_sec": elapsed_sec,
+            "timestamp_iso": datetime.datetime.now().replace(microsecond=0).isoformat(),
+            "timestamp_label": datetime.datetime.now().strftime("%d/%m/%Y %H:%M"),
+        }
+        try:
+            _atomic_write_json(_get_installer_export_state_path(user_root), export_record)
+        except Exception:
+            pass
+
+        skip_note = f" ({skipped_count} invariati saltati)" if skipped_count > 0 else ""
+        dk_note = " · drop_key inclusa" if drop_key_bundled else ""
+        msg = f"Installer copiato in {target_dir}: {copied_count} file copiati{skip_note}{dk_note} — {_fmt_size_bytes(bytes_copied)} in {elapsed_sec}s."
+        return {
+            "ok": True,
+            **export_record,
+            "message": msg,
+            "installer_export": _build_installer_export_summary(user_root, skip_process_check=skip_proc),
+        }
+
+    return {"ok": False, "error": f"Operazione installer non supportata: {op}"}
+
+
 ACTIONS = {
     "load_all": action_load_all,
     "save_watcher": action_save_watcher,
@@ -2586,6 +3253,7 @@ ACTIONS = {
     "save_computer_use": action_save_computer_use,
     "save_send_policy": action_save_send_policy,
     "remote_support_action": action_remote_support,
+    "installer_export": action_installer_export,
 }
 
 

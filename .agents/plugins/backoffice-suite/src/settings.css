@@ -601,3 +601,14 @@ details.more-panel .more-body {
   font-size: 12.5px;
   margin-top: 8px;
 }
+
+/* Installer Exporter (solo Manutentore) */
+.inst-pkg-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inst-drive-meta {
+  font-size: 12px;
+  color: var(--fg-secondary);
+}

@@ -99,13 +99,13 @@ L'utente usa linguaggio naturale senza distinguere contenitori ("Works Like Magi
 
 ---
 
-## 5. Scoperta & Sintesi Automatica Procedure Utente (`APROC-xxx`, Soglia = 3)
+## 5. Scoperta & Sintesi Automatica Procedure Utente (`APROC-xxx`, Soglia = 2)
 
-- **Modulo separato**: `tools/auto_procedure_manager.py` (completamente disaccoppiato da `memory/` e mai iniettato nei contesti ordinari).
+- **Modulo separato**: `tools/auto_procedure_manager.py` (unico gestore `APROC-xxx`, completamente disaccoppiato da `memory/` e mai iniettato nei contesti ordinari).
 - **Staging temporaneo isolato**: `<USER_ROOT>/runtime/auto_proc_staging/` (gitignored, **mai indicizzato** in `memory_index.sqlite`):
   - `tracker.json`: traccia i lavori ricorrenti multi-step non banali (`turns >= 2` o `tool_calls >= 2` o errori, non già coperti da `PROC-*`/`APROC-*`/`SYS-*`).
-  - `clusters/<cluster_id>/conv_*.json`: snapshot completi sanitizzati delle 3 chat distinte (turni, `tool_calls`, errori, vicoli ciechi, strategie vincenti).
-- **Trigger automatico alla 3ª ripetizione (`auto_procedures.trigger_threshold: 3`)**:
-  - Il Watcher (`backoffice_watcher.py auto-procedures-build` / loop sidecar) lancia silenziosamente un agente Builder (`[AUTO_PROC_BUILDER]`, modello `pro`) nel progetto isolato del Centro Notifiche che analizza tutti e 3 gli snapshot e crea `<USER_ROOT>/procedure/auto/APROC-NNN-<slug>/PROCEDURA.md` (`<= 6 KB`, categoria separata dalle `PROC-xxx` del Manutentore).
+  - `clusters/<cluster_id>/conv_*.json`: snapshot completi sanitizzati delle 2+ chat distinte (turni, `tool_calls`, errori, vicoli ciechi, strategie vincenti).
+- **Trigger automatico alla 2ª ripetizione (`auto_procedures.trigger_threshold: 2`)**:
+  - Il Watcher (`backoffice_watcher.py auto-procedures-build` / loop sidecar) lancia silenziosamente un agente Builder (`[AUTO_PROC_BUILDER]`, modello `pro`) nel progetto isolato del Centro Notifiche che analizza tutti gli snapshot del cluster e crea `<USER_ROOT>/procedure/auto/APROC-NNN-<slug>/PROCEDURA.md` (`<= 6 KB`, categoria separata dalle `PROC-xxx` del Manutentore).
   - `auto_procedure_manager.py finalize-build` valida `PROCEDURA.md`, registra la procedura in `<USER_ROOT>/procedure/auto/INDICE_AUTO.md` e nella sezione `## 🤖 Procedure Auto-Apprese` di `<USER_ROOT>/AGENTS.md` (guardia `<= 18.5 KB`), archivia gli snapshot in `runtime/auto_proc_staging/archive/` e aggiorna `memory_index.sqlite` (`[AUTO_PROC]`) per doppio trigger lessicale + semantico.
 

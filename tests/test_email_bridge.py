@@ -1895,6 +1895,76 @@ class TestProvisionWorker(unittest.TestCase):
         self.assertEqual(sec_data["kv_namespace_id"], "newkv1234567890ab")
         self.assertGreaterEqual(len(sec_data["bridge_token"]), 20)
 
+    def test_subdomain_onboarding_and_unverified_email_errors(self):
+        # 1. Errore workers.dev subdomain -> link ufficiale workers/onboarding
+        def _fake_runner_subdomain(cmd, **kwargs):
+            cmd_list = list(cmd)
+            if "deploy" in cmd_list:
+                return subprocess.CompletedProcess(
+                    args=cmd_list,
+                    returncode=1,
+                    stdout="",
+                    stderr="You need to register a workers.dev subdomain before publishing to workers.dev",
+                )
+            raise AssertionError(f"Comando inatteso: {cmd_list}")
+
+        with self.assertRaises(RuntimeError) as ctx_sub:
+            provision_worker_mod.provision_worker(
+                slug="sub-test",
+                skip_auth_check=True,
+                bridge_dir=self.mock_bridge_dir,
+                runner=_fake_runner_subdomain,
+            )
+        self.assertIn("https://dash.cloudflare.com/?to=/:account/workers/onboarding", str(ctx_sub.exception))
+
+        # 2. Errore email non verificata su kv namespace create
+        def _fake_runner_kv_unverified(cmd, **kwargs):
+            cmd_list = list(cmd)
+            if "kv" in cmd_list and "list" in cmd_list:
+                return subprocess.CompletedProcess(args=cmd_list, returncode=0, stdout="[]", stderr="")
+            if "kv" in cmd_list and "create" in cmd_list:
+                return subprocess.CompletedProcess(
+                    args=cmd_list,
+                    returncode=1,
+                    stdout="",
+                    stderr="✘ [ERROR] Please verify your email address before creating a KV namespace.",
+                )
+            raise AssertionError(f"Comando inatteso: {cmd_list}")
+
+        with self.assertRaises(RuntimeError) as ctx_email:
+            provision_worker_mod.provision_worker(
+                slug="email-test",
+                auto_kv=True,
+                skip_auth_check=True,
+                bridge_dir=self.mock_bridge_dir,
+                runner=_fake_runner_kv_unverified,
+            )
+        self.assertIn("Email Cloudflare non ancora verificata", str(ctx_email.exception))
+
+        # 3. Errore multi-account su kv namespace create
+        def _fake_runner_kv_multi(cmd, **kwargs):
+            cmd_list = list(cmd)
+            if "kv" in cmd_list and "list" in cmd_list:
+                return subprocess.CompletedProcess(args=cmd_list, returncode=1, stdout="", stderr="More than one account available")
+            if "kv" in cmd_list and "create" in cmd_list:
+                return subprocess.CompletedProcess(
+                    args=cmd_list,
+                    returncode=1,
+                    stdout="",
+                    stderr="✘ [ERROR] More than one account available but unable to select one in non-interactive mode.",
+                )
+            raise AssertionError(f"Comando inatteso: {cmd_list}")
+
+        with self.assertRaises(RuntimeError) as ctx_multi:
+            provision_worker_mod.provision_worker(
+                slug="multi-kv",
+                auto_kv=True,
+                skip_auth_check=True,
+                bridge_dir=self.mock_bridge_dir,
+                runner=_fake_runner_kv_multi,
+            )
+        self.assertIn("Account Cloudflare multipli rilevati", str(ctx_multi.exception))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

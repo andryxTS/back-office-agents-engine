@@ -1,0 +1,2158 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py
+-------------------------------------------------------------------------------
+Motore deterministico v2.0 per l'Ottimizzazione Generale & Telemetria Privacy-First:
+- Scansione incrementale dei log `transcript.jsonl` con cursore persistente
+  (`<USER_ROOT>/runtime/optimizer_state.json`).
+- Discovery dinamica di Skills (`Skills/*.md`, `.agents/skills/*/SKILL.md`),
+  Procedure (`SYS-*`, `PROC-*`, `APROC-*`) e Tool (`tools/**/*.py|mjs|cjs`).
+- Calcolo `friction_score`, classificazione in 3 bucket (priorità Engine) ed
+  estrazione stralci mirati pseudoanonimizzati (`PseudoAnonymizer`) che rimuovono
+  PII/nomi/segreti preservando integralmente comandi, flag, sintassi ed errori.
+- Impacchettamento, Privacy Audit Gate, upload al Drop-Box Cloudflare Worker
+  (`POST /api/proposals/upload` con `X-Proposal-Key`) e trigger locale per Remote Support.
+
+100% Python stdlib, UTF-8 safe su Windows.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+if hasattr(sys.stderr, "reconfigure"):
+    try:
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+_PROC_DIR = Path(__file__).resolve().parent
+_ENGINE_ROOT_DEFAULT = _PROC_DIR.parent.parent.parent
+for _p in (str(_ENGINE_ROOT_DEFAULT), str(_ENGINE_ROOT_DEFAULT / "tools")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from tools import workspace_paths  # noqa: E402
+
+OPTIMIZER_MARKER = "[SYS-004_OPTIMIZER]"
+AUTO_OPTIMIZER_MARKER = "[AUTO_OPTIMIZER]"
+DEFAULT_RELAY_URL = "https://backoffice-remote-support.sgaia.workers.dev"
+
+YELLOW_PATH_PREFIXES = (
+    "installer/",
+    ".agents/plugins/",
+    "tools/remote_support/",
+    "remote_support_worker/",
+)
+YELLOW_EXACT_PATHS = frozenset({
+    "tools/engine_auto_update.py",
+    "tools/watcher/backoffice_watcher.py",
+    "tools/credentials_manager.py",
+    "Installa_BackOffice.cmd",
+    "docs_sidecar.py",
+    "docx_preview_sidecar/server.mjs",
+})
+
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "schema_version": "2.0",
+    "brain_directory": "~/.gemini/antigravity/brain",
+    "max_file_reads_threshold": 2,
+    "max_turns_threshold": 6,
+    "command_failure_alert": True,
+    "repetition_cluster_threshold": 2,
+    "default_scan_limit": 40,
+    "max_excerpt_steps": 24,
+    "max_bundle_bytes": 1500000,
+    "relay_url": DEFAULT_RELAY_URL,
+    "pending_notes_file": "manutentore/SEGNALAZIONI_PENDENTI.json",
+    "pending_notes_fallback": "utente/manutentore/SEGNALAZIONI_PENDENTI.json",
+}
+
+SERVICE_MARKERS = (
+    "[MEMORY_DIGEST]",
+    "[AUTO_PROC_BUILDER]",
+    "[SYS-004_OPTIMIZER]",
+    "[AUTO_OPTIMIZER]",
+    "[DOUBTFUL_TRIAGE]",
+)
+
+DEV_KEYWORDS = {
+    "git", "commit", "push", "pull", "refactor", "pytest", "unittest",
+    "subagent", "regista", "orchestratore", "boundary rule", "harness",
+    "wrangler", "durable object",
+    "manutentore", "remote support", "mcp", "sidecar",
+}
+
+USER_CORRECTION_PATTERNS = (
+    r"\bno[\s,]+(?:intendevo|non così|sbagliato|aspetta|ferma)\b",
+    r"\bhai sbagliato\b",
+    r"\bnon è quello\b",
+    r"\briprova\b",
+    r"\bnon funziona\b",
+)
+
+TEXT_EXTENSIONS = {
+    ".md", ".txt", ".json", ".diff", ".patch", ".py", ".mjs", ".cjs", ".js",
+    ".ts", ".ps1", ".toml", ".yaml", ".yml", ".csv", ".html", ".css", ".sql",
+}
+
+SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+PRIVATE KEY-----"),
+    re.compile(r"\b(?:sk-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,})\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{10,}\b"),
+    re.compile(r"(?i)(\b(?:password|passwd|api[_\-]?key|secret[_\-]?key|drop[_\-]?key|maintainer[_\-]?key|bearer|token)\s*[:=]\s*['\"]?)([^\s'\",;\[\]\}]{5,})"),
+)
+
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+IBAN_RE = re.compile(r"\bIT\d{2}[A-Z]\d{10}[A-Z0-9]{12}\b", re.IGNORECASE)
+CF_RE = re.compile(r"\b[A-Z]{6}\d{2}[A-Z]\d{2}[A-Z]\d{3}[A-Z]\b", re.IGNORECASE)
+PHONE_RE = re.compile(r"(?<!\w)(?:\+39[\s\-]?|0039[\s\-]?)?(?:3\d{2}[\s\-]?\d{3}[\s\-]?\d{3,4}|0\d{1,3}[\s\-]?\d{5,8})(?!\w)")
+WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:[/\\]Users[/\\])([^/\\:\s\"']+)", re.IGNORECASE)
+
+
+def now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
+    cfg = dict(DEFAULT_CONFIG)
+    target = config_path if (config_path and Path(config_path).is_file()) else (_PROC_DIR / "config.json")
+    if target.is_file():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cfg.update(loaded)
+        except Exception:
+            pass
+    return cfg
+
+
+def _resolve_roots(
+    engine_root: Optional[Path | str] = None,
+    user_root: Optional[Path | str] = None,
+) -> Tuple[Path, Path]:
+    eng = Path(engine_root).expanduser().resolve() if engine_root else workspace_paths.get_engine_root()
+    usr = Path(user_root).expanduser().resolve() if user_root else workspace_paths.get_user_root(engine_root=eng)
+    return eng, usr
+
+
+def get_git_info(engine_root: Path) -> Dict[str, str]:
+    info = {"commit": "", "branch": ""}
+    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    for key, args in (("commit", ["rev-parse", "HEAD"]), ("branch", ["rev-parse", "--abbrev-ref", "HEAD"])):
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(engine_root), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=cflags,
+                timeout=8,
+                check=False,
+            )
+            if proc.returncode == 0:
+                info[key] = (proc.stdout or "").strip()
+        except Exception:
+            pass
+    return info
+
+
+def detect_environment_role(engine_root: Path, user_root: Path) -> Dict[str, Any]:
+    """Rileva deterministicamente se siamo su PC Manutentore o PC Utente + Clean-Tree Guard."""
+    eng = engine_root.expanduser().resolve()
+    has_engine_markers = (
+        (eng / "Manutentore").is_dir()
+        and (eng / "Business_Plan_Agevolatore.md").is_file()
+        and (eng / ".agents" / "plugins" / "remote-support").is_dir()
+    )
+    git_info = get_git_info(eng)
+    branch = git_info.get("branch", "")
+    commit = git_info.get("commit", "")
+    on_main_branch = branch == "main"
+
+    has_maintainer_key = bool(os.environ.get("REMOTE_SUPPORT_MAINTAINER_KEY", "").strip())
+    if not has_maintainer_key:
+        rs_cfg_path = Path.home() / ".backoffice_remote_support.json"
+        if rs_cfg_path.is_file():
+            try:
+                rs = json.loads(rs_cfg_path.read_text(encoding="utf-8-sig"))
+                has_maintainer_key = bool(str((rs or {}).get("maintainerKey") or "").strip())
+            except Exception:
+                pass
+
+    dirty_files: List[str] = []
+    clean_tracked_tree = True
+    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    if (eng / ".git").exists():
+        try:
+            st_proc = subprocess.run(
+                ["git", "-C", str(eng), "status", "--porcelain", "--untracked-files=no"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=cflags,
+                timeout=10,
+                check=False,
+            )
+            if st_proc.returncode == 0:
+                raw_lines = [ln for ln in (st_proc.stdout or "").splitlines() if ln.strip()]
+                dirty_files = [ln[3:].strip().strip('"').replace("\\", "/") for ln in raw_lines[:20]]
+                clean_tracked_tree = len(raw_lines) == 0
+            else:
+                clean_tracked_tree = False
+        except Exception:
+            clean_tracked_tree = False
+
+    force_maint = os.environ.get("BACKOFFICE_MAINTAINER_MODE", "").strip() == "1"
+    is_maintainer = bool((has_engine_markers and (on_main_branch or has_maintainer_key)) or force_maint)
+    role = "maintainer" if is_maintainer else "client"
+    can_auto_publish = bool(is_maintainer and on_main_branch and clean_tracked_tree)
+
+    return {
+        "role": role,
+        "is_maintainer": is_maintainer,
+        "has_engine_markers": has_engine_markers,
+        "has_maintainer_key": has_maintainer_key,
+        "branch": branch,
+        "commit": commit,
+        "on_main_branch": on_main_branch,
+        "clean_tracked_tree": clean_tracked_tree,
+        "dirty_tracked_count": len(dirty_files),
+        "dirty_files": dirty_files,
+        "can_auto_publish": can_auto_publish,
+    }
+
+
+def classify_target_paths(
+    paths: Sequence[str],
+    engine_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Classifica i target modificati in Corsia Verde (auto-publish) vs Corsia Gialla (richiede OK)."""
+    green_paths: List[str] = []
+    yellow_paths: List[str] = []
+    reasons: List[str] = []
+    seen: set[str] = set()
+
+    for raw in paths:
+        norm = str(raw or "").strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        norm = norm.lstrip("/")
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        norm_low = norm.lower()
+
+        is_yellow = False
+        reason = ""
+        if norm in YELLOW_EXACT_PATHS or norm_low in {p.lower() for p in YELLOW_EXACT_PATHS}:
+            is_yellow = True
+            reason = f"{norm}: file infrastrutturale critico (Corsia Gialla)"
+        elif any(norm_low.startswith(pref.lower()) for pref in YELLOW_PATH_PREFIXES):
+            is_yellow = True
+            reason = f"{norm}: area infrastrutturale/plugin sensibile (Corsia Gialla)"
+        elif norm_low == "agents.md" and engine_root is not None:
+            ag_path = engine_root / "AGENTS.md"
+            if ag_path.is_file():
+                try:
+                    sz = ag_path.stat().st_size
+                    if sz > 22000:
+                        is_yellow = True
+                        reason = f"AGENTS.md supera 22000 byte ({sz} B, Corsia Gialla)"
+                except OSError:
+                    pass
+
+        if is_yellow:
+            yellow_paths.append(norm)
+            reasons.append(reason)
+        else:
+            green_paths.append(norm)
+
+    return {
+        "ok": True,
+        "lane": "yellow" if yellow_paths else "green",
+        "green_paths": green_paths,
+        "yellow_paths": yellow_paths,
+        "reasons": reasons,
+    }
+
+
+def get_client_alias(user_root: Path, engine_root: Optional[Path] = None, override: Optional[str] = None) -> str:
+    if override and str(override).strip():
+        return re.sub(r"[^A-Za-z0-9._\-]", "-", str(override).strip())[:48]
+    local_cfg = workspace_paths.load_local_machine_config(user_root=user_root, engine_root=engine_root)
+    opt_cfg = local_cfg.get("optimizer") if isinstance(local_cfg.get("optimizer"), dict) else {}
+    saved = str(opt_cfg.get("client_alias") or "").strip()
+    if saved:
+        return re.sub(r"[^A-Za-z0-9._\-]", "-", saved)[:48]
+    digest = hashlib.sha256(str(user_root.resolve()).encode("utf-8")).hexdigest()[:8]
+    return f"cli-{digest}"
+
+
+# ---------------------------------------------------------------------------
+# 1. Discovery Dinamica dell'Ecosistema (Skills, Procedure, Tools)
+# ---------------------------------------------------------------------------
+
+def discover_ecosystem(engine_root: Path, user_root: Path) -> Dict[str, Any]:
+    skills: List[Dict[str, Any]] = []
+    procedures: List[Dict[str, Any]] = []
+    tools_list: List[str] = []
+
+    # Skills Engine (`Skills/*.md` e `.agents/skills/*/SKILL.md`)
+    skills_dir = engine_root / "Skills"
+    if skills_dir.is_dir():
+        for p in sorted(skills_dir.rglob("*.md")):
+            rel = p.relative_to(engine_root).as_posix()
+            skills.append({"name": p.stem, "rel_path": rel, "scope": "engine"})
+    agents_skills = engine_root / ".agents" / "skills"
+    if agents_skills.is_dir():
+        for p in sorted(agents_skills.glob("*/SKILL.md")):
+            rel = p.relative_to(engine_root).as_posix()
+            skills.append({"name": p.parent.name, "rel_path": rel, "scope": "engine"})
+
+    # Procedure Sistema (`Procedure/_sistema/SYS-*`)
+    sys_dir = engine_root / "Procedure" / "_sistema"
+    if sys_dir.is_dir():
+        for entry in sorted(sys_dir.iterdir()):
+            if entry.is_dir() and (entry / "PROCEDURA.md").is_file():
+                m = re.match(r"^(SYS-\d{3})-(.+)$", entry.name, re.IGNORECASE)
+                pid = m.group(1).upper() if m else entry.name
+                slug = m.group(2) if m else entry.name
+                scripts = [f.name for f in entry.glob("*.py") if f.name != "test_procedura.py"]
+                procedures.append({
+                    "id": pid,
+                    "slug": slug,
+                    "scope": "engine_sys",
+                    "rel_path": (entry / "PROCEDURA.md").relative_to(engine_root).as_posix(),
+                    "scripts": scripts,
+                })
+
+    # Procedure Utente (`<USER_ROOT>/procedure/PROC-*` e `procedure/auto/APROC-*`)
+    user_proc_dir = workspace_paths.get_user_procedure_dir(user_root=user_root, engine_root=engine_root)
+    if user_proc_dir.is_dir():
+        for entry in sorted(user_proc_dir.iterdir()):
+            if entry.is_dir() and entry.name.upper().startswith("PROC-") and (entry / "PROCEDURA.md").is_file():
+                m = re.match(r"^(PROC-\d{3})-(.+)$", entry.name, re.IGNORECASE)
+                pid = m.group(1).upper() if m else entry.name
+                slug = m.group(2) if m else entry.name
+                scripts = [f.name for f in entry.glob("*.py") if f.name != "test_procedura.py"]
+                procedures.append({
+                    "id": pid,
+                    "slug": slug,
+                    "scope": "user_proc",
+                    "rel_path": f"procedure/{entry.name}/PROCEDURA.md",
+                    "scripts": scripts,
+                })
+
+    auto_proc_dir = workspace_paths.get_user_auto_procedures_dir(user_root=user_root, engine_root=engine_root)
+    if auto_proc_dir.is_dir():
+        for entry in sorted(auto_proc_dir.iterdir()):
+            if entry.is_dir() and entry.name.upper().startswith("APROC-") and (entry / "PROCEDURA.md").is_file():
+                m = re.match(r"^(APROC-\d{3})-(.+)$", entry.name, re.IGNORECASE)
+                pid = m.group(1).upper() if m else entry.name
+                slug = m.group(2) if m else entry.name
+                procedures.append({
+                    "id": pid,
+                    "slug": slug,
+                    "scope": "user_auto",
+                    "rel_path": f"procedure/auto/{entry.name}/PROCEDURA.md",
+                    "scripts": [],
+                })
+
+    # Tools Engine
+    tools_dir = engine_root / "tools"
+    if tools_dir.is_dir():
+        for p in sorted(tools_dir.rglob("*")):
+            if p.is_file() and p.suffix.lower() in (".py", ".mjs", ".cjs") and "node_modules" not in p.parts:
+                tools_list.append(p.relative_to(engine_root).as_posix())
+
+    return {
+        "skills": skills,
+        "procedures": procedures,
+        "tools": tools_list[:200],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 2. Motore di Pseudoanonimizzazione Deterministico + Privacy Audit Gate
+# ---------------------------------------------------------------------------
+
+class PseudoAnonymizer:
+    """
+    Pseudoanonimizza stralci di chat e proposte Engine:
+    - Rimuove segreti, email, IBAN, CF, P.IVA, telefoni, username Windows,
+      ragione sociale, contatti da `profilo_azienda.json` e `rubrica_contatti.json`,
+      path documenti utente.
+    - Preserva integralmente path Engine (`Skills/`, `tools/`, `Procedure/_sistema/`),
+      flag CLI, errori di sintassi, exit code e traceback tecnici.
+    """
+
+    def __init__(self, user_root: Path, engine_root: Optional[Path] = None):
+        self.user_root = user_root.resolve()
+        self.engine_root = (engine_root or workspace_paths.get_engine_root()).resolve()
+        self._counters: Dict[str, int] = Counter()
+        self._map: Dict[str, str] = {}
+        self.entity_terms: List[Tuple[str, str]] = []  # (raw_term, category_prefix)
+        self.private_paths: List[Tuple[str, str]] = []  # (raw_path, placeholder)
+        self.os_username: str = ""
+        self._load_local_entities()
+
+    def _alloc(self, prefix: str, raw_key: str) -> str:
+        norm = raw_key.strip().lower()
+        map_key = f"{prefix}:{norm}"
+        if map_key not in self._map:
+            self._counters[prefix] += 1
+            self._map[map_key] = f"<{prefix}_{self._counters[prefix]}>"
+        return self._map[map_key]
+
+    def _add_entity(self, val: Any, prefix: str) -> None:
+        if not isinstance(val, str):
+            return
+        s = val.strip()
+        if len(s) < 4:
+            return
+        low = s.lower()
+        if low in ("true", "false", "none", "null", "italy", "italia", "admin", "info", "ufficio", "studio"):
+            return
+        if low.startswith("[non configurato"):
+            return
+        self.entity_terms.append((s, prefix))
+
+    def _load_local_entities(self) -> None:
+        # Username OS & Hostname
+        try:
+            self.os_username = Path.home().name.strip()
+        except Exception:
+            self.os_username = ""
+        try:
+            host = socket.gethostname().strip()
+            if len(host) >= 4:
+                self._add_entity(host, "HOST")
+        except Exception:
+            pass
+
+        # Repo utente nome cartella
+        if self.user_root.name.lower().startswith("back-office-utente"):
+            self.private_paths.append((self.user_root.name, "back-office-utente-<CLIENT>"))
+
+        # Mount locali (`work://`, `nas://`)
+        local_cfg = workspace_paths.load_local_machine_config(user_root=self.user_root, engine_root=self.engine_root)
+        paths_sec = local_cfg.get("paths") if isinstance(local_cfg.get("paths"), dict) else {}
+        for k, ph in (("cartella_documenti_lavoro", "<WORK_DIR>"), ("archivio_nas", "<NAS_DIR>"), ("scansioni_inbox", "<INBOX_DIR>")):
+            v = paths_sec.get(k)
+            if isinstance(v, str) and len(v.strip()) >= 4:
+                p_clean = v.strip().rstrip("\\/")
+                self.private_paths.append((p_clean, ph))
+                self.private_paths.append((p_clean.replace("\\", "/"), ph))
+
+        # Profilo azienda
+        prof_path = workspace_paths.get_profilo_azienda_json(user_root=self.user_root, engine_root=self.engine_root)
+        if prof_path.is_file():
+            try:
+                prof = json.loads(prof_path.read_text(encoding="utf-8"))
+                self._extract_profile_terms(prof)
+            except Exception:
+                pass
+
+        # Rubrica contatti
+        rub_path = workspace_paths.get_rubrica_path(user_root=self.user_root, engine_root=self.engine_root)
+        if rub_path.is_file():
+            try:
+                rub = json.loads(rub_path.read_text(encoding="utf-8"))
+                items = rub if isinstance(rub, list) else (rub.get("contatti") or rub.get("contacts") or rub.get("items") or [])
+                for c in items:
+                    if not isinstance(c, dict):
+                        continue
+                    for fk, pref in (
+                        ("nome", "CONTATTO"),
+                        ("cognome", "CONTATTO"),
+                        ("nome_completo", "CONTATTO"),
+                        ("display_name", "CONTATTO"),
+                        ("ragione_sociale", "AZIENDA"),
+                        ("azienda", "AZIENDA"),
+                        ("company", "AZIENDA"),
+                        ("p_iva", "PIVA"),
+                        ("partita_iva", "PIVA"),
+                        ("codice_fiscale", "CF"),
+                        ("iban", "IBAN"),
+                    ):
+                        self._add_entity(c.get(fk), pref)
+            except Exception:
+                pass
+
+        # Ordina per lunghezza decrescente per evitare sostituzioni parziali
+        dedup: Dict[str, Tuple[str, str]] = {}
+        for term, pref in self.entity_terms:
+            key = term.lower()
+            if key not in dedup:
+                dedup[key] = (term, pref)
+        self.entity_terms = sorted(dedup.values(), key=lambda x: len(x[0]), reverse=True)
+        self.private_paths.sort(key=lambda x: len(x[0]), reverse=True)
+
+    def _extract_profile_terms(self, prof: Any) -> None:
+        if not isinstance(prof, dict):
+            return
+        anag = prof.get("anagrafica") if isinstance(prof.get("anagrafica"), dict) else prof
+        for fk, pref in (
+            ("ragione_sociale", "AZIENDA_UTENTE"),
+            ("nome_azienda", "AZIENDA_UTENTE"),
+            ("titolare", "TITOLARE"),
+            ("legale_rappresentante", "TITOLARE"),
+            ("partita_iva", "PIVA"),
+            ("p_iva", "PIVA"),
+            ("codice_fiscale", "CF"),
+            ("iban_principale", "IBAN"),
+            ("iban", "IBAN"),
+            ("indirizzo", "INDIRIZZO"),
+            ("sede_legale", "INDIRIZZO"),
+            ("telefono", "PHONE"),
+            ("cellulare", "PHONE"),
+        ):
+            self._add_entity(anag.get(fk), pref)
+
+    def sanitize_text(self, text: str) -> str:
+        if not text:
+            return ""
+        out = str(text)
+
+        # 1. Segreti e credenziali
+        for idx, rx in enumerate(SECRET_PATTERNS):
+            if idx == 3:
+                out = rx.sub(r"\1<SECRET_REDACTED>", out)
+            else:
+                out = rx.sub("<SECRET_REDACTED>", out)
+
+        # 2. Path privati utente (prima dei path generici)
+        for raw_p, ph in self.private_paths:
+            if raw_p and raw_p.lower() in out.lower():
+                out = re.sub(re.escape(raw_p), ph, out, flags=re.IGNORECASE)
+
+        # 3. Username Windows nei percorsi (`C:\Users\<nome>`)
+        out = WIN_USER_PATH_RE.sub(lambda m: f"{m.group(1)}<USER>", out)
+
+        # 4. Identificatori strutturati (IBAN, Email, CF, Telefoni)
+        out = IBAN_RE.sub(lambda m: self._alloc("IBAN", m.group(0)), out)
+        out = EMAIL_RE.sub(lambda m: self._alloc("EMAIL", m.group(0)), out)
+        out = CF_RE.sub(lambda m: self._alloc("CF", m.group(0)), out)
+        out = PHONE_RE.sub(lambda m: self._alloc("PHONE", m.group(0)), out)
+
+        # 5. Entità locali (ragione sociale, contatti rubrica, P.IVA, hostname)
+        for term, pref in self.entity_terms:
+            if term.lower() in out.lower():
+                ph = self._alloc(pref, term)
+                out = re.sub(rf"(?<!\w){re.escape(term)}(?!\w)", ph, out, flags=re.IGNORECASE)
+
+        return out
+
+    def audit_text(self, text: str, rel_file: str = "") -> List[Dict[str, str]]:
+        findings: List[Dict[str, str]] = []
+        if not text:
+            return findings
+
+        for idx, rx in enumerate(SECRET_PATTERNS):
+            m = rx.search(text)
+            if m:
+                val = m.group(2) if idx == 3 else m.group(0)
+                if "<SECRET_REDACTED>" not in val:
+                    findings.append({"file": rel_file, "kind": "secret", "snippet": val[:12] + "..."})
+        for kind, rx in (("email", EMAIL_RE), ("iban", IBAN_RE), ("cf", CF_RE)):
+            m = rx.search(text)
+            if m:
+                findings.append({"file": rel_file, "kind": kind, "snippet": m.group(0)[:6] + "***"})
+        if self.os_username and len(self.os_username) >= 3:
+            if re.search(rf"[/\\]Users[/\\]{re.escape(self.os_username)}(?:[/\\]|$)", text, re.IGNORECASE):
+                findings.append({"file": rel_file, "kind": "os_username_path", "snippet": "Users/<username>"})
+        for term, pref in self.entity_terms:
+            if pref in ("AZIENDA_UTENTE", "TITOLARE", "PIVA", "IBAN", "CF", "CONTATTO", "AZIENDA"):
+                if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text, re.IGNORECASE):
+                    findings.append({"file": rel_file, "kind": f"local_entity_{pref.lower()}", "snippet": term[:3] + "***"})
+        return findings
+
+    def audit_bundle_dir(self, bundle_dir: Path) -> Dict[str, Any]:
+        findings: List[Dict[str, str]] = []
+        proposals_root = bundle_dir / "proposals"
+        if proposals_root.is_dir():
+            for p in sorted(proposals_root.rglob("*")):
+                if not p.is_file() or p.suffix.lower() not in TEXT_EXTENSIONS:
+                    continue
+                rel = p.relative_to(bundle_dir).as_posix()
+                try:
+                    txt = p.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                findings.extend(self.audit_text(txt, rel_file=rel))
+        return {
+            "passed": len(findings) == 0,
+            "findings_count": len(findings),
+            "findings": findings[:30],
+        }
+
+
+# ---------------------------------------------------------------------------
+# 3. Stato Cursore & Scansione Incrementale (`prepare`)
+# ---------------------------------------------------------------------------
+
+def load_optimizer_state(user_root: Path, engine_root: Optional[Path] = None) -> Dict[str, Any]:
+    path = workspace_paths.get_optimizer_state_path(user_root=user_root, engine_root=engine_root)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("analyzed_convs"), dict):
+                return data
+        except Exception:
+            pass
+    return {
+        "schema_version": "2.0",
+        "last_run_at": None,
+        "analyzed_convs": {},
+        "runs_history": [],
+    }
+
+
+def save_optimizer_state(state: Dict[str, Any], user_root: Path, engine_root: Optional[Path] = None) -> Path:
+    path = workspace_paths.get_optimizer_state_path(user_root=user_root, engine_root=engine_root)
+    _atomic_write_json(path, state)
+    return path
+
+
+def _parse_iso_dt(raw: Any) -> Optional[datetime.datetime]:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return datetime.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def _is_service_or_subagent(records: List[Dict[str, Any]]) -> bool:
+    if not records:
+        return True
+    first = records[0]
+    first_src = str(first.get("source") or "")
+    first_content = str(first.get("content") or "")
+    if first_src == "SYSTEM_MESSAGE":
+        return True
+    for mk in SERVICE_MARKERS:
+        if mk in first_content:
+            return True
+
+    has_user_prompt = False
+    has_user_explicit = False
+    has_send_message = False
+    for rec in records:
+        src = str(rec.get("source") or "")
+        rtype = str(rec.get("type") or "")
+        if src == "USER_EXPLICIT" or rtype == "USER_INPUT":
+            if _clean_user_prompt(str(rec.get("content") or "")):
+                has_user_prompt = True
+                if src == "USER_EXPLICIT":
+                    has_user_explicit = True
+        for tc in (rec.get("tool_calls") or []):
+            if isinstance(tc, dict) and str(tc.get("name") or "") == "send_message":
+                has_send_message = True
+
+    if not has_user_prompt:
+        return True
+    if has_send_message and not has_user_explicit:
+        return True
+    return False
+
+
+def _unquote_arg(val: Any) -> str:
+    s = str(val or "")
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            decoded = json.loads(s)
+            if isinstance(decoded, str):
+                return decoded
+        except Exception:
+            return s[1:-1].replace("\\\\", "\\")
+    return s
+
+
+def _normalize_path_str(raw: Any) -> str:
+    s = _unquote_arg(raw).strip().strip('"').strip("'")
+    if not s:
+        return ""
+    s = s.replace("\\", "/")
+    s = re.sub(r"/+", "/", s)
+    return s
+
+
+def _clean_user_prompt(text: str) -> str:
+    if not text:
+        return ""
+    s = re.sub(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>", "", text, flags=re.IGNORECASE)
+    s = re.sub(r"<USER_SETTINGS_CHANGE>[\s\S]*?</USER_SETTINGS_CHANGE>", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"<CONTEXT_SUMMARY>[\s\S]*?</CONTEXT_SUMMARY>", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"</?USER_REQUEST>", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+def analyze_single_session(
+    session_dir: Path,
+    ecosystem: Dict[str, Any],
+    anonymizer: PseudoAnonymizer,
+    config: Dict[str, Any],
+    engine_root: Path,
+) -> Optional[Dict[str, Any]]:
+    log_file = session_dir / ".system_generated" / "logs" / "transcript.jsonl"
+    if not log_file.is_file():
+        return None
+
+    records: List[Dict[str, Any]] = []
+    try:
+        with open(log_file, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                    if isinstance(rec, dict):
+                        records.append(rec)
+                except Exception:
+                    continue
+    except OSError:
+        return None
+
+    if not records or _is_service_or_subagent(records):
+        return None
+
+    session_id = session_dir.name
+    mtime = log_file.stat().st_mtime
+    first_dt = _parse_iso_dt(records[0].get("created_at"))
+    last_dt = _parse_iso_dt(records[-1].get("created_at"))
+    duration_sec = round(max(0.0, (last_dt - first_dt).total_seconds()), 1) if (first_dt and last_dt) else 0.0
+
+    max_reads = int(config.get("max_file_reads_threshold", 2))
+    max_turns = int(config.get("max_turns_threshold", 6))
+    max_excerpt_steps = int(config.get("max_excerpt_steps", 24))
+
+    user_prompts: List[str] = []
+    turns_count = 0
+    tool_calls_count = 0
+    tokens_total = 0
+    file_reads: Counter = Counter()
+    errors: List[Dict[str, Any]] = []
+    retries_count = 0
+    user_corrections = 0
+    python_c_count = 0
+    touched_engine_write = False
+
+    detected_skills: set[str] = set()
+    detected_procs: set[str] = set()
+    detected_tools: set[str] = set()
+
+    eng_norm = str(engine_root.resolve()).replace("\\", "/").lower()
+    skill_paths = {s["rel_path"].lower(): s["rel_path"] for s in ecosystem.get("skills", [])}
+    proc_index = ecosystem.get("procedures", [])
+
+    # Step timeline per estrazione stralci mirati
+    timeline: List[Dict[str, Any]] = []
+    hot_indices: set[int] = set()
+    last_failed_tool: Optional[str] = None
+    used_send_message = False
+    touched_engine_internal = False
+
+    for idx, rec in enumerate(records):
+        src = str(rec.get("source") or "")
+        rtype = str(rec.get("type") or "")
+        status = str(rec.get("status") or "")
+        content = str(rec.get("content") or "")
+
+        if src == "USER_EXPLICIT" or rtype == "USER_INPUT":
+            txt = _clean_user_prompt(content)
+            if txt:
+                user_prompts.append(txt)
+                if idx <= 2:
+                    hot_indices.add(len(timeline))
+                if any(re.search(pat, txt, re.IGNORECASE) for pat in USER_CORRECTION_PATTERNS):
+                    user_corrections += 1
+                    hot_indices.add(len(timeline))
+                timeline.append({
+                    "step": idx,
+                    "role": "user",
+                    "text": anonymizer.sanitize_text(txt[:1500]),
+                })
+
+        elif rtype == "PLANNER_RESPONSE":
+            turns_count += 1
+            tokens_total += int(rec.get("input_tokens") or 0) + int(rec.get("cache_read_tokens") or 0) + int(rec.get("output_tokens") or 0)
+            tcalls_out: List[Dict[str, Any]] = []
+            for tc in (rec.get("tool_calls") or []):
+                if not isinstance(tc, dict):
+                    continue
+                tool_calls_count += 1
+                tname = str(tc.get("name") or "")
+                targs = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+
+                if last_failed_tool and tname == last_failed_tool:
+                    retries_count += 1
+                    hot_indices.add(len(timeline))
+                    last_failed_tool = None
+
+                # Rileva file letti / scritti / comandi
+                p_arg = _normalize_path_str(targs.get("Path") or targs.get("path") or "")
+                cmd_arg = _unquote_arg(targs.get("CommandLine") or "")
+                if tname in ("read_file", "view_file") and p_arg:
+                    file_reads[p_arg] += 1
+                if tname in ("edit_file", "write_file") and p_arg:
+                    if eng_norm in p_arg.lower():
+                        touched_engine_write = True
+                if tname == "send_message":
+                    used_send_message = True
+                if tname == "run_command" and "python -c" in cmd_arg.lower():
+                    python_c_count += 1
+
+                # Match dinamico Skills, Procedure, Tools
+                blob = re.sub(r"/+", "/", f"{p_arg} {cmd_arg}".replace("\\", "/")).lower()
+                if any(tok in blob for tok in ("tools/", "infra/", "skills/", "procedure/_sistema/", ".agents/")):
+                    touched_engine_internal = True
+                for sp_low, sp_orig in skill_paths.items():
+                    p_obj = Path(sp_orig)
+                    fname_low = p_obj.name.lower()
+                    if fname_low == "skill.md":
+                        parent_pair = f"{p_obj.parent.name.lower()}/skill.md"
+                        if sp_low in blob or parent_pair in blob:
+                            detected_skills.add(sp_orig)
+                    elif sp_low in blob or fname_low in blob:
+                        detected_skills.add(sp_orig)
+                for pr in proc_index:
+                    if pr["id"].lower() in blob or pr["slug"].lower() in blob:
+                        detected_procs.add(pr["id"])
+                    elif any(sc.lower() in blob for sc in pr.get("scripts", [])):
+                        detected_procs.add(pr["id"])
+                for m_tool in re.finditer(r"tools/[A-Za-z0-9_./\-]+\.(?:py|mjs|cjs)", blob):
+                    detected_tools.add(m_tool.group(0))
+
+                san_args: Dict[str, str] = {}
+                for k, v in list(targs.items())[:8]:
+                    san_args[str(k)] = anonymizer.sanitize_text(_unquote_arg(v)[:600])
+                tcalls_out.append({"name": tname, "args": san_args})
+
+            step_entry: Dict[str, Any] = {"step": idx, "role": "assistant"}
+            if content.strip():
+                step_entry["text"] = anonymizer.sanitize_text(content[:1200])
+            if tcalls_out:
+                step_entry["tool_calls"] = tcalls_out
+            timeline.append(step_entry)
+
+        elif rtype != "SYSTEM_MESSAGE":
+            is_err = (
+                status == "ERROR"
+                or "Traceback (most recent call last)" in content
+                or "ParameterBindingException" in content
+                or bool(re.search(r"Command exited with code\s+[1-9]\d*", content))
+            )
+            if is_err:
+                m_code = re.search(r"Command exited with code\s+([1-9]\d*)", content)
+                err_obj = {
+                    "step": idx,
+                    "exit_code": int(m_code.group(1)) if m_code else 1,
+                    "snippet": anonymizer.sanitize_text(content[:500].strip()),
+                }
+                errors.append(err_obj)
+                hot_indices.add(len(timeline))
+                # Trova l'ultimo tool chiamato per rilevare retry
+                for prev in reversed(timeline):
+                    if prev.get("tool_calls"):
+                        last_failed_tool = prev["tool_calls"][-1]["name"]
+                        break
+                timeline.append({
+                    "step": idx,
+                    "role": "tool_error",
+                    "exit_code": err_obj["exit_code"],
+                    "text": anonymizer.sanitize_text(content[:1200].strip()),
+                })
+
+    # Scarta chat banali senza attrito
+    if turns_count <= 1 and tool_calls_count <= 1 and len(errors) == 0:
+        return None
+
+    # Rilevazione dev task (include subagenti interni con prompt utente vuoto)
+    combined_prompts_low = " ".join(user_prompts).lower()
+    is_empty_prompt_subagent = (not user_prompts) and (used_send_message or touched_engine_internal)
+    is_dev_task = touched_engine_write or is_empty_prompt_subagent or any(kw in combined_prompts_low for kw in DEV_KEYWORDS)
+
+    # Anomalous reads
+    anomalous_reads = {
+        anonymizer.sanitize_text(f): c
+        for f, c in file_reads.items()
+        if c > max_reads
+    }
+
+    # Friction score deterministico
+    friction_score = (
+        len(errors) * 3
+        + retries_count * 2
+        + len(anomalous_reads) * 2
+        + (2 if turns_count > max_turns else 0)
+        + user_corrections * 2
+        + (1 if python_c_count >= 2 else 0)
+    )
+
+    has_skill_or_proc = bool(detected_skills or detected_procs)
+    if has_skill_or_proc and friction_score > 0:
+        bucket = "existing_skill_or_proc"
+    elif not has_skill_or_proc:
+        bucket = "no_skill_or_proc"
+    else:
+        bucket = "clean"
+
+    # Estrai finestra ±2 attorno ai punti caldi + ultimo step (strategia vincente)
+    selected_idx: set[int] = set()
+    if timeline:
+        selected_idx.add(0)
+        selected_idx.add(len(timeline) - 1)
+    for hi in hot_indices:
+        for delta in (-2, -1, 0, 1, 2):
+            pos = hi + delta
+            if 0 <= pos < len(timeline):
+                selected_idx.add(pos)
+    pseudo_excerpt = [timeline[i] for i in sorted(selected_idx)[:max_excerpt_steps]]
+
+    return {
+        "conv_id": session_id,
+        "mtime": mtime,
+        "first_dt": first_dt.isoformat() if first_dt else None,
+        "last_dt": last_dt.isoformat() if last_dt else None,
+        "duration_seconds": duration_sec,
+        "turns_count": turns_count,
+        "tool_calls_count": tool_calls_count,
+        "tokens_total": tokens_total,
+        "errors_count": len(errors),
+        "retries_count": retries_count,
+        "user_corrections": user_corrections,
+        "anomalous_file_reads": anomalous_reads,
+        "friction_score": friction_score,
+        "bucket": bucket,
+        "is_dev_task": is_dev_task,
+        "detected_skills": sorted(detected_skills),
+        "detected_procedures": sorted(detected_procs),
+        "detected_tools": sorted(detected_tools),
+        "first_prompt_sanitized": anonymizer.sanitize_text(user_prompts[0][:300]) if user_prompts else "",
+        "pseudo_excerpt": pseudo_excerpt,
+    }
+
+
+def _scan_pending_sessions_data(
+    engine_root: Path,
+    user_root: Path,
+    limit: int = 40,
+    include_all: bool = False,
+    include_dev: bool = False,
+    brain_dir: Optional[Path | str] = None,
+    exclude_conv_id: Optional[str] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    cfg = config or load_config()
+    bpath = Path(brain_dir or cfg.get("brain_directory") or DEFAULT_CONFIG["brain_directory"]).expanduser()
+    state = load_optimizer_state(user_root, engine_root=engine_root)
+    analyzed_map = state.get("analyzed_convs") or {}
+    ecosystem = discover_ecosystem(engine_root, user_root)
+    anonymizer = PseudoAnonymizer(user_root=user_root, engine_root=engine_root)
+    env_info = detect_environment_role(engine_root, user_root)
+
+    cur_conv = (exclude_conv_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
+
+    candidates: List[Tuple[float, Path]] = []
+    if bpath.is_dir():
+        for entry in bpath.iterdir():
+            if not entry.is_dir() or entry.name == cur_conv:
+                continue
+            tf = entry / ".system_generated" / "logs" / "transcript.jsonl"
+            if tf.is_file():
+                try:
+                    mt = tf.stat().st_mtime
+                except OSError:
+                    continue
+                prev = analyzed_map.get(entry.name)
+                if not include_all and isinstance(prev, dict):
+                    if abs(float(prev.get("mtime") or 0.0) - mt) < 1.0:
+                        continue
+                candidates.append((mt, entry))
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    sessions_analyzed: List[Dict[str, Any]] = []
+    skipped_dev = 0
+    for _, sdir in candidates[: max(1, int(limit))]:
+        parsed = analyze_single_session(sdir, ecosystem, anonymizer, cfg, engine_root)
+        if not parsed:
+            continue
+        if parsed["is_dev_task"] and not include_dev:
+            skipped_dev += 1
+            continue
+        sessions_analyzed.append(parsed)
+
+    # Ordina per friction_score decrescente
+    sessions_analyzed.sort(key=lambda s: (s["friction_score"], s["errors_count"], s["turns_count"]), reverse=True)
+
+    buckets = {
+        "existing_skill_or_proc": [s for s in sessions_analyzed if s["bucket"] == "existing_skill_or_proc"],
+        "no_skill_or_proc": [s for s in sessions_analyzed if s["bucket"] == "no_skill_or_proc"],
+        "clean": [s for s in sessions_analyzed if s["bucket"] == "clean"],
+    }
+
+    # Stato auto_procedure_manager
+    auto_proc_clusters: List[Dict[str, Any]] = []
+    try:
+        from tools import auto_procedure_manager as apm
+        auto_proc_clusters = apm.list_clusters_compact(user_root)
+    except Exception:
+        pass
+
+    # Segnalazioni pendenti
+    pending_signals: List[Dict[str, Any]] = []
+    pend_file = workspace_paths.get_segnalazioni_pendenti_json(user_root=user_root, engine_root=engine_root)
+    if pend_file.is_file():
+        try:
+            raw_sig = json.loads(pend_file.read_text(encoding="utf-8"))
+            if isinstance(raw_sig, list):
+                pending_signals = [s for s in raw_sig if isinstance(s, dict) and s.get("status") == "pending"]
+        except Exception:
+            pass
+
+    return {
+        "environment": env_info,
+        "client_alias": get_client_alias(user_root, engine_root=engine_root),
+        "counts": {
+            "new_sessions_found": len(sessions_analyzed),
+            "skipped_dev": skipped_dev,
+            "existing_skill_or_proc": len(buckets["existing_skill_or_proc"]),
+            "no_skill_or_proc": len(buckets["no_skill_or_proc"]),
+            "clean": len(buckets["clean"]),
+            "auto_proc_clusters": len(auto_proc_clusters),
+            "pending_signals": len(pending_signals),
+        },
+        "conv_ids": [s["conv_id"] for s in sessions_analyzed],
+        "buckets": buckets,
+        "auto_proc_clusters": auto_proc_clusters,
+        "pending_signals": pending_signals,
+        "ecosystem_summary": {
+            "skills_count": len(ecosystem["skills"]),
+            "procedures_count": len(ecosystem["procedures"]),
+            "tools_count": len(ecosystem["tools"]),
+        },
+    }
+
+
+def prepare_optimization_workpack(
+    engine_root: Path,
+    user_root: Path,
+    limit: int = 40,
+    include_all: bool = False,
+    include_dev: bool = False,
+    brain_dir: Optional[Path | str] = None,
+    exclude_conv_id: Optional[str] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    scan = _scan_pending_sessions_data(
+        engine_root=engine_root,
+        user_root=user_root,
+        limit=limit,
+        include_all=include_all,
+        include_dev=include_dev,
+        brain_dir=brain_dir,
+        exclude_conv_id=exclude_conv_id,
+        config=config,
+    )
+    env_info = scan["environment"]
+
+    workpack = {
+        "schema_version": "2.1",
+        "generated_at": now_iso(),
+        "environment": env_info,
+        "client_alias": scan["client_alias"],
+        "base_engine_commit": env_info["commit"],
+        "engine_branch": env_info["branch"],
+        "counts": scan["counts"],
+        "conv_ids": scan["conv_ids"],
+        "buckets": scan["buckets"],
+        "auto_proc_clusters": scan["auto_proc_clusters"],
+        "pending_signals": scan["pending_signals"],
+        "ecosystem_summary": scan["ecosystem_summary"],
+    }
+
+    wp_path = workspace_paths.get_optimizer_workpack_path(user_root=user_root, engine_root=engine_root)
+    _atomic_write_json(wp_path, workpack)
+
+    return {
+        "ok": True,
+        "workpack_path": str(wp_path),
+        "environment": env_info,
+        "client_alias": workpack["client_alias"],
+        "base_engine_commit": workpack["base_engine_commit"],
+        "engine_branch": workpack["engine_branch"],
+        "counts": workpack["counts"],
+        "conv_ids": workpack["conv_ids"],
+    }
+
+
+def probe_pending_work(
+    engine_root: Path,
+    user_root: Path,
+    limit: int = 40,
+    brain_dir: Optional[Path | str] = None,
+    check_inbox: bool = True,
+    inbox_timeout: int = 8,
+) -> Dict[str, Any]:
+    """Pre-check a 0 token (sola lettura, NON scrive workpack né modifica il cursore)."""
+    scan = _scan_pending_sessions_data(
+        engine_root=engine_root,
+        user_root=user_root,
+        limit=limit,
+        include_all=False,
+        include_dev=False,
+        brain_dir=brain_dir,
+    )
+    env_info = scan["environment"]
+    counts = scan["counts"]
+    actionable_local = int(counts.get("existing_skill_or_proc", 0)) + int(counts.get("no_skill_or_proc", 0))
+
+    ready_clusters = [
+        c for c in (scan.get("auto_proc_clusters") or [])
+        if isinstance(c, dict) and (
+            str(c.get("status") or "").lower() == "ready_for_build"
+            or (str(c.get("status") or "").lower() == "tracking" and int(c.get("count") or 0) >= 2)
+        )
+    ]
+    pending_signals_count = int(counts.get("pending_signals", 0))
+
+    inbox_pending_count = 0
+    inbox_bundle_ids: List[str] = []
+    inbox_error = ""
+    if env_info.get("is_maintainer") and check_inbox and env_info.get("has_maintainer_key"):
+        try:
+            from tools import engine_proposals_inbox as epi
+            relay_url, m_key = epi.load_maintainer_config()
+            if m_key:
+                ls = epi._api_request(
+                    relay_url,
+                    m_key,
+                    "GET",
+                    "/api/proposals/list?status=pending&limit=50",
+                    timeout=max(3, int(inbox_timeout)),
+                )
+                if ls.get("ok"):
+                    items = ls.get("items") or []
+                    inbox_bundle_ids = [str(it.get("bundle_id") or "") for it in items if isinstance(it, dict) and it.get("bundle_id")]
+                    inbox_pending_count = len(inbox_bundle_ids)
+                else:
+                    inbox_error = str(ls.get("error") or ls.get("detail") or "inbox_list_failed")
+        except Exception as exc:
+            inbox_error = str(exc)
+
+    should_run = bool(
+        actionable_local > 0
+        or len(ready_clusters) > 0
+        or pending_signals_count > 0
+        or inbox_pending_count > 0
+    )
+    reasons: List[str] = []
+    if actionable_local > 0:
+        reasons.append(f"local_actionable={actionable_local}")
+    if ready_clusters:
+        reasons.append(f"ready_clusters={len(ready_clusters)}")
+    if pending_signals_count > 0:
+        reasons.append(f"pending_signals={pending_signals_count}")
+    if inbox_pending_count > 0:
+        reasons.append(f"inbox_pending={inbox_pending_count}")
+
+    return {
+        "ok": True,
+        "environment": env_info,
+        "local_counts": counts,
+        "actionable_local_count": actionable_local,
+        "ready_clusters_count": len(ready_clusters),
+        "pending_signals_count": pending_signals_count,
+        "inbox_pending_count": inbox_pending_count,
+        "inbox_bundle_ids": inbox_bundle_ids,
+        "inbox_error": inbox_error,
+        "should_run": should_run,
+        "reason": ", ".join(reasons) if reasons else "nothing_pending",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 4. Gestione Bundle Proposte (`init-bundle`, `pack`, `upload`, `mark-analyzed`)
+# ---------------------------------------------------------------------------
+
+def init_bundle(
+    engine_root: Path,
+    user_root: Path,
+    client_alias: Optional[str] = None,
+) -> Dict[str, Any]:
+    proposals_base = workspace_paths.get_engine_proposals_dir(user_root=user_root, engine_root=engine_root)
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    bundle_id = f"OPT-{ts}-{secrets.token_hex(2)}"
+    bundle_dir = proposals_base / bundle_id
+    (bundle_dir / "proposals").mkdir(parents=True, exist_ok=True)
+    git_info = get_git_info(engine_root)
+    alias = get_client_alias(user_root, engine_root=engine_root, override=client_alias)
+    return {
+        "ok": True,
+        "bundle_id": bundle_id,
+        "bundle_dir": str(bundle_dir),
+        "proposals_dir": str(bundle_dir / "proposals"),
+        "client_alias": alias,
+        "base_engine_commit": git_info["commit"],
+        "engine_branch": git_info["branch"],
+    }
+
+
+def _parse_proposal_metadata(prop_md: Path) -> Dict[str, Any]:
+    text = prop_md.read_text(encoding="utf-8", errors="replace")
+    meta: Dict[str, Any] = {
+        "title": prop_md.parent.name,
+        "kind": "skill_patch",
+        "target_path": "",
+        "severity": "medium",
+        "occurrences": 1,
+    }
+    m_h1 = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
+    if m_h1:
+        meta["title"] = m_h1.group(1).strip()[:140]
+    for field, key in (
+        ("kind", "kind"),
+        ("target_path", "target_path"),
+        ("target", "target_path"),
+        ("severity", "severity"),
+        ("occurrences", "occurrences"),
+    ):
+        m = re.search(rf"(?im)^\s*[-*]?\s*\**{field}\**\s*:\s*`?([^`\r\n]+)`?", text)
+        if m:
+            val = m.group(1).strip()
+            if key == "occurrences":
+                try:
+                    meta[key] = max(1, int(re.findall(r"\d+", val)[0]))
+                except Exception:
+                    pass
+            else:
+                meta[key] = val
+    return meta
+
+
+def pack_bundle(
+    bundle_dir: Path,
+    engine_root: Path,
+    user_root: Path,
+    sanitize: bool = True,
+    client_alias: Optional[str] = None,
+    analyzed_conv_count: int = 0,
+) -> Dict[str, Any]:
+    bdir = bundle_dir.expanduser().resolve()
+    props_dir = bdir / "proposals"
+    if not props_dir.is_dir():
+        return {"ok": False, "error": f"Directory proposals/ mancante in {bdir}"}
+
+    anonymizer = PseudoAnonymizer(user_root=user_root, engine_root=engine_root)
+    git_info = get_git_info(engine_root)
+    alias = get_client_alias(user_root, engine_root=engine_root, override=client_alias)
+
+    if sanitize:
+        for p in sorted(props_dir.rglob("*")):
+            if p.is_file() and p.suffix.lower() in TEXT_EXTENSIONS:
+                raw = p.read_text(encoding="utf-8", errors="replace")
+                cleaned = anonymizer.sanitize_text(raw)
+                if cleaned != raw:
+                    _atomic_write_text(p, cleaned)
+
+    privacy_audit = anonymizer.audit_bundle_dir(bdir)
+
+    proposals_meta: List[Dict[str, Any]] = []
+    total_bytes = 0
+    for entry in sorted(props_dir.iterdir()):
+        if not entry.is_dir():
+            continue
+        prop_md = entry / "PROPOSAL.md"
+        if not prop_md.is_file():
+            continue
+        pmeta = _parse_proposal_metadata(prop_md)
+        has_patch = (entry / "patch.diff").is_file()
+        new_files = sorted(
+            f.relative_to(entry).as_posix()
+            for f in (entry / "files").rglob("*")
+            if f.is_file()
+        ) if (entry / "files").is_dir() else []
+        excerpt_files = sorted(
+            f.relative_to(entry).as_posix()
+            for f in (entry / "excerpts").rglob("*")
+            if f.is_file()
+        ) if (entry / "excerpts").is_dir() else []
+
+        topic_slug = re.sub(r"^prop-\d+-", "", entry.name.lower()).strip() or entry.name.lower()
+        fp_src = f"{pmeta['kind']}|{pmeta['target_path']}|{topic_slug}".lower()
+        fingerprint = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:12]
+        proposals_meta.append({
+            "id": entry.name.split("-", 2)[0] + "-" + entry.name.split("-", 2)[1] if len(entry.name.split("-")) >= 2 else entry.name,
+            "folder": entry.name,
+            "slug": entry.name,
+            "title": pmeta["title"],
+            "kind": pmeta["kind"],
+            "target_path": pmeta["target_path"],
+            "severity": pmeta["severity"],
+            "occurrences": pmeta["occurrences"],
+            "fingerprint": fingerprint,
+            "has_patch": has_patch,
+            "new_files": new_files,
+            "excerpt_files": excerpt_files,
+        })
+        for f in entry.rglob("*"):
+            if f.is_file():
+                total_bytes += f.stat().st_size
+
+    manifest = {
+        "schema_version": "2.0",
+        "bundle_id": bdir.name,
+        "created_at": now_iso(),
+        "client_alias": alias,
+        "base_engine_commit": git_info["commit"],
+        "engine_branch": git_info["branch"],
+        "analyzed_conv_count": int(analyzed_conv_count),
+        "privacy_audit": privacy_audit,
+        "proposals_count": len(proposals_meta),
+        "proposals": proposals_meta,
+        "total_size_bytes": total_bytes,
+    }
+    manifest_path = bdir / "manifest.json"
+    _atomic_write_json(manifest_path, manifest)
+
+    return {
+        "ok": True,
+        "bundle_id": bdir.name,
+        "manifest_path": str(manifest_path),
+        "proposals_count": len(proposals_meta),
+        "total_size_bytes": total_bytes,
+        "privacy_audit": privacy_audit,
+    }
+
+
+def _resolve_upload_credentials(
+    user_root: Path,
+    engine_root: Path,
+    relay_url_arg: Optional[str] = None,
+    drop_key_arg: Optional[str] = None,
+) -> Tuple[str, str, str]:
+    """Ritorna (relay_url, key_value, header_name)."""
+    local_cfg = workspace_paths.load_local_machine_config(user_root=user_root, engine_root=engine_root)
+    opt_cfg = local_cfg.get("optimizer") if isinstance(local_cfg.get("optimizer"), dict) else {}
+
+    relay = (
+        (relay_url_arg or "").strip()
+        or os.environ.get("BACKOFFICE_PROPOSAL_RELAY_URL", "").strip()
+        or str(opt_cfg.get("relay_url") or "").strip()
+        or DEFAULT_RELAY_URL
+    ).rstrip("/")
+
+    drop_key = (
+        (drop_key_arg or "").strip()
+        or os.environ.get("BACKOFFICE_PROPOSAL_DROP_KEY", "").strip()
+        or str(opt_cfg.get("drop_key") or "").strip()
+    )
+    if drop_key:
+        return relay, drop_key, "X-Proposal-Key"
+
+    # Fallback manutentore: ~/.backoffice_remote_support.json
+    rs_cfg_path = Path.home() / ".backoffice_remote_support.json"
+    if rs_cfg_path.is_file():
+        try:
+            rs = json.loads(rs_cfg_path.read_text(encoding="utf-8-sig"))
+            mk = str(rs.get("maintainerKey") or "").strip()
+            if mk:
+                r_url = str(rs.get("relayUrl") or relay).rstrip("/")
+                return r_url, mk, "X-Maintainer-Key"
+        except Exception:
+            pass
+    return relay, "", "X-Proposal-Key"
+
+
+def upload_bundle(
+    bundle_dir: Path,
+    engine_root: Path,
+    user_root: Path,
+    relay_url: Optional[str] = None,
+    drop_key: Optional[str] = None,
+    dry_run: bool = False,
+    timeout: int = 15,
+) -> Dict[str, Any]:
+    bdir = bundle_dir.expanduser().resolve()
+    manifest_path = bdir / "manifest.json"
+    if not manifest_path.is_file():
+        return {"ok": False, "error": "manifest_missing", "detail": "Esegui prima `pack`."}
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    pa = manifest.get("privacy_audit")
+    if not (pa == "passed" or (isinstance(pa, dict) and pa.get("passed") is True)):
+        return {"ok": False, "error": "privacy_audit_failed", "privacy_audit": pa}
+
+    files_map: Dict[str, str] = {}
+    props_dir = bdir / "proposals"
+    if props_dir.is_dir():
+        for p in sorted(props_dir.rglob("*")):
+            if not p.is_file() or p.suffix.lower() not in TEXT_EXTENSIONS:
+                continue
+            rel = p.relative_to(bdir).as_posix()
+            files_map[rel] = p.read_text(encoding="utf-8", errors="replace")
+
+    payload = {"manifest": manifest, "files": files_map}
+    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    cfg = load_config()
+    max_bytes = int(cfg.get("max_bundle_bytes", 1500000))
+    if len(body_bytes) > max_bytes:
+        return {"ok": False, "error": "bundle_too_large", "size_bytes": len(body_bytes), "max_bytes": max_bytes}
+
+    url_base, key_val, header_name = _resolve_upload_credentials(
+        user_root=user_root,
+        engine_root=engine_root,
+        relay_url_arg=relay_url,
+        drop_key_arg=drop_key,
+    )
+    endpoint = f"{url_base}/api/proposals/upload"
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "endpoint": endpoint,
+            "has_key": bool(key_val),
+            "bundle_id": manifest.get("bundle_id"),
+            "files_count": len(files_map),
+            "size_bytes": len(body_bytes),
+        }
+
+    if not key_val:
+        return {
+            "ok": False,
+            "error": "missing_drop_key",
+            "detail": "Bundle salvato localmente; configurare optimizer.drop_key in local_machine.json o BACKOFFICE_PROPOSAL_DROP_KEY.",
+            "bundle_dir": str(bdir),
+        }
+
+    req = urllib.request.Request(
+        endpoint,
+        data=body_bytes,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "BackOfficeSuite/2.0",
+            header_name: key_val,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp_txt = resp.read().decode("utf-8", errors="replace")
+            resp_data = json.loads(resp_txt) if resp_txt.strip() else {"ok": True}
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")[:300]
+        return {"ok": False, "error": f"http_{exc.code}", "detail": err_body}
+    except Exception as exc:
+        return {"ok": False, "error": "network_error", "detail": str(exc)}
+
+    manifest["uploaded_at"] = now_iso()
+    manifest["remote_status"] = "uploaded"
+    _atomic_write_json(manifest_path, manifest)
+
+    return {
+        "ok": True,
+        "bundle_id": manifest.get("bundle_id"),
+        "endpoint": endpoint,
+        "size_bytes": len(body_bytes),
+        "remote_response": resp_data,
+    }
+
+
+def mark_analyzed(
+    conv_ids: Sequence[str],
+    engine_root: Path,
+    user_root: Path,
+    bundle_id: str = "",
+    brain_dir: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    cfg = load_config()
+    bpath = Path(brain_dir or cfg.get("brain_directory") or DEFAULT_CONFIG["brain_directory"]).expanduser()
+    state = load_optimizer_state(user_root, engine_root=engine_root)
+    analyzed_map = state.setdefault("analyzed_convs", {})
+    ts = now_iso()
+
+    marked = 0
+    for cid in conv_ids:
+        c = str(cid).strip()
+        if not c:
+            continue
+        tf = bpath / c / ".system_generated" / "logs" / "transcript.jsonl"
+        mt = tf.stat().st_mtime if tf.is_file() else 0.0
+        analyzed_map[c] = {
+            "analyzed_at": ts,
+            "mtime": mt,
+            "bundle_id": bundle_id,
+        }
+        marked += 1
+
+    state["last_run_at"] = ts
+    history = state.setdefault("runs_history", [])
+    history.append({"at": ts, "marked_count": marked, "bundle_id": bundle_id})
+    state["runs_history"] = history[-30:]
+    st_path = save_optimizer_state(state, user_root, engine_root=engine_root)
+
+    return {"ok": True, "marked_count": marked, "state_path": str(st_path)}
+
+
+def get_status(engine_root: Path, user_root: Path, brain_dir: Optional[Path | str] = None) -> Dict[str, Any]:
+    state = load_optimizer_state(user_root, engine_root=engine_root)
+    props_base = workspace_paths.get_engine_proposals_dir(user_root=user_root, engine_root=engine_root)
+    bundles: List[Dict[str, Any]] = []
+    if props_base.is_dir():
+        for entry in sorted(props_base.iterdir(), reverse=True):
+            mf = entry / "manifest.json"
+            if mf.is_file():
+                try:
+                    m = json.loads(mf.read_text(encoding="utf-8"))
+                    bundles.append({
+                        "bundle_id": m.get("bundle_id", entry.name),
+                        "created_at": m.get("created_at"),
+                        "proposals_count": m.get("proposals_count", 0),
+                        "remote_status": m.get("remote_status", "local_only"),
+                        "privacy_passed": (m.get("privacy_audit") or {}).get("passed", False),
+                    })
+                except Exception:
+                    pass
+    return {
+        "ok": True,
+        "environment": detect_environment_role(engine_root, user_root),
+        "client_alias": get_client_alias(user_root, engine_root=engine_root),
+        "last_run_at": state.get("last_run_at"),
+        "analyzed_convs_total": len(state.get("analyzed_convs") or {}),
+        "local_bundles_count": len(bundles),
+        "local_bundles": bundles[:20],
+    }
+
+
+def append_optimization_log(
+    engine_root: Path,
+    *,
+    trigger: str = "manual",
+    summary: str = "",
+    applied: Sequence[str] = (),
+    skipped: Sequence[str] = (),
+    blocked: Sequence[str] = (),
+    bundles: Sequence[str] = (),
+    local_convs: int = 0,
+    tests: str = "",
+    commit_sha: str = "",
+    published: bool = False,
+    notes: str = "",
+    log_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Appende un'entry strutturata al diario Manutentore/OTTIMIZZAZIONI_APPLICATE.md."""
+    target = Path(log_path).expanduser().resolve() if log_path else (engine_root / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.is_file():
+        header = (
+            "# Registro Ottimizzazioni Applicate (SYS-004)\n\n"
+            "> Diario cronologico automatico delle ottimizzazioni integrate sull'Engine `back-office-agents-suite` "
+            "(esecuzioni manuali e cicli autonomi ogni 3 giorni).\n\n"
+        )
+        _atomic_write_text(target, header)
+
+    ts_local = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    trig_clean = str(trigger or "manual").strip()
+    lines: List[str] = [f"## {ts_local} — `{trig_clean}`"]
+    if summary.strip():
+        lines.append(f"**Sintesi**: {summary.strip()}")
+    meta_parts: List[str] = []
+    if bundles:
+        meta_parts.append(f"Bundle: {', '.join(f'`{b}`' for b in bundles if str(b).strip())}")
+    if local_convs:
+        meta_parts.append(f"Chat locali analizzate: {int(local_convs)}")
+    if commit_sha.strip():
+        meta_parts.append(f"Commit: `{commit_sha.strip()[:12]}`")
+    meta_parts.append(f"Release pubblicata: {'Sì' if published else 'No'}")
+    if tests.strip():
+        meta_parts.append(f"Test: {tests.strip()}")
+    lines.append("- **Metadati**: " + " | ".join(meta_parts))
+
+    if applied:
+        lines.append("- **Applicate (Corsia Verde)**:")
+        for item in applied:
+            if str(item).strip():
+                lines.append(f"  - {str(item).strip()}")
+    if skipped:
+        lines.append("- **Scartate / Già risolte**:")
+        for item in skipped:
+            if str(item).strip():
+                lines.append(f"  - {str(item).strip()}")
+    if blocked:
+        lines.append("- **Bloccate / In attesa di conferma (Corsia Gialla)**:")
+        for item in blocked:
+            if str(item).strip():
+                lines.append(f"  - {str(item).strip()}")
+    if notes.strip():
+        lines.append(f"- **Note**: {notes.strip()}")
+    lines.append("")
+
+    existing = target.read_text(encoding="utf-8", errors="replace")
+    if existing and not existing.endswith("\n\n"):
+        existing = existing.rstrip("\n") + "\n\n"
+    _atomic_write_text(target, existing + "\n".join(lines) + "\n")
+    return {"ok": True, "log_path": str(target), "timestamp": ts_local, "trigger": trig_clean}
+
+
+def notify_maintainer_blocked(
+    engine_root: Path,
+    user_root: Path,
+    title: str,
+    body: str,
+    details: str = "",
+    send_toast: bool = True,
+    write_bacheca: bool = True,
+    record_watcher_event: bool = True,
+    state_db: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Notifica proattivamente il Manutentore su proposte Corsia Gialla, test falliti o repo sporco."""
+    for watcher_dir in (engine_root / "tools" / "watcher", _ENGINE_ROOT_DEFAULT / "tools" / "watcher"):
+        if watcher_dir.is_dir() and str(watcher_dir) not in sys.path:
+            sys.path.insert(0, str(watcher_dir))
+
+    event_id: Optional[int] = None
+    event_err = ""
+    if record_watcher_event:
+        try:
+            import state_store  # type: ignore
+            db_path = Path(state_db).expanduser().resolve() if state_db else state_store.get_default_state_db(user_root)
+            store = state_store.WatcherStateStore(db_path)
+            ts_ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+            ev_id, _ins = store.record_event(
+                source="auto_optimizer",
+                account="maintainer",
+                external_id=f"sys004_blocked_{ts_ms}",
+                title=title.strip()[:180],
+                action="notify_only",
+                rule_id="sys004_blocked",
+                status="unread",
+                wakeup_status="completed",
+                payload={
+                    "summary": body.strip(),
+                    "details": details.strip(),
+                    "log_path": str(engine_root / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"),
+                },
+            )
+            event_id = int(ev_id)
+        except Exception as exc:
+            event_err = str(exc)
+
+    toast_res: Optional[Dict[str, Any]] = None
+    if send_toast:
+        try:
+            import win_notify  # type: ignore
+            toast_res = win_notify.send_windows_toast(
+                title=title.strip()[:120],
+                body=body.strip()[:220],
+                body2=details.strip()[:180] if details.strip() else None,
+            )
+        except Exception as exc:
+            toast_res = {"ok": False, "error": str(exc)}
+
+    bacheca_written = False
+    bacheca_err = ""
+    if write_bacheca:
+        try:
+            from tools import bacheca_manager
+            msg = f"[SYS-004 Ottimizzazione] {title.strip()}: {body.strip()}"
+            if details.strip():
+                msg += f" — {details.strip()[:300]}"
+            bacheca_manager.write_notifications(
+                user_root=user_root,
+                target="locale",
+                message=msg,
+                append=True,
+                git_commit=False,
+                push=False,
+            )
+            bacheca_written = True
+        except Exception as exc:
+            bacheca_err = str(exc)
+
+    return {
+        "ok": True,
+        "event_id": event_id,
+        "event_error": event_err,
+        "toast": toast_res,
+        "bacheca_written": bacheca_written,
+        "bacheca_error": bacheca_err,
+    }
+
+
+def set_drop_key(
+    engine_root: Path,
+    user_root: Path,
+    drop_key: Optional[str] = None,
+    relay_url: Optional[str] = None,
+    from_seed: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Salva `optimizer.drop_key` (e opz. `relay_url`) in `<USER_ROOT>/config/local_machine.json`."""
+    eff_key = str(drop_key or "").strip()
+    eff_relay = str(relay_url or "").strip()
+
+    if from_seed:
+        seed_path = Path(from_seed).expanduser()
+        if not seed_path.is_file():
+            return {"ok": False, "error": "seed_not_found", "seed_path": str(seed_path)}
+        try:
+            seed_data = json.loads(seed_path.read_text(encoding="utf-8-sig"))
+        except Exception as exc:
+            return {"ok": False, "error": f"seed_read_error: {exc}", "seed_path": str(seed_path)}
+        if not isinstance(seed_data, dict):
+            return {"ok": False, "error": "seed_invalid_json", "seed_path": str(seed_path)}
+        if not eff_key:
+            eff_key = str(seed_data.get("drop_key") or "").strip()
+        if not eff_relay:
+            eff_relay = str(seed_data.get("relay_url") or "").strip()
+
+    if len(eff_key) < 8:
+        return {"ok": False, "error": "invalid_drop_key", "detail": "La drop_key deve contenere almeno 8 caratteri."}
+
+    local_cfg = workspace_paths.load_local_machine_config(user_root=user_root, engine_root=engine_root)
+    opt = dict(local_cfg.get("optimizer") or {}) if isinstance(local_cfg.get("optimizer"), dict) else {}
+    opt["drop_key"] = eff_key
+    if eff_relay:
+        opt["relay_url"] = eff_relay.rstrip("/")
+    elif not str(opt.get("relay_url") or "").strip():
+        opt["relay_url"] = DEFAULT_RELAY_URL
+    local_cfg["optimizer"] = opt
+    cfg_path = workspace_paths.save_local_machine_config(local_cfg, user_root=user_root, engine_root=engine_root)
+
+    masked = f"{eff_key[:6]}...{eff_key[-4:]}" if len(eff_key) >= 12 else "****"
+    return {
+        "ok": True,
+        "config_path": str(cfg_path),
+        "relay_url": opt["relay_url"],
+        "drop_key_masked": masked,
+    }
+
+
+def trigger_local_optimization(
+    engine_root: Path,
+    user_root: Path,
+    model: str = "pro",
+    limit: int = 40,
+) -> Dict[str, Any]:
+    """Avvia localmente su Antigravity del PC utente la sessione di ottimizzazione SYS-004."""
+    for watcher_dir in (engine_root / "tools" / "watcher", _ENGINE_ROOT_DEFAULT / "tools" / "watcher"):
+        if watcher_dir.is_dir() and str(watcher_dir) not in sys.path:
+            sys.path.insert(0, str(watcher_dir))
+    try:
+        import wakeup_adapter  # type: ignore
+    except Exception as exc:
+        return {"ok": False, "error": f"wakeup_adapter_unavailable: {exc}"}
+
+    prompt = (
+        f"{OPTIMIZER_MARKER} Fai partire l'ottimizzazione generale seguendo rigorosamente "
+        f"`Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md` "
+        f"(limit={int(limit)}). Rileva il ruolo da `prepare --json`, analizza le chat nuove in locale, "
+        f"applica eventuali miglioramenti locali utente, impacchetta e invia le proposte tecniche Engine sanitizzate, "
+        f"e aggiorna il cursore `mark-analyzed`."
+    )
+    return wakeup_adapter.create_antigravity_conversation(
+        prompt=prompt,
+        title="Ottimizzazione generale sistema (SYS-004)",
+        model=model,
+        tags=["sys004", "optimizer"],
+        timeout=20,
+    )
+
+
+def inspect_workpack(
+    engine_root: Path,
+    user_root: Path,
+    top: int = 8,
+    conv_id: Optional[str] = None,
+    bucket: Optional[str] = None,
+    include_excerpt: bool = False,
+) -> Dict[str, Any]:
+    wp_path = workspace_paths.get_optimizer_workpack_path(user_root=user_root, engine_root=engine_root)
+    if not wp_path.is_file():
+        return {"ok": False, "error": "workpack_not_found", "workpack_path": str(wp_path)}
+    try:
+        wp = json.loads(wp_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"ok": False, "error": f"workpack_read_error: {exc}", "workpack_path": str(wp_path)}
+
+    buckets = wp.get("buckets") or {}
+    if conv_id:
+        needle = conv_id.strip().lower()
+        all_sessions: List[Dict[str, Any]] = []
+        for bname in ("existing_skill_or_proc", "no_skill_or_proc", "clean"):
+            all_sessions.extend(buckets.get(bname) or [])
+        match = next((s for s in all_sessions if str(s.get("conv_id") or "").lower() == needle), None)
+        if not match:
+            match = next((s for s in all_sessions if str(s.get("conv_id") or "").lower().startswith(needle)), None)
+        if not match:
+            return {"ok": False, "error": "conv_id_not_found", "conv_id": conv_id}
+        return {
+            "ok": True,
+            "mode": "single",
+            "workpack_path": str(wp_path),
+            "client_alias": wp.get("client_alias"),
+            "base_engine_commit": wp.get("base_engine_commit"),
+            "session": match,
+        }
+
+    if bucket:
+        pool = list(buckets.get(bucket) or [])
+    else:
+        pool = list(buckets.get("existing_skill_or_proc") or []) + list(buckets.get("no_skill_or_proc") or [])
+
+    pool.sort(
+        key=lambda s: (int(s.get("friction_score") or 0), int(s.get("errors_count") or 0), int(s.get("turns_count") or 0)),
+        reverse=True,
+    )
+    selected = pool[: max(1, int(top))]
+    compact: List[Dict[str, Any]] = []
+    for s in selected:
+        err_snippets: List[Dict[str, Any]] = []
+        for st in (s.get("pseudo_excerpt") or []):
+            if st.get("role") == "tool_error":
+                err_snippets.append({
+                    "step": st.get("step"),
+                    "exit_code": st.get("exit_code"),
+                    "text": str(st.get("text") or "").replace("\n", " ")[:240],
+                })
+        item: Dict[str, Any] = {
+            "conv_id": s.get("conv_id"),
+            "bucket": s.get("bucket"),
+            "is_dev_task": s.get("is_dev_task"),
+            "friction_score": s.get("friction_score"),
+            "errors_count": s.get("errors_count"),
+            "retries_count": s.get("retries_count"),
+            "turns_count": s.get("turns_count"),
+            "detected_skills": s.get("detected_skills") or [],
+            "detected_procedures": s.get("detected_procedures") or [],
+            "detected_tools": s.get("detected_tools") or [],
+            "first_prompt_sanitized": s.get("first_prompt_sanitized") or "",
+            "error_snippets": err_snippets[:4],
+        }
+        if include_excerpt:
+            item["pseudo_excerpt"] = s.get("pseudo_excerpt") or []
+        compact.append(item)
+
+    return {
+        "ok": True,
+        "mode": "top",
+        "workpack_path": str(wp_path),
+        "client_alias": wp.get("client_alias"),
+        "base_engine_commit": wp.get("base_engine_commit"),
+        "counts": wp.get("counts") or {},
+        "auto_proc_clusters": wp.get("auto_proc_clusters") or [],
+        "pending_signals": wp.get("pending_signals") or [],
+        "sessions": compact,
+    }
+
+
+def format_inspect_text(res: Dict[str, Any]) -> str:
+    if not res.get("ok"):
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    lines: List[str] = []
+    if res.get("mode") == "single":
+        s = res["session"]
+        lines.append(f"=== SESSIONE {s.get('conv_id')} ===")
+        lines.append(
+            f"bucket={s.get('bucket')} | is_dev_task={s.get('is_dev_task')} | "
+            f"score={s.get('friction_score')} | errs={s.get('errors_count')} | "
+            f"retries={s.get('retries_count')} | turns={s.get('turns_count')}"
+        )
+        lines.append(f"detected_skills: {s.get('detected_skills') or []}")
+        lines.append(f"detected_procedures: {s.get('detected_procedures') or []}")
+        lines.append(f"detected_tools: {s.get('detected_tools') or []}")
+        if s.get("anomalous_file_reads"):
+            lines.append(f"anomalous_file_reads: {s.get('anomalous_file_reads')}")
+        lines.append(f"first_prompt: {str(s.get('first_prompt_sanitized') or '').replace(chr(10), ' ')[:260]}")
+        lines.append("--- PSEUDO_EXCERPT ---")
+        for st in (s.get("pseudo_excerpt") or []):
+            role = st.get("role")
+            step = st.get("step")
+            if role == "tool_error":
+                lines.append(f"[step {step} TOOL_ERROR exit={st.get('exit_code')}] {str(st.get('text') or '')[:500]}")
+            elif role == "user":
+                lines.append(f"[step {step} USER] {str(st.get('text') or '')[:500]}")
+            else:
+                tcalls = st.get("tool_calls") or []
+                t_desc = ", ".join(f"{tc.get('name')}({list((tc.get('args') or {}).keys())})" for tc in tcalls)
+                txt = str(st.get("text") or "").replace("\n", " ")[:240]
+                lines.append(f"[step {step} ASSISTANT] tools=[{t_desc}] {txt}".strip())
+        return "\n".join(lines)
+
+    counts = res.get("counts") or {}
+    lines.append(
+        f"WORKPACK: client={res.get('client_alias')} | commit={res.get('base_engine_commit')} | "
+        f"new={counts.get('new_sessions_found', 0)} (existing={counts.get('existing_skill_or_proc', 0)}, "
+        f"no_skill={counts.get('no_skill_or_proc', 0)}, clean={counts.get('clean', 0)}, "
+        f"skipped_dev={counts.get('skipped_dev', 0)})"
+    )
+    for idx, s in enumerate(res.get("sessions") or [], 1):
+        lines.append(
+            f"\n#{idx} {s.get('conv_id')} | bucket={s.get('bucket')} | dev={s.get('is_dev_task')} | "
+            f"score={s.get('friction_score')} | errs={s.get('errors_count')} | "
+            f"retries={s.get('retries_count')} | turns={s.get('turns_count')}"
+        )
+        lines.append(f"  skills={s.get('detected_skills')} | procs={s.get('detected_procedures')}")
+        lines.append(f"  tools={s.get('detected_tools')}")
+        prompt_preview = str(s.get("first_prompt_sanitized") or "").replace("\n", " ")[:220]
+        lines.append(f"  prompt: {prompt_preview}")
+        for es in (s.get("error_snippets") or []):
+            lines.append(f"  [err step={es.get('step')} exit={es.get('exit_code')}]: {es.get('text')}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 5. CLI
+# ---------------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="optimizer_engine", description="Motore SYS-004 v2 (Ottimizzazione Generale & Drop-Box Engine)")
+    p.add_argument("--engine-root", default=None)
+    p.add_argument("--user-root", default=None)
+    p.add_argument("--brain-dir", default=None)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    p_prep = sub.add_parser("prepare", help="Scansiona solo le chat nuove e prepara optimizer_workpack.json.")
+    p_prep.add_argument("--limit", type=int, default=40)
+    p_prep.add_argument("--all", action="store_true", dest="include_all")
+    p_prep.add_argument("--include-dev", action="store_true")
+    p_prep.add_argument("--exclude-conv", default=None)
+    p_prep.add_argument("--json", action="store_true")
+
+    p_insp = sub.add_parser("inspect", help="Mostra in modo leggibile le top sessioni o una sessione specifica di optimizer_workpack.json.")
+    p_insp.add_argument("--top", type=int, default=8)
+    p_insp.add_argument("--conv-id", default=None)
+    p_insp.add_argument("--bucket", choices=["existing_skill_or_proc", "no_skill_or_proc", "clean"], default=None)
+    p_insp.add_argument("--excerpt", action="store_true")
+    p_insp.add_argument("--json", action="store_true")
+
+    p_init = sub.add_parser("init-bundle", help="Crea una nuova cartella bundle in <USER_ROOT>/manutentore/engine_proposals/.")
+    p_init.add_argument("--client-alias", default=None)
+    p_init.add_argument("--json", action="store_true")
+
+    p_pack = sub.add_parser("pack", help="Sanitizza, valida privacy e genera manifest.json del bundle.")
+    p_pack.add_argument("--bundle-dir", required=True)
+    p_pack.add_argument("--sanitize", action="store_true")
+    p_pack.add_argument("--client-alias", default=None)
+    p_pack.add_argument("--analyzed-convs", type=int, default=0)
+    p_pack.add_argument("--json", action="store_true")
+
+    p_up = sub.add_parser("upload", help="Invia il bundle validato al Drop-Box Cloudflare Worker.")
+    p_up.add_argument("--bundle-dir", required=True)
+    p_up.add_argument("--relay-url", default=None)
+    p_up.add_argument("--drop-key", default=None)
+    p_up.add_argument("--dry-run", action="store_true")
+    p_up.add_argument("--json", action="store_true")
+
+    p_mk = sub.add_parser("mark-analyzed", help="Aggiorna il cursore delle chat analizzate.")
+    p_mk.add_argument("--conv-ids", required=True, help="Lista conv_id separati da virgola.")
+    p_mk.add_argument("--bundle-id", default="")
+    p_mk.add_argument("--json", action="store_true")
+
+    p_st = sub.add_parser("status", help="Mostra stato cursore e bundle locali.")
+    p_st.add_argument("--json", action="store_true")
+
+    p_tr = sub.add_parser("trigger-local", help="Avvia la sessione di ottimizzazione locale (per Remote Support).")
+    p_tr.add_argument("--model", default="pro")
+    p_tr.add_argument("--limit", type=int, default=40)
+    p_tr.add_argument("--json", action="store_true")
+
+    p_dk = sub.add_parser("set-drop-key", help="Salva optimizer.drop_key in local_machine.json (da --key o --from-seed).")
+    p_dk.add_argument("--key", default=None)
+    p_dk.add_argument("--from-seed", default=None)
+    p_dk.add_argument("--relay-url", default=None)
+    p_dk.add_argument("--json", action="store_true")
+
+    p_pr = sub.add_parser("probe", help="Pre-check a 0 token (ruolo, chat nuove actionable, bundle pending in inbox).")
+    p_pr.add_argument("--limit", type=int, default=40)
+    p_pr.add_argument("--no-inbox", action="store_true")
+    p_pr.add_argument("--json", action="store_true")
+
+    p_cr = sub.add_parser("classify-risk", help="Classifica path target in Corsia Verde vs Corsia Gialla.")
+    p_cr.add_argument("--paths", required=True, help="Lista path separati da virgola.")
+    p_cr.add_argument("--json", action="store_true")
+
+    p_lr = sub.add_parser("log-run", help="Appende un'entry al diario Manutentore/OTTIMIZZAZIONI_APPLICATE.md.")
+    p_lr.add_argument("--trigger", choices=["manual", "watcher_auto"], default="manual")
+    p_lr.add_argument("--summary", default="")
+    p_lr.add_argument("--applied", action="append", default=[])
+    p_lr.add_argument("--skipped", action="append", default=[])
+    p_lr.add_argument("--blocked", action="append", default=[])
+    p_lr.add_argument("--bundles", default="")
+    p_lr.add_argument("--local-convs", type=int, default=0)
+    p_lr.add_argument("--tests", default="")
+    p_lr.add_argument("--commit", default="")
+    p_lr.add_argument("--published", action="store_true")
+    p_lr.add_argument("--notes", default="")
+    p_lr.add_argument("--input-json", default=None)
+    p_lr.add_argument("--log-path", default=None)
+    p_lr.add_argument("--json", action="store_true")
+
+    p_nb = sub.add_parser("notify-blocked", help="Invia notifica proattiva al Manutentore (Centro Notifiche + Toast + bacheca).")
+    p_nb.add_argument("--title", required=True)
+    p_nb.add_argument("--body", required=True)
+    p_nb.add_argument("--details", default="")
+    p_nb.add_argument("--no-toast", action="store_true")
+    p_nb.add_argument("--state-db", default=None)
+    p_nb.add_argument("--json", action="store_true")
+
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    eng, usr = _resolve_roots(args.engine_root, args.user_root)
+
+    if args.command == "prepare":
+        res = prepare_optimization_workpack(
+            engine_root=eng,
+            user_root=usr,
+            limit=args.limit,
+            include_all=args.include_all,
+            include_dev=args.include_dev,
+            brain_dir=args.brain_dir,
+            exclude_conv_id=args.exclude_conv,
+        )
+    elif args.command == "inspect":
+        res = inspect_workpack(
+            engine_root=eng,
+            user_root=usr,
+            top=args.top,
+            conv_id=args.conv_id,
+            bucket=args.bucket,
+            include_excerpt=bool(args.excerpt),
+        )
+        if not args.json and res.get("ok"):
+            print(format_inspect_text(res))
+            return 0
+    elif args.command == "init-bundle":
+        res = init_bundle(engine_root=eng, user_root=usr, client_alias=args.client_alias)
+    elif args.command == "pack":
+        res = pack_bundle(
+            bundle_dir=Path(args.bundle_dir),
+            engine_root=eng,
+            user_root=usr,
+            sanitize=bool(args.sanitize),
+            client_alias=args.client_alias,
+            analyzed_conv_count=args.analyzed_convs,
+        )
+    elif args.command == "upload":
+        res = upload_bundle(
+            bundle_dir=Path(args.bundle_dir),
+            engine_root=eng,
+            user_root=usr,
+            relay_url=args.relay_url,
+            drop_key=args.drop_key,
+            dry_run=bool(args.dry_run),
+        )
+    elif args.command == "mark-analyzed":
+        cids = [x.strip() for x in str(args.conv_ids or "").split(",") if x.strip()]
+        res = mark_analyzed(
+            conv_ids=cids,
+            engine_root=eng,
+            user_root=usr,
+            bundle_id=args.bundle_id,
+            brain_dir=args.brain_dir,
+        )
+    elif args.command == "status":
+        res = get_status(engine_root=eng, user_root=usr, brain_dir=args.brain_dir)
+    elif args.command == "trigger-local":
+        res = trigger_local_optimization(engine_root=eng, user_root=usr, model=args.model, limit=args.limit)
+    elif args.command == "set-drop-key":
+        res = set_drop_key(
+            engine_root=eng,
+            user_root=usr,
+            drop_key=args.key,
+            relay_url=args.relay_url,
+            from_seed=args.from_seed,
+        )
+    elif args.command == "probe":
+        res = probe_pending_work(
+            engine_root=eng,
+            user_root=usr,
+            limit=args.limit,
+            brain_dir=args.brain_dir,
+            check_inbox=not bool(args.no_inbox),
+        )
+    elif args.command == "classify-risk":
+        plist = [x.strip() for x in str(args.paths or "").split(",") if x.strip()]
+        res = classify_target_paths(plist, engine_root=eng)
+    elif args.command == "log-run":
+        payload: Dict[str, Any] = {}
+        if args.input_json:
+            payload = json.loads(Path(args.input_json).read_text(encoding="utf-8-sig"))
+        bundles_list = payload.get("bundles") or [x.strip() for x in str(args.bundles or "").split(",") if x.strip()]
+        res = append_optimization_log(
+            engine_root=eng,
+            trigger=str(payload.get("trigger") or args.trigger),
+            summary=str(payload.get("summary") or args.summary),
+            applied=payload.get("applied") or args.applied,
+            skipped=payload.get("skipped") or args.skipped,
+            blocked=payload.get("blocked") or args.blocked,
+            bundles=bundles_list,
+            local_convs=int(payload.get("local_convs", args.local_convs)),
+            tests=str(payload.get("tests") or args.tests),
+            commit_sha=str(payload.get("commit_sha") or args.commit),
+            published=bool(payload.get("published", args.published)),
+            notes=str(payload.get("notes") or args.notes),
+            log_path=Path(args.log_path) if args.log_path else None,
+        )
+    elif args.command == "notify-blocked":
+        res = notify_maintainer_blocked(
+            engine_root=eng,
+            user_root=usr,
+            title=args.title,
+            body=args.body,
+            details=args.details,
+            send_toast=not bool(args.no_toast),
+            state_db=Path(args.state_db) if args.state_db else None,
+        )
+    else:
+        return 1
+
+    print(json.dumps(res, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

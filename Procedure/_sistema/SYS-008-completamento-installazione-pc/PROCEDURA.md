@@ -9,6 +9,7 @@
 > - `TRIG-INST-02` (`prereq_*` mancante in `missing_steps`): installa il prerequisito mancante via `winget install --id <ID> -e --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity` (o avvisa l'utente per Antigravity / login Google Drive).
 > - `TRIG-INST-03` (`engine_branch == "main"`): **NON** attivare `AntigravityEngineAutoUpdate` (PC Manutentore).
 > - `TRIG-INST-04` (`ready_for_onboarding == true`): passa immediatamente a [`Skills/SKILL_ONBOARDING_PRIMA_CHAT.md`](../../../Skills/SKILL_ONBOARDING_PRIMA_CHAT.md) (profilo `SYS-000`, Drive Mirror `SYS-007`, OAuth `:9223`, Email/PEC Vault, smoke test).
+> - `TRIG-INST-05` (`checks.channels.presence_bridge_missing == true` oppure `checks.channels.presence_kv_missing == true`): segnala subito che manca il Ponte Cloudflare / KV (`BRIDGE_STATE_KV`) o che il Worker non risponde con `kv_configured: true`, e completa/ripara lo Step `6 / 2-bis` in [`Skills/SKILL_ONBOARDING_PRIMA_CHAT.md`](../../../Skills/SKILL_ONBOARDING_PRIMA_CHAT.md) (provisioning `--auto-kv` + verifica `bridge_presence_heartbeat` con `ok: true` e `kv_configured: true`, rieseguendo `git push` del repo utente se già collegato a GitHub) prima di attivare le 4 Automazioni Telegram.
 
 ---
 
@@ -44,5 +45,5 @@ Una volta completata la parte tecnica, leggi e segui [`Skills/SKILL_ONBOARDING_P
 2. Google Drive Mirror & cartelle di lavoro (`SYS-007`).
 3. **Account Google (Strategia Zero-GCP) & App Password Gmail su `ChromeBackOffice :9223`**: verifica che `chrome-devtools-mcp` sia attivo (o usa Playwright CDP `:9223` come fallback; **VIETATO `computer-use`** sul browser). Guida l'utente ad attivare i **plugin ufficiali Google Workspace** (`gmail`, `gcalendar`, `gdrive`, `gdocs`, `gsheets`) dal *Plugins Manager* / `<plugin-card>` con 1 clic *"Sign in with Google"* (zero Google Cloud Console). Se usa una casella `@gmail.com` per l'Email Watcher a 0 token, apri `ChromeBackOffice` (`python tools/chrome_backoffice.py show`) per verificare la 2FA e generare la **Password per le app** a 16 caratteri su `myaccount.google.com/apppasswords` (senza mai stamparla in chat).
 4. Email aziendale / PEC nel Vault cifrato.
-5. Opzionali: Bot Telegram, WhatsApp/Telegram Web, backup GitHub repo utente, plugin opzionali.
+5. Opzionali: Bot Telegram + verifica live Ponte Cloudflare KV (`BRIDGE_STATE_KV`), WhatsApp/Telegram Web, backup GitHub repo utente, plugin opzionali.
 6. Smoke test finale live.

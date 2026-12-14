@@ -248,6 +248,37 @@ def get_auto_proc_staging_dir(
     return get_runtime_dir(user_root=user_root, engine_root=engine_root) / "auto_proc_staging"
 
 
+def get_optimizer_state_path(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso del cursore incrementale `runtime/optimizer_state.json` (gitignored)."""
+    return get_runtime_dir(user_root=user_root, engine_root=engine_root) / "optimizer_state.json"
+
+
+def get_optimizer_workpack_path(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso del workpack temporaneo `runtime/optimizer_workpack.json` (gitignored)."""
+    return get_runtime_dir(user_root=user_root, engine_root=engine_root) / "optimizer_workpack.json"
+
+
+def get_engine_proposals_dir(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce la cartella locale dei bundle di proposte Engine `<USER_ROOT>/manutentore/engine_proposals/`."""
+    return get_user_manutentore_dir(user_root=user_root, engine_root=engine_root) / "engine_proposals"
+
+
+def get_maintainer_proposals_inbox_dir(
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce la cartella inbox lato manutentore `<ENGINE_ROOT>/Manutentore/engine_proposals_inbox/` (gitignored)."""
+    return _resolve_engine(engine_root=engine_root) / "Manutentore" / "engine_proposals_inbox"
+
+
 def get_user_manutentore_dir(
     user_root: Path | None = None,
     engine_root: Path | None = None,
@@ -474,6 +505,46 @@ def get_kross_exports_dir(
     return get_runtime_dir(user_root=user_root, engine_root=engine_root) / "kross_exports"
 
 
+def get_studio_agenda_db(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso di `data/studio_agenda.sqlite` nella root utente."""
+    return get_user_data_dir(user_root=user_root, engine_root=engine_root) / "studio_agenda.sqlite"
+
+
+def get_studio_agenda_config_path(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso di `config/studio_agenda.json` nella root utente."""
+    return get_user_config_dir(user_root=user_root, engine_root=engine_root) / "studio_agenda.json"
+
+
+def get_studio_agenda_adapters_dir(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso di `config/studio_agenda_adapters/` nella root utente."""
+    return get_user_config_dir(user_root=user_root, engine_root=engine_root) / "studio_agenda_adapters"
+
+
+def get_studio_agenda_exports_dir(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso di `runtime/studio_agenda_exports/` nella root utente."""
+    return get_runtime_dir(user_root=user_root, engine_root=engine_root) / "studio_agenda_exports"
+
+
+def get_studio_agenda_attachments_dir(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso di `data/studio_agenda_attachments/` nella root utente."""
+    return get_user_data_dir(user_root=user_root, engine_root=engine_root) / "studio_agenda_attachments"
+
+
 def get_mailing_lists_db(
     user_root: Path | str | None = None,
     engine_root: Path | str | None = None,
@@ -613,6 +684,11 @@ def _default_local_machine_config() -> Dict[str, Any]:
             "rebuild_computer_use_on_change": True,
             "notify_on_issues": True,
         },
+        "optimizer": {
+            "relay_url": "https://backoffice-remote-support.sgaia.workers.dev",
+            "drop_key": "",
+            "client_alias": "",
+        },
     }
 
 
@@ -623,7 +699,7 @@ def _merge_local_machine_config(raw: Any) -> Dict[str, Any]:
         return merged
 
     for key, val in raw.items():
-        if key in ("paths", "drive_mirror", "engine_auto_update") and isinstance(val, dict):
+        if key in ("paths", "drive_mirror", "engine_auto_update", "optimizer") and isinstance(val, dict):
             section = dict(merged[key])
             section.update(val)
             if key == "drive_mirror":

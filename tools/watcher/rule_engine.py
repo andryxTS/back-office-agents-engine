@@ -60,9 +60,20 @@ DEFAULT_WATCHER_RULES: Dict[str, Any] = {
     },
     "auto_procedures": {
         "enabled": True,
-        "trigger_threshold": 3,
+        "trigger_threshold": 2,
         "builder_model": "pro",
         "max_builds_per_day": 2,
+    },
+    "auto_optimizer": {
+        "enabled": True,
+        "interval_hours": 72,
+        "preferred_hour_start": 9,
+        "preferred_hour_end": 20,
+        "model": "pro",
+        "scan_limit": 40,
+        "max_consecutive_failures": 2,
+        "failure_cooldown_minutes": 720,
+        "auto_publish_green_lane": True,
     },
     "quiet_hours": {
         "enabled": False,
@@ -502,7 +513,7 @@ def _load_raw_system_config(rules_path: Path) -> Dict[str, Any]:
                 for k, v in raw.items():
                     if k == "proactive" and isinstance(v, dict):
                         cfg["proactive"] = _deep_merge_proactive(cfg["proactive"], v)
-                    elif k in ("quiet_hours", "email", "wakeup", "doubtful_triage", "memory_digest", "auto_procedures", "presence", "scadenziario") and isinstance(v, dict):
+                    elif k in ("quiet_hours", "email", "wakeup", "doubtful_triage", "memory_digest", "auto_procedures", "auto_optimizer", "presence", "scadenziario") and isinstance(v, dict):
                         if k == "email" and isinstance(v.get("online_spam_filters"), dict):
                             merged_online = dict(cfg["email"].get("online_spam_filters") or {})
                             merged_online.update(v["online_spam_filters"])

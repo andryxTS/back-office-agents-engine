@@ -973,24 +973,28 @@
               <span class="pill ${mailBridgeSaved ? 'ok' : (tgSaved ? 'warn' : 'info')}">${mailBridgeSaved ? 'Configurato ✓' : (tgSaved ? 'Richiesto per Telegram' : 'Consigliato per Remoto')}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
-              Permette al PC acceso di avvisare la VM remota Telegram (<strong>Presence Lease</strong>: zero notifiche doppie su Telegram mentre sei al PC) con <strong>account Cloudflare gratuito del cliente</strong> (€0/mese, zero carta di credito, 1.000 operazioni/giorno dedicate). <em>Completalo prima dello Step 6.4 così viene incluso nel Vault pushato su GitHub.</em><br/>
+              Permette al PC acceso di avvisare la VM remota Telegram (<strong>Presence Lease</strong>: zero notifiche doppie su Telegram mentre sei al PC) con <strong>account Cloudflare gratuito del cliente</strong> (€0/mese, zero carta di credito, 1.000 scritture KV/giorno e 100.000 letture dedicate). <em>Completalo prima dello Step 6.4 così viene incluso nel Vault pushato su GitHub.</em><br/>
               1. Clicca <strong>1. Apri Cloudflare</strong> → scegli <strong>Continue with Google</strong> con l'account Google del cliente e conferma l'email (anche da Gmail).<br/>
-              2. Clicca <strong>2. Apri Workers &amp; Pages</strong> una prima volta per confermare il sottodominio gratuito <code>*.workers.dev</code>.<br/>
+              2. Clicca <strong>2. Attiva sottodominio *.workers.dev</strong> e conferma il sottodominio gratuito proposto da Cloudflare (senza questa conferma il passo 3 fallisce).<br/>
               3. Clicca <strong>3. Autorizza dal Browser &amp; Crea Ponte + KV</strong> (zero API Token manuali: approva nel browser e lo script configura tutto e salva nel Vault).
             </div>
+            ${ug.first_push_ok && !mailBridgeSaved ? `<div class="callout warn" style="margin-top:8px;margin-bottom:0;font-size:12px;">Hai già eseguito il push su GitHub (Step 6.4): dopo aver completato il punto 5k, clicca di nuovo lo <strong>Step 6.4</strong> per sincronizzare subito il Ponte anche in Remoto.</div>` : ''}
             <div class="actions-bar" style="margin-top:8px;">
               <span class="btn-pair">
                 <button class="btn btn-sec btn-sm" onclick="runStep('open-cloudflare-signup', {})">1. Apri Cloudflare (Accedi / Crea con Google)</button>
                 <button class="btn-copy-url" title="Copia link negli appunti" onclick="copyUrlFeedback(this, 'https://dash.cloudflare.com/sign-up')">📋</button>
               </span>
               <span class="btn-pair">
-                <button class="btn btn-sec btn-sm" onclick="runStep('open-cloudflare-workers', {})">2. Apri Workers &amp; Pages (attiva *.workers.dev)</button>
-                <button class="btn-copy-url" title="Copia link negli appunti" onclick="copyUrlFeedback(this, 'https://dash.cloudflare.com/?to=/:account/workers-and-pages')">📋</button>
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-cloudflare-workers', {})">2. Attiva sottodominio *.workers.dev</button>
+                <button class="btn-copy-url" title="Copia link negli appunti" onclick="copyUrlFeedback(this, 'https://dash.cloudflare.com/?to=/:account/workers/onboarding')">📋</button>
               </span>
             </div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
-              <input id="cfOAuthAllowedHosts" type="text" placeholder="imap.gmail.com,smtp.gmail.com" value="imap.gmail.com,smtp.gmail.com" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
-              <button class="btn" style="padding:7px 12px;font-size:12px;" onclick="provisionMailBridgeOAuth()">3. Autorizza Cloudflare dal Browser &amp; Crea Ponte + KV</button>
+            <div style="margin-top:8px;">
+              <label for="cfOAuthAllowedHosts">Server email consentiti dal Mail Bridge (opzionale — lascia vuoto per consentire Gmail, Aruba, Netsons, PEC e qualsiasi server pubblico sicuro)</label>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <input id="cfOAuthAllowedHosts" type="text" placeholder="Vuoto = tutti i server email sicuri (oppure es. imap.gmail.com,smtp.gmail.com,*.aruba.it)" value="" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+                <button class="btn" style="padding:7px 12px;font-size:12px;" onclick="provisionMailBridgeOAuth()">3. Autorizza Cloudflare dal Browser &amp; Crea Ponte + KV</button>
+              </div>
             </div>
             ${mailBridgeUrlVal ? `<div class="check-meta" style="margin-top:6px;">Worker attivo nel Vault: <code>${mailBridgeUrlVal}</code></div>` : ''}
             <details style="margin-top:8px;">
@@ -1003,7 +1007,7 @@
               <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
                 <input id="cfApiToken" type="password" placeholder="CLOUDFLARE_API_TOKEN (solo RAM, mai salvato)" autocomplete="off" style="flex:1;min-width:190px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
                 <input id="cfAccountId" type="text" placeholder="Cloudflare Account ID (opzionale)" style="flex:1;min-width:150px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
-                <input id="cfAllowedHosts" type="text" placeholder="imap.gmail.com,smtp.gmail.com" value="imap.gmail.com,smtp.gmail.com" style="flex:1;min-width:170px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+                <input id="cfAllowedHosts" type="text" placeholder="Host email consentiti (opzionale, vuoto = tutti i server sicuri)" value="" style="flex:1;min-width:170px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
                 <button class="btn btn-sec" style="padding:7px 12px;font-size:12px;" onclick="provisionMailBridge()">Crea via API Token</button>
               </div>
             </details>
@@ -1368,7 +1372,7 @@
 
     async function provisionMailBridgeOAuth() {
       const hostsEl = document.getElementById('cfOAuthAllowedHosts');
-      const allowed_hosts = (hostsEl ? hostsEl.value : '').trim() || 'imap.gmail.com,smtp.gmail.com';
+      const allowed_hosts = (hostsEl ? hostsEl.value : '').trim();
       await executeAsyncStep('provision-mail-bridge', { use_browser_oauth: true, allowed_hosts });
     }
 
@@ -1378,7 +1382,11 @@
       const hostsEl = document.getElementById('cfAllowedHosts');
       const api_token = (apiEl ? apiEl.value : '').trim();
       const account_id = (accEl ? accEl.value : '').trim();
-      const allowed_hosts = (hostsEl ? hostsEl.value : '').trim() || 'imap.gmail.com,smtp.gmail.com';
+      const allowed_hosts = (hostsEl ? hostsEl.value : '').trim();
+      if (!api_token) {
+        alert('Inserisci un CLOUDFLARE_API_TOKEN valido oppure usa il pulsante 3 (Autorizza Cloudflare dal Browser).');
+        return;
+      }
       if (apiEl) apiEl.value = '';
       await executeAsyncStep('provision-mail-bridge', { api_token, account_id, allowed_hosts });
     }

@@ -1,9 +1,14 @@
 {
+  "schema_version": "2.0",
   "brain_directory": "~/.gemini/antigravity/brain",
   "max_file_reads_threshold": 2,
   "max_turns_threshold": 6,
   "command_failure_alert": true,
   "repetition_cluster_threshold": 2,
+  "default_scan_limit": 40,
+  "max_excerpt_steps": 24,
+  "max_bundle_bytes": 1500000,
+  "relay_url": "https://backoffice-remote-support.sgaia.workers.dev",
   "pending_notes_file": "manutentore/SEGNALAZIONI_PENDENTI.json",
   "pending_notes_fallback": "utente/manutentore/SEGNALAZIONI_PENDENTI.json"
 }

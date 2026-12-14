@@ -4,7 +4,7 @@
 tools/auto_procedure_manager.py
 -------------------------------
 Motore separato e isolato per la scoperta automatica e la sintesi di Procedure Utente
-Auto-Apprese (`APROC-xxx`) a partire da lavori ricorrenti (Rule of Three: soglia default = 3).
+Auto-Apprese (`APROC-xxx`) a partire da lavori ricorrenti (soglia default = 2 ripetizioni).
 
 Architettura di Isolamento:
 - Staging temporaneo: `<USER_ROOT>/runtime/auto_proc_staging/` (gitignored, MAI indicizzato
@@ -56,7 +56,7 @@ import memory_manager  # noqa: E402
 # Costanti
 # ---------------------------------------------------------------------------
 
-DEFAULT_TRIGGER_THRESHOLD = 3
+DEFAULT_TRIGGER_THRESHOLD = 2
 DEFAULT_LOOKBACK_DAYS = 90
 AUTO_PROC_BUILDER_MARKER = "[AUTO_PROC_BUILDER]"
 MAX_USER_AGENTS_BYTES = 18500
@@ -585,7 +585,7 @@ def _update_indice_auto_md(
         content = (
             "# 🤖 INDICE PROCEDURE AUTO-APPRESE (`procedure/auto/`)\n\n"
             "> Categoria separata dalle `PROC-xxx` certificate dal Manutentore. "
-            "Generate automaticamente dopo 3 ripetizioni dello stesso lavoro.\n\n"
+            "Generate automaticamente dopo 2 ripetizioni dello stesso lavoro.\n\n"
             "| ID | Slug | Lavoro | Trigger Principali | Guida Quickboot |\n"
             "| :--- | :--- | :--- | :--- | :--- |\n"
             f"{row}\n"
@@ -634,7 +634,7 @@ def _update_user_agents_auto_section(
     else:
         section = (
             f"\n\n{AUTO_SECTION_HEADER}\n\n"
-            "> Procedure create automaticamente dal sistema dopo 3 ripetizioni dello stesso lavoro "
+            "> Procedure create automaticamente dal sistema dopo 2 ripetizioni dello stesso lavoro "
             "(separate dalle `PROC-xxx` del Manutentore; indice completo in [`procedure/auto/INDICE_AUTO.md`](./procedure/auto/INDICE_AUTO.md)).\n\n"
             "| ID | Trigger di Attivazione | Flusso | Guida |\n"
             "| :--- | :--- | :--- | :--- |\n"
@@ -783,7 +783,7 @@ def get_status(user_root: Optional[Path | str] = None) -> Dict[str, Any]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="auto_procedure_manager",
-        description="Motore isolato di scoperta e sintesi Procedure Auto-Apprese (3-peat -> APROC-xxx).",
+        description="Motore isolato di scoperta e sintesi Procedure Auto-Apprese (2+ ripetizioni -> APROC-xxx).",
     )
     parser.add_argument("--user-root", default=None)
     parser.add_argument("--brain-dir", default=None)

@@ -52,6 +52,9 @@ python tools/watcher/backoffice_watcher.py complete-task --event-id <id> --summa
 python tools/watcher/backoffice_watcher.py run --sidecar [--port 0]
 python tools/watcher/backoffice_watcher.py run --tray
 python3 tools/watcher/backoffice_watcher.py run --remote-telegram [--mock-eml-dir <dir>]
+
+# Ciclo silenzioso di auto-ottimizzazione SYS-004 (ogni 72h a 0 token a riposo, modello pro)
+python tools/watcher/backoffice_watcher.py auto-optimize [--dry-run] [--force] --json
 ```
 
 ---

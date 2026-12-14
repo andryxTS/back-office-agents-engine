@@ -316,6 +316,162 @@ class TestSettingsBridge(unittest.TestCase):
         self.assertTrue(r_stop2["already_stopped"])
         fake_et2.bridge_presence_heartbeat.assert_not_called()
 
+    def test_installer_export_maintainer_gate_and_copy(self) -> None:
+        from unittest import mock
+
+        # 1. Non-maintainer: hidden in load_all and blocked in action_installer_export
+        with mock.patch.object(sb, "_is_maintainer_environment", return_value=False):
+            loaded_client = sb.action_load_all(self._base_payload())
+            self.assertFalse(loaded_client["is_maintainer"])
+            self.assertIsNone(loaded_client["installer_export"])
+            blocked = sb.action_installer_export(self._base_payload({"op": "status"}))
+            self.assertFalse(blocked["ok"])
+            self.assertIn("Manutentore", blocked["error"])
+            blocked_via_load = sb.action_load_all(
+                self._base_payload({"_action": "installer_export", "op": "status"})
+            )
+            self.assertFalse(blocked_via_load["ok"])
+
+        # 2. Maintainer: visible in load_all with valid inventory and _action dispatch
+        loaded_mnt = sb.action_load_all(self._base_payload())
+        self.assertTrue(loaded_mnt["is_maintainer"])
+        ie = loaded_mnt["installer_export"]
+        self.assertIsInstance(ie, dict)
+        self.assertTrue(ie["inventory"]["core_ready"])
+        self.assertEqual(ie["inventory"]["packages_total_slots"], 7)
+
+        via_load = sb.action_load_all(
+            self._base_payload({"_action": "installer_export", "op": "status"})
+        )
+        self.assertTrue(via_load["ok"])
+        self.assertTrue(via_load["installer_export"]["inventory"]["core_ready"])
+
+        # 3. Copy core-only with create_subfolder=True
+        dest_root = Path(self._tmp.name) / "usb_sim"
+        dest_root.mkdir(parents=True, exist_ok=True)
+        r_copy = sb.action_installer_export(
+            self._base_payload(
+                {
+                    "op": "copy",
+                    "destination": str(dest_root),
+                    "include_packages": False,
+                    "create_subfolder": True,
+                }
+            )
+        )
+        self.assertTrue(r_copy["ok"], r_copy.get("error"))
+        target_dir = Path(r_copy["target_dir"])
+        self.assertEqual(target_dir, dest_root / "BackOffice_Installer")
+        self.assertTrue((target_dir / "Installa_BackOffice.cmd").is_file())
+        self.assertTrue((target_dir / "installer" / "setup_wizard.ps1").is_file())
+        self.assertTrue((target_dir / "installer" / "ui" / "index.html").is_file())
+        self.assertFalse((target_dir / "installer" / "packages").exists())
+
+        # 4. Anti-double-nesting when destination is already BackOffice_Installer
+        r_copy_nested = sb.action_installer_export(
+            self._base_payload(
+                {
+                    "op": "copy",
+                    "destination": str(target_dir),
+                    "include_packages": False,
+                    "create_subfolder": True,
+                }
+            )
+        )
+        self.assertTrue(r_copy_nested["ok"])
+        self.assertEqual(Path(r_copy_nested["target_dir"]), target_dir)
+        self.assertFalse((target_dir / "BackOffice_Installer").exists())
+
+        # 5. Incremental skip on synthetic packages directory
+        fake_pkg_file = Path(self._tmp.name) / "fake_pkg.exe"
+        fake_pkg_file.write_bytes(b"MZ" + b"0" * 1024)
+        fake_pkg_items = [(fake_pkg_file, Path("installer") / "packages" / "git" / "fake_pkg.exe")]
+        with mock.patch.object(sb, "_iter_installer_package_files", return_value=fake_pkg_items):
+            r_pkg1 = sb.action_installer_export(
+                self._base_payload(
+                    {
+                        "op": "copy",
+                        "destination": str(dest_root),
+                        "include_packages": True,
+                        "create_subfolder": True,
+                    }
+                )
+            )
+            self.assertTrue(r_pkg1["ok"], r_pkg1.get("error"))
+            self.assertEqual(r_pkg1["skipped_count"], 0)
+            self.assertTrue((target_dir / "installer" / "packages" / "git" / "fake_pkg.exe").is_file())
+
+            # Second copy: unchanged package file must be skipped
+            r_pkg2 = sb.action_installer_export(
+                self._base_payload(
+                    {
+                        "op": "copy",
+                        "destination": str(dest_root),
+                        "include_packages": True,
+                        "create_subfolder": True,
+                    }
+                )
+            )
+            self.assertTrue(r_pkg2["ok"], r_pkg2.get("error"))
+            self.assertEqual(r_pkg2["skipped_count"], 1)
+
+        # 6. Anti-self-copy guard into ENGINE_ROOT
+        r_self = sb.action_installer_export(
+            self._base_payload(
+                {
+                    "op": "copy",
+                    "destination": str(sb.ENGINE_ROOT),
+                    "include_packages": False,
+                    "create_subfolder": False,
+                }
+            )
+        )
+        self.assertFalse(r_self["ok"])
+        self.assertIn("sorgente", r_self["error"])
+
+        # 7. Maintainer save_drop_key + auto-bundling optimizer_seed.json
+        test_key = "dk_test_1234567890abcdef"
+        r_save_dk = sb.action_installer_export(
+            self._base_payload({"op": "save_drop_key", "drop_key": test_key})
+        )
+        self.assertTrue(r_save_dk["ok"], r_save_dk.get("error"))
+        self.assertTrue(r_save_dk["installer_export"]["optimizer_drop_key"]["configured"])
+        self.assertEqual(r_save_dk["installer_export"]["optimizer_drop_key"]["value"], test_key)
+
+        r_copy_dk = sb.action_installer_export(
+            self._base_payload(
+                {
+                    "op": "copy",
+                    "destination": str(dest_root),
+                    "include_packages": False,
+                    "create_subfolder": True,
+                    "include_drop_key": True,
+                }
+            )
+        )
+        self.assertTrue(r_copy_dk["ok"], r_copy_dk.get("error"))
+        self.assertTrue(r_copy_dk["drop_key_bundled"])
+        seed_file = target_dir / "installer" / "optimizer_seed.json"
+        self.assertTrue(seed_file.is_file())
+        seed_json = json.loads(seed_file.read_text(encoding="utf-8"))
+        self.assertEqual(seed_json["drop_key"], test_key)
+
+        # Toggle off removes stale seed file on destination
+        r_copy_nodk = sb.action_installer_export(
+            self._base_payload(
+                {
+                    "op": "copy",
+                    "destination": str(dest_root),
+                    "include_packages": False,
+                    "create_subfolder": True,
+                    "include_drop_key": False,
+                }
+            )
+        )
+        self.assertTrue(r_copy_nodk["ok"], r_copy_nodk.get("error"))
+        self.assertFalse(r_copy_nodk["drop_key_bundled"])
+        self.assertFalse(seed_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

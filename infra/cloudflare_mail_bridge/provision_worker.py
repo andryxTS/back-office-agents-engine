@@ -299,7 +299,7 @@ def ensure_kv_namespace(
         cwd=str(active_bridge_dir),
         capture_output=True,
         text=True,
-        timeout=45,
+        timeout=90,
         check=False,
         env=active_env,
     )
@@ -323,12 +323,25 @@ def ensure_kv_namespace(
         cwd=str(active_bridge_dir),
         capture_output=True,
         text=True,
-        timeout=45,
+        timeout=90,
         check=False,
         env=active_env,
     )
     combined = _ANSI_RE.sub("", f"{create_proc.stdout or ''}\n{create_proc.stderr or ''}")
     if create_proc.returncode != 0:
+        low_comb = combined.lower()
+        if "more than one account available" in low_comb:
+            raise RuntimeError(
+                "Account Cloudflare multipli rilevati: rilancia passando --account-id <ID> "
+                "oppure imposta $env:CLOUDFLARE_ACCOUNT_ID (vedi l'elenco ID con 'npx wrangler whoami'). "
+                f"Dettaglio wrangler kv namespace create {kv_title} (exit {create_proc.returncode}): {combined.strip()}"
+            )
+        if "verify your email" in low_comb or "email address is not verified" in low_comb:
+            raise RuntimeError(
+                "Email Cloudflare non ancora verificata: apri la casella email del cliente, "
+                "clicca sul link di verifica inviato da Cloudflare e riprova. "
+                f"Dettaglio wrangler kv namespace create {kv_title} (exit {create_proc.returncode}): {combined.strip()}"
+            )
         raise RuntimeError(
             f"wrangler kv namespace create {kv_title} fallito (exit {create_proc.returncode}): {combined.strip()}"
         )
@@ -376,7 +389,7 @@ def check_cloudflare_auth(
             cwd=str(active_bridge_dir),
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=90,
             check=False,
             env=dict(active_env),
         )
@@ -649,8 +662,14 @@ def provision_worker(
             if "workers.dev" in deploy_combined.lower() and "subdomain" in deploy_combined.lower():
                 raise RuntimeError(
                     "Sottodominio gratuito *.workers.dev non ancora attivato su questo account Cloudflare: "
-                    "apri una volta 'Workers & Pages' su https://dash.cloudflare.com/?to=/:account/workers-and-pages "
-                    "per confermare il sottodominio, poi riprova. "
+                    "apri una volta l'onboarding Workers su https://dash.cloudflare.com/?to=/:account/workers/onboarding "
+                    "per confermare il sottodominio gratuito proposto, poi riprova. "
+                    f"Dettaglio wrangler deploy (exit {deploy_proc.returncode}): {sanitized_deploy}"
+                )
+            if "verify your email" in deploy_combined.lower() or "email address is not verified" in deploy_combined.lower():
+                raise RuntimeError(
+                    "Email Cloudflare non ancora verificata: apri la casella email del cliente, "
+                    "clicca sul link di verifica inviato da Cloudflare e riprova. "
                     f"Dettaglio wrangler deploy (exit {deploy_proc.returncode}): {sanitized_deploy}"
                 )
             raise RuntimeError(

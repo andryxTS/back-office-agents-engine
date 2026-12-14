@@ -291,6 +291,46 @@ class TestAutoProceduresAndSetup(unittest.TestCase):
             self.assertTrue(cfg["auto_procedures"]["enabled"])
             self.assertEqual(cfg["auto_procedures"]["builder_model"], "pro")
 
+            # Default threshold is now 2
+            cfg_def = rule_engine.load_watcher_rules(Path(td) / "missing_rules.json")
+            self.assertEqual(cfg_def["auto_procedures"]["trigger_threshold"], 2)
+
+    def test_default_threshold_two_triggers_on_second_occurrence_and_dismiss(self):
+        with tempfile.TemporaryDirectory() as td:
+            u_root = Path(td) / "user_repo"
+            brain_dir = Path(td) / "brain"
+            u_root.mkdir(parents=True)
+            _make_transcript(brain_dir, "conv_a1", _rich_records("Controlla listino fornitore Alfa gennaio"))
+            _make_transcript(brain_dir, "conv_a2", _rich_records("Controlla listino fornitore Alfa febbraio"))
+
+            r1 = apm.record_candidate(
+                u_root,
+                conv_id="conv_a1",
+                cluster_id="listino_alfa",
+                title="Controllo Listino Alfa",
+                keywords=["listino", "fornitore", "alfa"],
+                brain_dir=brain_dir,
+            )
+            self.assertEqual(r1["threshold"], 2)
+            self.assertEqual(r1["status"], "tracking")
+
+            r2 = apm.record_candidate(
+                u_root,
+                conv_id="conv_a2",
+                cluster_id="listino_alfa",
+                title="Controllo Listino Alfa",
+                keywords=["listino", "fornitore", "alfa"],
+                brain_dir=brain_dir,
+            )
+            self.assertEqual(r2["action"], "triggered_ready_to_build")
+            self.assertEqual(r2["status"], "ready_to_build")
+            self.assertTrue(r2["triggered"])
+
+            dis = apm.dismiss_cluster(u_root, r2["cluster_id"], reason="promoted_to_engine")
+            self.assertTrue(dis["ok"])
+            self.assertEqual(dis["status"], "dismissed")
+            self.assertEqual(apm.get_ready_clusters(u_root), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -386,6 +386,14 @@ class TestPotenziamentoManutenzioneLog(unittest.TestCase):
 
     def test_dual_repo_fratelli_sibling_detection_and_export(self):
         """Verifica risoluzione Dual-Repo Fratelli (back-office-agents-suite + back-office-utente-demo)."""
+        old_env = os.environ.pop("BACKOFFICE_USER_DIR", None)
+        try:
+            self._run_dual_repo_fratelli_sibling_test()
+        finally:
+            if old_env is not None:
+                os.environ["BACKOFFICE_USER_DIR"] = old_env
+
+    def _run_dual_repo_fratelli_sibling_test(self):
         dual_root = self.ws_path / "dual_repo"
         engine_dir = dual_root / "back-office-agents-suite"
         user_dir = dual_root / "back-office-utente-demo"
@@ -603,6 +611,575 @@ class TestPotenziamentoManutenzioneLog(unittest.TestCase):
         finally:
             if old_env is not None:
                 os.environ["BACKOFFICE_USER_DIR"] = old_env
+
+
+class TestSys004V2OptimizerAndDropBox(unittest.TestCase):
+    """Test suite v2.0: cursore incrementale, pseudoanonimizzazione, privacy gate, Drop-Box mock e inbox."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp(prefix="test_sys004_v2_")
+        self.root = Path(self.temp_dir)
+        self.engine_dir = self.root / "back-office-agents-suite"
+        self.user_dir = self.root / "back-office-utente-acme"
+        self.brain_dir = self.root / "brain"
+
+        (self.engine_dir / "Skills").mkdir(parents=True)
+        (self.engine_dir / "Skills" / "SKILL_EMAIL_COWORKING.md").write_text("# Email Skill\n", encoding="utf-8")
+        (self.engine_dir / "tools").mkdir(parents=True)
+        (self.engine_dir / "tools" / "email_tool.py").write_text("# email tool\n", encoding="utf-8")
+        (self.engine_dir / "Procedure" / "_sistema").mkdir(parents=True)
+
+        (self.user_dir / "config").mkdir(parents=True)
+        (self.user_dir / "archivi").mkdir(parents=True)
+        (self.user_dir / "manutentore").mkdir(parents=True)
+        (self.user_dir / "procedure").mkdir(parents=True)
+        (self.user_dir / "runtime").mkdir(parents=True)
+        (self.user_dir / ".backoffice-user.json").write_text('{"profile":"acme"}\n', encoding="utf-8")
+
+        (self.user_dir / "config" / "profilo_azienda.json").write_text(
+            json.dumps({
+                "anagrafica": {
+                    "ragione_sociale": "Officine Meccaniche Rossi Srl",
+                    "titolare": "Gianluca Ferretti",
+                    "partita_iva": "01234567890",
+                    "iban_principale": "IT60X0542811101000000123456",
+                }
+            }),
+            encoding="utf-8",
+        )
+        (self.user_dir / "archivi" / "rubrica_contatti.json").write_text(
+            json.dumps([{"nome": "Matteo", "cognome": "Bianchi", "azienda": "IdroTermica Nord Srl"}]),
+            encoding="utf-8",
+        )
+        self.brain_dir.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _write_conv(self, conv_id: str, records: list):
+        p = self.brain_dir / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n", encoding="utf-8")
+
+    def test_incremental_cursor_discovery_and_pseudo_anonymization(self):
+        import optimizer_engine as oe
+
+        self._write_conv("conv_email_err", [
+            {
+                "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-12-10T09:00:00Z",
+                "content": "Invia bozza a Matteo Bianchi di IdroTermica Nord Srl (matteo@idrotermica.it) con IBAN IT60X0542811101000000123456 per Officine Meccaniche Rossi Srl"
+            },
+            {
+                "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T09:00:05Z",
+                "tool_calls": [
+                    {"name": "read_file", "args": {"Path": str(self.engine_dir / "Skills" / "SKILL_EMAIL_COWORKING.md")}},
+                    {"name": "run_command", "args": {"CommandLine": "python tools/email_tool.py draft --to matteo@idrotermica.it --bad-flag"}},
+                ],
+            },
+            {
+                "type": "GENERIC", "status": "ERROR", "created_at": "2026-12-10T09:00:08Z",
+                "content": "Command exited with code 2.\nemail_tool.py: error: unrecognized arguments: --bad-flag (password=SuperSecret99!)"
+            },
+            {
+                "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T09:00:12Z",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "python tools/email_tool.py draft --to matteo@idrotermica.it --subject Test"}},
+                ],
+            },
+        ])
+
+        prep1 = oe.prepare_optimization_workpack(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            brain_dir=self.brain_dir,
+        )
+        self.assertTrue(prep1["ok"])
+        self.assertEqual(prep1["counts"]["existing_skill_or_proc"], 1)
+        wp = json.loads(Path(prep1["workpack_path"]).read_text(encoding="utf-8"))
+        sess = wp["buckets"]["existing_skill_or_proc"][0]
+        self.assertIn("Skills/SKILL_EMAIL_COWORKING.md", sess["detected_skills"])
+        self.assertIn("tools/email_tool.py", sess["detected_tools"])
+        self.assertGreaterEqual(sess["friction_score"], 5)
+
+        # Verifica pseudoanonimizzazione negli stralci: rimuove PII/nomi/segreti ma preserva sintassi CLI/errore!
+        excerpt_blob = json.dumps(sess["pseudo_excerpt"], ensure_ascii=False)
+        self.assertNotIn("Officine Meccaniche Rossi Srl", excerpt_blob)
+        self.assertNotIn("IdroTermica Nord Srl", excerpt_blob)
+        self.assertNotIn("matteo@idrotermica.it", excerpt_blob)
+        self.assertNotIn("IT60X0542811101000000123456", excerpt_blob)
+        self.assertNotIn("SuperSecret99!", excerpt_blob)
+        self.assertIn("tools/email_tool.py", excerpt_blob)
+        self.assertIn("--bad-flag", excerpt_blob)
+        self.assertIn("unrecognized arguments", excerpt_blob)
+
+        # Aggiorna cursore -> al giro successivo 0 nuove chat!
+        mk = oe.mark_analyzed(prep1["conv_ids"], engine_root=self.engine_dir, user_root=self.user_dir, brain_dir=self.brain_dir)
+        self.assertEqual(mk["marked_count"], 1)
+        prep2 = oe.prepare_optimization_workpack(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            brain_dir=self.brain_dir,
+        )
+        self.assertEqual(prep2["counts"]["new_sessions_found"], 0)
+
+    def test_pack_privacy_gate_upload_and_inbox_roundtrip(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import optimizer_engine as oe
+        from tools import engine_proposals_inbox as inbox
+
+        # 1. Init bundle + proposta con leak intenzionale
+        ib = oe.init_bundle(engine_root=self.engine_dir, user_root=self.user_dir, client_alias="cli-test01")
+        bdir = Path(ib["bundle_dir"])
+        p1 = bdir / "proposals" / "PROP-01-fix-email-flag"
+        (p1 / "excerpts").mkdir(parents=True)
+        (p1 / "PROPOSAL.md").write_text(
+            "# Fix flag email_tool\n"
+            "- kind: skill_patch\n"
+            "- target_path: Skills/SKILL_EMAIL_COWORKING.md\n"
+            "- severity: high\n"
+            "- occurrences: 2\n\n"
+            "Cliente Officine Meccaniche Rossi Srl ha usato matteo@idrotermica.it.\n",
+            encoding="utf-8",
+        )
+        (p1 / "excerpts" / "excerpt_01.md").write_text(
+            "Errore: `python tools/email_tool.py --bad-flag` per Gianluca Ferretti.\n",
+            encoding="utf-8",
+        )
+
+        # Pack SENZA sanitize -> privacy_audit fallisce!
+        pk_fail = oe.pack_bundle(bdir, engine_root=self.engine_dir, user_root=self.user_dir, sanitize=False)
+        self.assertFalse(pk_fail["privacy_audit"]["passed"])
+        up_blocked = oe.upload_bundle(bdir, engine_root=self.engine_dir, user_root=self.user_dir, dry_run=True)
+        self.assertFalse(up_blocked["ok"])
+        self.assertEqual(up_blocked["error"], "privacy_audit_failed")
+
+        # Pack CON sanitize -> passa!
+        pk_ok = oe.pack_bundle(bdir, engine_root=self.engine_dir, user_root=self.user_dir, sanitize=True, client_alias="cli-test01")
+        self.assertTrue(pk_ok["privacy_audit"]["passed"], pk_ok["privacy_audit"])
+
+        # 2. Mock HTTP Drop-Box server
+        store = {}
+        drop_secret = "drop-secret-xyz"
+        maint_secret = "maint-secret-xyz"
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def _send(self, code, obj):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/health":
+                    return self._send(200, {"ok": True, "version": "1.1.0"})
+                if self.headers.get("X-Maintainer-Key") != maint_secret:
+                    return self._send(401, {"ok": False, "error": "unauthorized"})
+                if self.path.startswith("/api/proposals/list"):
+                    items = [
+                        {
+                            "bundle_id": bid,
+                            "client_alias": rec["manifest"]["client_alias"],
+                            "status": rec["status"],
+                            "proposals_count": rec["manifest"]["proposals_count"],
+                        }
+                        for bid, rec in store.items()
+                    ]
+                    return self._send(200, {"ok": True, "count": len(items), "items": items})
+                if self.path.startswith("/api/proposals/"):
+                    bid = self.path.split("/")[-1]
+                    rec = store.get(bid)
+                    if not rec:
+                        return self._send(404, {"ok": False, "error": "not_found"})
+                    return self._send(200, {"ok": True, "bundle_id": bid, "status": rec["status"], "received_at": "2026-12-14T12:00:00Z", "bundle": rec["payload"]})
+                return self._send(404, {"ok": False})
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if self.path == "/api/proposals/upload":
+                    if self.headers.get("X-Proposal-Key") != drop_secret:
+                        return self._send(401, {"ok": False, "error": "unauthorized_drop_key"})
+                    bid = body["manifest"]["bundle_id"]
+                    store[bid] = {"manifest": body["manifest"], "payload": body, "status": "pending"}
+                    return self._send(200, {"ok": True, "bundle_id": bid})
+                if self.path.endswith("/ack"):
+                    if self.headers.get("X-Maintainer-Key") != maint_secret:
+                        return self._send(401, {"ok": False, "error": "unauthorized"})
+                    bid = self.path.split("/")[-2]
+                    store[bid]["status"] = body.get("status", "processed")
+                    return self._send(200, {"ok": True, "bundle_id": bid, "status": store[bid]["status"]})
+                return self._send(404, {"ok": False})
+
+            def do_DELETE(self):
+                if self.headers.get("X-Maintainer-Key") != maint_secret:
+                    return self._send(401, {"ok": False, "error": "unauthorized"})
+                bid = self.path.split("/")[-1]
+                store.pop(bid, None)
+                return self._send(200, {"ok": True, "deleted": True, "bundle_id": bid})
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            relay_url = f"http://127.0.0.1:{port}"
+            up = oe.upload_bundle(bdir, engine_root=self.engine_dir, user_root=self.user_dir, relay_url=relay_url, drop_key=drop_secret)
+            self.assertTrue(up["ok"], up)
+
+            tc = inbox.test_connection(relay_url, maint_secret)
+            self.assertTrue(tc["ok"])
+
+            inbox_out = self.root / "maint_inbox"
+            ft = inbox.fetch_proposals(relay_url, maint_secret, all_pending=True, out_dir=inbox_out)
+            self.assertTrue(ft["ok"])
+            self.assertEqual(ft["fetched_count"], 1)
+            self.assertEqual(ft["summary"]["unique_proposals"], 1)
+            self.assertTrue((inbox_out / ib["bundle_id"] / "proposals" / "PROP-01-fix-email-flag" / "PROPOSAL.md").is_file())
+
+            ak = inbox.ack_proposal(relay_url, maint_secret, ib["bundle_id"], status="processed", notes="OK", out_dir=inbox_out)
+            self.assertTrue(ak["ok"])
+            self.assertEqual(store[ib["bundle_id"]]["status"], "processed")
+
+            dl = inbox.delete_proposal(relay_url, maint_secret, ib["bundle_id"], remove_local=True, out_dir=inbox_out)
+            self.assertTrue(dl["ok"])
+            self.assertFalse((inbox_out / ib["bundle_id"]).exists())
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_parser_fixes_skill_md_paths_dev_task_system_msg_fingerprint_and_inspect(self):
+        import optimizer_engine as oe
+
+        # Crea due skill .agents/skills/*/SKILL.md per verificare assenza falsi positivi
+        (self.engine_dir / ".agents" / "skills" / "apri").mkdir(parents=True)
+        (self.engine_dir / ".agents" / "skills" / "apri" / "SKILL.md").write_text("# Apri\n", encoding="utf-8")
+        (self.engine_dir / ".agents" / "skills" / "computer-use").mkdir(parents=True)
+        (self.engine_dir / ".agents" / "skills" / "computer-use" / "SKILL.md").write_text("# CU\n", encoding="utf-8")
+
+        cu_skill_escaped = json.dumps(str(self.engine_dir / ".agents" / "skills" / "computer-use" / "SKILL.md"))
+        email_tool_escaped = json.dumps(str(self.engine_dir / "tools" / "email_tool.py"))
+
+        # Sessione 1: legge solo computer-use/SKILL.md + modifica file Engine con path JSON-quoted
+        self._write_conv("conv_skill_and_paths", [
+            {
+                "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-12-12T10:00:00Z",
+                "content": (
+                    "<USER_REQUEST>\n"
+                    "Aggiorna la gestione finestre\n"
+                    "</USER_REQUEST>\n"
+                    "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-12\n</ADDITIONAL_METADATA>\n"
+                    "<USER_SETTINGS_CHANGE>\nModel Selection changed\n</USER_SETTINGS_CHANGE>"
+                ),
+            },
+            {
+                "type": "PLANNER_RESPONSE", "created_at": "2026-12-12T10:00:05Z",
+                "tool_calls": [
+                    {"name": "read_file", "args": {"Path": cu_skill_escaped}},
+                    {"name": "edit_file", "args": {"Path": email_tool_escaped}},
+                ],
+            },
+        ])
+
+        # Sessione 2: manutentore senza keyword git + SYSTEM_MESSAGE con testo "Command exited with code 1"
+        self._write_conv("conv_maint_sysmsg", [
+            {
+                "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-12-12T11:00:00Z",
+                "content": (
+                    "<USER_REQUEST>\n"
+                    "sono il manutentore, miglioriamo il remote support\n"
+                    "</USER_REQUEST>\n"
+                    "<ADDITIONAL_METADATA>\nTime\n</ADDITIONAL_METADATA>"
+                ),
+            },
+            {
+                "type": "PLANNER_RESPONSE", "created_at": "2026-12-12T11:00:05Z",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "python tools/email_tool.py status"}},
+                    {"name": "run_command", "args": {"CommandLine": "python tools/email_tool.py list"}},
+                ],
+            },
+            {
+                "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-12T11:00:06Z",
+                "content": "Background task finished: Command exited with code 1.",
+            },
+        ])
+
+        # 1. Senza --include-dev entrambe devono essere saltate come dev task
+        prep_nodev = oe.prepare_optimization_workpack(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            brain_dir=self.brain_dir,
+            include_dev=False,
+        )
+        self.assertEqual(prep_nodev["counts"]["skipped_dev"], 2)
+        self.assertEqual(prep_nodev["counts"]["new_sessions_found"], 0)
+
+        # 2. Con --include-dev verifica parser fixes
+        prep_dev = oe.prepare_optimization_workpack(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            brain_dir=self.brain_dir,
+            include_dev=True,
+        )
+        self.assertEqual(prep_dev["counts"]["new_sessions_found"], 2)
+        wp = json.loads(Path(prep_dev["workpack_path"]).read_text(encoding="utf-8"))
+        all_s = {s["conv_id"]: s for b in wp["buckets"].values() for s in b}
+
+        s1 = all_s["conv_skill_and_paths"]
+        self.assertEqual(s1["detected_skills"], [".agents/skills/computer-use/SKILL.md"])
+        self.assertEqual(s1["detected_tools"], ["tools/email_tool.py"])
+        self.assertTrue(all("//" not in t for t in s1["detected_tools"]))
+        self.assertTrue(s1["is_dev_task"])
+        self.assertNotIn("<ADDITIONAL_METADATA>", s1["first_prompt_sanitized"])
+        self.assertNotIn("<USER_SETTINGS_CHANGE>", s1["first_prompt_sanitized"])
+        self.assertNotIn("<USER_REQUEST>", s1["first_prompt_sanitized"])
+
+        s2 = all_s["conv_maint_sysmsg"]
+        self.assertTrue(s2["is_dev_task"])
+        self.assertEqual(s2["errors_count"], 0)
+        self.assertNotIn("<ADDITIONAL_METADATA>", s2["first_prompt_sanitized"])
+
+        # 3. Fingerprint distinti per due proposte sullo stesso target_path
+        ib = oe.init_bundle(engine_root=self.engine_dir, user_root=self.user_dir, client_alias="cli-fp")
+        bdir = Path(ib["bundle_dir"])
+        for slug, title in (("PROP-01-fix-alpha", "Fix Alpha"), ("PROP-02-fix-beta", "Fix Beta")):
+            pdir = bdir / "proposals" / slug
+            pdir.mkdir(parents=True)
+            (pdir / "PROPOSAL.md").write_text(
+                f"# {title}\n- kind: tool_patch\n- target_path: tools/email_tool.py\n- severity: medium\n- occurrences: 1\n",
+                encoding="utf-8",
+            )
+        pk = oe.pack_bundle(bdir, engine_root=self.engine_dir, user_root=self.user_dir, sanitize=True)
+        self.assertTrue(pk["ok"])
+        manifest = json.loads(Path(pk["manifest_path"]).read_text(encoding="utf-8"))
+        fps = [p["fingerprint"] for p in manifest["proposals"]]
+        self.assertEqual(len(fps), 2)
+        self.assertNotEqual(fps[0], fps[1])
+
+        # 4. inspect_workpack (top + single + formatter)
+        insp_top = oe.inspect_workpack(engine_root=self.engine_dir, user_root=self.user_dir, top=5)
+        self.assertTrue(insp_top["ok"])
+        self.assertEqual(insp_top["mode"], "top")
+        self.assertIn("WORKPACK:", oe.format_inspect_text(insp_top))
+
+        insp_one = oe.inspect_workpack(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            conv_id="conv_maint_sysmsg",
+            include_excerpt=True,
+        )
+        self.assertTrue(insp_one["ok"])
+        self.assertEqual(insp_one["mode"], "single")
+        self.assertIn("conv_maint_sysmsg", oe.format_inspect_text(insp_one))
+
+    def test_set_drop_key_direct_and_from_seed(self):
+        import optimizer_engine as oe
+
+        # Chiave troppo corta -> errore
+        bad = oe.set_drop_key(engine_root=self.engine_dir, user_root=self.user_dir, drop_key="short")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["error"], "invalid_drop_key")
+
+        # Impostazione diretta
+        key1 = "a1b2c3d4e5f6g7h8i9j0k1l2"
+        ok1 = oe.set_drop_key(engine_root=self.engine_dir, user_root=self.user_dir, drop_key=key1)
+        self.assertTrue(ok1["ok"])
+        self.assertNotIn(key1, json.dumps(ok1))
+        cfg1 = json.loads((self.user_dir / "config" / "local_machine.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg1["optimizer"]["drop_key"], key1)
+
+        # Impostazione da file seed (flusso Installer)
+        seed_path = self.root / "optimizer_seed.json"
+        key2 = "z9y8x7w6v5u4t3s2r1q0p9o8"
+        seed_path.write_text(
+            json.dumps({"relay_url": "https://example.workers.dev/", "drop_key": key2}),
+            encoding="utf-8",
+        )
+        ok2 = oe.set_drop_key(engine_root=self.engine_dir, user_root=self.user_dir, from_seed=seed_path)
+        self.assertTrue(ok2["ok"])
+        cfg2 = json.loads((self.user_dir / "config" / "local_machine.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg2["optimizer"]["drop_key"], key2)
+        self.assertEqual(cfg2["optimizer"]["relay_url"], "https://example.workers.dev")
+
+    def test_subagent_with_empty_prompt_and_late_send_message_is_excluded(self):
+        import optimizer_engine as oe
+
+        # Subagente da 10 step senza USER_EXPLICIT e con send_message allo step finale
+        sub_records = [
+            {
+                "type": "PLANNER_RESPONSE", "created_at": f"2026-12-12T10:00:0{i}Z",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python tools/email_tool.py status"}}],
+            }
+            for i in range(9)
+        ]
+        sub_records.append({
+            "type": "PLANNER_RESPONSE", "created_at": "2026-12-12T10:00:20Z",
+            "tool_calls": [{"name": "send_message", "args": {"Recipient": "parent", "Message": "Done"}}],
+        })
+        self._write_conv("conv_late_subagent", sub_records)
+
+        prep1 = oe.prepare_optimization_workpack(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            brain_dir=self.brain_dir,
+            include_dev=True,
+        )
+        self.assertEqual(prep1["counts"]["new_sessions_found"], 0)
+
+        # Chat utente reale con USER_EXPLICIT che chiama send_message verso un subagente NON va esclusa
+        self._write_conv("conv_real_user_with_subagent", [
+            {
+                "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-12-12T11:00:00Z",
+                "content": "Controlla lo stato delle email in arrivo",
+            },
+            {
+                "type": "PLANNER_RESPONSE", "created_at": "2026-12-12T11:00:05Z",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "python tools/email_tool.py status"}},
+                    {"name": "send_message", "args": {"Recipient": "browser-1", "Message": "Continue"}},
+                ],
+            },
+        ])
+        prep2 = oe.prepare_optimization_workpack(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            brain_dir=self.brain_dir,
+            include_dev=False,
+        )
+        self.assertEqual(prep2["counts"]["new_sessions_found"], 1)
+        self.assertEqual(prep2["conv_ids"], ["conv_real_user_with_subagent"])
+
+    def test_v21_role_detection_risk_classifier_and_auto_marker(self):
+        import optimizer_engine as oe
+
+        # 1. Mock engine senza marker manutentore -> client
+        env_client = oe.detect_environment_role(self.engine_dir, self.user_dir)
+        self.assertEqual(env_client["role"], "client")
+        self.assertFalse(env_client["is_maintainer"])
+
+        # 2. Classificatore 2 Corsie
+        green = oe.classify_target_paths(["Skills/SKILL_WHATSAPP_COWORKING.md", "tools/whatsapp_cdp.cjs"])
+        self.assertEqual(green["lane"], "green")
+        self.assertEqual(len(green["yellow_paths"]), 0)
+
+        yellow = oe.classify_target_paths(["Skills/SKILL_WHATSAPP_COWORKING.md", "tools/engine_auto_update.py", "installer/setup_wizard.ps1"])
+        self.assertEqual(yellow["lane"], "yellow")
+        self.assertIn("tools/engine_auto_update.py", yellow["yellow_paths"])
+        self.assertIn("installer/setup_wizard.ps1", yellow["yellow_paths"])
+
+        # 3. Marker [AUTO_OPTIMIZER] filtrato come chat di servizio
+        self.assertTrue(oe._is_service_or_subagent([
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "[AUTO_OPTIMIZER] Ciclo automatico"}
+        ]))
+
+    def test_v21_log_run_probe_and_notify_blocked(self):
+        import optimizer_engine as oe
+
+        # 1. append_optimization_log crea e appende
+        log_p = self.engine_dir / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"
+        r1 = oe.append_optimization_log(
+            self.engine_dir,
+            trigger="watcher_auto",
+            summary="Prima ottimizzazione",
+            applied=["Fix whatsapp_cdp.cjs"],
+            skipped=["PROP-02 già risolta"],
+            bundles=["OPT-123"],
+            local_convs=3,
+            tests="15/15 OK",
+            commit_sha="abc123456789",
+            published=True,
+            log_path=log_p,
+        )
+        self.assertTrue(r1["ok"])
+        self.assertTrue(log_p.is_file())
+        txt = log_p.read_text(encoding="utf-8")
+        self.assertIn("Prima ottimizzazione", txt)
+        self.assertIn("Fix whatsapp_cdp.cjs", txt)
+        self.assertIn("Release pubblicata: Sì", txt)
+
+        # 2. probe_pending_work a 0 token (non crea optimizer_workpack.json)
+        pr_empty = oe.probe_pending_work(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            brain_dir=self.brain_dir,
+            check_inbox=False,
+        )
+        self.assertTrue(pr_empty["ok"])
+        self.assertFalse(pr_empty["should_run"])
+        self.assertFalse((self.user_dir / "runtime" / "optimizer_workpack.json").is_file())
+
+        # 3. notify_maintainer_blocked registra su SQLite temporaneo + bacheca locale (senza Toast)
+        db_p = self.user_dir / "runtime" / "test_watcher.sqlite"
+        nb = oe.notify_maintainer_blocked(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            title="Test blocco Corsia Gialla",
+            body="Proposta su engine_auto_update.py in attesa",
+            details="Vedi OTTIMIZZAZIONI_APPLICATE.md",
+            send_toast=False,
+            state_db=db_p,
+        )
+        self.assertTrue(nb["ok"])
+        self.assertIsNotNone(nb["event_id"])
+        self.assertTrue(nb["bacheca_written"])
+        bacheca_file = self.user_dir / "notifiche" / "notifica_bacheca_agente_locale.md"
+        self.assertTrue(bacheca_file.is_file())
+        self.assertIn("Test blocco Corsia Gialla", bacheca_file.read_text(encoding="utf-8"))
+
+    def test_v21_watcher_auto_optimizer_schedule_and_dry_run(self):
+        watcher_dir = WORKSPACE_DIR / "tools" / "watcher"
+        if str(watcher_dir) not in sys.path:
+            sys.path.insert(0, str(watcher_dir))
+        import backoffice_watcher as bw
+        from datetime import datetime, timezone
+
+        cfg = {
+            "enabled": True,
+            "interval_hours": 72,
+            "preferred_hour_start": 9,
+            "preferred_hour_end": 20,
+            "model": "pro",
+        }
+        now_ok = datetime(2026, 12, 14, 15, 0, tzinfo=timezone.utc)
+        now_night = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
+
+        # Prima esecuzione senza baseline -> init_first_seen
+        due0, r0 = bw.should_run_scheduled_auto_optimizer(cfg, {}, now_dt=now_ok)
+        self.assertFalse(due0)
+        self.assertEqual(r0, "init_first_seen")
+
+        # Fuori fascia oraria -> False
+        due_n, r_n = bw.should_run_scheduled_auto_optimizer(cfg, {"last_success_at": "2026-12-01T10:00:00Z"}, now_dt=now_night)
+        self.assertFalse(due_n)
+        self.assertEqual(r_n, "outside_preferred_hours")
+
+        # Meno di 72h -> waiting_interval
+        due_w, r_w = bw.should_run_scheduled_auto_optimizer(cfg, {"last_success_at": "2026-12-13T10:00:00Z"}, now_dt=now_ok)
+        self.assertFalse(due_w)
+        self.assertTrue(r_w.startswith("waiting_interval"))
+
+        # Oltre 72h -> due
+        due_y, r_y = bw.should_run_scheduled_auto_optimizer(cfg, {"last_success_at": "2026-12-10T10:00:00Z"}, now_dt=now_ok)
+        self.assertTrue(due_y)
+        self.assertEqual(r_y, "due")
+
+        # Dry run su brain vuoto -> skipped nothing_pending
+        dr = bw.run_auto_optimizer_batch(
+            user_root=self.user_dir,
+            dry_run=True,
+            force=True,
+            brain_dir=self.brain_dir,
+            check_inbox=False,
+        )
+        self.assertTrue(dr["ok"])
+        self.assertTrue(dr.get("skipped"))
+        self.assertEqual(dr.get("reason"), "nothing_pending")
 
 
 if __name__ == "__main__":

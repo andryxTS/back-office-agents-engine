@@ -113,12 +113,16 @@ L'Email Watcher a 0 token (`tools/watcher/sensors/email_sensor.py`) monitora in 
 Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/risposte a PC spento):
 1. **Controllo preliminare Vault**: esegui `python tools/telegram_inbox.py verify-bot --json` (legge automaticamente `TELEGRAM_BOT_TOKEN` anche dal Vault salvato allo Step 5j dell'Installer GUI). Se il bot risulta già verificato, **salta** la creazione su `@BotFather`.
 2. **Whitelist utente**: verifica se l'utente ha già premuto **Avvia** (`/start`) / inviato un messaggio al proprio bot e registralo in whitelist tramite `tools/telegram_users_manager.py add-user`.
-2-bis. **Ponte Cloud & Presence Lease (`MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN`) [OBBLIGATORIO con Telegram Remoto]**:
-   - Verifica prima se è già stato configurato allo Step `5k` dell'Installer GUI:
-     `python -c "import email_tool; u,t=email_tool.resolve_bridge_endpoint(); print(bool(u and t))"`
-   - Se manca, **prima** di eseguire il push GitHub (Step 8), guida/automatizza su `ChromeBackOffice :9223` la creazione dell'account **Cloudflare gratuito del cliente** (`https://dash.cloudflare.com/sign-up` → **Continue with Google** con l'account Google del cliente, conferma email anche via plugin `gmail`, apertura una tantum di **Workers & Pages** per attivare il sottodominio gratuito `*.workers.dev`), poi esegui `npx --yes wrangler login` (approvazione 1 clic nel browser) seguito da:
-     `python infra/cloudflare_mail_bridge/provision_worker.py --slug <slug> --allowed-hosts "imap.gmail.com,smtp.gmail.com" --auto-kv --logout-after`
-     *(Senza `MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` nel Vault condiviso, il PC acceso non può inviare il Presence Heartbeat e la VM remota invierebbe notifiche duplicate su Telegram anche mentre l'utente è al PC.)*
+2-bis. **Ponte Cloud & Presence Lease (`MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` + KV `BRIDGE_STATE_KV`) [OBBLIGATORIO con Telegram Remoto]**:
+   - Verifica prima con un test live reale (NON basta controllare solo che le chiavi esistano nel Vault) se il Ponte è già attivo allo Step `5k` dell'Installer GUI **e** se il KV `BRIDGE_STATE_KV` è effettivamente collegato:
+     ```powershell
+     python -c "import email_tool, json; r=email_tool.bridge_presence_heartbeat(owner='local_pc', timeout=8); print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'error': r.get('error')}))"
+     ```
+     Il controllo è **VERDE SOLO** se restituisce sia `"ok": true` **sia** `"kv_configured": true`.
+   - Se manca oppure `ok: false` / `kv_configured: false` (es. Worker senza binding `BRIDGE_STATE_KV` o token non valido), **prima** di eseguire il push GitHub (Step 8), guida/automatizza su `ChromeBackOffice :9223` la creazione dell'account **Cloudflare gratuito del cliente** (`https://dash.cloudflare.com/sign-up` → **Continue with Google** con l'account Google del cliente, conferma email anche via plugin `gmail`, attivazione del sottodominio gratuito `*.workers.dev` su `https://dash.cloudflare.com/?to=/:account/workers/onboarding`), poi esegui `npx --yes wrangler login` (approvazione 1 clic nel browser) seguito da:
+     `python infra/cloudflare_mail_bridge/provision_worker.py --slug <slug> --auto-kv --logout-after` *(aggiungi opzionalmente `--allowed-hosts "imap.gmail.com,smtp.gmail.com,*.aruba.it,*.pec.it"` se vuoi restringere l'allowlist; omesso = tutti gli host pubblici sicuri anti-SSRF)*, e ripeti la verifica `bridge_presence_heartbeat` fino a ottenere `ok: true` e `kv_configured: true`.
+   - **Sincronizzazione Vault su GitHub**: se il repository utente ha già `origin` su GitHub (`git -C "<USER_ROOT>" remote get-url origin`) ed era già stato pushato prima di questo step, esegui subito `python tools/user_repo_git.py sync` così `config/secrets.enc` aggiornato arriva subito anche alla VM remota.
+     *(Senza `MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` + `BRIDGE_STATE_KV` nel Vault condiviso, il PC acceso non può inviare il Presence Heartbeat e la VM remota invierebbe notifiche duplicate su Telegram anche mentre l'utente è al PC.)*
 3. **Prerequisito Obbligatorio PRIMA del Remoto — Backup GitHub del repo utente (Step 8)**:
    - Completa **prima** lo **Step 8** (creazione repo privato GitHub `back-office-utente-<slug>`, Deploy Key RW e primo `git push` inclusi `config/secrets.enc` e `config/telegram_users.json`), e verifica Cloudflare KV. Senza il repo utente già su GitHub non è possibile creare il progetto remoto.
 4. **Connessione Remota, Progetto `Back-Office Remoto` & Setup Script (`https://antigravity.google.com/`)**:
@@ -197,5 +201,6 @@ Prima di chiudere l'onboarding, esegui 3 verifiche rapide:
 1. **Anteprima Documenti**: apri un documento di prova (o il profilo aziendale) nella Finestra di anteprima in Antigravity (`sidecar://backoffice-suite/docx_preview/`).
 2. **Memoria Operativa**: testa `python tools/memory_manager.py recall --prompt "profilo azienda"`.
 3. **Bozza Email Sicura (Safe Drafts)**: se configurata la posta, crea una bozza di prova (senza mai inviarla) per mostrare il flusso di supervisione umana.
+4. **Ponte Cloud & KV Presenza (se Telegram Remoto attivo)**: conferma che `bridge_presence_heartbeat(owner='local_pc')` restituisca `ok: true` e `kv_configured: true`, e che `config/secrets.enc` risulti sincronizzato sul repo GitHub utente.
 
 Concludi con un riepilogo semplice dei canali attivi e suggerisci di aprire una **nuova chat (`+ New Conversation`)** per iniziare il lavoro quotidiano.

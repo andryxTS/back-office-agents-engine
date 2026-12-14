@@ -122,4 +122,8 @@ data/*.sqlite
 data/*.db
 !data/.gitkeep
 
+# Inbox locale Manutentore per pacchetti ottimizzazione Engine (scaricati dal Drop-Box)
+Manutentore/engine_proposals_inbox/
+installer/optimizer_seed.json
+
 .wrangler/

@@ -319,7 +319,8 @@ async function main() {
               }
               if (chatsNow.length === prevLen && chatsNow.length > 0) {
                 stableTicks++;
-                if (stableTicks >= 2) break;
+                const requiredStableTicks = !foundRes.target && chatsNow.length < 15 ? 4 : 2;
+                if (stableTicks >= requiredStableTicks) break;
               } else {
                 prevLen = chatsNow.length;
                 stableTicks = 0;
@@ -640,7 +641,8 @@ async function main() {
         allChats = ChatCol.getModelsArray();
         if (allChats.length === prevLen && allChats.length > 0) {
           stableTicks++;
-          if (stableTicks >= 2) break;
+          const requiredStableTicks = allChats.length < 15 ? 4 : 2;
+          if (stableTicks >= requiredStableTicks) break;
         } else {
           prevLen = allChats.length;
           stableTicks = 0;
@@ -1055,8 +1057,11 @@ async function main() {
 
       let matchRes = findChatByParams();
       if (!matchRes.chat && params.chat) {
-        await new Promise((r) => setTimeout(r, 1200));
-        matchRes = findChatByParams();
+        const retryDeadline = Date.now() + 3000;
+        while (!matchRes.chat && Date.now() < retryDeadline) {
+          await new Promise((r) => setTimeout(r, 600));
+          matchRes = findChatByParams();
+        }
       }
       targetChat = matchRes.chat;
       otherMatchedChats = matchRes.others;

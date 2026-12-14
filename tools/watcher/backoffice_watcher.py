@@ -2240,6 +2240,8 @@ def run_memory_digest_batch(
     memory_manager.atomic_write_json(in_path, prep)
 
     expect_flag = f'--expect-convs "{",".join(expected_ids)}" ' if expected_ids else ""
+    ap_cfg_md = cfg_all.get("auto_procedures") if isinstance(cfg_all.get("auto_procedures"), dict) else {}
+    ap_thresh = max(2, int(ap_cfg_md.get("trigger_threshold") or 2))
     prompt = (
         f"{memory_manager.MEMORY_DIGEST_MARKER} Distillazione silenziosa Memoria Operativa Back-Office.\n"
         f"1. Leggi `{in_path}` con `read_file` (contiene pending_sessions, rollup_candidates, existing_knowledge, open_todos, tracking_procedure_clusters).\n"
@@ -2257,7 +2259,7 @@ def run_memory_digest_batch(
         "5. Se rollup_candidates ha settimane/mesi, produci rollup_ops.weekly_summaries / monthly_summaries compatti.\n"
         "6. Se noti lavori multi-step ricorrenti (>=2 turni/tool, non già coperti da PROC-*/APROC-*/SYS-*) che trarrebbero beneficio da una procedura dedicata, segnalali in procedure_candidates[] (riutilizzando cluster_id da tracking_procedure_clusters se simile, con title, keywords[], friction_notes). Segnala anche eventuali repetitive_task_signals[] per SYS-004.\n"
         f"7. OBBLIGATORIO: scrivi il JSON finale di OUTPUT in `{out_path}` con `write_file` (DIVIETO ASSOLUTO di passare `{in_path}` ad apply-digest!) e poi lancia:\n"
-        f"python tools/memory_manager.py --user-root \"{user_root}\" apply-digest --input \"{out_path}\" {expect_flag}--json\n"
+        f"python tools/memory_manager.py --user-root \"{user_root}\" apply-digest --input \"{out_path}\" {expect_flag}--auto-proc-threshold {ap_thresh} --json\n"
         "8. SILENZIO NOTIFICA (OBBLIGATORIO): appena `apply-digest` risponde `\"ok\": true`, NON scrivere una risposta testuale finale di chiusura (che farebbe suonare la notifica desktop). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` e termina senza altro testo: la chat resterà silenziosa e verrà eliminata automaticamente dopo pochi secondi dal completamento. Se in seguito ricevi un `<SYSTEM_MESSAGE>` di sistema (es. background task interrotti al riavvio di Antigravity), NON richiamare mai `schedule`: rispondi semplicemente `ok` e termina subito.\n"
         "Schema output JSON: "
         "{\"episodes\":[...],\"knowledge_ops\":[...],\"todo_ops\":[...],\"rollup_ops\":{\"weekly_summaries\":[],\"monthly_summaries\":[]},\"procedure_candidates\":[],\"repetitive_task_signals\":[],\"processed_convs\":[]}"
@@ -2337,6 +2339,7 @@ def run_memory_digest_batch(
                     user_root=user_root,
                     expected_conv_ids=expected_ids or None,
                     brain_dir=brain_dir,
+                    auto_proc_threshold=ap_thresh,
                 )
             except Exception as exc:
                 if logger:
@@ -2434,6 +2437,333 @@ def run_memory_digest_batch(
     }
 
 
+# ---------------------------------------------------------------------------
+# Auto-Optimizer Silenzioso ogni 3 Giorni (SYS-004 v2.1)
+# ---------------------------------------------------------------------------
+
+def _get_auto_optimizer_state_path(user_root: Path) -> Path:
+    return workspace_paths.get_runtime_dir(user_root=user_root) / "auto_optimizer_state.json"
+
+
+def _load_auto_optimizer_state(user_root: Path) -> Dict[str, Any]:
+    path = _get_auto_optimizer_state_path(user_root)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_auto_optimizer_state(user_root: Path, state: Dict[str, Any]) -> None:
+    try:
+        path = _get_auto_optimizer_state_path(user_root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _load_optimizer_engine_module(engine_root: Optional[Path] = None) -> Optional[Any]:
+    import importlib.util
+    eng = engine_root or workspace_paths.get_engine_root()
+    script_path = eng / "Procedure" / "_sistema" / "SYS-004-potenziamento-e-manutenzione-log" / "optimizer_engine.py"
+    if not script_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_backoffice_sys004_optimizer_engine", str(script_path))
+    if not spec or not spec.loader:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _parse_iso_ts(raw: Any) -> Optional[float]:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def should_run_scheduled_auto_optimizer(
+    opt_cfg: Dict[str, Any],
+    state: Dict[str, Any],
+    now_dt: Optional[datetime.datetime] = None,
+    optimizer_last_run_iso: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """
+    Valuta se è il momento di eseguire il ciclo silenzioso SYS-004 (default ogni 72h).
+    Non scrive su disco; il chiamante inizializza `first_seen_at` se necessario.
+    """
+    if not isinstance(opt_cfg, dict) or not opt_cfg.get("enabled", True):
+        return False, "disabled"
+
+    now_local = now_dt if now_dt is not None else datetime.datetime.now()
+    now_utc_ts = (
+        now_local.astimezone(datetime.timezone.utc).timestamp()
+        if now_local.tzinfo is not None
+        else time.time()
+    )
+
+    if float((state or {}).get("cooldown_until") or 0.0) > now_utc_ts:
+        return False, "failure_cooldown"
+
+    h_start = int(opt_cfg.get("preferred_hour_start", 9))
+    h_end = int(opt_cfg.get("preferred_hour_end", 20))
+    if h_start < h_end and not (h_start <= now_local.hour < h_end):
+        return False, "outside_preferred_hours"
+
+    interval_hours = max(1.0, float(opt_cfg.get("interval_hours") or 72.0))
+    baseline_candidates = [
+        _parse_iso_ts((state or {}).get("last_success_at")),
+        _parse_iso_ts((state or {}).get("last_check_noop_at")),
+        _parse_iso_ts(optimizer_last_run_iso),
+    ]
+    valid_baselines = [ts for ts in baseline_candidates if ts is not None]
+    if valid_baselines:
+        latest_ts = max(valid_baselines)
+        elapsed_h = (now_utc_ts - latest_ts) / 3600.0
+        if elapsed_h >= interval_hours:
+            return True, "due"
+        return False, f"waiting_interval ({elapsed_h:.1f}h/{interval_hours:.0f}h)"
+
+    first_seen_ts = _parse_iso_ts((state or {}).get("first_seen_at"))
+    if first_seen_ts is None:
+        return False, "init_first_seen"
+    elapsed_first_h = (now_utc_ts - first_seen_ts) / 3600.0
+    if elapsed_first_h >= min(24.0, interval_hours):
+        return True, "due_first_run"
+    return False, f"first_run_grace ({elapsed_first_h:.1f}h/24h)"
+
+
+def run_auto_optimizer_batch(
+    user_root: Path,
+    rules_cfg: Optional[Dict[str, Any]] = None,
+    dry_run: bool = False,
+    force: bool = False,
+    stop_ev: Optional[threading.Event] = None,
+    logger: Optional[logging.Logger] = None,
+    brain_dir: Optional[Path] = None,
+    check_inbox: bool = True,
+) -> Dict[str, Any]:
+    """
+    Job periodico silenzioso ogni 3 giorni (72h) per SYS-004 v2.1:
+    1. Pre-check deterministico a 0 token (`probe_pending_work`).
+    2. Su PC Manutentore con repo sporco o branch != main: 0 token sprecati + notifica proattiva (throttled 24h).
+    3. Altrimenti avvia 1 conversazione silenziosa (`pro`) nel progetto Centro Notifiche con marker `[AUTO_OPTIMIZER]`,
+       monitora completamento e pulisce automaticamente la chat di servizio.
+    """
+    engine_root = workspace_paths.get_engine_root()
+    cfg_all = rules_cfg if isinstance(rules_cfg, dict) else load_watcher_rules(get_rules_path(user_root))
+    opt_cfg = cfg_all.get("auto_optimizer") if isinstance(cfg_all.get("auto_optimizer"), dict) else {}
+    if not force and not opt_cfg.get("enabled", True):
+        return {"ok": True, "skipped": True, "reason": "disabled"}
+
+    opt_state = _load_auto_optimizer_state(user_root)
+    now_ts = time.time()
+    if not force and float(opt_state.get("cooldown_until") or 0.0) > now_ts:
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "failure_cooldown",
+            "cooldown_until": float(opt_state.get("cooldown_until") or 0.0),
+        }
+
+    opt_mod = _load_optimizer_engine_module(engine_root)
+    if opt_mod is None:
+        return {"ok": False, "error": "optimizer_engine_not_found"}
+
+    scan_limit = max(5, int(opt_cfg.get("scan_limit") or 40))
+    probe = opt_mod.probe_pending_work(
+        engine_root=engine_root,
+        user_root=user_root,
+        limit=scan_limit,
+        brain_dir=brain_dir,
+        check_inbox=check_inbox,
+    )
+    if not probe.get("should_run"):
+        if not dry_run:
+            opt_state["last_check_noop_at"] = opt_mod.now_iso()
+            opt_state.setdefault("first_seen_at", opt_mod.now_iso())
+            _save_auto_optimizer_state(user_root, opt_state)
+        return {"ok": True, "skipped": True, "reason": "nothing_pending", "probe": probe}
+
+    if dry_run:
+        return {"ok": True, "dry_run": True, "probe": probe}
+
+    env_info = probe.get("environment") or {}
+    if env_info.get("is_maintainer") and not env_info.get("can_auto_publish"):
+        last_dirty_ts = _parse_iso_ts(opt_state.get("last_dirty_alert_at"))
+        should_notify = force or (last_dirty_ts is None) or ((now_ts - last_dirty_ts) >= 86400.0)
+        notified = False
+        if should_notify:
+            branch = env_info.get("branch") or "?"
+            dirty_cnt = int(env_info.get("dirty_tracked_count") or 0)
+            inbox_cnt = int(probe.get("inbox_pending_count") or 0)
+            local_cnt = int(probe.get("actionable_local_count") or 0)
+            opt_mod.notify_maintainer_blocked(
+                engine_root=engine_root,
+                user_root=user_root,
+                title="Ottimizzazione automatica rimandata (repo non pulito)",
+                body=f"Branch '{branch}', {dirty_cnt} file modificati non committati. In attesa: {inbox_cnt} bundle inbox, {local_cnt} chat locali.",
+                details="Committa o pulisci il repo su main, poi scrivi 'Fai partire l'ottimizzazione' oppure attendi il prossimo ciclo.",
+                send_toast=True,
+            )
+            opt_state["last_dirty_alert_at"] = opt_mod.now_iso()
+            _save_auto_optimizer_state(user_root, opt_state)
+            notified = True
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "maintainer_tree_dirty_or_wrong_branch",
+            "notified": notified,
+            "environment": env_info,
+        }
+
+    max_failures = max(1, int(opt_cfg.get("max_consecutive_failures") or 2))
+    cooldown_min = max(30, int(opt_cfg.get("failure_cooldown_minutes") or 720))
+
+    def _record_opt_failure(err_msg: str) -> Dict[str, Any]:
+        fails = int(opt_state.get("consecutive_failures") or 0) + 1
+        cd_until = (time.time() + cooldown_min * 60.0) if fails >= max_failures else 0.0
+        opt_state.update({
+            "consecutive_failures": fails,
+            "cooldown_until": cd_until,
+            "last_error": err_msg[:300],
+            "updated_at": opt_mod.now_iso(),
+        })
+        _save_auto_optimizer_state(user_root, opt_state)
+        return {"ok": False, "error": err_msg, "consecutive_failures": fails, "cooldown_armed": cd_until > 0}
+
+    if not wakeup_adapter.has_agentapi_runtime() and not wakeup_adapter._has_ls_env():
+        return _record_opt_failure("agentapi_non_disponibile")
+
+    role = str(env_info.get("role") or "client")
+    silence_rule = (
+        "SILENZIO NOTIFICA (OBBLIGATORIO): al termine dell'esecuzione NON scrivere una risposta testuale finale di chiusura "
+        "(che farebbe suonare la notifica desktop). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` "
+        "e termina senza altro testo. Se in seguito ricevi un `<SYSTEM_MESSAGE>` di sistema, rispondi solo `ok` e termina subito."
+    )
+    if role == "maintainer":
+        prompt = (
+            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 (trigger=watcher_auto, role=maintainer).\n"
+            "1. Leggi `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md` e "
+            "`Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/sotto-procedure/elaborazione-inbox-manutentore.md`.\n"
+            f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --json`, analizza eventuali chat locali nuove "
+            "e scarica tutti i bundle pendenti con `python tools/engine_proposals_inbox.py fetch --all-pending --json`.\n"
+            "3. Esegui in modo AUTONOMO la revisione semantica rispetto a HEAD su `main`:\n"
+            "   - Classifica ogni modifica con `optimizer_engine.py classify-risk --paths \"...\" --json`.\n"
+            "   - Corsia Verde: applica su `main`, verifica con test unitari/sintassi, registra con `optimizer_engine.py log-run --trigger watcher_auto ...`, "
+            "fai `ack` dei bundle risolti, aggiorna `mark-analyzed`, fai commit atomico `chore(auto-opt): ...` + `git push origin main` "
+            "+ `python tools/engine_auto_update.py publish --dry-run --json` -> `publish --json`.\n"
+            "   - Corsia Gialla o test fallito o blocco: NON auto-pubblicare quelle proposte; annotale in `log-run --blocked ...` "
+            "e avvisa proattivamente il Manutentore con `optimizer_engine.py notify-blocked --title \"...\" --body \"...\" --json`.\n"
+            f"4. {silence_rule}"
+        )
+    else:
+        prompt = (
+            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 (trigger=watcher_auto, role=client).\n"
+            "1. Leggi `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md`.\n"
+            f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --json`, ispeziona le chat nuove, "
+            "gestisci eventuali `APROC-*` locali (soglia 2), impacchetta/sanitizza e invia eventuali proposte Engine al Drop-Box "
+            "(`pack --sanitize` + `upload`), e aggiorna sempre il cursore con `mark-analyzed`.\n"
+            f"3. {silence_rule}"
+        )
+
+    model = str(opt_cfg.get("model") or "pro")
+    title = "Ottimizzazione automatica sistema (SYS-004)"
+    res = wakeup_adapter.create_antigravity_conversation(
+        prompt=prompt,
+        title=title,
+        model=model,
+        tags=["watcher", "auto_optimizer"],
+        timeout=20,
+    )
+    if not res.get("ok"):
+        return _record_opt_failure(str(res.get("error") or "Avvio auto_optimizer fallito."))
+
+    cid = str(res.get("conversation_id") or "").strip()
+    before_state = opt_mod.load_optimizer_state(user_root, engine_root=engine_root)
+    before_last_run = before_state.get("last_run_at")
+    log_file = engine_root / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"
+    before_log_mtime = log_file.stat().st_mtime if log_file.is_file() else 0.0
+
+    deadline = time.time() + 480.0
+    completed = False
+    while time.time() < deadline:
+        if stop_ev is not None and stop_ev.is_set():
+            break
+        cur_state = opt_mod.load_optimizer_state(user_root, engine_root=engine_root)
+        cur_last_run = cur_state.get("last_run_at")
+        cur_log_mtime = log_file.stat().st_mtime if log_file.is_file() else 0.0
+        if (cur_last_run and cur_last_run != before_last_run) or (cur_log_mtime > before_log_mtime):
+            completed = True
+            break
+        if stop_ev is not None:
+            if stop_ev.wait(5.0):
+                break
+        else:
+            time.sleep(5.0)
+
+    if not completed:
+        if logger:
+            logger.warning("Auto-optimizer timeout/non completato: cid=%s role=%s", cid, role)
+        fail_res = _record_opt_failure("auto_optimizer_timeout_or_no_state_change")
+        fail_res["conversation_id"] = cid
+        return fail_res
+
+    opt_state.update({
+        "consecutive_failures": 0,
+        "cooldown_until": 0.0,
+        "last_error": "",
+        "last_success_at": opt_mod.now_iso(),
+        "last_role": role,
+        "last_conversation_id": cid,
+    })
+    _save_auto_optimizer_state(user_root, opt_state)
+
+    try:
+        wakeup_adapter.cleanup_memory_digest_conversations(
+            keep_id=cid,
+            title_prefix="Ottimizzazione automatica sistema",
+            tag="auto_optimizer",
+        )
+    except Exception:
+        pass
+
+    if cid:
+        def _delayed_delete_auto_optimizer(target_cid: str) -> None:
+            try:
+                if stop_ev is not None:
+                    if stop_ev.wait(15.0):
+                        return
+                else:
+                    time.sleep(15.0)
+                wakeup_adapter.delete_antigravity_conversation(target_cid)
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=_delayed_delete_auto_optimizer,
+            args=(cid,),
+            name=f"cleanup-auto-opt-{cid[:8]}",
+            daemon=True,
+        ).start()
+
+    if logger:
+        logger.info("Auto-optimizer completato: role=%s cid=%s", role, cid)
+    return {"ok": True, "role": role, "conversation_id": cid}
+
+
 def run_auto_procedure_builder_batch(
     user_root: Path,
     rules_cfg: Optional[Dict[str, Any]] = None,
@@ -2444,7 +2774,7 @@ def run_auto_procedure_builder_batch(
 ) -> Dict[str, Any]:
     """
     Job silenzioso a 0 token a riposo: quando un cluster raggiunge `status == 'ready_to_build'`
-    (dopo 3 ripetizioni dello stesso lavoro), lancia in background un agente Builder dedicato
+    (dopo 2 ripetizioni dello stesso lavoro), lancia in background un agente Builder dedicato
     che legge gli snapshot integrali in `runtime/auto_proc_staging/clusters/<cluster_id>/`,
     crea `<USER_ROOT>/procedure/auto/APROC-NNN-<slug>/PROCEDURA.md` e finalizza la registrazione.
     """
@@ -5312,6 +5642,7 @@ def cmd_run(
         last_remote_sync_wall = time.time()
         last_heartbeat_wall = time.time()
         last_memory_digest_wall = time.time()
+        last_auto_optimizer_wall = 0.0
         last_kross_sync_wall = 0.0
         last_sched_wall = 0.0
         last_cal_wall = 0.0
@@ -5322,6 +5653,7 @@ def cmd_run(
         remote_presence_cache: Dict[str, Any] = {"ts": 0.0, "local_pc_active": False}
         last_cal_events_ref: List[Optional[List[Dict[str, Any]]]] = [None]
         memory_digest_lock = threading.Lock()
+        auto_optimizer_lock = threading.Lock()
 
         def _is_remote_paused_by_local_pc(now_w: float) -> bool:
             if not remote_telegram or ignore_presence:
@@ -5405,6 +5737,24 @@ def cmd_run(
                 logger.warning("Errore batch memory_digest: %s", exc)
             finally:
                 memory_digest_lock.release()
+
+        def _trigger_auto_optimizer() -> None:
+            if not auto_optimizer_lock.acquire(blocking=False):
+                return
+            try:
+                cfg_ao = load_watcher_rules(get_rules_path(user_root))
+                run_auto_optimizer_batch(
+                    user_root=user_root,
+                    rules_cfg=cfg_ao,
+                    dry_run=dry_run,
+                    force=False,
+                    stop_ev=stop_ev,
+                    logger=logger,
+                )
+            except Exception as exc:
+                logger.warning("Errore batch auto_optimizer: %s", exc)
+            finally:
+                auto_optimizer_lock.release()
 
         if use_sidecar and not remote_telegram and not dry_run:
             threading.Thread(target=_send_presence_heartbeat, daemon=True).start()
@@ -5636,6 +5986,30 @@ def cmd_run(
                                 threading.Thread(target=_trigger_memory_digest, daemon=True).start()
                     except Exception as exc:
                         logger.warning("Errore schedulazione memory_digest: %s", exc)
+                ao_cfg = cfg_loop.get("auto_optimizer") or {}
+                if ao_cfg.get("enabled", True) and (now_wall - last_auto_optimizer_wall) >= 900.0:
+                    last_auto_optimizer_wall = now_wall
+                    try:
+                        ao_state_cur = _load_auto_optimizer_state(user_root)
+                        opt_last_iso = None
+                        try:
+                            opt_st_path = workspace_paths.get_optimizer_state_path(user_root=user_root)
+                            if opt_st_path.is_file():
+                                opt_last_iso = json.loads(opt_st_path.read_text(encoding="utf-8")).get("last_run_at")
+                        except Exception:
+                            pass
+                        due_ao, reason_ao = should_run_scheduled_auto_optimizer(
+                            ao_cfg,
+                            ao_state_cur,
+                            optimizer_last_run_iso=opt_last_iso,
+                        )
+                        if reason_ao == "init_first_seen" and not ao_state_cur.get("first_seen_at"):
+                            ao_state_cur["first_seen_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                            _save_auto_optimizer_state(user_root, ao_state_cur)
+                        elif due_ao:
+                            threading.Thread(target=_trigger_auto_optimizer, daemon=True).start()
+                    except Exception as exc:
+                        logger.warning("Errore schedulazione auto_optimizer: %s", exc)
                 kross_cfg = _load_kross_watcher_config(user_root)
                 if kross_cfg is not None:
                     kross_sec = max(300, int(kross_cfg.get("watcher_sync_minutes") or 30) * 60)
@@ -6193,10 +6567,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_md.add_argument("--brain-dir", default=None)
     p_md.add_argument("--json", action="store_true")
 
-    p_apb = sub.add_parser("auto-procedures-build", help="Verifica e avvia il Builder per cluster pronti (3 ripetizioni -> APROC-xxx).")
+    p_apb = sub.add_parser("auto-procedures-build", help="Verifica e avvia il Builder per cluster pronti (2 ripetizioni -> APROC-xxx).")
     p_apb.add_argument("--dry-run", action="store_true")
     p_apb.add_argument("--cluster-id", default=None)
     p_apb.add_argument("--json", action="store_true")
+
+    p_ao = sub.add_parser("auto-optimize", help="Esegue il ciclo silenzioso di ottimizzazione SYS-004 (pre-check 0-token + modello pro).")
+    p_ao.add_argument("--dry-run", action="store_true")
+    p_ao.add_argument("--force", action="store_true")
+    p_ao.add_argument("--brain-dir", default=None)
+    p_ao.add_argument("--json", action="store_true")
 
     p_ct = sub.add_parser("complete-task", help="Registra il deliverable completato di un task proattivo.")
     p_ct.add_argument("--event-id", type=int, required=True)
@@ -6523,6 +6903,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             user_root=u_root,
             dry_run=bool(args.dry_run),
             cluster_id=args.cluster_id,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else str(res))
+        return 0 if res.get("ok") else 1
+
+    if args.command == "auto-optimize":
+        res = run_auto_optimizer_batch(
+            user_root=u_root,
+            dry_run=bool(args.dry_run),
+            force=bool(args.force),
+            brain_dir=Path(args.brain_dir).expanduser().resolve() if args.brain_dir else None,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else str(res))
         return 0 if res.get("ok") else 1

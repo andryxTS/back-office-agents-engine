@@ -23,6 +23,17 @@ const SECTIONS = [
   { id: "remote_support", label: "Assistenza Remota" },
 ];
 
+const MAINTAINER_SECTIONS = [
+  { id: "installer", label: "Installer" },
+];
+
+function getVisibleSections(d) {
+  if (d && d.is_maintainer) {
+    return [...SECTIONS, ...MAINTAINER_SECTIONS];
+  }
+  return SECTIONS;
+}
+
 const EMAIL_PRESETS = {
   netsons: { imap_host: "mail.tuodominio.it", imap_port: 993, smtp_host: "mail.tuodominio.it", smtp_port: 465, drafts_folder: "INBOX.Drafts", tipo: "standard" },
   aruba: { imap_host: "imaps.aruba.it", imap_port: 993, smtp_host: "smtps.aruba.it", smtp_port: 465, drafts_folder: "Drafts", tipo: "standard" },
@@ -58,6 +69,12 @@ const state = {
   mlFilter: "all",
   rsSelectedMode: "read_only",
   rsPollTimer: null,
+  instIncludePackages: null,
+  instCreateSubfolder: true,
+  instIncludeDropKey: null,
+  instShowDropKey: false,
+  instDestInput: "",
+  instLastResult: null,
 };
 
 function esc(v) {
@@ -1606,6 +1623,238 @@ function renderRemoteSupportSection(d) {
   `;
 }
 
+function renderInstallerSection(d) {
+  const ie = d.installer_export || {};
+  const inv = ie.inventory || {};
+  const drives = Array.isArray(ie.drives) ? ie.drives : [];
+  const quickFolders = Array.isArray(ie.quick_folders) ? ie.quick_folders : [];
+  const slots = Array.isArray(inv.slots) ? inv.slots : [];
+  const lastExport = state.instLastResult || ie.last_export || null;
+
+  const hasPackages = Number(inv.packages_present_count || 0) > 0;
+  if (state.instIncludePackages === null) {
+    state.instIncludePackages = hasPackages;
+  }
+  const dk = ie.optimizer_drop_key || {};
+  const hasDropKey = Boolean(dk.configured && dk.value);
+  if (state.instIncludeDropKey === null) {
+    state.instIncludeDropKey = hasDropKey;
+  }
+  const incPkg = Boolean(state.instIncludePackages);
+  const createSub = Boolean(state.instCreateSubfolder);
+  const incDropKey = Boolean(state.instIncludeDropKey);
+  const destVal = state.instDestInput || (lastExport && lastExport.raw_destination) || "";
+
+  return `
+    <div class="sec-block">
+      <div class="sec-head">Pacchetto Installer sorgente (solo Manutentore)</div>
+      <div class="settings-card">
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="inline-controls">
+              <span class="setting-name">File core Installer</span>
+              <span class="pill ${inv.core_ready ? "is-ok" : "is-danger"}">${inv.core_ready ? "Pronto" : "Incompleto"}</span>
+              <span class="pill">${esc(inv.core_size_label || "0 KB")}</span>
+            </div>
+            <div class="setting-desc">
+              <code>Installa_BackOffice.cmd</code> + cartella <code>installer/</code> (${Number(inv.core_files_count || 0)} file${inv.latest_mtime_label ? ` · ultimo agg. ${esc(inv.latest_mtime_label)}` : ""}).
+            </div>
+          </div>
+          <div class="inline-controls">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="inst-refresh" ${state.busy ? "disabled" : ""}>Aggiorna stato</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="inst-download-packages" ${state.busy ? "disabled" : ""}>Scarica/Aggiorna pacchetti offline</button>
+          </div>
+        </div>
+        <div class="s-row-col">
+          <div class="inline-controls">
+            <span class="setting-name">Pacchetti offline pre-scaricati</span>
+            <span class="pill ${Number(inv.packages_present_count || 0) >= Number(inv.packages_total_slots || 7) ? "is-ok" : (hasPackages ? "is-info" : "is-warn")}">
+              ${Number(inv.packages_present_count || 0)}/${Number(inv.packages_total_slots || 7)} pronti · ${esc(inv.packages_size_label || "0 B")}
+            </span>
+          </div>
+          <div class="inst-pkg-grid">
+            ${slots.map((s) => `
+              <span class="pill ${s.present ? "is-ok" : "is-warn"}" title="${esc(s.file_name || "Non scaricato — l'installer userà winget online")}">
+                ${s.present ? "✓" : "○"} ${esc(s.label)}${s.size_label ? ` (${esc(s.size_label)})` : ""}
+              </span>
+            `).join("")}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sec-block">
+      <div class="sec-head">Chiave Telemetria Ottimizzazione (<code>drop_key</code> — <code>SYS-004</code>)</div>
+      <div class="settings-card">
+        <div class="form-box">
+          <div class="inline-controls">
+            <span class="setting-name">Chiave Drop-Box Cloudflare</span>
+            <span class="pill ${hasDropKey ? "is-ok" : "is-warn"}">${hasDropKey ? "Configurata" : "Non configurata"}</span>
+            <span class="pill is-info">Write-only</span>
+          </div>
+          <div class="setting-desc">
+            Salvata solo in <code>local_machine.json</code> (esclusa da Git). I nuovi PC la ricevono automaticamente con l'Installer; sui PC già installati puoi incollare il comando chat copiabile qui sotto.
+          </div>
+          <div class="inline-controls" style="width:100%;">
+            <input
+              id="instDropKeyInput"
+              class="field-input"
+              style="flex:1;min-width:220px;font-family:monospace;"
+              type="${state.instShowDropKey ? "text" : "password"}"
+              placeholder="Incolla la drop_key del Drop-Box Cloudflare"
+              value="${esc(dk.value || "")}"
+            />
+            <button type="button" class="btn btn-ghost btn-sm" data-action="inst-toggle-drop-key-vis">${state.instShowDropKey ? "Nascondi" : "Mostra"}</button>
+            <button type="button" class="btn btn-primary btn-sm" data-action="inst-save-drop-key" ${state.busy ? "disabled" : ""}>Salva</button>
+          </div>
+          <div class="inline-controls">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="inst-copy-drop-key" ${!hasDropKey ? "disabled" : ""}>Copia chiave</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="inst-copy-drop-key-cmd" ${!hasDropKey ? "disabled" : ""}>Copia comando chat (<code>aggiungi la drop_key = …</code>)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sec-block">
+      <div class="sec-head">Chiavette USB rilevate</div>
+      <div class="settings-card">
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="setting-name">Copia diretta su chiavetta USB</div>
+            <div class="setting-desc">Rileva automaticamente chiavette e dischi USB collegati. Se l'installer è già presente, aggiorna solo i file cambiati.</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="inst-refresh" ${state.busy ? "disabled" : ""}>Rileva chiavette</button>
+        </div>
+        ${drives.length === 0 ? `
+          <div class="s-row">
+            <div class="setting-desc">Nessuna chiavetta USB rilevata. Inserisci una chiavetta e clicca <strong>Rileva chiavette</strong>, oppure scegli una cartella qui sotto.</div>
+          </div>
+        ` : drives.map((drv) => `
+          <div class="s-row">
+            <div class="s-row-info">
+              <div class="inline-controls">
+                <span class="setting-name">${esc(drv.root)} — ${esc(drv.label)}</span>
+                <span class="pill ${drv.has_existing_installer ? "is-info" : "is-ok"}">
+                  ${drv.has_existing_installer ? "Già presente · aggiornamento rapido" : "Pronta"}
+                </span>
+              </div>
+              <div class="inst-drive-meta">
+                ${esc(drv.fs)} · ${esc(drv.free_label)} liberi su ${esc(drv.total_label)}
+              </div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              data-action="inst-copy-drive"
+              data-path="${esc(drv.root)}"
+              ${state.busy || !inv.core_ready ? "disabled" : ""}
+            >Copia su ${esc(drv.letter)}</button>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+
+    <div class="sec-block">
+      <div class="sec-head">Copia in una cartella locale</div>
+      <div class="settings-card">
+        <div class="form-box">
+          <div class="field-group field-full">
+            <label class="field-label" for="instDestDir">Cartella di destinazione</label>
+            <div class="inline-controls" style="width:100%;">
+              <input
+                id="instDestDir"
+                class="field-input"
+                style="flex:1;min-width:220px;"
+                type="text"
+                placeholder="Es. E:\\ oppure C:\\Users\\...\\Desktop"
+                value="${esc(destVal)}"
+              />
+              <button type="button" class="btn btn-secondary btn-sm" data-action="inst-browse" ${state.busy ? "disabled" : ""}>Sfoglia…</button>
+            </div>
+          </div>
+          <div class="inline-controls" style="justify-content:space-between;">
+            <div class="inline-controls">
+              ${quickFolders.map((qf) => `
+                <button type="button" class="btn btn-ghost btn-sm" data-action="inst-quick-folder" data-path="${esc(qf.path)}">${esc(qf.label)}</button>
+              `).join("")}
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" data-action="inst-copy-folder" ${state.busy || !inv.core_ready ? "disabled" : ""}>Copia nella cartella</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sec-block">
+      <div class="sec-head">Opzioni di copia</div>
+      <div class="settings-card">
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="setting-name">Includi pacchetti offline pre-scaricati (${esc(inv.packages_size_label || "0 B")})</div>
+            <div class="setting-desc">Copia anche <code>installer/packages/</code> per installazioni lampo senza attesa Wi-Fi. I file invariati già presenti sulla chiavetta vengono saltati automaticamente.</div>
+          </div>
+          <button
+            type="button"
+            class="ios-switch ${incPkg ? "on" : ""}"
+            data-action="inst-toggle-packages"
+            data-val="${!incPkg}"
+            role="switch"
+            aria-checked="${incPkg}"
+          ><span class="ios-switch-knob"></span></button>
+        </div>
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="setting-name">Crea sottocartella <code>BackOffice_Installer</code></div>
+            <div class="setting-desc">Consigliato per tenere ordinata la chiavetta USB. Se scegli già una cartella chiamata <code>BackOffice_Installer</code>, non viene annidata due volte.</div>
+          </div>
+          <button
+            type="button"
+            class="ios-switch ${createSub ? "on" : ""}"
+            data-action="inst-toggle-subfolder"
+            data-val="${!createSub}"
+            role="switch"
+            aria-checked="${createSub}"
+          ><span class="ios-switch-knob"></span></button>
+        </div>
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="setting-name">Includi automaticamente la <code>drop_key</code> nell'Installer</div>
+            <div class="setting-desc">Scrive <code>installer/optimizer_seed.json</code> solo nella cartella/chiavetta esportata (mai nel repo Git), così il setup configura automaticamente <code>SYS-004</code> sui nuovi PC.</div>
+          </div>
+          <button
+            type="button"
+            class="ios-switch ${incDropKey ? "on" : ""}"
+            data-action="inst-toggle-drop-key"
+            data-val="${!incDropKey}"
+            role="switch"
+            aria-checked="${incDropKey}"
+            ${!hasDropKey ? "disabled" : ""}
+          ><span class="ios-switch-knob"></span></button>
+        </div>
+      </div>
+    </div>
+
+    ${lastExport && lastExport.target_dir ? `
+      <div class="sec-block">
+        <div class="sec-head">Ultimo export completato</div>
+        <div class="settings-card">
+          <div class="s-row">
+            <div class="s-row-info">
+              <div class="inline-controls">
+                <span class="setting-name">${esc(lastExport.target_dir)}</span>
+                <span class="pill is-ok">Pronto</span>
+              </div>
+              <div class="setting-desc">
+                ${Number(lastExport.copied_count || 0)} file copiati${Number(lastExport.skipped_count || 0) > 0 ? ` · ${Number(lastExport.skipped_count)} invariati saltati` : ""} · ${esc(lastExport.bytes_copied_label || "0 B")}${lastExport.elapsed_sec != null ? ` in ${esc(lastExport.elapsed_sec)}s` : ""}${lastExport.timestamp_label ? ` · ${esc(lastExport.timestamp_label)}` : ""}
+              </div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="inst-open-folder" data-path="${esc(lastExport.target_dir)}">Apri in Esplora Risorse</button>
+          </div>
+        </div>
+      </div>
+    ` : ""}
+  `;
+}
+
 function render() {
   const root = document.getElementById("app");
   if (!root) return;
@@ -1627,6 +1876,10 @@ function render() {
   }
 
   const d = state.data || {};
+  const visibleSections = getVisibleSections(d);
+  if (!visibleSections.some((s) => s.id === state.activeSection)) {
+    state.activeSection = "general";
+  }
   let sectionHtml = "";
   if (state.activeSection === "general") sectionHtml = renderGeneralSection(d);
   else if (state.activeSection === "telegram") sectionHtml = renderTelegramSection(d);
@@ -1638,6 +1891,7 @@ function render() {
   else if (state.activeSection === "antispam") sectionHtml = renderAntispamSection(d);
   else if (state.activeSection === "computer_use") sectionHtml = renderComputerUseSection(d);
   else if (state.activeSection === "remote_support") sectionHtml = renderRemoteSupportSection(d);
+  else if (state.activeSection === "installer" && d.is_maintainer) sectionHtml = renderInstallerSection(d);
 
   root.innerHTML = `
     <div class="settings-shell">
@@ -1650,7 +1904,7 @@ function render() {
       </header>
       <div class="settings-layout">
         <nav class="settings-nav" aria-label="Sezioni impostazioni">
-          ${SECTIONS.map((s) => `
+          ${visibleSections.map((s) => `
             <button type="button" class="settings-nav-item ${state.activeSection === s.id ? "is-active" : ""}" data-action="switch-section" data-section="${s.id}">${esc(s.label)}</button>
           `).join("")}
         </nav>
@@ -1730,6 +1984,157 @@ document.addEventListener("click", async (ev) => {
     if (r.remote_support && state.data) state.data.remote_support = r.remote_support;
     showToast(r.message || r.error || "Collegamento creato.", r.ok ? "success" : "error");
     render();
+    return;
+  }
+  if (act === "inst-refresh") {
+    const r = await callCfgTool("bo_app_cfg_load", { _action: "installer_export", op: "refresh" });
+    if (r.installer_export && state.data) state.data.installer_export = r.installer_export;
+    showToast(r.message || r.error || "Stato aggiornato.", r.ok ? "success" : "error");
+    render();
+    return;
+  }
+  if (act === "inst-download-packages") {
+    const r = await callCfgTool("bo_app_cfg_load", { _action: "installer_export", op: "download_packages" });
+    showToast(r.message || r.error || "Download avviato.", r.ok ? "success" : "error");
+    return;
+  }
+  if (act === "inst-browse") {
+    const curVal = (document.getElementById("instDestDir")?.value || state.instDestInput || "").trim();
+    const r = await callCfgTool("bo_app_cfg_load", { _action: "installer_export", op: "browse_folder", initial_dir: curVal });
+    if (r.ok && !r.cancelled && r.path) {
+      state.instDestInput = r.path;
+      render();
+    } else if (!r.ok) {
+      showToast(r.error || "Impossibile aprire il selettore cartelle.", "error");
+    }
+    return;
+  }
+  if (act === "inst-quick-folder") {
+    const p = btn.getAttribute("data-path") || "";
+    if (p) {
+      state.instDestInput = p;
+      render();
+    }
+    return;
+  }
+  if (act === "inst-toggle-packages") {
+    state.instIncludePackages = btn.getAttribute("data-val") === "true";
+    render();
+    return;
+  }
+  if (act === "inst-toggle-subfolder") {
+    state.instCreateSubfolder = btn.getAttribute("data-val") === "true";
+    render();
+    return;
+  }
+  if (act === "inst-toggle-drop-key") {
+    state.instIncludeDropKey = btn.getAttribute("data-val") === "true";
+    render();
+    return;
+  }
+  if (act === "inst-toggle-drop-key-vis") {
+    state.instShowDropKey = !state.instShowDropKey;
+    render();
+    return;
+  }
+  if (act === "inst-save-drop-key") {
+    const val = (document.getElementById("instDropKeyInput")?.value || "").trim();
+    const r = await callCfgTool("bo_app_cfg_load", {
+      _action: "installer_export",
+      op: "save_drop_key",
+      drop_key: val,
+    });
+    if (r.installer_export && state.data) {
+      state.data.installer_export = r.installer_export;
+      state.instIncludeDropKey = Boolean(r.installer_export.optimizer_drop_key?.configured);
+    }
+    showToast(r.message || r.error || "Chiave salvata.", r.ok ? "success" : "error");
+    render();
+    return;
+  }
+  if (act === "inst-copy-drop-key" || act === "inst-copy-drop-key-cmd") {
+    const dkVal = String(state.data?.installer_export?.optimizer_drop_key?.value || "").trim();
+    if (!dkVal) {
+      showToast("Nessuna drop_key configurata.", "error");
+      return;
+    }
+    const toCopy = act === "inst-copy-drop-key-cmd" ? `aggiungi la drop_key = ${dkVal}` : dkVal;
+    let copied = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(toCopy);
+        copied = true;
+      } catch (_e) {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = toCopy;
+        ta.readOnly = true;
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        ta.style.top = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, toCopy.length);
+        copied = Boolean(document.execCommand("copy"));
+        document.body.removeChild(ta);
+      } catch (_e2) {
+        copied = false;
+      }
+    }
+    if (copied) {
+      showToast(
+        act === "inst-copy-drop-key-cmd"
+          ? "Comando chat copiato negli appunti."
+          : "Chiave drop_key copiata negli appunti.",
+        "success"
+      );
+    } else {
+      showToast("Impossibile copiare negli appunti.", "error");
+    }
+    return;
+  }
+  if (act === "inst-copy-drive" || act === "inst-copy-folder") {
+    const dest = act === "inst-copy-drive"
+      ? (btn.getAttribute("data-path") || "").trim()
+      : (document.getElementById("instDestDir")?.value || state.instDestInput || "").trim();
+    if (!dest) {
+      showToast("Inserisci o seleziona una cartella di destinazione.", "error");
+      return;
+    }
+    state.instDestInput = dest;
+    const incPkg = state.instIncludePackages !== false;
+    showToast(
+      incPkg
+        ? "Copia dei file dell'Installer e pacchetti offline in corso…"
+        : "Copia dei file dell'Installer in corso…",
+      "info",
+      0
+    );
+    const r = await callCfgTool("bo_app_cfg_load", {
+      _action: "installer_export",
+      op: "copy",
+      destination: dest,
+      include_packages: incPkg,
+      create_subfolder: Boolean(state.instCreateSubfolder),
+      include_drop_key: Boolean(state.instIncludeDropKey),
+    });
+    if (r.installer_export && state.data) state.data.installer_export = r.installer_export;
+    if (r.ok) {
+      state.instLastResult = r;
+    }
+    showToast(r.message || r.error || "Copia completata.", r.ok ? "success" : "error", 5500);
+    render();
+    return;
+  }
+  if (act === "inst-open-folder") {
+    const p = btn.getAttribute("data-path") || "";
+    const r = await callCfgTool("bo_app_cfg_load", { _action: "installer_export", op: "open_folder", path: p });
+    showToast(r.message || r.error || "Cartella aperta.", r.ok ? "success" : "error");
     return;
   }
   if (act === "ask-delete") {
@@ -2321,6 +2726,14 @@ document.addEventListener("click", async (ev) => {
   }
 });
 
+// Delegation: input (keep instDestInput synced)
+document.addEventListener("input", (ev) => {
+  const el = ev.target;
+  if (el && el.id === "instDestDir") {
+    state.instDestInput = el.value || "";
+  }
+});
+
 // Delegation: change (select)
 document.addEventListener("change", async (ev) => {
   const el = ev.target;
@@ -2423,7 +2836,8 @@ document.addEventListener("change", async (ev) => {
 // Bootstrap MCP App (handlers registrati PRIMA di connect)
 // ============================================================================
 app.ontoolinput = ({ arguments: args }) => {
-  if (args && typeof args.section === "string" && SECTIONS.some((s) => s.id === args.section)) {
+  const allSec = [...SECTIONS, ...MAINTAINER_SECTIONS];
+  if (args && typeof args.section === "string" && allSec.some((s) => s.id === args.section)) {
     state.activeSection = args.section;
   }
   state.loading = true;
@@ -2433,8 +2847,11 @@ app.ontoolinput = ({ arguments: args }) => {
 app.ontoolresult = (result) => {
   const sc = result?.structuredContent;
   if (sc && typeof sc === "object") {
-    if (typeof sc.initialSection === "string" && SECTIONS.some((s) => s.id === sc.initialSection)) {
+    const allowedSec = getVisibleSections(sc);
+    if (typeof sc.initialSection === "string" && allowedSec.some((s) => s.id === sc.initialSection)) {
       state.activeSection = sc.initialSection;
+    } else if (!allowedSec.some((s) => s.id === state.activeSection)) {
+      state.activeSection = "general";
     }
     state.data = sc;
     state.error = "";

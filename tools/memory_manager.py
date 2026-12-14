@@ -3024,7 +3024,7 @@ def apply_digest(
     reference_date: Optional[datetime.date] = None,
     bridge_sys004: bool = True,
     brain_dir: Optional[Path | str] = None,
-    auto_proc_threshold: int = 3,
+    auto_proc_threshold: int = 2,
     expected_conv_ids: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Applica il JSON prodotto dal distillatore AI con validazione rigorosa (rifiuta input file / no-op)."""
@@ -3412,6 +3412,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ad.add_argument("--input", required=True, help="File JSON di output del distillatore.")
     p_ad.add_argument("--expect-convs", default="", help="Elenco opzionale di conv_id attesi separati da virgola.")
     p_ad.add_argument("--no-sys004", action="store_true")
+    p_ad.add_argument("--auto-proc-threshold", type=int, default=2)
     p_ad.add_argument("--json", action="store_true")
 
     p_ri = sub.add_parser("rebuild-index", help="Ricostruisce l'indice SQLite FTS5 + Vettori.")
@@ -3532,6 +3533,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             use_vectors=use_vec,
             bridge_sys004=not bool(args.no_sys004),
             brain_dir=b_dir,
+            auto_proc_threshold=int(getattr(args, "auto_proc_threshold", 2) or 2),
             expected_conv_ids=exp_ids or None,
         )
         if not res.get("ok"):

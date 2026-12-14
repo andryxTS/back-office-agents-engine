@@ -85,6 +85,7 @@ SENTINEL_FILENAME = ".no-auto-update"
 AUTO_RESETTABLE_PREBUILT_FILES = frozenset({
     ".agents/plugins/computer-use/bin/prebuilt/ComputerUseWorker.exe",
     ".agents/plugins/computer-use/bin/prebuilt/PiPHost.exe",
+    ".agents/plugins/computer-use/bin/prebuilt/StopOverlay.exe",
 })
 
 

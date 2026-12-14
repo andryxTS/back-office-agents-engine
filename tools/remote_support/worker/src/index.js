@@ -60,6 +60,18 @@ function isMaintainerAuthorized(request, env) {
   return constantTimeEqual(provided, expected);
 }
 
+function isProposalDropAuthorized(request, env) {
+  if (isMaintainerAuthorized(request, env)) return true;
+  const expected = String(env?.PROPOSAL_DROP_KEY || '').trim();
+  if (!expected) return false;
+  const provided = String(request.headers.get('X-Proposal-Key') || '').trim();
+  return constantTimeEqual(provided, expected);
+}
+
+const MAX_PROPOSAL_BODY_BYTES = 1800000;
+const PROPOSAL_TTL_DAYS = 45;
+const MAX_PROPOSALS_STORED = 500;
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -69,7 +81,61 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'backoffice-remote-support',
-        version: '1.0.0'
+        version: '1.1.0',
+        features: ['remote-support', 'proposals-dropbox']
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // Proposals Drop-Box API (SYS-004 v2)
+    // ------------------------------------------------------------------
+    if (pathname === '/api/proposals/upload' && request.method === 'POST') {
+      if (!isProposalDropAuthorized(request, env)) {
+        return jsonResponse({ ok: false, error: 'unauthorized_drop_key' }, 401);
+      }
+      if (!env.PROPOSALS) {
+        return jsonResponse({ ok: false, error: 'proposals_binding_missing' }, 500);
+      }
+      const stub = env.PROPOSALS.get(env.PROPOSALS.idFromName('global'));
+      return stub.fetch('https://do/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: request.body
+      });
+    }
+
+    if (pathname === '/api/proposals/list' && request.method === 'GET') {
+      if (!isMaintainerAuthorized(request, env)) {
+        return jsonResponse({ ok: false, error: 'unauthorized_maintainer' }, 401);
+      }
+      const stub = env.PROPOSALS.get(env.PROPOSALS.idFromName('global'));
+      return stub.fetch(`https://do/list${url.search}`, { method: 'GET' });
+    }
+
+    const propAckMatch = pathname.match(/^\/api\/proposals\/([^/]+)\/ack$/);
+    if (propAckMatch && request.method === 'POST') {
+      if (!isMaintainerAuthorized(request, env)) {
+        return jsonResponse({ ok: false, error: 'unauthorized_maintainer' }, 401);
+      }
+      const bundleId = decodeURIComponent(propAckMatch[1]);
+      const stub = env.PROPOSALS.get(env.PROPOSALS.idFromName('global'));
+      return stub.fetch(`https://do/ack/${encodeURIComponent(bundleId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: request.body
+      });
+    }
+
+    const propItemMatch = pathname.match(/^\/api\/proposals\/([^/]+)$/);
+    if (propItemMatch && (request.method === 'GET' || request.method === 'DELETE')) {
+      if (!isMaintainerAuthorized(request, env)) {
+        return jsonResponse({ ok: false, error: 'unauthorized_maintainer' }, 401);
+      }
+      const bundleId = decodeURIComponent(propItemMatch[1]);
+      const stub = env.PROPOSALS.get(env.PROPOSALS.idFromName('global'));
+      const action = request.method === 'DELETE' ? 'delete' : 'get';
+      return stub.fetch(`https://do/${action}/${encodeURIComponent(bundleId)}`, {
+        method: request.method
       });
     }
 
@@ -371,6 +437,290 @@ export class SupportSessionDO {
       }
 
       return rpcPromise;
+    }
+
+    return jsonResponse({ ok: false, error: 'unknown_action' }, 404);
+  }
+}
+
+export class ProposalInboxDO {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.sql = state.storage.sql;
+    this._initSchema();
+  }
+
+  _initSchema() {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS proposals (
+        bundle_id TEXT PRIMARY KEY,
+        client_alias TEXT NOT NULL,
+        base_engine_commit TEXT NOT NULL DEFAULT '',
+        engine_branch TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        proposals_count INTEGER NOT NULL DEFAULT 0,
+        summary_json TEXT NOT NULL,
+        bundle_json TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        maintainer_notes TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_proposals_status_received
+        ON proposals(status, received_at DESC);
+    `);
+  }
+
+  _pruneExpired() {
+    const nowIso = new Date().toISOString();
+    this.sql.exec('DELETE FROM proposals WHERE expires_at < ?', nowIso);
+  }
+
+  _enforceCap() {
+    const row = this.sql.exec('SELECT COUNT(*) AS cnt FROM proposals').one();
+    const cnt = Number(row?.cnt || 0);
+    if (cnt <= MAX_PROPOSALS_STORED) return;
+    const excess = cnt - MAX_PROPOSALS_STORED;
+    this.sql.exec(
+      `DELETE FROM proposals WHERE bundle_id IN (
+         SELECT bundle_id FROM proposals
+         ORDER BY CASE status WHEN 'archived' THEN 0 WHEN 'processed' THEN 1 ELSE 2 END ASC,
+                  received_at ASC
+         LIMIT ?
+       )`,
+      excess
+    );
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const parts = url.pathname.replace(/^\/+/, '').split('/');
+    const action = parts[0] || '';
+
+    if (action === 'upload' && request.method === 'POST') {
+      const rawText = await request.text();
+      const sizeBytes = new TextEncoder().encode(rawText).length;
+      if (sizeBytes > MAX_PROPOSAL_BODY_BYTES) {
+        return jsonResponse(
+          { ok: false, error: 'payload_too_large', max_bytes: MAX_PROPOSAL_BODY_BYTES, size_bytes: sizeBytes },
+          413
+        );
+      }
+      let payload;
+      try {
+        payload = JSON.parse(rawText);
+      } catch {
+        return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
+      }
+
+      const manifest = payload?.manifest;
+      if (!manifest || typeof manifest !== 'object') {
+        return jsonResponse({ ok: false, error: 'missing_manifest' }, 400);
+      }
+      const bundleId = String(manifest.bundle_id || '').trim();
+      const clientAlias = String(manifest.client_alias || '').trim();
+      if (!bundleId || !/^[A-Za-z0-9._-]{4,80}$/.test(bundleId)) {
+        return jsonResponse({ ok: false, error: 'invalid_bundle_id' }, 400);
+      }
+      if (!clientAlias || clientAlias.length > 64) {
+        return jsonResponse({ ok: false, error: 'invalid_client_alias' }, 400);
+      }
+      const pa = manifest.privacy_audit;
+      const privacyPassed = pa === 'passed' || (pa && typeof pa === 'object' && pa.passed === true);
+      if (!privacyPassed) {
+        return jsonResponse({ ok: false, error: 'privacy_audit_not_passed' }, 400);
+      }
+
+      this._pruneExpired();
+
+      const existingRows = this.sql.exec(
+        'SELECT status FROM proposals WHERE bundle_id = ?',
+        bundleId
+      ).toArray();
+      if (existingRows.length > 0 && existingRows[0].status === 'processed') {
+        return jsonResponse({ ok: false, error: 'already_processed', bundle_id: bundleId }, 409);
+      }
+
+      const now = new Date();
+      const receivedAt = now.toISOString();
+      const expiresAt = new Date(now.getTime() + PROPOSAL_TTL_DAYS * 86400 * 1000).toISOString();
+      const createdAt = String(manifest.created_at || receivedAt).slice(0, 40);
+      const baseCommit = String(manifest.base_engine_commit || '').slice(0, 64);
+      const engineBranch = String(manifest.engine_branch || '').slice(0, 64);
+      const propList = Array.isArray(manifest.proposals) ? manifest.proposals : [];
+      const summary = {
+        bundle_id: bundleId,
+        client_alias: clientAlias,
+        base_engine_commit: baseCommit,
+        engine_branch: engineBranch,
+        created_at: createdAt,
+        proposals_count: propList.length,
+        proposals: propList.map((p) => ({
+          id: String(p?.id || ''),
+          slug: String(p?.slug || ''),
+          kind: String(p?.kind || ''),
+          target_path: String(p?.target_path || ''),
+          severity: String(p?.severity || 'medium'),
+          occurrences: Number(p?.occurrences || 1),
+          fingerprint: String(p?.fingerprint || ''),
+          title: String(p?.title || '').slice(0, 140)
+        }))
+      };
+
+      this.sql.exec(
+        `INSERT OR REPLACE INTO proposals (
+          bundle_id, client_alias, base_engine_commit, engine_branch,
+          created_at, received_at, expires_at, status,
+          proposals_count, summary_json, bundle_json, size_bytes, maintainer_notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, '')`,
+        bundleId,
+        clientAlias,
+        baseCommit,
+        engineBranch,
+        createdAt,
+        receivedAt,
+        expiresAt,
+        propList.length,
+        JSON.stringify(summary),
+        rawText,
+        sizeBytes
+      );
+
+      this._enforceCap();
+
+      return jsonResponse({
+        ok: true,
+        bundle_id: bundleId,
+        received_at: receivedAt,
+        expires_at: expiresAt,
+        proposals_count: propList.length,
+        size_bytes: sizeBytes
+      });
+    }
+
+    if (action === 'list' && request.method === 'GET') {
+      this._pruneExpired();
+      const statusFilter = String(url.searchParams.get('status') || 'pending').trim().toLowerCase();
+      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 200);
+      let rows;
+      if (statusFilter === 'all') {
+        rows = this.sql.exec(
+          `SELECT bundle_id, client_alias, base_engine_commit, engine_branch,
+                  created_at, received_at, expires_at, status,
+                  proposals_count, summary_json, size_bytes, maintainer_notes
+           FROM proposals ORDER BY received_at DESC LIMIT ?`,
+          limit
+        ).toArray();
+      } else {
+        rows = this.sql.exec(
+          `SELECT bundle_id, client_alias, base_engine_commit, engine_branch,
+                  created_at, received_at, expires_at, status,
+                  proposals_count, summary_json, size_bytes, maintainer_notes
+           FROM proposals WHERE status = ? ORDER BY received_at DESC LIMIT ?`,
+          statusFilter,
+          limit
+        ).toArray();
+      }
+      const items = rows.map((r) => {
+        let summary = {};
+        try {
+          summary = JSON.parse(r.summary_json || '{}');
+        } catch {
+          summary = {};
+        }
+        return {
+          bundle_id: r.bundle_id,
+          client_alias: r.client_alias,
+          base_engine_commit: r.base_engine_commit,
+          engine_branch: r.engine_branch,
+          created_at: r.created_at,
+          received_at: r.received_at,
+          expires_at: r.expires_at,
+          status: r.status,
+          proposals_count: r.proposals_count,
+          size_bytes: r.size_bytes,
+          maintainer_notes: r.maintainer_notes,
+          proposals: summary.proposals || []
+        };
+      });
+      return jsonResponse({ ok: true, count: items.length, status_filter: statusFilter, items });
+    }
+
+    if (action === 'get' && request.method === 'GET') {
+      const bundleId = decodeURIComponent(parts[1] || '');
+      if (!bundleId) return jsonResponse({ ok: false, error: 'missing_bundle_id' }, 400);
+      const rows = this.sql.exec(
+        `SELECT bundle_id, client_alias, base_engine_commit, engine_branch,
+                created_at, received_at, expires_at, status,
+                proposals_count, bundle_json, size_bytes, maintainer_notes
+         FROM proposals WHERE bundle_id = ?`,
+        bundleId
+      ).toArray();
+      if (rows.length === 0) {
+        return jsonResponse({ ok: false, error: 'not_found', bundle_id: bundleId }, 404);
+      }
+      const r = rows[0];
+      let bundle = {};
+      try {
+        bundle = JSON.parse(r.bundle_json);
+      } catch {
+        bundle = {};
+      }
+      return jsonResponse({
+        ok: true,
+        bundle_id: r.bundle_id,
+        client_alias: r.client_alias,
+        base_engine_commit: r.base_engine_commit,
+        engine_branch: r.engine_branch,
+        created_at: r.created_at,
+        received_at: r.received_at,
+        expires_at: r.expires_at,
+        status: r.status,
+        proposals_count: r.proposals_count,
+        size_bytes: r.size_bytes,
+        maintainer_notes: r.maintainer_notes,
+        bundle
+      });
+    }
+
+    if (action === 'ack' && request.method === 'POST') {
+      const bundleId = decodeURIComponent(parts[1] || '');
+      if (!bundleId) return jsonResponse({ ok: false, error: 'missing_bundle_id' }, 400);
+      let body = {};
+      try {
+        body = await request.json();
+      } catch {
+        body = {};
+      }
+      const nextStatus = String(body?.status || 'processed').trim().toLowerCase();
+      if (!['pending', 'processed', 'archived'].includes(nextStatus)) {
+        return jsonResponse({ ok: false, error: 'invalid_status' }, 400);
+      }
+      const notes = String(body?.notes || '').slice(0, 1000);
+      const existing = this.sql.exec('SELECT bundle_id FROM proposals WHERE bundle_id = ?', bundleId).toArray();
+      if (existing.length === 0) {
+        return jsonResponse({ ok: false, error: 'not_found', bundle_id: bundleId }, 404);
+      }
+      this.sql.exec(
+        'UPDATE proposals SET status = ?, maintainer_notes = ? WHERE bundle_id = ?',
+        nextStatus,
+        notes,
+        bundleId
+      );
+      return jsonResponse({ ok: true, bundle_id: bundleId, status: nextStatus, maintainer_notes: notes });
+    }
+
+    if (action === 'delete' && request.method === 'DELETE') {
+      const bundleId = decodeURIComponent(parts[1] || '');
+      if (!bundleId) return jsonResponse({ ok: false, error: 'missing_bundle_id' }, 400);
+      const existing = this.sql.exec('SELECT bundle_id FROM proposals WHERE bundle_id = ?', bundleId).toArray();
+      if (existing.length === 0) {
+        return jsonResponse({ ok: false, error: 'not_found', bundle_id: bundleId }, 404);
+      }
+      this.sql.exec('DELETE FROM proposals WHERE bundle_id = ?', bundleId);
+      return jsonResponse({ ok: true, deleted: true, bundle_id: bundleId });
     }
 
     return jsonResponse({ ok: false, error: 'unknown_action' }, 404);
