@@ -48,6 +48,8 @@ DEFAULT_PROFILE_DIR = (
 DEFAULT_SHORTCUT_NAME = "Chrome Back-Office"
 DEFAULT_IDLE_MINUTES = 10.0
 IDLE_TIMER_FILENAME = "idle_timer.json"
+RUNTIME_MODE_FILENAME = "runtime_mode.json"
+HIDDEN_OK_FILENAME = "last_hidden_ok.json"
 
 # Win32 constants
 STARTF_USESHOWWINDOW = 0x00000001
@@ -71,6 +73,11 @@ SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 SWP_SHOWWINDOW = 0x0040
+EVENT_OBJECT_CREATE = 0x8000
+EVENT_OBJECT_SHOW = 0x8002
+WINEVENT_OUTOFCONTEXT = 0x0000
+TH32CS_SNAPPROCESS = 0x00000002
+PM_REMOVE = 0x0001
 
 MONITOR_DEFAULTTONULL = 0
 MONITOR_DEFAULTTONEAREST = 2
@@ -230,12 +237,141 @@ def find_chrome_executable() -> Optional[str]:
     return None
 
 
+def _get_chrome_major_version(chrome_exe: Optional[str]) -> str:
+    """Ricava la major version di Chrome dalle cartelle versione adiacenti a chrome.exe (<1ms, zero subprocess)."""
+    if chrome_exe:
+        try:
+            base_dir = os.path.dirname(os.path.abspath(chrome_exe))
+            best_ver: Optional[Tuple[int, ...]] = None
+            for entry in os.listdir(base_dir):
+                if re.match(r"^\d+\.\d+\.\d+\.\d+$", entry):
+                    parts = tuple(int(p) for p in entry.split("."))
+                    if best_ver is None or parts > best_ver:
+                        best_ver = parts
+            if best_ver:
+                return str(best_ver[0])
+        except OSError:
+            pass
+    return "136"
+
+
+def _build_clean_user_agent(chrome_exe: Optional[str] = None) -> str:
+    major = _get_chrome_major_version(chrome_exe)
+    return (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        f"Chrome/{major}.0.0.0 Safari/537.36"
+    )
+
+
+def _runtime_mode_path(profile_dir: str) -> str:
+    return os.path.join(os.path.abspath(profile_dir), RUNTIME_MODE_FILENAME)
+
+
+def _write_runtime_mode(profile_dir: str, port: int, mode: str, pid: Optional[int]) -> None:
+    try:
+        os.makedirs(profile_dir, exist_ok=True)
+        path = _runtime_mode_path(profile_dir)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(
+                {"port": int(port), "mode": str(mode), "pid": pid, "ts": time.time()},
+                fh,
+                ensure_ascii=False,
+            )
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _read_runtime_mode(profile_dir: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not profile_dir:
+        return None
+    path = _runtime_mode_path(profile_dir)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _clear_runtime_mode(profile_dir: Optional[str]) -> None:
+    if not profile_dir:
+        return
+    try:
+        path = _runtime_mode_path(profile_dir)
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _hidden_ok_path(profile_dir: str) -> str:
+    return os.path.join(os.path.abspath(profile_dir), HIDDEN_OK_FILENAME)
+
+
+def _write_hidden_ok(profile_dir: str, port: int, hidden_count: int) -> None:
+    try:
+        os.makedirs(profile_dir, exist_ok=True)
+        path = _hidden_ok_path(profile_dir)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(
+                {"ts": time.time(), "port": int(port), "hidden_count": int(hidden_count)},
+                fh,
+                ensure_ascii=False,
+            )
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _is_recent_hidden_ok(profile_dir: str, port: int, max_age_sec: float = 8.0) -> bool:
+    path = _hidden_ok_path(profile_dir)
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return False
+        if int(data.get("port", -1)) != int(port):
+            return False
+        if int(data.get("hidden_count", 0)) <= 0:
+            return False
+        return (time.time() - float(data.get("ts", 0))) <= max_age_sec
+    except Exception:
+        return False
+
+
+def is_cdp_headless(
+    port: int,
+    profile_dir: Optional[str] = None,
+    version_info: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Rileva se l'istanza ChromeBackOffice su `port` è in esecuzione in modalità --headless=new."""
+    vi = version_info if version_info is not None else cdp_get_json(port, "/json/version", timeout=1.5)
+    if isinstance(vi, dict):
+        browser_str = str(vi.get("Browser") or "").lower()
+        if "headless" in browser_str:
+            return True
+    rt = _read_runtime_mode(profile_dir)
+    if isinstance(rt, dict) and int(rt.get("port", -1)) == int(port) and rt.get("mode") == "headless":
+        if vi is not None:
+            return True
+    return False
+
+
 def build_chrome_flags(
     port: int,
     profile_dir: str,
     mode: str,
     url: Optional[str] = None,
     window_size: Optional[Tuple[int, int]] = None,
+    chrome_exe: Optional[str] = None,
 ) -> List[str]:
     flags = [
         f"--remote-debugging-port={port}",
@@ -249,10 +385,13 @@ def build_chrome_flags(
     ]
     if window_size and window_size[0] > 0 and window_size[1] > 0:
         flags.append(f"--window-size={int(window_size[0])},{int(window_size[1])}")
+    elif mode == "headless":
+        flags.append("--window-size=1366,900")
     if mode in ("minimized", "hidden"):
         flags.append("--window-position=-32000,-32000")
     elif mode == "headless":
         flags.append("--headless=new")
+        flags.append(f"--user-agent={_build_clean_user_agent(chrome_exe)}")
     if url:
         flags.append(url)
     return flags
@@ -480,15 +619,83 @@ def get_chrome_pids_for_port(port: int, profile_dir: Optional[str] = None) -> Li
     return matched_pids
 
 
-def find_windows_for_pids(pids: List[int]) -> List[int]:
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.wintypes.DWORD),
+        ("cntUsage", ctypes.wintypes.DWORD),
+        ("th32ProcessID", ctypes.wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", ctypes.wintypes.DWORD),
+        ("cntThreads", ctypes.wintypes.DWORD),
+        ("th32ParentProcessID", ctypes.wintypes.DWORD),
+        ("pcPriClassBase", ctypes.wintypes.LONG),
+        ("dwFlags", ctypes.wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def _get_chrome_pids_fast_win32(seed_pids: Any) -> set:
     """
-    Trova gli HWND delle finestre top-level `Chrome_WidgetWin_1` con titolo non vuoto
-    appartenenti ai PID dati (incluse finestre nascoste con SW_HIDE o minimizzate).
+    Trova in <1ms (zero PowerShell) tutti i PID chrome.exe discendenti/genitori di seed_pids
+    tramite CreateToolhelp32Snapshot.
+    """
+    seeds = {int(p) for p in seed_pids if p}
+    if sys.platform != "win32" or not seeds:
+        return seeds
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateToolhelp32Snapshot.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = ctypes.wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = ctypes.wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = ctypes.wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        kernel32.CloseHandle.restype = ctypes.wintypes.BOOL
+
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == ctypes.wintypes.HANDLE(-1).value:
+            return seeds
+        try:
+            chrome_parent: Dict[int, int] = {}
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                if str(entry.szExeFile).lower() == "chrome.exe":
+                    chrome_parent[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+                ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+
+            found = set(seeds)
+            changed = True
+            while changed:
+                changed = False
+                for pid, ppid in chrome_parent.items():
+                    if pid in found and ppid in chrome_parent and ppid not in found:
+                        found.add(ppid)
+                        changed = True
+                    elif ppid in found and pid not in found:
+                        found.add(pid)
+                        changed = True
+            return found
+        finally:
+            kernel32.CloseHandle(snap)
+    except Exception:
+        return seeds
+
+
+def find_windows_for_pids(pids: List[int], require_title: bool = True) -> List[int]:
+    """
+    Trova gli HWND delle finestre top-level `Chrome_WidgetWin_1` appartenenti ai PID dati
+    (incluse finestre nascoste con SW_HIDE o minimizzate).
+    Se require_title=False (usato durante hide), intercetta anche finestre appena create
+    prima che il titolo venga popolato purché visibili o con WS_EX_APPWINDOW.
     """
     if sys.platform != "win32" or not pids:
         return []
 
     user32 = ctypes.windll.user32
+    _configure_user32_signatures(user32)
     pid_set = set(pids)
     hwnds: List[int] = []
 
@@ -502,9 +709,18 @@ def find_windows_for_pids(pids: List[int]) -> List[int]:
         if proc_id.value in pid_set:
             class_buf = ctypes.create_unicode_buffer(256)
             user32.GetClassNameW(hwnd, class_buf, 256)
-            title_len = int(user32.GetWindowTextLengthW(hwnd))
-            if class_buf.value == "Chrome_WidgetWin_1" and title_len > 0:
-                hwnds.append(hwnd)
+            if class_buf.value == "Chrome_WidgetWin_1":
+                title_len = int(user32.GetWindowTextLengthW(hwnd))
+                if require_title:
+                    if title_len > 0:
+                        hwnds.append(hwnd)
+                else:
+                    if (
+                        title_len > 0
+                        or bool(user32.IsWindowVisible(hwnd))
+                        or bool(_get_window_exstyle(user32, hwnd) & WS_EX_APPWINDOW)
+                    ):
+                        hwnds.append(hwnd)
         return True
 
     user32.EnumWindows(EnumWindowsProc(_callback), 0)
@@ -1377,10 +1593,12 @@ def is_chrome_window_visible_to_user(port: int, profile_dir: str) -> Optional[bo
     """
     Restituisce:
       - True se almeno una finestra ChromeBackOffice e' visibile all'utente;
-      - False se nessun processo e' attivo oppure tutte le finestre sono nascoste (hidden);
+      - False se nessun processo e' attivo, se e' headless, oppure tutte le finestre sono nascoste (hidden);
       - None se non e' stato possibile determinare con certezza (fail-safe: non chiudere).
     """
     if sys.platform != "win32":
+        return False
+    if is_cdp_headless(port, profile_dir=profile_dir):
         return False
     pids = get_chrome_pids_for_port(port, profile_dir=profile_dir)
     if not pids:
@@ -1854,21 +2072,32 @@ def cmd_start(args: argparse.Namespace) -> int:
     # Ogni start disarma eventuali timer di inattivita' precedenti
     cancel_idle_timer(profile_dir, port=port, remove_task=False)
 
+    swapped_from_headless = False
+
     # Verifica se già attivo
     existing = cdp_get_json(port, "/json/version", timeout=1.5)
     if existing:
+        running_headless = is_cdp_headless(port, profile_dir=profile_dir, version_info=existing)
+        if running_headless and mode in ("hidden", "visible", "minimized"):
+            # Upgrade sicuro da --headless a finestra reale PRIMA che inizino lavori HITL
+            _stop_chrome_instance(port, profile_dir)
+            swapped_from_headless = True
+            existing = None
+
+    if existing:
+        running_headless = is_cdp_headless(port, profile_dir=profile_dir, version_info=existing)
         url_opened = False
-        if args.url and mode != "hidden":
+        if args.url and mode not in ("hidden", "headless"):
             url_opened, _ = cdp_open_url(port, args.url)
         pids = get_chrome_pids_for_port(port, profile_dir=profile_dir)
-        if sys.platform == "win32" and mode == "hidden" and pids:
-            hwnds = find_windows_for_pids(pids)
+        if sys.platform == "win32" and mode == "hidden" and not running_headless and pids:
+            hwnds = find_windows_for_pids(pids, require_title=False)
             if hwnds:
                 _apply_win32_hide(hwnds, only_if_offscreen=True)
             else:
                 _run_interactive_win32_op("hide_if_offscreen", port, profile_dir)
         timer_res = None
-        if mode == "hidden" and idle_stop_min is not None and float(idle_stop_min) > 0:
+        if mode in ("hidden", "headless") and idle_stop_min is not None and float(idle_stop_min) > 0:
             timer_res = arm_idle_timer(port=port, profile_dir=profile_dir, minutes=float(idle_stop_min), armed_by=armed_by)
         dock_triggered = _trigger_dock_best_effort() if (mode == "visible" and dock_enabled) else False
         payload: Dict[str, Any] = {
@@ -1876,13 +2105,16 @@ def cmd_start(args: argparse.Namespace) -> int:
             "already_running": True,
             "port": port,
             "profile_dir": profile_dir,
-            "mode": mode,
+            "mode": "headless" if running_headless else mode,
+            "headless": running_headless,
             "browser": existing.get("Browser"),
             "ws_url": existing.get("webSocketDebuggerUrl"),
             "pid": pids[0] if pids else None,
             "url_opened": url_opened if args.url else None,
             "dock_triggered": dock_triggered,
         }
+        if not running_headless and mode == "headless":
+            payload["reused_gui_instance"] = True
         if timer_res is not None:
             payload["idle_timer"] = timer_res
         print_json(payload)
@@ -1903,7 +2135,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     os.makedirs(profile_dir, exist_ok=True)
     ensure_profile_defaults(profile_dir)
     sanitize_profile_window_placement(profile_dir)
-    chrome_args = build_chrome_flags(port, profile_dir, mode, args.url)
+    chrome_args = build_chrome_flags(port, profile_dir, mode, args.url, chrome_exe=chrome_exe)
 
     pid = launch_chrome_detached(
         chrome_exe,
@@ -1941,24 +2173,29 @@ def cmd_start(args: argparse.Namespace) -> int:
     if pid is None:
         pid = pids_after[0] if pids_after else None
 
+    _write_runtime_mode(profile_dir, port, mode, pid)
+
     if sys.platform == "win32" and mode == "hidden":
-        hide_deadline = time.monotonic() + 1.5
-        pids_for_hide = list(pids_after) if pids_after else ([pid] if pid else [])
-        hwnds_for_hide = find_windows_for_pids(pids_for_hide) if pids_for_hide else []
-        while not hwnds_for_hide and time.monotonic() < hide_deadline:
-            time.sleep(0.1)
-            pids_for_hide = get_chrome_pids_for_port(port, profile_dir=profile_dir) or pids_for_hide
-            if pids_for_hide:
-                hwnds_for_hide = find_windows_for_pids(pids_for_hide)
-                if hwnds_for_hide:
+        if not _is_recent_hidden_ok(profile_dir, port, max_age_sec=8.0):
+            hide_deadline = time.monotonic() + 1.5
+            pids_for_hide = list(pids_after) if pids_after else ([pid] if pid else [])
+            hwnds_for_hide = find_windows_for_pids(pids_for_hide, require_title=False) if pids_for_hide else []
+            while not hwnds_for_hide and time.monotonic() < hide_deadline:
+                if _is_recent_hidden_ok(profile_dir, port, max_age_sec=8.0):
                     break
-        if hwnds_for_hide:
-            _apply_win32_hide(hwnds_for_hide)
-        elif pids_for_hide:
-            _run_interactive_win32_op("hide", port, profile_dir)
+                time.sleep(0.1)
+                pids_for_hide = get_chrome_pids_for_port(port, profile_dir=profile_dir) or pids_for_hide
+                if pids_for_hide:
+                    hwnds_for_hide = find_windows_for_pids(pids_for_hide, require_title=False)
+                    if hwnds_for_hide:
+                        break
+            if hwnds_for_hide:
+                _apply_win32_hide(hwnds_for_hide)
+            elif pids_for_hide and not _is_recent_hidden_ok(profile_dir, port, max_age_sec=8.0):
+                _run_interactive_win32_op("hide", port, profile_dir)
 
     timer_res = None
-    if mode == "hidden" and idle_stop_min is not None and float(idle_stop_min) > 0:
+    if mode in ("hidden", "headless") and idle_stop_min is not None and float(idle_stop_min) > 0:
         timer_res = arm_idle_timer(port=port, profile_dir=profile_dir, minutes=float(idle_stop_min), armed_by=armed_by)
 
     dock_triggered = _trigger_dock_best_effort() if (mode == "visible" and dock_enabled) else False
@@ -1968,11 +2205,14 @@ def cmd_start(args: argparse.Namespace) -> int:
         "port": port,
         "profile_dir": profile_dir,
         "mode": mode,
+        "headless": mode == "headless",
         "browser": version_info.get("Browser"),
         "ws_url": version_info.get("webSocketDebuggerUrl"),
         "pid": pid,
         "dock_triggered": dock_triggered,
     }
+    if swapped_from_headless:
+        out_payload["swapped_from_headless"] = True
     if timer_res is not None:
         out_payload["idle_timer"] = timer_res
     print_json(out_payload)
@@ -2016,6 +2256,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         {
             "running": True,
             "port": port,
+            "headless": is_cdp_headless(port, profile_dir=profile_dir, version_info=version_info),
             "browser": version_info.get("Browser"),
             "ws_url": version_info.get("webSocketDebuggerUrl"),
             "tabs_count": len(tabs),
@@ -2037,10 +2278,30 @@ def cmd_show(args: argparse.Namespace) -> int:
     cancel_idle_timer(profile_dir, port=port, remove_task=False)
 
     # Auto-start: se ChromeBackOffice non è ancora attivo su questa porta, avvialo direttamente in modalità visibile
-    if not cdp_get_json(port, "/json/version", timeout=1.0) and not get_chrome_pids_for_port(port, profile_dir=profile_dir):
+    ver_info = cdp_get_json(port, "/json/version", timeout=1.0)
+    if not ver_info and not get_chrome_pids_for_port(port, profile_dir=profile_dir):
         start_args = argparse.Namespace(
             port=port,
             profile_dir=profile_dir,
+            minimized=False,
+            hidden=False,
+            visible=True,
+            headless=False,
+            url=url_arg,
+            dock=dock_enabled,
+            idle_stop=None,
+            armed_by="show",
+            timeout=getattr(args, "timeout", 15.0),
+        )
+        return cmd_start(start_args)
+
+    # Se ChromeBackOffice è attivo in modalità --headless=new (es. avviato da Telegram/WhatsApp),
+    # esegui swap pulito a --visible conservando profilo/cookie/tab (restore_on_startup=1)
+    if ver_info and is_cdp_headless(port, profile_dir=profile_dir, version_info=ver_info):
+        start_args = argparse.Namespace(
+            port=port,
+            profile_dir=profile_dir,
+            minimized=False,
             hidden=False,
             visible=True,
             headless=False,
@@ -2105,11 +2366,34 @@ def cmd_hide(args: argparse.Namespace) -> int:
     only_if_offscreen = bool(getattr(args, "if_offscreen", False))
     idle_stop_min: Optional[float] = getattr(args, "idle_stop", None)
     armed_by: str = str(getattr(args, "armed_by", None) or "hide")
+
+    # Fast-path headless: nessuna finestra Win32 da nascondere, arma solo idle-stop
+    if is_cdp_headless(port, profile_dir=profile_dir):
+        timer_res = None
+        if idle_stop_min is not None and float(idle_stop_min) > 0:
+            timer_res = arm_idle_timer(
+                port=port,
+                profile_dir=profile_dir,
+                minutes=float(idle_stop_min),
+                armed_by=armed_by,
+            )
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "port": port,
+            "headless": True,
+            "windows_hidden": 0,
+            "only_if_offscreen": only_if_offscreen,
+        }
+        if timer_res is not None:
+            payload["idle_timer"] = timer_res
+        print_json(payload)
+        return 0
+
     pids = get_chrome_pids_for_port(port, profile_dir=profile_dir)
     windows_hidden = 0
 
     if sys.platform == "win32" and pids:
-        hwnds = find_windows_for_pids(pids)
+        hwnds = find_windows_for_pids(pids, require_title=False)
         if hwnds:
             windows_hidden = _apply_win32_hide(hwnds, only_if_offscreen=only_if_offscreen)
         else:
@@ -2179,70 +2463,148 @@ def cmd_launch_interactive(args: argparse.Namespace) -> int:
     ensure_profile_defaults(profile_dir)
     sanitize_profile_window_placement(profile_dir, target_rect=smart["rect"])
     chrome_args = build_chrome_flags(
-        port, profile_dir, mode, url, window_size=(work_w, work_h)
+        port, profile_dir, mode, url, window_size=(work_w, work_h), chrome_exe=chrome_exe
     )
     cmd = [chrome_exe] + chrome_args
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
+    popen_kwargs: Dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
     if sys.platform == "win32" and mode in ("minimized", "hidden"):
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= STARTF_USESHOWWINDOW
+        si.wShowWindow = SW_HIDE if mode == "hidden" else SW_SHOWMINNOACTIVE
+        popen_kwargs["startupinfo"] = si
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+
+    if sys.platform == "win32" and mode == "minimized":
         start_t = time.monotonic()
         deadline = start_t + 4.0
-        last_fallback_lookup = 0.0
         hwnds: List[int] = []
-        watch_pids = {proc.pid}
+        watch_pids = _get_chrome_pids_fast_win32({proc.pid}) | {proc.pid}
+        last_pid_refresh = start_t
         while time.monotonic() < deadline:
-            hwnds = find_windows_for_pids(list(watch_pids))
-            if not hwnds and (time.monotonic() - start_t) >= 1.0:
-                now = time.monotonic()
-                if (now - last_fallback_lookup) >= 0.25:
-                    fallback_pids = get_chrome_pids_for_port(port, profile_dir=profile_dir)
-                    last_fallback_lookup = now
-                    if fallback_pids:
-                        watch_pids.update(fallback_pids)
-                        hwnds = find_windows_for_pids(list(watch_pids))
+            now = time.monotonic()
+            if (now - last_pid_refresh) >= 0.15:
+                watch_pids.update(_get_chrome_pids_fast_win32(watch_pids))
+                last_pid_refresh = now
+            hwnds = find_windows_for_pids(list(watch_pids), require_title=True)
             if hwnds:
                 break
-            time.sleep(0.03)
+            time.sleep(0.025)
 
         if hwnds:
-            if mode == "minimized":
-                _apply_win32_minimize_quiet(
-                    hwnds,
-                    target_rect=smart["rect"],
-                    work_area=smart["work_area"],
-                    monitor_area=smart.get("monitor_area"),
-                )
-            else:
-                _apply_win32_hide(hwnds)
-                seen_hwnds = set(hwnds)
-                user32 = ctypes.windll.user32
-                _configure_user32_signatures(user32)
-                settle_deadline = time.monotonic() + 1.2
-                step_idx = 0
-                while time.monotonic() < settle_deadline:
-                    time.sleep(0.1)
-                    step_idx += 1
-                    if step_idx == 6:
-                        extra_pids = get_chrome_pids_for_port(port, profile_dir=profile_dir)
-                        if extra_pids:
-                            watch_pids.update(extra_pids)
-                    cur_hwnds = find_windows_for_pids(list(watch_pids))
-                    to_hide: List[int] = []
-                    for h in cur_hwnds:
-                        if h not in seen_hwnds:
-                            seen_hwnds.add(h)
-                            to_hide.append(h)
-                            continue
-                        ex = _get_window_exstyle(user32, h)
-                        if user32.IsWindowVisible(h) or not (ex & WS_EX_TOOLWINDOW):
-                            to_hide.append(h)
-                    if to_hide:
-                        _apply_win32_hide(to_hide)
+            _apply_win32_minimize_quiet(
+                hwnds,
+                target_rect=smart["rect"],
+                work_area=smart["work_area"],
+                monitor_area=smart.get("monitor_area"),
+            )
+    elif sys.platform == "win32" and mode == "hidden":
+        user32 = ctypes.windll.user32
+        _configure_user32_signatures(user32)
+        watch_pids = _get_chrome_pids_fast_win32({proc.pid}) | {proc.pid}
+        seen_hwnds: set = set()
+        first_hide_t: Optional[float] = None
+
+        WinEventProc = ctypes.WINFUNCTYPE(
+            None,
+            ctypes.wintypes.HANDLE,
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.HWND,
+            ctypes.wintypes.LONG,
+            ctypes.wintypes.LONG,
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.DWORD,
+        )
+
+        def _on_win_event(_hook, _event, hwnd, _id_obj, _id_child, _thread, _time):
+            nonlocal first_hide_t
+            if not hwnd:
+                return
+            try:
+                pid_val = ctypes.wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_val))
+                if int(pid_val.value) not in watch_pids:
+                    return
+                cls_buf = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(hwnd, cls_buf, 64)
+                if cls_buf.value == "Chrome_WidgetWin_1":
+                    _apply_win32_hide([int(hwnd)])
+                    seen_hwnds.add(int(hwnd))
+                    if first_hide_t is None:
+                        first_hide_t = time.monotonic()
+            except Exception:
+                pass
+
+        # Mantieni riferimento vivo al callback Win32 per tutta la durata dell'hook
+        cb_ref = WinEventProc(_on_win_event)
+        hook = None
+        try:
+            user32.SetWinEventHook.argtypes = [
+                ctypes.wintypes.DWORD,
+                ctypes.wintypes.DWORD,
+                ctypes.wintypes.HMODULE,
+                WinEventProc,
+                ctypes.wintypes.DWORD,
+                ctypes.wintypes.DWORD,
+                ctypes.wintypes.DWORD,
+            ]
+            user32.SetWinEventHook.restype = ctypes.wintypes.HANDLE
+            user32.UnhookWinEvent.argtypes = [ctypes.wintypes.HANDLE]
+            user32.UnhookWinEvent.restype = ctypes.wintypes.BOOL
+            hook = user32.SetWinEventHook(
+                EVENT_OBJECT_CREATE,
+                EVENT_OBJECT_SHOW,
+                0,
+                cb_ref,
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        except Exception:
+            hook = None
+
+        msg = ctypes.wintypes.MSG()
+        start_t = time.monotonic()
+        hard_deadline = start_t + 3.0
+        last_pid_refresh = start_t
+        try:
+            while time.monotonic() < hard_deadline:
+                now = time.monotonic()
+                if first_hide_t is not None and (now - first_hide_t) >= 1.2:
+                    break
+                if (now - last_pid_refresh) >= 0.15:
+                    watch_pids.update(_get_chrome_pids_fast_win32(watch_pids))
+                    last_pid_refresh = now
+
+                # Drena eventuali eventi Win32 dell'hook
+                while user32.PeekMessageW(ctypes.byref(msg), 0, 0, 0, PM_REMOVE):
+                    user32.TranslateMessage(ctypes.byref(msg))
+                    user32.DispatchMessageW(ctypes.byref(msg))
+
+                cur_hwnds = find_windows_for_pids(list(watch_pids), require_title=False)
+                to_hide: List[int] = []
+                for h in cur_hwnds:
+                    ex = _get_window_exstyle(user32, h)
+                    if h not in seen_hwnds or user32.IsWindowVisible(h) or not (ex & WS_EX_TOOLWINDOW):
+                        seen_hwnds.add(h)
+                        to_hide.append(h)
+                if to_hide:
+                    _apply_win32_hide(to_hide)
+                    if first_hide_t is None:
+                        first_hide_t = time.monotonic()
+                time.sleep(0.015)
+        finally:
+            if hook:
+                try:
+                    user32.UnhookWinEvent(hook)
+                except Exception:
+                    pass
+
+        if seen_hwnds:
+            _write_hidden_ok(profile_dir, port, len(seen_hwnds))
 
     return 0
 
@@ -2297,12 +2659,14 @@ def _stop_chrome_instance(port: int, profile_dir: str) -> Dict[str, Any]:
     (`restore_on_startup = 1`), poi taskkill gentile e solo come ultimo fallback /F.
     """
     prof_abs = os.path.abspath(profile_dir)
+    was_headless = is_cdp_headless(port, profile_dir=prof_abs)
     cancel_idle_timer(prof_abs, port=port, remove_task=True)
     pids = get_chrome_pids_for_port(port, profile_dir=prof_abs)
 
     if not pids:
         still_up = cdp_get_json(port, "/json/version", timeout=1.0) is not None
         if not still_up:
+            _clear_runtime_mode(prof_abs)
             sanitize_profile_window_placement(prof_abs)
             ensure_profile_defaults(prof_abs)
         return {
@@ -2312,23 +2676,24 @@ def _stop_chrome_instance(port: int, profile_dir: str) -> Dict[str, Any]:
             "note": "Nessun processo chrome.exe trovato su questa porta." if not still_up else "Porta ancora attiva ma PID non identificati.",
         }
 
-    # 1. Chiusura gentile via WM_CLOSE sulle finestre ChromeBackOffice (salva le tab pulitamente)
+    # 1. Chiusura gentile via WM_CLOSE sulle finestre ChromeBackOffice (salva le tab pulitamente; saltato se headless)
     if sys.platform == "win32":
-        hwnds = find_windows_for_pids(pids)
-        if hwnds:
-            _post_wm_close(hwnds)
-        else:
-            _run_interactive_win32_op("close", port, prof_abs, timeout=3.0)
+        if not was_headless:
+            hwnds = find_windows_for_pids(pids)
+            if hwnds:
+                _post_wm_close(hwnds)
+            else:
+                _run_interactive_win32_op("close", port, prof_abs, timeout=3.0)
 
-        # Attesa fino a 2.0s dopo WM_CLOSE prima di toccare taskkill
-        wm_deadline = time.monotonic() + 2.0
-        while time.monotonic() < wm_deadline:
-            remaining = get_chrome_pids_for_port(port, profile_dir=prof_abs)
-            if not remaining and cdp_get_json(port, "/json/version", timeout=0.5) is None:
-                break
-            time.sleep(0.25)
+            # Attesa fino a 2.0s dopo WM_CLOSE prima di toccare taskkill
+            wm_deadline = time.monotonic() + 2.0
+            while time.monotonic() < wm_deadline:
+                remaining = get_chrome_pids_for_port(port, profile_dir=prof_abs)
+                if not remaining and cdp_get_json(port, "/json/version", timeout=0.5) is None:
+                    break
+                time.sleep(0.25)
 
-        # 2. Se restano processi, taskkill gentile (senza /F) e attesa fino ad altri 3.0s (totale 5.0s)
+        # 2. Se restano processi (o in headless), taskkill gentile (senza /F) e attesa fino a 2.5s
         remaining = get_chrome_pids_for_port(port, profile_dir=prof_abs)
         if remaining:
             for pid in remaining:
@@ -2336,10 +2701,12 @@ def _stop_chrome_instance(port: int, profile_dir: str) -> Dict[str, Any]:
                     ["taskkill", "/PID", str(pid)],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=5,
                     creationflags=NO_WINDOW_FLAGS,
                 )
-            tk_deadline = time.monotonic() + 3.0
+            tk_deadline = time.monotonic() + 2.5
             while time.monotonic() < tk_deadline:
                 remaining = get_chrome_pids_for_port(port, profile_dir=prof_abs)
                 if not remaining and cdp_get_json(port, "/json/version", timeout=0.5) is None:
@@ -2354,6 +2721,8 @@ def _stop_chrome_instance(port: int, profile_dir: str) -> Dict[str, Any]:
                 ["taskkill", "/F", "/PID", str(pid)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
                 creationflags=NO_WINDOW_FLAGS,
             )
@@ -2361,6 +2730,7 @@ def _stop_chrome_instance(port: int, profile_dir: str) -> Dict[str, Any]:
 
     still_up = cdp_get_json(port, "/json/version", timeout=1.0) is not None
     if not still_up:
+        _clear_runtime_mode(prof_abs)
         sanitize_profile_window_placement(prof_abs)
         ensure_profile_defaults(prof_abs)
     return {

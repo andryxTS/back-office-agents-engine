@@ -1022,230 +1022,459 @@ async function main() {
     const maxPages = Math.max(1, Number(params.maxPages || 40));
 
     if (params.action === "transcript") {
-      let targetChat = null;
-      let otherMatchedChats = [];
+      const normalizeAlphaNum = (s) =>
+        String(s || "")
+          .normalize("NFKD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .toLowerCase();
 
-      const findChatByParams = () => {
+      const extractDigits = (c) => {
+        if (!c) return "";
+        const ct = c.contact || {};
+        const pn = serializeWid(ct.phoneNumber) || "";
+        if (pn) {
+          const d = pn.split("@")[0].replace(/\D+/g, "");
+          if (d.length >= 6) return d;
+        }
+        const cid = serializeWid(c.id) || "";
+        if (cid.endsWith("@c.us")) {
+          const d = cid.split("@")[0].replace(/\D+/g, "");
+          if (d.length >= 6) return d;
+        }
+        return "";
+      };
+
+      const scoreChatMatchNorm = (c, queryRaw) => {
+        if (!queryRaw) return 0;
+        const q = String(queryRaw).toLowerCase().trim();
+        if (!q) return 0;
+        const normQ = normalizeAlphaNum(queryRaw);
+        const tokens = q.split(/\s+/).filter(Boolean);
+        const normTokens = normQ ? normQ.split(/\s+/).filter(Boolean) : [];
+        const ct = c.contact || {};
+        const pnSer = serializeWid(ct.phoneNumber);
+        const pnUser = ct.phoneNumber && typeof ct.phoneNumber === "object" ? ct.phoneNumber.user : null;
+        const titleNoSpace = typeof c.formattedTitle === "string" ? c.formattedTitle.replace(/\s+/g, "") : null;
+        const cands = [
+          c.formattedTitle,
+          titleNoSpace,
+          c.name,
+          ct.name,
+          ct.pushname,
+          ct.shortName,
+          ct.verifiedName,
+          serializeWid(c.id),
+          pnSer,
+          pnUser,
+        ]
+          .filter((x) => typeof x === "string" && x.trim().length > 0)
+          .map((x) => x.toLowerCase().trim());
+
+        let best = 0;
+        for (const cd of cands) {
+          const normCd = normalizeAlphaNum(cd);
+          if (cd === q || (normQ && normCd && normCd === normQ)) best = Math.max(best, 100);
+          else if (
+            cd.split(/\s+/)[0] === q ||
+            (normQ && normCd && normCd.split(/\s+/)[0] === normQ)
+          ) {
+            best = Math.max(best, 95);
+          } else if (cd.startsWith(q) || (normQ && normCd && normCd.startsWith(normQ))) {
+            best = Math.max(best, 80);
+          } else if (cd.includes(q) || (normQ && normCd && normCd.includes(normQ))) {
+            best = Math.max(best, 60);
+          } else if (
+            (tokens.length > 1 && tokens.every((tk) => cd.includes(tk))) ||
+            (normTokens.length > 1 && normCd && normTokens.every((tk) => normCd.includes(tk)))
+          ) {
+            best = Math.max(best, 40);
+          }
+        }
+        return best;
+      };
+
+      const buildCandidateMeta = (chat, score) => {
+        const cid = serializeWid(chat.id);
+        const title = getChatTitle(chat);
+        const isGroup = Boolean(chat.isGroup || (cid && cid.endsWith("@g.us")));
+        const phone = extractDigits(chat);
+        const ramMsgs =
+          typeof chat.getAllMsgs === "function"
+            ? chat.getAllMsgs()
+            : chat.msgs && typeof chat.msgs.getModelsArray === "function"
+            ? chat.msgs.getModelsArray()
+            : [];
+        const validMsgs = ramMsgs.filter((m) => m && typeof m.t === "number").sort((a, b) => b.t - a.t);
+        const lastT = validMsgs.length > 0 ? validMsgs[0].t : getChatLastT(chat);
+        const meta = {
+          id: cid,
+          title,
+          phone: phone || null,
+          isGroup,
+          unreadCount: Number(chat.unreadCount || 0),
+          score: score || 100,
+          lastTimestamp: lastT || 0,
+          lastIso: lastT ? new Date(lastT * 1000).toISOString() : null,
+          lastDateLocal: null,
+          lastTimeLocal: null,
+          lastFromMe: null,
+          lastSender: null,
+          lastPreview: null,
+          lastIncomingTimestamp: 0,
+          lastIncomingDateLocal: null,
+          lastIncomingTimeLocal: null,
+          lastIncomingPreview: null,
+        };
+        if (validMsgs.length > 0) {
+          const topRec = formatMessageRecord(validMsgs[0], title, isGroup);
+          meta.lastDateLocal = topRec.dateLocal;
+          meta.lastTimeLocal = topRec.timeLocal;
+          meta.lastFromMe = topRec.fromMe;
+          meta.lastSender = topRec.sender;
+          meta.lastPreview = topRec.text.length > 90 ? topRec.text.slice(0, 90) + "…" : topRec.text;
+          for (const m of validMsgs) {
+            const rec = formatMessageRecord(m, title, isGroup);
+            if (!rec.fromMe) {
+              meta.lastIncomingTimestamp = rec.t;
+              meta.lastIncomingDateLocal = rec.dateLocal;
+              meta.lastIncomingTimeLocal = rec.timeLocal;
+              meta.lastIncomingPreview = rec.text.length > 90 ? rec.text.slice(0, 90) + "…" : rec.text;
+              break;
+            }
+          }
+        } else if (lastT) {
+          const d = new Date(lastT * 1000);
+          const pad = (n) => String(n).padStart(2, "0");
+          meta.lastDateLocal = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+          meta.lastTimeLocal = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        }
+        return meta;
+      };
+
+      const findCandidatesByParams = () => {
         const chatsNow =
           ChatCol && typeof ChatCol.getModelsArray === "function" ? ChatCol.getModelsArray() : allChats;
         if (params.chatId) {
-          return {
-            chat:
-              chatsNow.find((c) => serializeWid(c.id) === params.chatId) ||
-              chatsNow.find((c) => c.contact && serializeWid(c.contact.phoneNumber) === params.chatId) ||
-              ChatCol.get(params.chatId),
-            others: [],
-          };
+          const c =
+            chatsNow.find((x) => serializeWid(x.id) === params.chatId) ||
+            chatsNow.find((x) => x.contact && serializeWid(x.contact.phoneNumber) === params.chatId) ||
+            ChatCol.get(params.chatId);
+          return c
+            ? { items: [{ chat: c, score: 100, lastT: getChatLastT(c) }], bestScore: 100, secondScore: 0, exactMatchCount: 1 }
+            : { items: [], bestScore: 0, secondScore: 0, exactMatchCount: 0 };
         }
         if (params.chat) {
           const scored = chatsNow
-            .map((c) => ({ chat: c, score: scoreChatMatch(c, params.chat), lastT: getChatLastT(c) }))
+            .map((c) => ({ chat: c, score: scoreChatMatchNorm(c, params.chat), lastT: getChatLastT(c) }))
             .filter((x) => x.score > 0)
             .sort((a, b) => b.score - a.score || b.lastT - a.lastT);
           if (scored.length > 0) {
+            const exactMatchCount = scored.filter((x) => x.score === 100).length;
             return {
-              chat: scored[0].chat,
-              others: scored.slice(1, 6).map((x) => ({
-                id: serializeWid(x.chat.id),
-                title: getChatTitle(x.chat),
-              })),
+              items: scored.slice(0, 10),
+              bestScore: scored[0].score,
+              secondScore: scored.length > 1 ? scored[1].score : 0,
+              exactMatchCount,
             };
           }
         }
-        return { chat: null, others: [] };
+        return { items: [], bestScore: 0, secondScore: 0, exactMatchCount: 0 };
       };
 
-      let matchRes = findChatByParams();
-      if (!matchRes.chat && params.chat) {
+      let matchRes = findCandidatesByParams();
+      if (matchRes.items.length === 0 && params.chat) {
         const retryDeadline = Date.now() + 3000;
-        while (!matchRes.chat && Date.now() < retryDeadline) {
+        while (matchRes.items.length === 0 && Date.now() < retryDeadline) {
           await new Promise((r) => setTimeout(r, 600));
-          matchRes = findChatByParams();
+          matchRes = findCandidatesByParams();
         }
       }
-      targetChat = matchRes.chat;
-      otherMatchedChats = matchRes.others;
 
-      if (!targetChat) {
+      if (matchRes.items.length === 0) {
         return {
           logged_in: true,
           error: `Nessuna chat trovata per "${params.chat || params.chatId || ""}".`,
         };
       }
 
-      const chatId = serializeWid(targetChat.id);
-      const chatTitle = getChatTitle(targetChat);
-      const isGroup = Boolean(targetChat.isGroup || (chatId && chatId.endsWith("@g.us")));
+      const isAmbiguous =
+        !params.chatId &&
+        matchRes.items.length >= 2 &&
+        (matchRes.exactMatchCount >= 2 || (matchRes.bestScore < 100 && matchRes.secondScore >= 60));
 
-      const { allMsgs, iterations, idbRecoveredCount } = await loadChatMessagesInRange(
-        targetChat,
-        sinceSec,
-        untilSec,
-        maxPages
-      );
-      const seen = new Set();
-      const filtered = [];
-      const rawMsgById = new Map();
+      const ambiguousItems = isAmbiguous
+        ? matchRes.exactMatchCount >= 2
+          ? matchRes.items.filter((x) => x.score === 100)
+          : matchRes.items.filter((x) => x.score >= 60)
+        : [matchRes.items[0]];
 
-      for (const m of allMsgs) {
-        if (!m || typeof m.t !== "number") continue;
-        if (m.t < sinceSec || m.t > untilSec) continue;
-        const rec = formatMessageRecord(m, chatTitle, isGroup);
-        if (rec.id && seen.has(rec.id)) continue;
-        if (rec.id) seen.add(rec.id);
-        if (rec.id && (m.type === "ptt" || m.type === "audio")) {
-          rawMsgById.set(rec.id, m);
-        }
-        filtered.push(rec);
+      const enrichedItems = ambiguousItems.slice(0, 10).map((x) => ({
+        chat: x.chat,
+        meta: buildCandidateMeta(x.chat, x.score),
+      }));
+      enrichedItems.sort((a, b) => (b.meta.score - a.meta.score) || (b.meta.lastTimestamp - a.meta.lastTimestamp));
+
+      const onAmbiguous = String(params.onAmbiguous || "auto").toLowerCase();
+      let effectiveMode = "single";
+      if (isAmbiguous) {
+        if (onAmbiguous === "ask") effectiveMode = "ask";
+        else if (onAmbiguous === "both") effectiveMode = "multi";
+        else if (onAmbiguous === "first") effectiveMode = "single";
+        else effectiveMode = enrichedItems.length <= 3 ? "multi" : "ask";
       }
 
-      filtered.sort((a, b) => {
-        if (a.t !== b.t) return a.t - b.t;
-        if (a.rowId != null && b.rowId != null && a.rowId !== b.rowId) return a.rowId - b.rowId;
-        return String(a.id).localeCompare(String(b.id));
-      });
+      if (effectiveMode === "ask") {
+        const candsMeta = enrichedItems.map((x) => x.meta);
+        return {
+          logged_in: true,
+          ambiguous: true,
+          ambiguous_mode: "ask",
+          query: params.chat,
+          matched_count: candsMeta.length,
+          candidates: candsMeta,
+          chat: candsMeta[0],
+          otherMatchedChats: candsMeta.slice(1),
+          messages_count: 0,
+          messages: [],
+        };
+      }
 
-      const limit = Number(params.limit || 0);
-      const finalMessages = limit > 0 && filtered.length > limit ? filtered.slice(-limit) : filtered;
-
-      let _audioBlobs = null;
+      let cache = null;
       if (params.exportAudioDir) {
-        const audioRecsAll = finalMessages.filter((r) => r.type === "ptt" || r.type === "audio");
-        const audioLimit = Number(params.audioLimit ?? 20);
-        const audioRecs =
-          audioLimit > 0 && audioRecsAll.length > audioLimit ? audioRecsAll.slice(-audioLimit) : audioRecsAll;
-
-        let cache = null;
         try {
           cache = await caches.open("lru-media-array-buffer-cache");
         } catch (_) {}
+      }
 
-        const lookupInCache = async (filehash) => {
-          if (!cache || !filehash) return null;
-          const enc = encodeURIComponent(filehash);
-          const directUrl = `https://_media_cache_v2_.whatsapp.com/lru-media-array-buffer-cache_${enc}`;
-          let resp = await cache.match(directUrl);
+      const lookupInCache = async (filehash) => {
+        if (!cache || !filehash) return null;
+        const enc = encodeURIComponent(filehash);
+        const directUrl = `https://_media_cache_v2_.whatsapp.com/lru-media-array-buffer-cache_${enc}`;
+        let resp = await cache.match(directUrl);
+        if (resp) return resp;
+        const keys = await cache.keys();
+        const matchKey = keys.find((k) => k.url.includes(enc) || k.url.includes(filehash));
+        if (matchKey) {
+          resp = await cache.match(matchKey);
           if (resp) return resp;
-          const keys = await cache.keys();
-          const matchKey = keys.find((k) => k.url.includes(enc) || k.url.includes(filehash));
-          if (matchKey) {
-            resp = await cache.match(matchKey);
-            if (resp) return resp;
-          }
-          return null;
-        };
+        }
+        return null;
+      };
 
-        const arrayBufferToBase64 = (ab) => {
-          const bytes = new Uint8Array(ab);
-          let bin = "";
-          const chunk = 0x8000;
-          for (let i = 0; i < bytes.length; i += chunk) {
-            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-          }
-          return btoa(bin);
-        };
+      const arrayBufferToBase64 = (ab) => {
+        const bytes = new Uint8Array(ab);
+        let bin = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        return btoa(bin);
+      };
 
-        _audioBlobs = [];
-        for (const rec of audioRecs) {
-          const m = rawMsgById.get(rec.id);
-          if (!m) {
-            _audioBlobs.push({
-              ok: false,
-              id: rec.id,
-              dateLocal: rec.dateLocal,
-              timeLocal: rec.timeLocal,
-              error: "Modello messaggio audio non trovato",
-            });
-            continue;
-          }
-          try {
-            let ab = null;
-            let source = null;
-            let resp = await lookupInCache(m.filehash);
-            if (resp) {
-              ab = await resp.arrayBuffer();
-              source = "cache_hit";
-            } else {
-              if (typeof m.downloadMedia === "function") {
-                await m.downloadMedia({
-                  downloadEvenIfExpensive: true,
-                  isUserInitiated: true,
-                  rmrReason: 1,
-                });
-              }
-              const deadline = Date.now() + 3000;
-              while (Date.now() < deadline) {
-                resp = await lookupInCache(m.filehash);
-                if (resp) break;
-                await new Promise((r) => setTimeout(r, 150));
-              }
-              if (resp) {
-                ab = await resp.arrayBuffer();
-                source = "download_then_cache";
-              } else {
-                const mb = (m.mediaData && m.mediaData.mediaBlob) || (m.mediaObject && m.mediaObject.mediaBlob);
-                if (mb) {
-                  const realBlob = typeof mb.forceToBlob === "function" ? mb.forceToBlob() : mb;
-                  if (realBlob && typeof realBlob.arrayBuffer === "function") {
-                    ab = await realBlob.arrayBuffer();
-                    source = "mediaBlob";
-                  }
-                }
-              }
-            }
+      const extractSingleWaTranscript = async (chatObj, metaObj) => {
+        const chatId = metaObj.id;
+        const chatTitle = metaObj.title;
+        const isGroup = metaObj.isGroup;
+        const lastN = Number(params.last || 0);
+        const explicitDateFilter = Boolean(params.explicitDateFilter);
+        const effSince = lastN > 0 && !explicitDateFilter ? 0 : sinceSec;
+        const effPages = lastN > 0 && !explicitDateFilter ? Math.min(maxPages, Math.max(2, Math.ceil(lastN / 30))) : maxPages;
 
-            if (!ab) {
-              _audioBlobs.push({
+        const { allMsgs, iterations, idbRecoveredCount } = await loadChatMessagesInRange(
+          chatObj,
+          effSince,
+          untilSec,
+          effPages
+        );
+        const seen = new Set();
+        const filtered = [];
+        const rawMsgById = new Map();
+
+        for (const m of allMsgs) {
+          if (!m || typeof m.t !== "number") continue;
+          if (effSince > 0 && m.t < effSince) continue;
+          if (m.t > untilSec) continue;
+          const rec = formatMessageRecord(m, chatTitle, isGroup);
+          if (rec.id && seen.has(rec.id)) continue;
+          if (rec.id) seen.add(rec.id);
+          if (rec.id && (m.type === "ptt" || m.type === "audio")) {
+            rawMsgById.set(rec.id, m);
+          }
+          filtered.push(rec);
+        }
+
+        filtered.sort((a, b) => {
+          if (a.t !== b.t) return a.t - b.t;
+          if (a.rowId != null && b.rowId != null && a.rowId !== b.rowId) return a.rowId - b.rowId;
+          return String(a.id).localeCompare(String(b.id));
+        });
+
+        const limit = lastN > 0 ? lastN : Number(params.limit || 0);
+        const finalMessages = limit > 0 && filtered.length > limit ? filtered.slice(-limit) : filtered;
+
+        const audioBlobs = [];
+        if (params.exportAudioDir) {
+          const allowedTypes = params.includeAudioFiles ? new Set(["ptt", "audio"]) : new Set(["ptt"]);
+          const audioRecsAll = finalMessages.filter((r) => allowedTypes.has(r.type));
+          const audioLimit = Number(params.audioLimit ?? 20);
+          const audioRecs =
+            audioLimit > 0 && audioRecsAll.length > audioLimit ? audioRecsAll.slice(-audioLimit) : audioRecsAll;
+
+          for (const rec of audioRecs) {
+            const m = rawMsgById.get(rec.id);
+            if (!m) {
+              audioBlobs.push({
                 ok: false,
+                chatId,
                 id: rec.id,
                 dateLocal: rec.dateLocal,
                 timeLocal: rec.timeLocal,
-                error: "Audio non disponibile in cache né dopo downloadMedia",
+                error: "Modello messaggio audio non trovato",
               });
               continue;
             }
+            try {
+              let ab = null;
+              let source = null;
+              let resp = await lookupInCache(m.filehash);
+              if (resp) {
+                ab = await resp.arrayBuffer();
+                source = "cache_hit";
+              } else {
+                if (typeof m.downloadMedia === "function") {
+                  await m.downloadMedia({
+                    downloadEvenIfExpensive: true,
+                    isUserInitiated: true,
+                    rmrReason: 1,
+                  });
+                }
+                const deadline = Date.now() + 3000;
+                while (Date.now() < deadline) {
+                  resp = await lookupInCache(m.filehash);
+                  if (resp) break;
+                  await new Promise((r) => setTimeout(r, 150));
+                }
+                if (resp) {
+                  ab = await resp.arrayBuffer();
+                  source = "download_then_cache";
+                } else {
+                  const mb = (m.mediaData && m.mediaData.mediaBlob) || (m.mediaObject && m.mediaObject.mediaBlob);
+                  if (mb) {
+                    const realBlob = typeof mb.forceToBlob === "function" ? mb.forceToBlob() : mb;
+                    if (realBlob && typeof realBlob.arrayBuffer === "function") {
+                      ab = await realBlob.arrayBuffer();
+                      source = "mediaBlob";
+                    }
+                  }
+                }
+              }
 
-            _audioBlobs.push({
-              ok: true,
-              id: rec.id,
-              dateLocal: rec.dateLocal,
-              timeLocal: rec.timeLocal,
-              fromMe: rec.fromMe,
-              sender: rec.sender,
-              type: rec.type,
-              duration: m.duration ?? (m.mediaData && m.mediaData.duration) ?? null,
-              mimetype: m.mimetype || (m.mediaData && m.mediaData.mimetype) || "audio/ogg",
-              source,
-              byteLength: ab.byteLength,
-              base64: arrayBufferToBase64(ab),
-            });
-          } catch (err) {
-            _audioBlobs.push({
-              ok: false,
-              id: rec.id,
-              dateLocal: rec.dateLocal,
-              timeLocal: rec.timeLocal,
-              error: err && err.message ? err.message : String(err),
-            });
+              if (!ab) {
+                audioBlobs.push({
+                  ok: false,
+                  chatId,
+                  id: rec.id,
+                  dateLocal: rec.dateLocal,
+                  timeLocal: rec.timeLocal,
+                  error: "Audio non disponibile in cache né dopo downloadMedia",
+                });
+                continue;
+              }
+
+              audioBlobs.push({
+                ok: true,
+                chatId,
+                id: rec.id,
+                dateLocal: rec.dateLocal,
+                timeLocal: rec.timeLocal,
+                fromMe: rec.fromMe,
+                sender: rec.sender,
+                type: rec.type,
+                duration: m.duration ?? (m.mediaData && m.mediaData.duration) ?? null,
+                mimetype: m.mimetype || (m.mediaData && m.mediaData.mimetype) || "audio/ogg",
+                source,
+                byteLength: ab.byteLength,
+                base64: arrayBufferToBase64(ab),
+              });
+            } catch (err) {
+              audioBlobs.push({
+                ok: false,
+                chatId,
+                id: rec.id,
+                dateLocal: rec.dateLocal,
+                timeLocal: rec.timeLocal,
+                error: err && err.message ? err.message : String(err),
+              });
+            }
           }
         }
+
+        return {
+          chat: metaObj,
+          loadIterations: iterations,
+          idbRecoveredCount,
+          totalLoadedInRam: allMsgs.length,
+          totalInRange: filtered.length,
+          messages_count: finalMessages.length,
+          messages: finalMessages,
+          audioBlobs,
+        };
+      };
+
+      if (effectiveMode === "multi") {
+        const maxChats = onAmbiguous === "both" ? 5 : 3;
+        const selected = enrichedItems.slice(0, maxChats);
+        const perChatResults = [];
+        const allBlobs = [];
+        let totalMsgs = 0;
+        for (const item of selected) {
+          const sub = await extractSingleWaTranscript(item.chat, item.meta);
+          if (sub.audioBlobs && sub.audioBlobs.length > 0) allBlobs.push(...sub.audioBlobs);
+          totalMsgs += sub.messages_count;
+          perChatResults.push({
+            chat: sub.chat,
+            loadIterations: sub.loadIterations,
+            idbRecoveredCount: sub.idbRecoveredCount,
+            totalLoadedInRam: sub.totalLoadedInRam,
+            totalInRange: sub.totalInRange,
+            messages_count: sub.messages_count,
+            messages: sub.messages,
+          });
+        }
+        return {
+          logged_in: true,
+          ambiguous: true,
+          ambiguous_mode: "multi",
+          query: params.chat,
+          chats: perChatResults,
+          chat: perChatResults[0].chat,
+          otherMatchedChats: enrichedItems.slice(1).map((x) => x.meta),
+          messages_count: totalMsgs,
+          messages: perChatResults[0].messages,
+          _audioBlobs: params.exportAudioDir ? allBlobs : null,
+        };
       }
 
+      const singleSub = await extractSingleWaTranscript(enrichedItems[0].chat, enrichedItems[0].meta);
+      const otherMatchedChats = isAmbiguous
+        ? enrichedItems.slice(1).map((x) => x.meta)
+        : matchRes.items.slice(1, 6).map((x) => buildCandidateMeta(x.chat, x.score));
       return {
         logged_in: true,
-        chat: {
-          id: chatId,
-          title: chatTitle,
-          isGroup,
-        },
+        ambiguous: isAmbiguous,
+        ambiguous_mode: "single",
+        chat: singleSub.chat,
         otherMatchedChats,
-        loadIterations: iterations,
-        idbRecoveredCount,
-        totalLoadedInRam: allMsgs.length,
-        totalInRange: filtered.length,
-        messages_count: finalMessages.length,
-        messages: finalMessages,
-        _audioBlobs,
+        loadIterations: singleSub.loadIterations,
+        idbRecoveredCount: singleSub.idbRecoveredCount,
+        totalLoadedInRam: singleSub.totalLoadedInRam,
+        totalInRange: singleSub.totalInRange,
+        messages_count: singleSub.messages_count,
+        messages: singleSub.messages,
+        _audioBlobs: params.exportAudioDir ? singleSub.audioBlobs : null,
       };
     }
 
@@ -1316,14 +1545,30 @@ async function main() {
 
     if (cfg.exportAudioDir && Array.isArray(result._audioBlobs)) {
       fs.mkdirSync(cfg.exportAudioDir, { recursive: true });
-      const msgById = new Map();
-      for (const m of result.messages || []) {
-        if (m && m.id) msgById.set(m.id, m);
+      const msgByKey = new Map();
+      const registerMsgs = (chatId, list) => {
+        for (const m of list || []) {
+          if (m && m.id) {
+            msgByKey.set(`${chatId || ""}::${m.id}`, m);
+            if (!msgByKey.has(m.id)) msgByKey.set(m.id, m);
+          }
+        }
+      };
+      if (Array.isArray(result.chats)) {
+        for (const sub of result.chats) {
+          registerMsgs(sub && sub.chat ? sub.chat.id : "", sub ? sub.messages : []);
+        }
+      } else {
+        registerMsgs(result.chat ? result.chat.id : "", result.messages || []);
       }
+
+      const isMulti = result.ambiguous_mode === "multi";
       const exportedAudio = [];
       for (let idx = 0; idx < result._audioBlobs.length; idx++) {
         const item = result._audioBlobs[idx];
-        const msgRef = item.id ? msgById.get(item.id) : null;
+        const msgRef = item.id
+          ? msgByKey.get(`${item.chatId || ""}::${item.id}`) || msgByKey.get(item.id)
+          : null;
         if (item.ok && item.base64) {
           const mime = String(item.mimetype || "").toLowerCase();
           let ext = ".ogg";
@@ -1333,11 +1578,16 @@ async function main() {
           else if (mime.includes("webm")) ext = ".webm";
           const datePart = String(item.dateLocal || "00000000").replace(/-/g, "");
           const timePart = String(item.timeLocal || "0000").replace(":", "");
-          const filename = `wa_${datePart}_${timePart}_${String(idx + 1).padStart(2, "0")}${ext}`;
+          const safeCid = String(item.chatId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
+          const filename =
+            isMulti && safeCid
+              ? `wa_${safeCid}_${datePart}_${timePart}_${String(idx + 1).padStart(2, "0")}${ext}`
+              : `wa_${datePart}_${timePart}_${String(idx + 1).padStart(2, "0")}${ext}`;
           const absPath = path.resolve(cfg.exportAudioDir, filename);
           fs.writeFileSync(absPath, Buffer.from(item.base64, "base64"));
           exportedAudio.push({
             ok: true,
+            chatId: item.chatId || (result.chat ? result.chat.id : null),
             id: item.id,
             dateLocal: item.dateLocal,
             timeLocal: item.timeLocal,
@@ -1358,6 +1608,7 @@ async function main() {
         } else {
           exportedAudio.push({
             ok: false,
+            chatId: item.chatId || (result.chat ? result.chat.id : null),
             id: item.id,
             dateLocal: item.dateLocal,
             timeLocal: item.timeLocal,

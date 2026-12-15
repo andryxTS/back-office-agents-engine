@@ -17,11 +17,12 @@ Estrazione veloce e invisibile di chat, messaggi, ricerche globali e vocali `.og
 > python tools/telegram_web_tool.py chats --limit 20
 > python tools/telegram_web_tool.py chats --query "Mario Rossi" --limit 5
 >
-> # 4. Estrai transcript (oggi / ultimi N giorni / intervallo date / export vocali)
-> python tools/telegram_web_tool.py transcript --chat "Mario Rossi" --today
-> python tools/telegram_web_tool.py transcript --chat "Mario Rossi" --today --export-audio "<scratch_dir>"
-> python tools/telegram_web_tool.py transcript --chat "Mario Rossi" --days 2
+> # 4. Estrai transcript (ultimi N msg / oggi / ultimi N giorni / intervallo date / export vocali)
+> python tools/telegram_web_tool.py transcript --chat "Mario Rossi" --last 5 --format markdown --export-audio "<scratch_dir>"
+> python tools/telegram_web_tool.py transcript --chat "Mario Rossi" --today --format markdown --export-audio "<scratch_dir>"
+> python tools/telegram_web_tool.py transcript --chat "Mario Rossi" --days 2 --format markdown
 > python tools/telegram_web_tool.py transcript --chat "Mario Rossi" --since 2026-11-20 --until 2026-11-27 --format markdown --out "<path>/transcript.md"
+> # Opzioni: --on-ambiguous auto|both|ask|first (default auto: estrae 2-3 omonimi, chiede su 4+); --include-audio-files (esporta anche MP3/audio oltre ai vocali ptt)
 >
 > # 5. Cerca una parola in una chat specifica o globalmente su tutte le chat (MTProto searchGlobal)
 > python tools/telegram_web_tool.py search --chat "Mario Rossi" --query "fattura" --days 7
@@ -41,9 +42,9 @@ Estrazione veloce e invisibile di chat, messaggi, ricerche globali e vocali `.og
    - **Vietato** usare `cu_*`, scroll manuale, screenshot o il browser interno dell'harness (`TypeName: "browser"`, Regola 14 di `AGENTS.md`).
    - La lettura avviene interamente in RAM sulla tab `web.telegram.org/k/` di **`ChromeBackOffice :9223`** attraverso i manager interni `window.rootScope.managers` (`dialogsStorage`, `appMessagesManager`, `appPeersManager`, `apiManager.invokeApi("messages.searchGlobal", ...)`) e `window.appDownloadManager`, senza aprire chat in UI né inviare conferme di lettura (`readHistory`).
 2. **Esecuzione invisibile (Zero-Taskbar & Zero-Flash su Windows 11)**:
-   - Quando `:9223` è spento, `chats`, `transcript` e `search` avviano automaticamente `chrome_backoffice.py start --hidden --url "https://web.telegram.org/k/"` (`SW_HIDE` + `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`).
-   - Quando `:9223` è già attivo su altre schede (es. WhatsApp Web, Google Keep), `telegram_web_cdp.cjs` riusa tab vuote o apre Telegram Web K in background con `Target.createTarget({ background: true })` e `telegram_web_tool.py` applica in `finally` la guardia `hide --if-offscreen`.
-   - **Silenzio & Auto-Chiusura (10 min)**: `ChromeBackOffice` è sempre muto (`--mute-audio` + notifiche bloccate in `Default/Preferences`) con `session.restore_on_startup = 1`. Ogni comando operativo (`status`, `chats`, `transcript`, `search`) rinnova automaticamente un timer esterno one-shot da **10 minuti** che chiude pulitamente ChromeBackOffice se resta inattivo e `hidden` (`login` / `show` disarmano sempre il timer).
+   - Quando `:9223` è spento, `chats`, `transcript`, `search`, `send` e `draft`/`dispatch` (senza `--show`) avviano automaticamente `chrome_backoffice.py start --headless --url "https://web.telegram.org/k/"` (`--headless=new` con User-Agent Chrome reale sanitizzato: **0 ms di flash e 0 icona in taskbar**). Se `:9223` è già attivo in `--hidden`/`--visible`, lo riusano senza riavviarlo. `login` / `show` eseguono swap pulito a `--visible` quando necessario.
+   - **Omonimie & Sync Live**: su `transcript --chat "<nome>"`, il tool sincronizza live MTProto i candidati per evitare cache IndexedDB stantie; in caso di **2–3 chat omonime** (`--on-ambiguous auto`, default) estrae automaticamente **tutte** le chat compatibili ordinate dalla più recente (su **4+** si ferma mostrando la tabella comparativa con `--chat-id`). Mostra sempre `### YYYY-MM-DD`, `@username` e `ID`.
+   - **Silenzio & Auto-Chiusura (10 min)**: `ChromeBackOffice` è sempre muto (`--mute-audio` + notifiche bloccate in `Default/Preferences`) con `session.restore_on_startup = 1`. Ogni comando operativo rinnova automaticamente il timer esterno one-shot da **10 minuti** (`login` / `show` lo disarmano).
 
 ---
 
@@ -66,7 +67,7 @@ Se `status`, `chats`, `transcript` o `search` restituiscono `"needs_login": true
 ### Export e Trascrizione Vocali/Audio (`--export-audio`)
 
 Quando una chat contiene messaggi vocali (`ptt`) o file audio (`audio`) — **trascrizione sempre obbligatoria** secondo [`SKILL_TRASCRIZIONE_MESSAGGISTICA.md`](./SKILL_TRASCRIZIONE_MESSAGGISTICA.md):
-1. Lancia `transcript` passando `--export-audio "<scratch_dir>"` (opzionale `--audio-limit N`, default `20`, `0` = nessun limite).
+1. Lancia `transcript` passando `--export-audio "<scratch_dir>"` (di default esporta solo **messaggi vocali `ptt`**, evitando di scaricare brani MP3/audio allegati; aggiungi `--include-audio-files` solo se l'utente chiede esplicitamente di trascrivere/ispezionare file audio allegati; opzionale `--audio-limit N`, default `20`, `0` = nessun limite).
 2. `telegram_web_cdp.cjs` scarica in background i `Blob` decifrati tramite `window.appDownloadManager.downloadMedia({ media: doc }, "blob")` (zero GUI, zero furto di focus) e salva i file `.ogg` in `<scratch_dir>` riportando i percorsi inline e in `exported_audio`.
 3. Trascrivi i `.ogg` esportati **esclusivamente** tramite `read_file` multimodale nativo (vietati Whisper/ASR Python), inietta il testo inline nel transcript e poi elimina i file temporanei da `scratch/`.
 

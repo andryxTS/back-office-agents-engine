@@ -21,6 +21,10 @@ import {
   searchSuiteFts5
 } from './suite-integration.mjs';
 import {
+  analyzeBrowserContext,
+  probeChromeBackOfficeTabs
+} from './web-app-advisor.mjs';
+import {
   DEFAULT_SHELL_TARGETS,
   FACILITATOR_ACTION_ALIASES,
   KNOWN_PARAMS_BY_TOOL,
@@ -3280,10 +3284,11 @@ async function handleObserveTool(preparedArgs) {
     include_status: wantStatus
   };
 
-  // Run native C# cu_observe and optional Suite :3016 probe concurrently
-  const [workerResult, tier1] = await Promise.all([
+  // Run native C# cu_observe, optional Suite :3016 probe, and fast ChromeBackOffice :9223 tab probe concurrently
+  const [workerResult, tier1, cdpProbe] = await Promise.all([
     sendToWorker('cu_observe', workerParams, 45000, normSession),
-    includeSuite ? probeSuiteSidecarTier1(500) : Promise.resolve(null)
+    includeSuite ? probeSuiteSidecarTier1(500) : Promise.resolve(null),
+    probeChromeBackOfficeTabs(9223, 150)
   ]);
 
   if (!workerResult || typeof workerResult !== 'object' || workerResult.ok === false) {
@@ -3403,6 +3408,17 @@ async function handleObserveTool(preparedArgs) {
       workerResult.build_meta = worker.buildMeta;
     }
     workerResult.suite_integration_available = await isSuiteAvailable();
+  }
+
+  if (Array.isArray(workerResult.browser_and_viewer_context) && workerResult.browser_and_viewer_context.length > 0) {
+    try {
+      const advice = analyzeBrowserContext(workerResult.browser_and_viewer_context, {
+        cdpTabs: cdpProbe && Array.isArray(cdpProbe.tabs) ? cdpProbe.tabs : []
+      });
+      if (advice.length > 0) {
+        workerResult.web_app_background_advice = advice;
+      }
+    } catch (_e) {}
   }
 
   if (!workerResult.latest_shot) {

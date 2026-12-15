@@ -15,12 +15,13 @@ Estrazione veloce e invisibile di chat, messaggi e transcript da **WhatsApp Web*
 > python tools/whatsapp_tool.py chats --limit 20
 > python tools/whatsapp_tool.py chats --query "Mario Rossi" --limit 5
 >
-> # 4. Estrai transcript (oggi / ultimi N giorni / intera chat / intervallo date / export vocali)
-> python tools/whatsapp_tool.py transcript --chat "Mario Rossi" --today
-> python tools/whatsapp_tool.py transcript --chat "Mario Rossi" --today --export-audio "<scratch_dir>"
+> # 4. Estrai transcript (ultimi N msg / oggi / ultimi N giorni / intera chat / intervallo date / export vocali)
+> python tools/whatsapp_tool.py transcript --chat "Mario Rossi" --last 5 --format markdown --export-audio "<scratch_dir>"
+> python tools/whatsapp_tool.py transcript --chat "Mario Rossi" --today --format markdown --export-audio "<scratch_dir>"
 > python tools/whatsapp_tool.py transcript --chat "Mario Rossi" --all --format markdown --export-audio "<scratch_dir>"
-> python tools/whatsapp_tool.py transcript --chat "Mario Rossi" --days 2
+> python tools/whatsapp_tool.py transcript --chat "Mario Rossi" --days 2 --format markdown
 > python tools/whatsapp_tool.py transcript --chat "Mario Rossi" --since 2026-11-20 --until 2026-11-27 --format markdown --out "<path>/transcript.md"
+> # Opzioni: --on-ambiguous auto|both|ask|first (default auto: estrae 2-3 omonimi, chiede su 4+); --include-audio-files (esporta anche file audio/MP3 oltre ai vocali ptt)
 >
 > # 5. Cerca una parola in una chat o nelle top 20 chat recenti
 > python tools/whatsapp_tool.py search --chat "Mario Rossi" --query "fattura" --days 7
@@ -46,10 +47,9 @@ Estrazione veloce e invisibile di chat, messaggi e transcript da **WhatsApp Web*
 2. **Perché non si legge direttamente IndexedDB**:
    - In IndexedDB (`model-storage -> message`), WhatsApp Web salva il contenuto testuale cifrato dentro `msgRowOpaqueData`; `whatsapp_cdp.cjs` delega quindi decifratura e paginazione ai moduli nativi già in memoria nella sessione autenticata.
 3. **Esecuzione invisibile (Zero-Taskbar & Zero-Flash su Windows 11)**:
-   - Quando `:9223` è spento, `chats`, `transcript` e `search` avviano automaticamente `chrome_backoffice.py start --hidden --url "https://web.whatsapp.com"`, che applica `SW_HIDE` + `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` (rimuovendo `WS_EX_APPWINDOW`) e sanifica eventuali coordinate off-screen (`-32000,-32000`) in `Default/Preferences`, evitando icone rosse lampeggianti in taskbar.
-   - Anche quando `:9223` è già attivo su un'altra scheda (es. Google Keep), `whatsapp_cdp.cjs` riusa tab vuote o apre WhatsApp in background con `Target.createTarget({ background: true })` e `whatsapp_tool.py` applica in `finally` la guardia `hide --if-offscreen` (zero flash).
-   - Se la finestra fosse visibile (es. dopo un login), esegui `python tools/whatsapp_tool.py hide` (`chrome_backoffice.py hide`) per riapplicare `SW_HIDE` + `WS_EX_TOOLWINDOW`; `login` (`chrome_backoffice.py show --url "https://web.whatsapp.com"`) attiva la scheda WhatsApp esistente via `/json/activate/<id>` senza duplicarla e ripristina `WS_EX_APPWINDOW` sul monitor attivo.
-   - **Silenzio & Auto-Chiusura (10 min)**: `ChromeBackOffice` è sempre muto (`--mute-audio` + notifiche bloccate in `Default/Preferences`) con `session.restore_on_startup = 1`. Ogni comando operativo (`status`, `chats`, `transcript`, `search`) rinnova automaticamente un timer esterno one-shot da **10 minuti** che chiude pulitamente ChromeBackOffice se resta inattivo e `hidden` (`login` / `show` disarmano sempre il timer).
+   - Quando `:9223` è spento, `chats`, `transcript`, `search`, `send` e `draft`/`dispatch` (senza `--show`) avviano automaticamente `chrome_backoffice.py start --headless --url "https://web.whatsapp.com"` (`--headless=new` con User-Agent Chrome reale sanitizzato: **0 ms di flash e 0 icona in taskbar**). Se `:9223` è già attivo in `--hidden`/`--visible`, lo riusano senza riavviarlo. `login` / `show` eseguono swap pulito a `--visible` quando necessario.
+   - **Omonimie**: su `transcript --chat "<nome>"`, in caso di **2–3 chat omonime** (`--on-ambiguous auto`, default) il tool estrae automaticamente **tutte** le chat compatibili ordinate dalla più recente (su **4+** mostra la tabella comparativa con `--chat-id`). Mostra sempre `### YYYY-MM-DD`, telefono e `ID`.
+   - **Silenzio & Auto-Chiusura (10 min)**: `ChromeBackOffice` è sempre muto (`--mute-audio` + notifiche bloccate in `Default/Preferences`) con `session.restore_on_startup = 1`. Ogni comando operativo rinnova automaticamente il timer esterno one-shot da **10 minuti** (`login` / `show` lo disarmano).
 
 ---
 
@@ -80,7 +80,7 @@ Se `status`, `chats`, `transcript` o `search` restituiscono `"needs_login": true
 ### Export e Trascrizione Vocali/Audio (`--export-audio`)
 
 Quando una chat contiene messaggi vocali (`ptt`) o audio (`audio`) — **trascrizione sempre obbligatoria** secondo [`SKILL_TRASCRIZIONE_MESSAGGISTICA.md`](./SKILL_TRASCRIZIONE_MESSAGGISTICA.md):
-1. Lancia `transcript` passando `--export-audio "<scratch_dir>"` (opzionale `--audio-limit N`, default `20`, `0` = nessun limite).
+1. Lancia `transcript` passando `--export-audio "<scratch_dir>"` (di default esporta solo **messaggi vocali `ptt`**, evitando di scaricare file audio/MP3 allegati; aggiungi `--include-audio-files` solo se esplicitamente richiesto; opzionale `--audio-limit N`, default `20`, `0` = nessun limite).
 2. `whatsapp_cdp.cjs` legge i file audio già decifrati direttamente dalla Cache Storage `lru-media-array-buffer-cache`; su *cache miss* (`mediaStage: "INIT"`), forza il download silenzioso in background con `m.downloadMedia({ downloadEvenIfExpensive: true, isUserInitiated: true, rmrReason: 1 })` (zero GUI, zero furto di focus) e salva i `.ogg` in `<scratch_dir>` riportando i percorsi inline e in `exported_audio`.
 3. Trascrivi i `.ogg` esportati **esclusivamente** tramite `read_file` multimodale nativo (vietati Whisper/ASR Python), inietta il testo inline nel transcript e poi elimina i file temporanei da `scratch/`.
 

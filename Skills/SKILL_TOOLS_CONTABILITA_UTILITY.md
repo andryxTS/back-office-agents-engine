@@ -27,6 +27,7 @@ Guida operativa rapida ai moduli deterministici Python in `tools/` non coperti d
 | **`tools/workspace_paths.py`** | Resolver Dual-Repo Engine vs Utente & URI Fase 2 | `get_engine_root()`, `get_user_root()`, `resolve_uri()`, `get_runtime_dir()`, `get_work_dir()`, `get_nas_dir()` | Risolve `user://`, `runtime://`, `work://`, `nas://`, `config/local_machine.json` (gitignored), `LocalMountUnavailableError` |
 | **`tools/dock_control.py`** | Striscia laterale Antigravity + AltSnap-lite (`ahk_suite/`) | `start`, `status`, `on`/`off`/`toggle`, `width`, `expand`, `dock`, `apply`, `restore`, `side`, `pin` | Controllo CLI di `ahk_suite/antigravity_dock.ahk` |
 | **`tools/chrome_backoffice.py`** | Automazioni web isolate CDP `:9223` (`ChromeBackOffice`) | `start`, `status`, `show [--url ...]`, `hide`, `idle-stop`, `cancel-idle-stop`, `stop`, `create-shortcut` | Obbligatorio per ogni sito autenticato (vietato browser interno harness); muto (`--mute-audio` + notifiche bloccate), `restore_on_startup=1`, auto-stop 10m su tool background; v. `SKILL_INSTALLAZIONE_BACKOFFICE.md` Sez. 13 |
+| **`tools/web_apps_registry.py`** | Registro web app (`persistent`/`optional_2fa`/`strict_2fa`) & onboarding proattivo | `classify`, `onboard-login`, `mark-status`, `record`, `list` | Engine DB (`config/web_apps_registry.json`, RO) + override utente (`<USER_ROOT>/config/web_apps_user.json`); blocca cambio browser su `strict_2fa` (home banking/SPID) |
 | **`tools/manutentore_telemetry.py`** | Dossier bottleneck & audit ROI (`<USER_ROOT>/manutentore/`) | `create-case`, `promote-to-proc`, `roi-report`, `audit-logs --scan 30` | V. `Manutentore/INDICE.md` e `SYS-004` |
 
 ---
@@ -201,8 +202,31 @@ Launcher per istanza Chrome isolata (`%USERPROFILE%\BackOffice\ChromeBackOffice`
 - Comandi: `start [--minimized | --hidden | --visible] [--url ...] [--idle-stop MIN]`, `status`, `show [--url ... | --target-id ...]`, `hide [--if-offscreen] [--idle-stop MIN]`, `idle-stop [--minutes 10]`, `cancel-idle-stop`, `stop`, `create-shortcut`.
 - **Profilo Silenzioso, Ripristino Tab & Timer Inattività**: `ChromeBackOffice` si avvia sempre con `--mute-audio` e configura automaticamente in `Default/Preferences` il blocco delle notifiche Web/toast Windows (`notifications = 2`, incluse eventuali eccezioni esistenti) e `session.restore_on_startup = 1` (*Continua dal punto in cui avevi interrotto*, preservato da chiusura gentile `WM_CLOSE`). I tool background/read-only (`whatsapp_tool.py`, `telegram_web_tool.py`, `todo_manager.py`) armano automaticamente un timer esterno one-shot da **10 minuti** (Task Scheduler Windows, 0 MB RAM) solo se la finestra resta `hidden`; `start`, `show` e ogni nuova esecuzione disarmano subito il timer, e allo scadere il worker non chiude mai se la finestra è visibile/HITL. Per portali/flussi operativi il timer è opt-in (`idle-stop --minutes 10`).
 - **Promemoria Nuove Skill / Tool su `:9223`**: per ogni nuovo tool/skill background stateless sviluppato in futuro, integrare sempre nel codice `chrome_backoffice.cancel_idle_timer(port=port, remove_task=False)` pre-CDP + `hide [--if-offscreen] --idle-stop 10 --armed-by <nome_tool>` nel `finally` (mai in `login`/`show`; per portali con bozze/HITL solo opt-in a fine flusso completato).
-- **Background Invisibile (Default `--hidden`, Zero-Taskbar / Zero-Flash su Windows 11)**: `start` è ora **`--hidden` di default** (`SW_HIDE` + `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, zero `WS_EX_APPWINDOW`, sanifica `Default/Preferences` da `-32000,-32000`; `--minimized` è opt-in). Per qualsiasi script Playwright one-shot o `PROC-xxx` usa l'helper canonico **`tools/cdp_helper.cjs`** (`connectHiddenPage(url)` + `release({ idleStopMinutes: 10 })`), che riusa tab esistenti/vuote o apre via CDP `Target.createTarget({ url, background: true })` (vietati `context.newPage()` diretto e `bringToFront()`). `show [--url ... | --target-id ...]` attiva l'eventuale tab esistente via `/json/activate/<id>` senza duplicarla e ripristina `WS_EX_APPWINDOW` sul monitor attivo; se l'utente chiude la finestra con la `X` dopo la supervisione, riavviare al bisogno con `start --hidden`.
+- **Background Invisibile (`--headless` per Messaggistica vs `--hidden` per Web App HITL)**:
+  - I tool di messaggistica stateless (`telegram_web_tool.py`, `whatsapp_tool.py`, dove la conferma invio avviene in chat Antigravity) avviano ChromeBackOffice in **`--headless`** (`--headless=new` con User-Agent Chrome reale sanitizzato: **0 ms di flash e 0 icona in taskbar**). Se `:9223` è già attivo in `--hidden`/`--visible`, lo riusano senza riavviarlo.
+  - I portali web interattivi / `cdp_helper.cjs` / `start` default usano **`--hidden`** (finestra reale nascosta con `SetWinEventHook` + `SW_HIDE` + `WS_EX_TOOLWINDOW`, zero `WS_EX_APPWINDOW`), così `show [--url ... | --target-id ...]` promuove la finestra **in-place** senza reload né perdita di form/bozze in RAM. Se `:9223` era stato avviato in `--headless`, `start --hidden` o `show` eseguono automaticamente swap pulito prima dell'interazione (preservando cookie e tab via `restore_on_startup=1`).
 - Rispetta **Safe Drafts by Default** e usa **Smart Escalation (`show`)** solo per 2FA/SPID/CIE o revisione visiva. Guida estesa: [`SKILL_INSTALLAZIONE_BACKOFFICE.md`](./SKILL_INSTALLAZIONE_BACKOFFICE.md#13--standard-chromebackoffice--automazioni-web-isolate-via-cdp-9223).
+
+#### 7.5.1 Registro Web App & Conversione Proattiva da Browser Personale (`tools/web_apps_registry.py`)
+Quando un utente non tecnico apre una web app nel proprio browser personale (Brave, Edge, Chrome, Firefox) e chiede all'agente di lavorarci, l'agente classifica prima la web app contro il **DB Engine** (`config/web_apps_registry.json`) + **override/stato Utente** (`<USER_ROOT>/config/web_apps_user.json`, conforme a Regola 15):
+- **`persistent`** *(nessuna 2FA obbligatoria)* o **`optional_2fa`** *(2FA configurabile / "Ricorda questo dispositivo")* o **SaaS aziendale ignota**: **NON eseguire subito il lavoro sul browser personale con Computer Use!** Lancia `onboard-login` (apre `ChromeBackOffice` visibile sull'URL esatto) e invita in modo chiaro e persuasivo (Zero-Tech: *"il mio browser di lavoro dedicato"*, mai gergo dev) a fare login **una sola volta** lì così che da ora in poi il lavoro avvenga completamente in background senza rubare focus né disturbare.
+- **`strict_2fa`** *(home banking PSD2/SCA, SPID/CIE, Agenzia Entrate, INPS, SistemaTS, PagoPA)*: **NON** proporre il cambio browser; opera direttamente sulla finestra già autenticata dell'utente (con Safe Drafts).
+
+```powershell
+# 1. Classificazione rapida (URL, titolo o nome app + check tab :9223)
+python tools/web_apps_registry.py classify --url "https://secure.fattureincloud.it/invoices" --json
+
+# 2. Onboarding proattivo 1-call (apre ChromeBackOffice sull'URL esatto; rifiuta strict_2fa)
+python tools/web_apps_registry.py onboard-login --url "https://secure.fattureincloud.it/invoices" --json
+
+# 3. Aggiornamento stato dopo login o scelta utente (scrive SOLO in <USER_ROOT>/config/web_apps_user.json)
+python tools/web_apps_registry.py mark-status --url "https://secure.fattureincloud.it/" --status connected --json
+python tools/web_apps_registry.py mark-status --url "https://portale.esempio.it/" --status stay_personal --auth-mode strict_2fa --json
+
+# 4. Registrazione nuova web app (default --scope user; --scope engine SOLO Manutentore)
+python tools/web_apps_registry.py record --domain "gestionale.esempio.it" --name "Gestionale Esempio" --auth-mode persistent --json
+python tools/web_apps_registry.py list --auth-mode strict_2fa --json
+```
 
 ### 7.6 Telemetria Manutentore & Dossier ROI (`tools/manutentore_telemetry.py`)
 Gestisce i dossier di miglioramento continuo in `<USER_ROOT>/manutentore/CASO-YYYYMMDD-XX-<slug>/CASO.md` (guida estesa in [`../Manutentore/INDICE.md`](../Manutentore/INDICE.md) e [`SYS-004`](../Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md)):

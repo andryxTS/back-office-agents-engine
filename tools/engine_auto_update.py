@@ -64,6 +64,7 @@ DEFAULT_PUBLIC_MIRROR_BRANCH = "release"
 PUBLIC_MIRROR_EXCLUDE_PATHS = (
     "Business_Plan_Agevolatore.md",
     "Dimensionamento_Quote_e_Costi_PMI.md",
+    "Appunti_Onboarding_e_Marketing_Clienti.md",
     "Manutentore",
     ".agents/plugins/remote-support",
     "_legacy_archive",

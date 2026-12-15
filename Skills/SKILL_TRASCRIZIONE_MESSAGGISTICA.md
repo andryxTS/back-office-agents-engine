@@ -20,7 +20,9 @@ Ogni estrazione di chat deve seguire rigorosamente questi 4 passaggi:
 
 1. **Estrazione con Export Audio in `scratch/`**:
    - Lancia il comando `transcript` con `--format markdown` e passando `--export-audio "<appDataDir>\brain\<conversation-id>\scratch\audio_tmp"`.
-   - Se una prima estrazione è stata eseguita senza `--export-audio` e nell'output compaiono uno o più `[vocale]`, `[audio]` o `ptt`, è **OBBLIGATORIO** rilanciare immediatamente `transcript` con `--export-audio "<scratch_dir>"`.
+   - Per richieste tipo *"l'ultimo messaggio di X"* usa `--last 5` (senza dover indovinare `--days`). Di default `--export-audio` scarica solo i **messaggi vocali (`ptt`)** (usa `--include-audio-files` solo se l'utente chiede di trascrivere un file audio/MP3 allegato).
+   - **Omonimie automatiche**: se `transcript` rileva 2–3 chat omonime, le estrae tutte ordinate dalla più recente con banner `⚠️`. Presenta subito il risultato della chat più recente/pertinente e aggiungi una nota breve sull'altra chat omonima (così l'utente ha subito la risposta senza turni extra).
+   - Se una prima estrazione è stata eseguita senza `--export-audio` e nell'output compaiono uno o più `[vocale]` o `ptt`, è **OBBLIGATORIO** rilanciare immediatamente `transcript` con `--export-audio "<scratch_dir>"`.
    - **DIVIETO ASSOLUTO** di consegnare all'utente segnaposto `[vocale]` vuoti o non trascritti.
 2. **Trascrizione Integrale via `read_file` Multimodale**:
    - Trascrivi integralmente tutti i file `.ogg`/audio esportati **ESCLUSIVAMENTE** tramite `read_file` multimodale nativo (eseguendo chiamate parallele se ci sono più file audio).
@@ -40,7 +42,7 @@ Ogni estrazione di chat deve seguire rigorosamente questi 4 passaggi:
 - **Zero muri di testo**: ogni singolo messaggio **DEVE** essere separato dal successivo da una **riga vuota** (`\n\n`).
 - **Intestazione & Giorni**:
   - Apri il blocco con intestazione chiara: `# Transcript <Canale>: <Nome Chat>` + riga di metadati (`Intervallo` e `Messaggi`).
-  - Per conversazioni multi-giorno, inserisci sotto-intestazioni cronologiche `### YYYY-MM-DD`.
+  - Inserisci sempre sotto-intestazioni cronologiche `### YYYY-MM-DD` (anche per conversazioni di un solo giorno, così la data è sempre inequivocabile).
 - **Formato Messaggi**:
   - **Messaggio semplice**: `**[HH:MM] Mittente:** Testo del messaggio`
   - **Messaggio con risposta/citazione**:

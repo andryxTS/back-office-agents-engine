@@ -107,10 +107,11 @@ def run_chrome_tool(args: List[str], timeout: int = 20) -> Tuple[int, Dict[str, 
     return proc.returncode, data
 
 
-def ensure_chrome_hidden(port: int) -> Optional[Dict[str, Any]]:
+def ensure_chrome_hidden(port: int, prefer_headless: bool = True) -> Optional[Dict[str, Any]]:
     if is_cdp_running(port):
         return None
-    rc, res = run_chrome_tool(["start", "--hidden", "--port", str(port), "--url", WHATSAPP_URL], timeout=25)
+    mode_flag = "--headless" if prefer_headless else "--hidden"
+    rc, res = run_chrome_tool(["start", mode_flag, "--port", str(port), "--url", WHATSAPP_URL], timeout=25)
     if rc != 0:
         raise RuntimeError(f"Impossibile avviare ChromeBackOffice su :{port}: {json.dumps(res, ensure_ascii=False)}")
     return res
@@ -256,21 +257,18 @@ def _format_audio_duration(duration: Any) -> Optional[str]:
     return f"{mins}:{rem:02d}"
 
 
-def format_transcript_markdown(messages: List[Dict[str, Any]], single_day: bool) -> List[str]:
+def format_transcript_markdown(messages: List[Dict[str, Any]], single_day: bool = False) -> List[str]:
     blocks: List[str] = []
     current_date: Optional[str] = None
     for raw_m in messages:
         m = sanitize_surrogates(raw_m)
         date_local = (m.get("dateLocal") or "").strip()
-        if not single_day and date_local and date_local != current_date:
+        if date_local and date_local != current_date:
             blocks.append(f"### {date_local}")
             current_date = date_local
 
         time_local = (m.get("timeLocal") or "").strip()
-        if not single_day and not date_local:
-            ts_label = f"{m.get('dateLocal', '')} {time_local}".strip()
-        else:
-            ts_label = time_local
+        ts_label = time_local or f"{date_local}".strip()
 
         sender = m.get("sender", "Contatto")
         text = (m.get("text") or "").strip()
@@ -300,6 +298,32 @@ def format_transcript_markdown(messages: List[Dict[str, Any]], single_day: bool)
         else:
             blocks.append(f"**[{ts_label}] {sender}:** {body}")
     return blocks
+
+
+def _format_chat_label(chat_info: Dict[str, Any], fallback: str = "") -> str:
+    title = str(chat_info.get("title") or fallback or "Chat").strip()
+    phone = str(chat_info.get("phone") or "").strip()
+    cid = str(chat_info.get("id") or "").strip()
+    parts = [title]
+    if phone:
+        parts.append(f"(+{phone.lstrip('+')})")
+    if cid:
+        parts.append(f"[ID: {cid}]")
+    return " ".join(parts)
+
+
+def _format_candidate_line(idx: int, c: Dict[str, Any]) -> str:
+    label = _format_chat_label(c)
+    last_d = str(c.get("lastDateLocal") or "").strip()
+    last_t = str(c.get("lastTimeLocal") or "").strip()
+    when = f"{last_d} {last_t}".strip() or str(c.get("lastIso") or "n/d")
+    sender = str(c.get("lastSender") or ("Tu" if c.get("lastFromMe") else c.get("title") or "Contatto"))
+    preview = str(c.get("lastPreview") or "").replace("\n", " ").strip()
+    detail = f"ultimo msg: {when} (da {sender}{': ' + preview if preview else ''})"
+    if c.get("lastFromMe") and c.get("lastIncomingDateLocal"):
+        inc_when = f"{c.get('lastIncomingDateLocal')} {c.get('lastIncomingTimeLocal') or ''}".strip()
+        detail += f"; ultimo ricevuto: {inc_when}"
+    return f"{idx}. **{label}** — {detail}"
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -413,20 +437,27 @@ def cmd_transcript(args: argparse.Namespace) -> int:
         print_json({"ok": False, "error": "Specifica --chat oppure --chat-id."})
         return 1
 
-    since_sec, until_sec, range_label = parse_date_bounds(
-        today=args.today,
-        days=args.days,
-        since=args.since,
-        until=args.until,
-        default_days=1,
-        all_history=args.all,
-    )
+    last_n = getattr(args, "last", None)
+    explicit_date_filter = bool(args.today or args.days is not None or args.since or args.until or args.all)
+    if last_n and not explicit_date_filter:
+        since_sec = 0
+        until_sec = int(datetime.datetime.now().timestamp()) + 86400
+        range_label = f"ultimi {int(last_n)} messaggi"
+    else:
+        since_sec, until_sec, range_label = parse_date_bounds(
+            today=args.today,
+            days=args.days,
+            since=args.since,
+            until=args.until,
+            default_days=1,
+            all_history=args.all,
+        )
     effective_limit = args.limit if args.limit is not None else (0 if args.all else 500)
 
     export_audio_dir = os.path.abspath(args.export_audio) if args.export_audio else None
 
     was_running = is_cdp_running(port)
-    ensure_chrome_hidden(port)
+    ensure_chrome_hidden(port, prefer_headless=True)
     cancel_chrome_idle_stop(port)
     try:
         cdp_cfg: Dict[str, Any] = {
@@ -438,10 +469,15 @@ def cmd_transcript(args: argparse.Namespace) -> int:
             "untilSec": until_sec,
             "limit": effective_limit,
             "maxPages": args.max_pages,
+            "onAmbiguous": getattr(args, "on_ambiguous", "auto"),
+            "explicitDateFilter": explicit_date_filter,
         }
+        if last_n and int(last_n) > 0:
+            cdp_cfg["last"] = int(last_n)
         if export_audio_dir:
             cdp_cfg["exportAudioDir"] = export_audio_dir
             cdp_cfg["audioLimit"] = args.audio_limit
+            cdp_cfg["includeAudioFiles"] = bool(getattr(args, "include_audio_files", False))
         rc, res = run_node_cdp(cdp_cfg, timeout=90 if export_audio_dir else 60)
     finally:
         enforce_chrome_hidden(
@@ -460,37 +496,85 @@ def cmd_transcript(args: argparse.Namespace) -> int:
         print_json(res)
         return 1
 
+    ambiguous_mode = res.get("ambiguous_mode", "single")
     messages = res.get("messages") or []
     exported_audio = res.get("exportedAudio") or []
-    distinct_dates = {m.get("dateLocal") for m in messages if m.get("dateLocal")}
-    single_day = len(distinct_dates) <= 1
+    other_chats = res.get("otherMatchedChats") or []
 
     if args.format == "json":
         json_payload: Dict[str, Any] = {
             "ok": True,
+            "ambiguous": bool(res.get("ambiguous", False)),
+            "ambiguous_mode": ambiguous_mode,
             "chat": res.get("chat"),
             "range": range_label,
-            "messages_count": len(messages),
-            "otherMatchedChats": res.get("otherMatchedChats", []),
+            "messages_count": res.get("messages_count", len(messages)),
+            "otherMatchedChats": other_chats,
             "timings_ms": res.get("timings_ms"),
             "messages": messages,
         }
+        if ambiguous_mode == "multi" and res.get("chats"):
+            json_payload["chats"] = res.get("chats")
+        if ambiguous_mode == "ask" and res.get("candidates"):
+            json_payload["candidates"] = res.get("candidates")
+            json_payload["action_required"] = "choose_chat"
         if export_audio_dir or exported_audio:
             json_payload["exported_audio"] = exported_audio
         output_text = json.dumps(sanitize_surrogates(json_payload), ensure_ascii=False, indent=2)
+    elif ambiguous_mode == "ask":
+        cands = res.get("candidates") or []
+        lines_out = [
+            f'> ⚠️ **Trovate {len(cands)} chat compatibili per "{args.chat}" — Scegli quale leggere con `--chat-id <ID>`:**',
+            "",
+        ]
+        for idx, c in enumerate(cands, start=1):
+            lines_out.append(_format_candidate_line(idx, c))
+        output_text = "\n".join(lines_out)
+    elif ambiguous_mode == "multi":
+        chats_list = res.get("chats") or []
+        banner = [
+            f'> ⚠️ **Trovate {len(chats_list)} chat compatibili per "{args.chat}" — Estratte tutte (dalla più recente):**'
+        ]
+        for idx, sub in enumerate(chats_list, start=1):
+            banner.append(f"> {_format_candidate_line(idx, sub.get('chat') or {})}")
+        sections: List[str] = ["\n".join(banner)]
+        for idx, sub in enumerate(chats_list, start=1):
+            c_info = sub.get("chat") or {}
+            c_msgs = sub.get("messages") or []
+            label = _format_chat_label(c_info, fallback=str(args.chat or ""))
+            if args.format == "markdown":
+                sec_hdr = "\n".join(
+                    [
+                        f"# Transcript WhatsApp ({idx}/{len(chats_list)}): {label}",
+                        f"- Intervallo: {range_label}",
+                        f"- Messaggi: {len(c_msgs)}",
+                    ]
+                )
+                blocks = format_transcript_markdown(c_msgs, single_day=False)
+                sections.append(f"{sec_hdr}\n\n" + "\n\n".join(blocks) if blocks else sec_hdr)
+            else:
+                sec_hdr = f"=== ({idx}/{len(chats_list)}) {label} [{range_label}, {len(c_msgs)} msg] ==="
+                tlines = format_transcript_lines(c_msgs, single_day=False)
+                sections.append(sec_hdr + ("\n" + "\n".join(tlines) if tlines else ""))
+        output_text = "\n\n---\n\n".join(sections)
     elif args.format == "markdown":
         chat_info = res.get("chat") or {}
-        header_text = "\n".join(
-            [
-                f"# Transcript WhatsApp: {chat_info.get('title', args.chat or args.chat_id)}",
-                f"- Intervallo: {range_label}",
-                f"- Messaggi: {len(messages)}",
-            ]
-        )
-        blocks = format_transcript_markdown(messages, single_day=single_day)
+        label = _format_chat_label(chat_info, fallback=str(args.chat or args.chat_id or ""))
+        hdr_lines = [
+            f"# Transcript WhatsApp: {label}",
+            f"- Intervallo: {range_label}",
+            f"- Messaggi: {len(messages)}",
+        ]
+        if other_chats:
+            hdr_lines.append("")
+            hdr_lines.append(f"> ⚠️ **Altre chat compatibili trovate ({len(other_chats)}):**")
+            for idx, oc in enumerate(other_chats, start=1):
+                hdr_lines.append(f"> {_format_candidate_line(idx, oc)}")
+        header_text = "\n".join(hdr_lines)
+        blocks = format_transcript_markdown(messages, single_day=False)
         output_text = f"{header_text}\n\n" + "\n\n".join(blocks) if blocks else header_text
     else:
-        lines = format_transcript_lines(messages, single_day=single_day)
+        lines = format_transcript_lines(messages, single_day=False)
         output_text = "\n".join(lines)
 
     output_text = sanitize_surrogates(output_text)
@@ -502,11 +586,13 @@ def cmd_transcript(args: argparse.Namespace) -> int:
             fh.write(output_text)
         out_summary: Dict[str, Any] = {
             "ok": True,
+            "ambiguous": bool(res.get("ambiguous", False)),
+            "ambiguous_mode": ambiguous_mode,
             "chat": res.get("chat"),
             "range": range_label,
-            "messages_count": len(messages),
+            "messages_count": res.get("messages_count", len(messages)),
             "total_in_range": res.get("totalInRange", len(messages)),
-            "otherMatchedChats": res.get("otherMatchedChats", []),
+            "otherMatchedChats": other_chats,
             "out_path": out_abs,
             "bytes": len(output_text.encode("utf-8")),
             "timings_ms": res.get("timings_ms"),
@@ -581,7 +667,7 @@ def cmd_draft(args: argparse.Namespace) -> int:
         return 1
 
     was_running = is_cdp_running(port)
-    ensure_chrome_hidden(port)
+    ensure_chrome_hidden(port, prefer_headless=not bool(args.show))
     cancel_chrome_idle_stop(port)
 
     rc = 1
@@ -798,7 +884,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         guard_ambiguous = bool(not args.chat_id and not args.phone)
 
     was_running = is_cdp_running(port)
-    ensure_chrome_hidden(port)
+    ensure_chrome_hidden(port, prefer_headless=not (cdp_action == "draft" and show_win))
     cancel_chrome_idle_stop(port)
 
     rc = 1
@@ -904,17 +990,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="Estrae l'intera cronologia disponibile in chat (disabilita --days 1 e il cap --limit 500 se non specificato).",
     )
     p_tr.add_argument("--days", type=int, default=None, help="Messaggi degli ultimi N giorni (default: 1).")
+    p_tr.add_argument("--last", type=int, default=None, help="Estrae gli ultimi N messaggi della chat (es. --last 5) senza dover specificare --days.")
     p_tr.add_argument("--since", type=str, default=None, help="Data iniziale YYYY-MM-DD.")
     p_tr.add_argument("--until", type=str, default=None, help="Data finale YYYY-MM-DD.")
     p_tr.add_argument("--limit", type=int, default=None, help="Numero massimo di messaggi (0 = nessun limite, default: 500 o 0 con --all).")
     p_tr.add_argument("--max-pages", type=int, default=40, help="Massimo blocchi loadEarlierMsgs.")
+    p_tr.add_argument(
+        "--on-ambiguous",
+        choices=("auto", "both", "ask", "first"),
+        default="auto",
+        help="Gestione omonimie: auto (estrae 2-3 chat, chiede su 4+), both, ask, first.",
+    )
     p_tr.add_argument("--format", choices=("text", "markdown", "json"), default="text")
     p_tr.add_argument("--out", type=str, default=None, help="Salva il transcript su file UTF-8.")
     p_tr.add_argument(
         "--export-audio",
         type=str,
         default=None,
-        help="Cartella in cui esportare i vocali/audio (.ogg) del range per trascrizione via read_file.",
+        help="Cartella in cui esportare i messaggi vocali (.ogg) del range per trascrizione via read_file.",
+    )
+    p_tr.add_argument(
+        "--include-audio-files",
+        action="store_true",
+        help="Con --export-audio, esporta anche file audio/MP3 (type=audio), non solo vocali (ptt).",
     )
     p_tr.add_argument(
         "--audio-limit",

@@ -1,0 +1,1002 @@
+{
+  "version": 1,
+  "description": "Catalogo curato Engine delle web app per classificazione 2FA/sessione e onboarding proattivo sul browser dedicato in background.",
+  "auth_modes": {
+    "persistent": "Nessuna 2FA obbligatoria: sessione persistente ideale per automazione silenziosa in background su ChromeBackOffice.",
+    "optional_2fa": "2FA opzionale/configurabile o con 'Ricorda questo dispositivo': dopo il login una tantum resta utilizzabile in background su ChromeBackOffice.",
+    "strict_2fa": "Autenticazione forte 2FA/SCA/SPID/CIE obbligatoria a ogni sessione o timeout breve (es. home banking, PA): NON proporre il cambio browser; operare direttamente sulla finestra già autenticata dell'utente con Safe Drafts."
+  },
+  "ignored_patterns": {
+    "schemes": [
+      "chrome://",
+      "brave://",
+      "edge://",
+      "about:",
+      "file://",
+      "sidecar://",
+      "chrome-extension://",
+      "devtools://",
+      "view-source:"
+    ],
+    "hosts": [
+      "localhost",
+      "127.0.0.1",
+      "::1",
+      "0.0.0.0"
+    ],
+    "host_suffixes": [
+      ".local",
+      ".localhost"
+    ],
+    "url_patterns": [
+      "google.*/search",
+      "bing.com/search",
+      "duckduckgo.com",
+      "search.brave.com",
+      "newtab"
+    ]
+  },
+  "strict_2fa_heuristics": {
+    "domain_keywords": [
+      "homebanking",
+      "internetbanking",
+      "inbank",
+      "relaxbanking",
+      "cedacri",
+      "csebo",
+      "bancoposta",
+      "posteid",
+      "spid",
+      "cie.interno",
+      "agenziaentrate",
+      "sistemats",
+      "f24",
+      "corporatebanking",
+      "cbi-org",
+      "scrigno",
+      "youweb",
+      "webank"
+    ],
+    "title_keywords": [
+      "home banking",
+      "internet banking",
+      "bonifico",
+      "accesso spid",
+      "entra con spid",
+      "entra con cie",
+      "agenzia delle entrate",
+      "fiscoonline",
+      "fisconline",
+      "fatture e corrispettivi",
+      "cassetto fiscale",
+      "inbank",
+      "relaxbanking",
+      "bancoposta",
+      "autorizza operazione",
+      "conferma sull'app"
+    ]
+  },
+  "apps": [
+    {
+      "id": "intesa_sanpaolo",
+      "name": "Intesa Sanpaolo",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["intesasanpaolo.com"],
+      "aliases": ["intesa", "intesa sanpaolo", "sanpaolo", "inbiz"],
+      "login_url": "https://www.intesasanpaolo.com/",
+      "notes": "Home banking PSD2/SCA: richiede conferma su app/O-Key Smart a ogni sessione."
+    },
+    {
+      "id": "unicredit",
+      "name": "UniCredit",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["unicredit.it"],
+      "aliases": ["unicredit", "banca multicanale"],
+      "login_url": "https://www.unicredit.it/",
+      "notes": "Home banking PSD2/SCA: richiede mobile token/app a ogni accesso."
+    },
+    {
+      "id": "fineco",
+      "name": "Fineco",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["finecobank.com"],
+      "aliases": ["fineco", "fineco bank"],
+      "login_url": "https://finecobank.com/",
+      "notes": "Home banking PSD2/SCA con Mobile Code obbligatorio."
+    },
+    {
+      "id": "banco_bpm",
+      "name": "Banco BPM / YouWeb / Webank",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["bancobpm.it", "youweb.bancobpm.it", "webank.it"],
+      "aliases": ["banco bpm", "youweb", "webank", "youbusiness"],
+      "login_url": "https://www.bancobpm.it/",
+      "notes": "Home banking PSD2/SCA con token app obbligatorio."
+    },
+    {
+      "id": "bper",
+      "name": "BPER Banca",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["bper.it", "smartweb.bper.it"],
+      "aliases": ["bper", "smart web bper"],
+      "login_url": "https://www.bper.it/",
+      "notes": "Home banking PSD2/SCA con Smart OTP obbligatorio."
+    },
+    {
+      "id": "mps_widiba",
+      "name": "Monte dei Paschi / Widiba",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["mps.it", "widiba.it"],
+      "aliases": ["mps", "monte dei paschi", "widiba", "digital banking mps"],
+      "login_url": "https://www.mps.it/",
+      "notes": "Home banking PSD2/SCA con conferma forte a ogni sessione."
+    },
+    {
+      "id": "banca_sella",
+      "name": "Banca Sella",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["sella.it"],
+      "aliases": ["banca sella", "sella"],
+      "login_url": "https://www.sella.it/",
+      "notes": "Home banking PSD2/SCA con token app/SMS."
+    },
+    {
+      "id": "banca_mediolanum",
+      "name": "Banca Mediolanum",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["bancamediolanum.it"],
+      "aliases": ["mediolanum", "banca mediolanum"],
+      "login_url": "https://www.bancamediolanum.it/",
+      "notes": "Home banking PSD2/SCA con conferma app obbligatoria."
+    },
+    {
+      "id": "credem",
+      "name": "Credem",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["credem.it"],
+      "aliases": ["credem"],
+      "login_url": "https://www.credem.it/",
+      "notes": "Home banking PSD2/SCA con Mr. Pin / app."
+    },
+    {
+      "id": "credit_agricole",
+      "name": "Crédit Agricole",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["credit-agricole.it"],
+      "aliases": ["credit agricole", "crédit agricole", "nowbanking"],
+      "login_url": "https://www.credit-agricole.it/",
+      "notes": "Home banking PSD2/SCA con app/OTP obbligatorio."
+    },
+    {
+      "id": "bnl",
+      "name": "BNL",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["bnl.it"],
+      "aliases": ["bnl", "banca nazionale del lavoro"],
+      "login_url": "https://bnl.it/",
+      "notes": "Home banking PSD2/SCA con Mobile Token."
+    },
+    {
+      "id": "ing",
+      "name": "ING",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["ing.it"],
+      "aliases": ["ing", "conto arancio"],
+      "login_url": "https://www.ing.it/",
+      "notes": "Home banking PSD2/SCA con Token app."
+    },
+    {
+      "id": "mediobanca_premier",
+      "name": "Mediobanca Premier / CheBanca!",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["mediobancapremier.com", "chebanca.it"],
+      "aliases": ["mediobanca premier", "chebanca"],
+      "login_url": "https://www.mediobancapremier.com/",
+      "notes": "Home banking PSD2/SCA con Smart App."
+    },
+    {
+      "id": "illimity",
+      "name": "illimity Bank",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["illimitybank.com"],
+      "aliases": ["illimity", "illimity bank"],
+      "login_url": "https://www.illimitybank.com/",
+      "notes": "Home banking PSD2/SCA con conferma smartphone."
+    },
+    {
+      "id": "poste_bancoposta",
+      "name": "Poste Italiane / BancoPosta",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["poste.it", "bancopostaonline.poste.it", "posteid.poste.it"],
+      "aliases": ["poste italiane", "bancoposta", "posteid", "postepay"],
+      "login_url": "https://www.poste.it/",
+      "notes": "Richiede PosteID / QR / conferma app a ogni sessione."
+    },
+    {
+      "id": "inbank",
+      "name": "Inbank",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["inbank.it"],
+      "aliases": ["inbank"],
+      "login_url": "https://www.inbank.it/",
+      "notes": "Piattaforma home banking BCC/Casse Rurali con Notify/OTP obbligatorio."
+    },
+    {
+      "id": "relaxbanking",
+      "name": "RelaxBanking",
+      "category": "banking",
+      "auth_mode": "strict_2fa",
+      "domains": ["relaxbanking.it"],
+      "aliases": ["relaxbanking", "relax banking"],
+      "login_url": "https://www.relaxbanking.it/",
+      "notes": "Piattaforma home banking BCC con OTP obbligatorio."
+    },
+    {
+      "id": "revolut",
+      "name": "Revolut / Revolut Business",
+      "category": "fintech",
+      "auth_mode": "strict_2fa",
+      "domains": ["revolut.com", "business.revolut.com"],
+      "aliases": ["revolut", "revolut business"],
+      "login_url": "https://business.revolut.com/",
+      "notes": "Conto business PSD2/SCA con conferma app a ogni sessione."
+    },
+    {
+      "id": "qonto",
+      "name": "Qonto",
+      "category": "fintech",
+      "auth_mode": "strict_2fa",
+      "domains": ["qonto.com"],
+      "aliases": ["qonto"],
+      "login_url": "https://app.qonto.com/",
+      "notes": "Conto business PSD2/SCA con SCA su app."
+    },
+    {
+      "id": "soldo",
+      "name": "Soldo",
+      "category": "fintech",
+      "auth_mode": "strict_2fa",
+      "domains": ["soldo.com"],
+      "aliases": ["soldo"],
+      "login_url": "https://manage.soldo.com/",
+      "notes": "Gestione carte aziendali con SCA/2FA obbligatoria."
+    },
+    {
+      "id": "tot_money",
+      "name": "Tot",
+      "category": "fintech",
+      "auth_mode": "strict_2fa",
+      "domains": ["tot.money"],
+      "aliases": ["tot", "tot money"],
+      "login_url": "https://app.tot.money/",
+      "notes": "Conto aziendale con autenticazione forte SCA."
+    },
+    {
+      "id": "wise",
+      "name": "Wise",
+      "category": "fintech",
+      "auth_mode": "strict_2fa",
+      "domains": ["wise.com"],
+      "aliases": ["wise", "transferwise"],
+      "login_url": "https://wise.com/login",
+      "notes": "Piattaforma pagamenti internazionali con 2FA/SCA obbligatoria."
+    },
+    {
+      "id": "paypal",
+      "name": "PayPal",
+      "category": "fintech",
+      "auth_mode": "strict_2fa",
+      "domains": ["paypal.com"],
+      "aliases": ["paypal"],
+      "login_url": "https://www.paypal.com/signin",
+      "notes": "Pagamenti con verifica SCA/2FA frequente."
+    },
+    {
+      "id": "nexi",
+      "name": "Nexi Business",
+      "category": "fintech",
+      "auth_mode": "strict_2fa",
+      "domains": ["nexi.it"],
+      "aliases": ["nexi", "nexi business"],
+      "login_url": "https://www.nexi.it/",
+      "notes": "Portale POS/carte con 2FA/SCA obbligatoria."
+    },
+    {
+      "id": "sumup",
+      "name": "SumUp",
+      "category": "fintech",
+      "auth_mode": "strict_2fa",
+      "domains": ["sumup.com", "me.sumup.com"],
+      "aliases": ["sumup"],
+      "login_url": "https://me.sumup.com/",
+      "notes": "Portale pagamenti POS con 2FA/SCA."
+    },
+    {
+      "id": "agenzia_entrate",
+      "name": "Agenzia delle Entrate / Fatture e Corrispettivi",
+      "category": "pa",
+      "auth_mode": "strict_2fa",
+      "domains": [
+        "agenziaentrate.gov.it",
+        "ivaservizi.agenziaentrate.gov.it",
+        "telematici.agenziaentrate.gov.it"
+      ],
+      "aliases": [
+        "agenzia delle entrate",
+        "fatture e corrispettivi",
+        "fisconline",
+        "cassetto fiscale",
+        "entratel"
+      ],
+      "login_url": "https://ivaservizi.agenziaentrate.gov.it/",
+      "notes": "Accesso obbligatorio SPID/CIE/CNS con scadenza sessione breve."
+    },
+    {
+      "id": "inps",
+      "name": "INPS",
+      "category": "pa",
+      "auth_mode": "strict_2fa",
+      "domains": ["inps.it"],
+      "aliases": ["inps", "cassetto previdenziale"],
+      "login_url": "https://www.inps.it/",
+      "notes": "Accesso obbligatorio SPID/CIE/CNS."
+    },
+    {
+      "id": "inail",
+      "name": "INAIL",
+      "category": "pa",
+      "auth_mode": "strict_2fa",
+      "domains": ["inail.it"],
+      "aliases": ["inail"],
+      "login_url": "https://www.inail.it/",
+      "notes": "Accesso obbligatorio SPID/CIE/CNS."
+    },
+    {
+      "id": "sistema_ts",
+      "name": "SistemaTS / Tessera Sanitaria",
+      "category": "pa",
+      "auth_mode": "strict_2fa",
+      "domains": ["sistemats1.sanita.finanze.it", "sistemats.it"],
+      "aliases": ["sistemats", "sistema ts", "tessera sanitaria"],
+      "login_url": "https://sistemats1.sanita.finanze.it/",
+      "notes": "Portale fiscale sanitario con SPID/CIE/CNS o OTP obbligatorio."
+    },
+    {
+      "id": "registro_imprese",
+      "name": "Registro Imprese / Telemaco / Impresa Italia",
+      "category": "pa",
+      "auth_mode": "strict_2fa",
+      "domains": ["registroimprese.it", "telemaco.infocamere.it", "impresa.italia.it"],
+      "aliases": ["registro imprese", "telemaco", "infocamere", "impresa italia"],
+      "login_url": "https://impresa.italia.it/",
+      "notes": "Accesso SPID/CIE/CNS."
+    },
+    {
+      "id": "pagopa_io",
+      "name": "PagoPA / App IO",
+      "category": "pa",
+      "auth_mode": "strict_2fa",
+      "domains": ["pagopa.gov.it", "io.italia.it"],
+      "aliases": ["pagopa", "app io"],
+      "login_url": "https://www.pagopa.gov.it/",
+      "notes": "Accesso SPID/CIE."
+    },
+    {
+      "id": "anpr",
+      "name": "ANPR",
+      "category": "pa",
+      "auth_mode": "strict_2fa",
+      "domains": ["anpr.interno.it"],
+      "aliases": ["anpr", "anagrafe nazionale"],
+      "login_url": "https://www.anagrafenazionale.interno.it/",
+      "notes": "Accesso SPID/CIE."
+    },
+    {
+      "id": "spid_cie_idp",
+      "name": "SPID / CIE Identity Provider",
+      "category": "pa",
+      "auth_mode": "strict_2fa",
+      "domains": [
+        "spid.gov.it",
+        "entra.cie.interno.gov.it",
+        "id.lepida.it",
+        "loginspid.aruba.it",
+        "identity.infocert.it",
+        "sielteid.it",
+        "id.tim.it"
+      ],
+      "aliases": ["spid", "cie", "lepida id", "sielteid", "tim id"],
+      "login_url": "https://www.spid.gov.it/",
+      "notes": "Identity provider SPID/CIE con conferma obbligatoria su smartphone."
+    },
+    {
+      "id": "fatture_in_cloud",
+      "name": "Fatture in Cloud",
+      "category": "invoicing",
+      "auth_mode": "optional_2fa",
+      "domains": ["fattureincloud.it", "secure.fattureincloud.it"],
+      "aliases": ["fatture in cloud", "fic"],
+      "login_url": "https://secure.fattureincloud.it/",
+      "notes": "2FA opzionale/ricorda dispositivo: dopo il login una tantum resta attivo in background."
+    },
+    {
+      "id": "aruba_fatturazione",
+      "name": "Aruba Fatturazione Elettronica",
+      "category": "invoicing",
+      "auth_mode": "optional_2fa",
+      "domains": ["fatturazioneelettronica.aruba.it"],
+      "aliases": ["aruba fatturazione", "fatturazione elettronica aruba"],
+      "login_url": "https://fatturazioneelettronica.aruba.it/",
+      "notes": "2FA configurabile con 'Ricorda questo dispositivo': ottimo in background dopo primo accesso."
+    },
+    {
+      "id": "aruba_webmail_pec",
+      "name": "Aruba Webmail / PEC",
+      "category": "email",
+      "auth_mode": "optional_2fa",
+      "domains": ["webmail.aruba.it", "webmail.pec.it"],
+      "aliases": ["webmail aruba", "pec aruba"],
+      "login_url": "https://webmail.aruba.it/",
+      "notes": "2FA opzionale/ricorda dispositivo."
+    },
+    {
+      "id": "teamsystem_digital",
+      "name": "TeamSystem Digital",
+      "category": "invoicing",
+      "auth_mode": "optional_2fa",
+      "domains": ["teamsystem.com", "digital.teamsystem.com"],
+      "aliases": ["teamsystem", "teamsystem digital", "ts digital"],
+      "login_url": "https://digital.teamsystem.com/",
+      "notes": "Gestionale cloud con 2FA opzionale/ricorda dispositivo."
+    },
+    {
+      "id": "zucchetti_digital",
+      "name": "Zucchetti Digital Hub / Infinity",
+      "category": "invoicing",
+      "auth_mode": "optional_2fa",
+      "domains": ["zucchetti.it", "digitalhub.zucchetti.it"],
+      "aliases": ["zucchetti", "digital hub", "zucchetti infinity"],
+      "login_url": "https://digitalhub.zucchetti.it/",
+      "notes": "2FA configurabile; sessione persistente dopo login una tantum."
+    },
+    {
+      "id": "legalmail_infocert",
+      "name": "Legalmail / InfoCert",
+      "category": "email",
+      "auth_mode": "optional_2fa",
+      "domains": ["webmail.legalmail.it", "infocert.it"],
+      "aliases": ["legalmail", "infocert"],
+      "login_url": "https://webmail.legalmail.it/",
+      "notes": "2FA opzionale con dispositivo attendibile."
+    },
+    {
+      "id": "namirial",
+      "name": "Namirial",
+      "category": "invoicing",
+      "auth_mode": "optional_2fa",
+      "domains": ["namirial.it"],
+      "aliases": ["namirial"],
+      "login_url": "https://www.namirial.it/",
+      "notes": "2FA configurabile (esclusa firma remota OTP)."
+    },
+    {
+      "id": "sibill",
+      "name": "Sibill",
+      "category": "invoicing",
+      "auth_mode": "optional_2fa",
+      "domains": ["sibill.com", "app.sibill.com"],
+      "aliases": ["sibill"],
+      "login_url": "https://app.sibill.com/",
+      "notes": "Tesoreria e fatture con sessione persistente e 2FA opzionale."
+    },
+    {
+      "id": "fiscozen",
+      "name": "Fiscozen",
+      "category": "invoicing",
+      "auth_mode": "optional_2fa",
+      "domains": ["fiscozen.it", "app.fiscozen.it"],
+      "aliases": ["fiscozen"],
+      "login_url": "https://app.fiscozen.it/",
+      "notes": "Gestionale partite IVA con sessione persistente."
+    },
+    {
+      "id": "google_workspace",
+      "name": "Google Workspace (Gmail / Drive / Docs / Calendar / Keep)",
+      "category": "productivity",
+      "auth_mode": "optional_2fa",
+      "domains": [
+        "mail.google.com",
+        "drive.google.com",
+        "docs.google.com",
+        "calendar.google.com",
+        "keep.google.com",
+        "accounts.google.com"
+      ],
+      "aliases": ["gmail", "google drive", "google docs", "google sheets", "google keep", "google calendar"],
+      "login_url": "https://mail.google.com/",
+      "notes": "2FA con 'Ricorda dispositivo': una volta loggato resta connesso a lungo."
+    },
+    {
+      "id": "microsoft_365",
+      "name": "Microsoft 365 (Outlook / OneDrive / Teams Web)",
+      "category": "productivity",
+      "auth_mode": "optional_2fa",
+      "domains": [
+        "outlook.office.com",
+        "outlook.live.com",
+        "onedrive.live.com",
+        "teams.microsoft.com",
+        "office.com"
+      ],
+      "aliases": ["outlook web", "microsoft 365", "office 365", "onedrive", "teams web"],
+      "login_url": "https://outlook.office.com/",
+      "notes": "2FA con 'Mantieni l'accesso': sessione persistente dopo il primo login."
+    },
+    {
+      "id": "whatsapp_web",
+      "name": "WhatsApp Web",
+      "category": "messaging",
+      "auth_mode": "optional_2fa",
+      "domains": ["web.whatsapp.com"],
+      "aliases": ["whatsapp", "whatsapp web"],
+      "login_url": "https://web.whatsapp.com/",
+      "notes": "QR una tantum: resta connesso in background per mesi."
+    },
+    {
+      "id": "telegram_web",
+      "name": "Telegram Web",
+      "category": "messaging",
+      "auth_mode": "optional_2fa",
+      "domains": ["web.telegram.org"],
+      "aliases": ["telegram", "telegram web"],
+      "login_url": "https://web.telegram.org/",
+      "notes": "QR/OTP una tantum: resta connesso in background."
+    },
+    {
+      "id": "slack",
+      "name": "Slack",
+      "category": "messaging",
+      "auth_mode": "optional_2fa",
+      "domains": ["app.slack.com", "slack.com"],
+      "aliases": ["slack"],
+      "login_url": "https://app.slack.com/",
+      "notes": "Sessione persistente con 2FA opzionale."
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "category": "dev",
+      "auth_mode": "optional_2fa",
+      "domains": ["github.com"],
+      "aliases": ["github"],
+      "login_url": "https://github.com/login",
+      "notes": "Sessione persistente dopo login 2FA una tantum."
+    },
+    {
+      "id": "gitlab",
+      "name": "GitLab",
+      "category": "dev",
+      "auth_mode": "optional_2fa",
+      "domains": ["gitlab.com"],
+      "aliases": ["gitlab"],
+      "login_url": "https://gitlab.com/users/sign_in",
+      "notes": "Sessione persistente con 2FA opzionale."
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare",
+      "category": "cloud",
+      "auth_mode": "optional_2fa",
+      "domains": ["dash.cloudflare.com"],
+      "aliases": ["cloudflare"],
+      "login_url": "https://dash.cloudflare.com/",
+      "notes": "2FA opzionale con dispositivo attendibile."
+    },
+    {
+      "id": "vercel",
+      "name": "Vercel",
+      "category": "cloud",
+      "auth_mode": "optional_2fa",
+      "domains": ["vercel.com"],
+      "aliases": ["vercel"],
+      "login_url": "https://vercel.com/login",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "aws_console",
+      "name": "AWS Console",
+      "category": "cloud",
+      "auth_mode": "optional_2fa",
+      "domains": ["console.aws.amazon.com"],
+      "aliases": ["aws", "aws console"],
+      "login_url": "https://console.aws.amazon.com/",
+      "notes": "2FA configurabile."
+    },
+    {
+      "id": "stripe_dashboard",
+      "name": "Stripe Dashboard",
+      "category": "ecommerce",
+      "auth_mode": "optional_2fa",
+      "domains": ["dashboard.stripe.com"],
+      "aliases": ["stripe", "stripe dashboard"],
+      "login_url": "https://dashboard.stripe.com/",
+      "notes": "2FA con 'Ricorda questo dispositivo' persistente."
+    },
+    {
+      "id": "shopify",
+      "name": "Shopify Admin",
+      "category": "ecommerce",
+      "auth_mode": "optional_2fa",
+      "domains": ["admin.shopify.com"],
+      "aliases": ["shopify", "shopify admin"],
+      "login_url": "https://admin.shopify.com/",
+      "notes": "2FA opzionale con dispositivo attendibile."
+    },
+    {
+      "id": "meta_business",
+      "name": "Meta Business Suite",
+      "category": "marketing",
+      "auth_mode": "optional_2fa",
+      "domains": ["business.facebook.com"],
+      "aliases": ["meta business", "meta business suite", "facebook business"],
+      "login_url": "https://business.facebook.com/",
+      "notes": "2FA con browser attendibile persistente."
+    },
+    {
+      "id": "linkedin",
+      "name": "LinkedIn",
+      "category": "marketing",
+      "auth_mode": "optional_2fa",
+      "domains": ["linkedin.com"],
+      "aliases": ["linkedin"],
+      "login_url": "https://www.linkedin.com/login",
+      "notes": "Sessione persistente con 2FA opzionale."
+    },
+    {
+      "id": "amazon_seller",
+      "name": "Amazon Seller Central",
+      "category": "ecommerce",
+      "auth_mode": "optional_2fa",
+      "domains": ["sellercentral.amazon.it", "sellercentral.amazon.com"],
+      "aliases": ["amazon seller", "seller central"],
+      "login_url": "https://sellercentral.amazon.it/",
+      "notes": "2FA con opzione 'Non richiedere OTP su questo browser'."
+    },
+    {
+      "id": "ebay_seller",
+      "name": "eBay Seller Hub",
+      "category": "ecommerce",
+      "auth_mode": "optional_2fa",
+      "domains": ["ebay.it", "ebay.com"],
+      "aliases": ["ebay", "ebay seller"],
+      "login_url": "https://www.ebay.it/",
+      "notes": "Sessione persistente con 2FA opzionale."
+    },
+    {
+      "id": "booking_extranet",
+      "name": "Booking.com Extranet",
+      "category": "hospitality",
+      "auth_mode": "optional_2fa",
+      "domains": ["admin.booking.com"],
+      "aliases": ["booking extranet", "admin booking"],
+      "login_url": "https://admin.booking.com/",
+      "notes": "2FA con dispositivo attendibile."
+    },
+    {
+      "id": "airbnb_host",
+      "name": "Airbnb Host",
+      "category": "hospitality",
+      "auth_mode": "optional_2fa",
+      "domains": ["airbnb.it", "airbnb.com"],
+      "aliases": ["airbnb", "airbnb host"],
+      "login_url": "https://www.airbnb.it/hosting",
+      "notes": "Sessione persistente dopo verifica una tantum."
+    },
+    {
+      "id": "hubspot",
+      "name": "HubSpot",
+      "category": "crm",
+      "auth_mode": "optional_2fa",
+      "domains": ["app.hubspot.com"],
+      "aliases": ["hubspot"],
+      "login_url": "https://app.hubspot.com/",
+      "notes": "2FA con 'Ricorda dispositivo' (30 giorni)."
+    },
+    {
+      "id": "salesforce",
+      "name": "Salesforce",
+      "category": "crm",
+      "auth_mode": "optional_2fa",
+      "domains": ["salesforce.com", "force.com"],
+      "aliases": ["salesforce"],
+      "login_url": "https://login.salesforce.com/",
+      "notes": "2FA con dispositivo attendibile."
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "category": "productivity",
+      "auth_mode": "optional_2fa",
+      "domains": ["notion.so"],
+      "aliases": ["notion"],
+      "login_url": "https://www.notion.so/login",
+      "notes": "Sessione persistente con 2FA opzionale."
+    },
+    {
+      "id": "canva",
+      "name": "Canva",
+      "category": "design",
+      "auth_mode": "optional_2fa",
+      "domains": ["canva.com"],
+      "aliases": ["canva"],
+      "login_url": "https://www.canva.com/",
+      "notes": "Sessione persistente con 2FA opzionale."
+    },
+    {
+      "id": "figma",
+      "name": "Figma",
+      "category": "design",
+      "auth_mode": "optional_2fa",
+      "domains": ["figma.com"],
+      "aliases": ["figma"],
+      "login_url": "https://www.figma.com/",
+      "notes": "Sessione persistente con 2FA opzionale."
+    },
+    {
+      "id": "dropbox",
+      "name": "Dropbox",
+      "category": "storage",
+      "auth_mode": "optional_2fa",
+      "domains": ["dropbox.com"],
+      "aliases": ["dropbox"],
+      "login_url": "https://www.dropbox.com/login",
+      "notes": "Sessione persistente con 2FA opzionale."
+    },
+    {
+      "id": "register_it",
+      "name": "Register.it",
+      "category": "hosting",
+      "auth_mode": "optional_2fa",
+      "domains": ["register.it"],
+      "aliases": ["register", "register.it"],
+      "login_url": "https://controlpanel.register.it/",
+      "notes": "2FA opzionale."
+    },
+    {
+      "id": "fattura24",
+      "name": "Fattura24",
+      "category": "invoicing",
+      "auth_mode": "persistent",
+      "domains": ["fattura24.com", "app.fattura24.com"],
+      "aliases": ["fattura24", "fattura 24"],
+      "login_url": "https://www.app.fattura24.com/",
+      "notes": "Sessione persistente ideale per lavoro in background."
+    },
+    {
+      "id": "danea_cloud",
+      "name": "Danea Cloud",
+      "category": "invoicing",
+      "auth_mode": "persistent",
+      "domains": ["danea.it"],
+      "aliases": ["danea", "danea cloud"],
+      "login_url": "https://www.danea.it/",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "contabilita_in_cloud",
+      "name": "Contabilità in Cloud",
+      "category": "invoicing",
+      "auth_mode": "persistent",
+      "domains": ["contabilitaincloud.it"],
+      "aliases": ["contabilità in cloud", "contabilita in cloud"],
+      "login_url": "https://www.contabilitaincloud.it/",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "odoo",
+      "name": "Odoo",
+      "category": "erp",
+      "auth_mode": "persistent",
+      "domains": ["odoo.com"],
+      "aliases": ["odoo"],
+      "login_url": "https://www.odoo.com/web/login",
+      "notes": "ERP/CRM con sessione persistente."
+    },
+    {
+      "id": "trello",
+      "name": "Trello",
+      "category": "productivity",
+      "auth_mode": "persistent",
+      "domains": ["trello.com"],
+      "aliases": ["trello"],
+      "login_url": "https://trello.com/login",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "asana",
+      "name": "Asana",
+      "category": "productivity",
+      "auth_mode": "persistent",
+      "domains": ["app.asana.com"],
+      "aliases": ["asana"],
+      "login_url": "https://app.asana.com/",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "monday",
+      "name": "Monday.com",
+      "category": "productivity",
+      "auth_mode": "persistent",
+      "domains": ["monday.com"],
+      "aliases": ["monday", "monday.com"],
+      "login_url": "https://monday.com/",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "clickup",
+      "name": "ClickUp",
+      "category": "productivity",
+      "auth_mode": "persistent",
+      "domains": ["app.clickup.com"],
+      "aliases": ["clickup"],
+      "login_url": "https://app.clickup.com/",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "pipedrive",
+      "name": "Pipedrive",
+      "category": "crm",
+      "auth_mode": "persistent",
+      "domains": ["pipedrive.com"],
+      "aliases": ["pipedrive"],
+      "login_url": "https://app.pipedrive.com/",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "mailchimp",
+      "name": "Mailchimp",
+      "category": "marketing",
+      "auth_mode": "persistent",
+      "domains": ["mailchimp.com"],
+      "aliases": ["mailchimp"],
+      "login_url": "https://login.mailchimp.com/",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "brevo",
+      "name": "Brevo",
+      "category": "marketing",
+      "auth_mode": "persistent",
+      "domains": ["app.brevo.com", "brevo.com"],
+      "aliases": ["brevo", "sendinblue"],
+      "login_url": "https://app.brevo.com/",
+      "notes": "Sessione persistente."
+    },
+    {
+      "id": "wordpress_admin",
+      "name": "WordPress / WooCommerce Admin",
+      "category": "ecommerce",
+      "auth_mode": "persistent",
+      "domains": ["wp-admin"],
+      "aliases": ["wordpress", "woocommerce", "wp-admin"],
+      "login_url": "",
+      "notes": "Pannello WordPress/WooCommerce con sessione persistente."
+    },
+    {
+      "id": "prestashop",
+      "name": "PrestaShop",
+      "category": "ecommerce",
+      "auth_mode": "persistent",
+      "domains": ["prestashop.com"],
+      "aliases": ["prestashop"],
+      "login_url": "",
+      "notes": "Back-office e-commerce con sessione persistente."
+    },
+    {
+      "id": "kross_booking",
+      "name": "Kross Booking",
+      "category": "hospitality",
+      "auth_mode": "persistent",
+      "domains": ["krossbooking.com"],
+      "aliases": ["kross", "kross booking", "krossbooking"],
+      "login_url": "https://app.krossbooking.com/",
+      "notes": "PMS affitti brevi con sessione persistente."
+    },
+    {
+      "id": "miodottore",
+      "name": "MioDottore",
+      "category": "healthcare",
+      "auth_mode": "persistent",
+      "domains": ["miodottore.it", "pro.miodottore.it"],
+      "aliases": ["miodottore", "mio dottore"],
+      "login_url": "https://pro.miodottore.it/",
+      "notes": "Agenda studio medico con sessione persistente."
+    },
+    {
+      "id": "brt",
+      "name": "BRT Corriere Espresso",
+      "category": "logistics",
+      "auth_mode": "persistent",
+      "domains": ["brt.it", "vas.brt.it"],
+      "aliases": ["brt", "bartolini"],
+      "login_url": "https://vas.brt.it/",
+      "notes": "Portale spedizioni con sessione persistente."
+    },
+    {
+      "id": "gls",
+      "name": "GLS Italy",
+      "category": "logistics",
+      "auth_mode": "persistent",
+      "domains": ["gls-italy.com"],
+      "aliases": ["gls", "gls italy"],
+      "login_url": "https://www.gls-italy.com/",
+      "notes": "Portale spedizioni con sessione persistente."
+    },
+    {
+      "id": "dhl",
+      "name": "MyDHL+",
+      "category": "logistics",
+      "auth_mode": "persistent",
+      "domains": ["mydhl.express.dhl"],
+      "aliases": ["dhl", "mydhl"],
+      "login_url": "https://mydhl.express.dhl/",
+      "notes": "Portale spedizioni con sessione persistente."
+    },
+    {
+      "id": "ups",
+      "name": "UPS",
+      "category": "logistics",
+      "auth_mode": "persistent",
+      "domains": ["ups.com"],
+      "aliases": ["ups"],
+      "login_url": "https://www.ups.com/",
+      "notes": "Portale spedizioni con sessione persistente."
+    },
+    {
+      "id": "poste_delivery_business",
+      "name": "Poste Delivery Business",
+      "category": "logistics",
+      "auth_mode": "persistent",
+      "domains": ["postedeliverybusiness.it"],
+      "aliases": ["poste delivery business", "sda"],
+      "login_url": "https://www.postedeliverybusiness.it/",
+      "notes": "Portale spedizioni aziendali con sessione persistente."
+    },
+    {
+      "id": "expedia_partner",
+      "name": "Expedia Partner Central",
+      "category": "hospitality",
+      "auth_mode": "persistent",
+      "domains": ["apps.expediapartnercentral.com"],
+      "aliases": ["expedia", "expedia partner"],
+      "login_url": "https://apps.expediapartnercentral.com/",
+      "notes": "Portale strutture ricettive con sessione persistente."
+    },
+    {
+      "id": "subito_pro",
+      "name": "Subito Pro",
+      "category": "ecommerce",
+      "auth_mode": "persistent",
+      "domains": ["subito.it"],
+      "aliases": ["subito", "subito pro"],
+      "login_url": "https://www.subito.it/",
+      "notes": "Sessione persistente."
+    }
+  ]
+}

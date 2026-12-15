@@ -1946,6 +1946,12 @@ Per evitare che Windows 11 mostri un'icona Chrome rossa lampeggiante nella barra
   1. Autenticazione forte (**2FA / OTP / SPID / CIE**) o sessione scaduta;
   2. **Revisione visiva e conferma finale** di una bozza già predisposta prima dell'invio da parte dell'operatore.
 
+#### 13.5.1 Registro Web App (`config/web_apps_registry.json`) & Onboarding Proattivo da Browser Personale
+Per guidare gli utenti non tecnici che aprono gestionali/portali web nel proprio browser personale (Brave, Edge, Chrome, Firefox) invece che in `ChromeBackOffice`, la suite integra un registro Dual-Layer gestito da [`tools/web_apps_registry.py`](../tools/web_apps_registry.py) e consultato automaticamente anche da `cu_observe` (`web_app_background_advice`):
+- **Engine DB (`config/web_apps_registry.json`)**: catalogo curato distribuito a tutti i clienti (`persistent`, `optional_2fa`, `strict_2fa`, euristiche banche/PA e pattern ignorati). Il Manutentore può arricchirlo con `python tools/web_apps_registry.py record --scope engine ...`.
+- **Override & Apprendimento Utente (`<USER_ROOT>/config/web_apps_user.json`)**: memorizza app scoperte sul campo e lo stato per app (`prompted`, `connected`, `stay_personal`) senza mai scrivere nell'Engine (Regola 15).
+- **Flusso `onboard-login`**: per app `persistent`/`optional_2fa`/ignote apre `ChromeBackOffice` sull'URL esatto (`show --url ...`) per un login una tantum; per app `strict_2fa` (home banking, SPID/CIE) si rifiuta di proporre il cambio browser e lascia operare sulla finestra già autenticata con Safe Drafts.
+
 ### 13.6 Configurazione Multi-Azienda
 Per studi professionali o postazioni che gestiscono più aziende/clienti distinti, è possibile affiancare più istanze isolate assegnando porta CDP e directory profilo dedicate (es. Azienda A su **`:9223`** con `ChromeBackOffice`, Azienda B su **`:9224`** con `ChromeBackOffice_<azienda>`), evitando qualsiasi sovrapposizione di cookie o sessioni tra società diverse.
 
