@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime
 import email
 import email.header
 import email.utils
@@ -32,6 +33,7 @@ import quopri
 import re
 import shlex
 import smtplib
+import socket
 import ssl
 import sys
 import time
@@ -715,6 +717,52 @@ def _build_imap_search_string(query: str) -> str:
     return f'TEXT "{escaped}"'
 
 
+_IMAP_MONTHS_EN = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_IMAP_DATE_OR_UID_TOKENS = frozenset({"SINCE", "SENTSINCE", "BEFORE", "SENTBEFORE", "ON", "UID"})
+_IMAP_FULLTEXT_TOKENS = frozenset({"TEXT", "BODY"})
+
+
+def _format_imap_since_date(days: int, ref_date: Optional[datetime.date] = None) -> str:
+    """Formatta la data IMAP DD-Mon-YYYY in inglese ASCII (indipendente dal locale OS)."""
+    base = ref_date or datetime.date.today()
+    target = base - datetime.timedelta(days=max(0, int(days)))
+    return f"{target.day:02d}-{_IMAP_MONTHS_EN[target.month - 1]}-{target.year:04d}"
+
+
+def _has_date_or_uid_filter(criteria: List[str]) -> bool:
+    return any(str(tok).upper() in _IMAP_DATE_OR_UID_TOKENS for tok in criteria)
+
+
+def _is_unbounded_fulltext_query(criteria: List[str]) -> bool:
+    """True se la query contiene TEXT/BODY senza filtri temporali (SINCE/ON/BEFORE/UID)."""
+    has_ft = any(str(tok).upper() in _IMAP_FULLTEXT_TOKENS for tok in criteria)
+    return has_ft and not _has_date_or_uid_filter(criteria)
+
+
+def _extract_fulltext_term(criteria: List[str]) -> Optional[str]:
+    for idx, tok in enumerate(criteria):
+        if str(tok).upper() in _IMAP_FULLTEXT_TOKENS and idx + 1 < len(criteria):
+            term = str(criteria[idx + 1]).strip()
+            if term:
+                return term
+    return None
+
+
+def _inject_since_days(criteria: List[str], days: int, ref_date: Optional[datetime.date] = None) -> List[str]:
+    if days <= 0 or _has_date_or_uid_filter(criteria):
+        return list(criteria)
+    return ["SINCE", _format_imap_since_date(days, ref_date=ref_date)] + list(criteria)
+
+
+def _inject_since_days_str(query_str: str, days: int, ref_date: Optional[datetime.date] = None) -> str:
+    if days <= 0:
+        return query_str
+    tokens = _build_imap_search_tokens(query_str)
+    if _has_date_or_uid_filter(tokens):
+        return query_str
+    return f"SINCE {_format_imap_since_date(days, ref_date=ref_date)} {query_str}"
+
+
 def _pick_special_folder(
     folders: List[Dict[str, Any]],
     configured_folder: Optional[str],
@@ -1295,7 +1343,13 @@ class MailTransport:
     def find_sent_folder(self, configured_folder: Optional[str] = None) -> str:
         return find_sent_folder(self, configured_folder=configured_folder or self.cfg.get("sent_folder"))
 
-    def search(self, folder: str = "INBOX", query: str = "ALL", limit: int = 10) -> Tuple[str, List[Dict[str, Any]]]:
+    def search(
+        self,
+        folder: str = "INBOX",
+        query: str = "ALL",
+        limit: int = 10,
+        days: Optional[int] = None,
+    ) -> Tuple[str, List[Dict[str, Any]]]:
         raise NotImplementedError
 
     def fetch_raw(self, uid: str, folder: str = "INBOX", mark_seen: bool = False) -> Tuple[str, bytes, Dict[str, Any]]:
@@ -1456,18 +1510,59 @@ class DirectImapSmtpTransport(MailTransport):
         ascii_criteria = [tok.encode("ascii", errors="ignore").decode("ascii") or "ALL" for tok in criteria]
         return imap.uid("SEARCH", None, *ascii_criteria)
 
-    def search(self, folder: str = "INBOX", query: str = "ALL", limit: int = 10) -> Tuple[str, List[Dict[str, Any]]]:
+    def search(
+        self,
+        folder: str = "INBOX",
+        query: str = "ALL",
+        limit: int = 10,
+        days: Optional[int] = None,
+    ) -> Tuple[str, List[Dict[str, Any]]]:
         imap, _ = self._open_imap()
         selected = False
+        orig_timeout = None
         try:
+            sock = getattr(imap, "sock", None)
+            if sock is not None and hasattr(sock, "gettimeout"):
+                orig_timeout = sock.gettimeout()
             actual_folder = select_folder(imap, folder=folder, readonly=True)
             selected = True
             criteria = _build_imap_search_tokens(query)
-            status, data = self._uid_search(imap, criteria)
-            if status != "OK" or not data or not data[0]:
-                return actual_folder, []
 
-            raw_uids = data[0].split()
+            def _run_search_with_timeout(crit: List[str], sec: Optional[float] = None) -> List[bytes]:
+                if sec is not None and sock is not None and hasattr(sock, "settimeout"):
+                    sock.settimeout(sec)
+                try:
+                    st, dt = self._uid_search(imap, crit)
+                    if st == "OK" and dt and dt[0]:
+                        return dt[0].split()
+                    return []
+                except (socket.timeout, TimeoutError):
+                    return []
+
+            raw_uids: List[bytes] = []
+            if days is not None and int(days) > 0:
+                raw_uids = _run_search_with_timeout(_inject_since_days(criteria, int(days)))
+            elif days is None and _is_unbounded_fulltext_query(criteria):
+                # Ricerca progressiva anti-hang su IMAP:
+                # 1) Ultimi 30gg (veloce su caselle grandi)
+                raw_uids = _run_search_with_timeout(_inject_since_days(criteria, 30), sec=12.0)
+                # 2) Fallback rapido su indici header (SUBJECT / FROM) su tutta la casella
+                if not raw_uids:
+                    ft_term = _extract_fulltext_term(criteria)
+                    if ft_term:
+                        raw_uids = _run_search_with_timeout(["OR", "SUBJECT", ft_term, "FROM", ft_term], sec=12.0)
+                # 3) Fallback full-text ultimi 180gg con timeout protetto
+                if not raw_uids:
+                    raw_uids = _run_search_with_timeout(_inject_since_days(criteria, 180), sec=15.0)
+            else:
+                raw_uids = _run_search_with_timeout(criteria)
+
+            if orig_timeout is not None and sock is not None and hasattr(sock, "settimeout"):
+                try:
+                    sock.settimeout(orig_timeout)
+                except Exception:
+                    pass
+
             if not raw_uids:
                 return actual_folder, []
 
@@ -1853,37 +1948,62 @@ class CloudflareWorkerTransport(MailTransport):
             if isinstance(f, dict)
         ]
 
-    def search(self, folder: str = "INBOX", query: str = "ALL", limit: int = 10) -> Tuple[str, List[Dict[str, Any]]]:
-        payload = self._imap_creds_payload()
-        payload.update({
-            "folder": folder,
-            "query": _build_imap_search_string(query),
-            "limit": int(limit),
-        })
-        resp = self._post("imap_search", payload)
-        actual_folder = str(resp.get("folder") or folder)
-        self.last_search_uidvalidity = str(resp.get("uidvalidity") or "")
-        results: List[Dict[str, Any]] = []
-        for item in resp.get("messages") or []:
-            uid_s = str(item.get("uid", ""))
-            hdr_b64 = item.get("headers_base64") or ""
-            hdr_bytes = base64.b64decode(hdr_b64) if hdr_b64 else b""
-            hdr_msg = email.message_from_bytes(hdr_bytes, policy=policy.default)
-            results.append({
-                "id": uid_s,
-                "uid": uid_s,
-                "account": self.account_name,
-                "folder": actual_folder,
-                "flags": list(item.get("flags") or []),
-                "size": int(item.get("size") or 0),
-                "from": str(hdr_msg.get("From", "")),
-                "to": str(hdr_msg.get("To", "")),
-                "date": str(hdr_msg.get("Date", "")),
-                "subject": str(hdr_msg.get("Subject", "(Nessun oggetto)")),
-                "message_id": str(hdr_msg.get("Message-ID", "")),
-                "in_reply_to": str(hdr_msg.get("In-Reply-To", "")).strip(),
+    def search(
+        self,
+        folder: str = "INBOX",
+        query: str = "ALL",
+        limit: int = 10,
+        days: Optional[int] = None,
+    ) -> Tuple[str, List[Dict[str, Any]]]:
+        base_q = _build_imap_search_string(query)
+        criteria = _build_imap_search_tokens(query)
+
+        def _query_worker(q_str: str) -> Tuple[str, List[Dict[str, Any]]]:
+            payload = self._imap_creds_payload()
+            payload.update({
+                "folder": folder,
+                "query": q_str,
+                "limit": int(limit),
             })
-        return actual_folder, results
+            resp = self._post("imap_search", payload)
+            act_folder = str(resp.get("folder") or folder)
+            self.last_search_uidvalidity = str(resp.get("uidvalidity") or "")
+            items: List[Dict[str, Any]] = []
+            for item in resp.get("messages") or []:
+                uid_s = str(item.get("uid", ""))
+                hdr_b64 = item.get("headers_base64") or ""
+                hdr_bytes = base64.b64decode(hdr_b64) if hdr_b64 else b""
+                hdr_msg = email.message_from_bytes(hdr_bytes, policy=policy.default)
+                items.append({
+                    "id": uid_s,
+                    "uid": uid_s,
+                    "account": self.account_name,
+                    "folder": act_folder,
+                    "flags": list(item.get("flags") or []),
+                    "size": int(item.get("size") or 0),
+                    "from": str(hdr_msg.get("From", "")),
+                    "to": str(hdr_msg.get("To", "")),
+                    "date": str(hdr_msg.get("Date", "")),
+                    "subject": str(hdr_msg.get("Subject", "(Nessun oggetto)")),
+                    "message_id": str(hdr_msg.get("Message-ID", "")),
+                    "in_reply_to": str(hdr_msg.get("In-Reply-To", "")).strip(),
+                })
+            return act_folder, items
+
+        if days is not None and int(days) > 0:
+            return _query_worker(_inject_since_days_str(base_q, int(days)))
+        if days is None and _is_unbounded_fulltext_query(criteria):
+            act_f, res = _query_worker(_inject_since_days_str(base_q, 30))
+            if res:
+                return act_f, res
+            ft_term = _extract_fulltext_term(criteria)
+            if ft_term:
+                esc = ft_term.replace("\\", "\\\\").replace('"', '\\"')
+                act_f, res = _query_worker(f'OR SUBJECT "{esc}" FROM "{esc}"')
+                if res:
+                    return act_f, res
+            return _query_worker(_inject_since_days_str(base_q, 180))
+        return _query_worker(base_q)
 
     def fetch_bodystructure(self, uid: str, folder: str = "INBOX") -> Optional[Dict[str, Any]]:
         payload = self._imap_creds_payload()
@@ -2437,10 +2557,11 @@ def search_emails(
     query: str = "ALL",
     limit: int = 10,
     transport_mode: Optional[str] = None,
+    days: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Cerca email via transport attivo (Direct UID o Worker) senza alterare i flag."""
     _resolved, _cfg, transport = get_transport(account_name, transport_override=transport_mode)
-    _actual_folder, messages = transport.search(folder=folder, query=query, limit=limit)
+    _actual_folder, messages = transport.search(folder=folder, query=query, limit=limit, days=days)
     return messages
 
 
@@ -3067,6 +3188,12 @@ def main() -> None:
     sub_search.add_argument("--folder", default="INBOX", help="Cartella IMAP (default: INBOX)")
     sub_search.add_argument("--query", default="ALL", help="Criterio di ricerca IMAP o testo libero (default: ALL)")
     sub_search.add_argument("--limit", type=int, default=10, help="Numero massimo di messaggi (default: 10)")
+    sub_search.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="Limita la ricerca agli ultimi N giorni (0 disabilita la finestra progressiva anti-hang su TEXT/BODY)",
+    )
     sub_search.add_argument("--json", action="store_true", help="Output in formato JSON")
 
     # read
@@ -3252,6 +3379,7 @@ def main() -> None:
                 query=args.query,
                 limit=args.limit,
                 transport_mode=effective_transport,
+                days=args.days,
             )
             if args.json:
                 print(json.dumps(results, indent=2, ensure_ascii=False))

@@ -1879,11 +1879,11 @@ Per automatizzare portali web aziendali (gestionali cloud, portali fornitori, ba
 Il gestore deterministico [`tools/chrome_backoffice.py`](../tools/chrome_backoffice.py) controlla l'intero ciclo di vita dell'istanza:
 
 ```powershell
-# Avvio standard in background (default --minimized + flag anti-throttling + --mute-audio + CDP :9223)
+# Avvio standard invisibile (default --hidden: SW_HIDE + WS_EX_TOOLWINDOW + anti-throttling + --mute-audio + CDP :9223)
 python tools/chrome_backoffice.py start
 
-# Avvio silenzioso invisibile (SW_HIDE + WS_EX_TOOLWINDOW, zero icona taskbar/flash) e nascondimento a caldo
-python tools/chrome_backoffice.py start --hidden
+# Avvio minimizzato in taskbar (opt-in) e nascondimento a caldo
+python tools/chrome_backoffice.py start --minimized
 python tools/chrome_backoffice.py hide [--if-offscreen] [--idle-stop 10 --armed-by <nome_tool>]
 
 # Timer esterno di chiusura automatica per inattività (Task Scheduler one-shot, 0 MB RAM, solo se hidden)
@@ -1915,7 +1915,7 @@ python tools/chrome_backoffice.py create-shortcut
   ```javascript
   const browser = await chromium.connectOverCDP("http://127.0.0.1:9223");
   ```
-- **Script One-Shot in `scratch/`**: importano Playwright dal runtime isolato (`%USERPROFILE%\.antigravity-tools\node_modules\playwright`, mai in `package.json`) e terminano con `process.exit(0)` senza chiudere Chrome, lasciando la tab aperta in caso di escalation `show`.
+- **Script One-Shot in `scratch/` & Helper Canonico (`tools/cdp_helper.cjs`)**: usa **`const { connectHiddenPage } = require('./tools/cdp_helper.cjs')`** (carica Playwright da `%USERPROFILE%\.antigravity-tools\node_modules\playwright`, riusa tab o usa `Target.createTarget({ background: true })`, mai `context.newPage()`/`bringToFront()`, e in `finally` chiama `await release({ idleStopMinutes: 10 })` + `process.exit(0)`).
 - **Aggancio Diretto `chrome-devtools-mcp`**: per esplorare o fare debug interattivo direttamente sul profilo Back-Office invece che sul Chrome personale, configurare il server MCP con il parametro:
   ```text
   --browserUrl=http://127.0.0.1:9223

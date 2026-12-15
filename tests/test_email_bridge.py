@@ -1966,5 +1966,61 @@ class TestProvisionWorker(unittest.TestCase):
         self.assertIn("Account Cloudflare multipli rilevati", str(ctx_multi.exception))
 
 
+class TestEmailSearchAntiHang(unittest.TestCase):
+    def test_format_imap_since_date_and_inject(self):
+        import datetime as _dt
+        ref = _dt.date(2026, 12, 15)
+        self.assertEqual(email_tool._format_imap_since_date(14, ref_date=ref), "01-Dec-2026")
+        self.assertEqual(email_tool._format_imap_since_date(30, ref_date=ref), "15-Nov-2026")
+
+        crit = email_tool._build_imap_search_tokens('TEXT "Aurora"')
+        self.assertTrue(email_tool._is_unbounded_fulltext_query(crit))
+        self.assertEqual(email_tool._extract_fulltext_term(crit), "Aurora")
+
+        injected = email_tool._inject_since_days(crit, 30, ref_date=ref)
+        self.assertEqual(injected[:2], ["SINCE", "15-Nov-2026"])
+        self.assertFalse(email_tool._is_unbounded_fulltext_query(injected))
+
+        # Query con SINCE gia' presente non viene duplicata
+        with_since = ["SINCE", "01-Dec-2026", "TEXT", "Aurora"]
+        self.assertEqual(email_tool._inject_since_days(with_since, 30, ref_date=ref), with_since)
+
+    def test_progressive_search_hits_30d_then_falls_back_to_headers(self):
+        cfg = {
+            "email": "info@example.com",
+            "username": "info@example.com",
+            "password": "secret",
+            "imap_host": "imap.example.com",
+            "imap_port": 993,
+            "imap_ssl": True,
+        }
+        tr = email_tool.DirectImapSmtpTransport("test_acc", cfg)
+        seen_criteria = []
+
+        fake_imap = MagicMock()
+        fake_imap.sock = MagicMock()
+        fake_imap.sock.gettimeout.return_value = 30.0
+        fake_imap.uid.return_value = ("OK", [])
+
+        def _fake_uid_search(_imap, crit):
+            seen_criteria.append(list(crit))
+            # Pass 1 (SINCE 30gg) vuoto -> Pass 2 (OR SUBJECT FROM) trova UID 42
+            if crit[0] == "OR":
+                return ("OK", [b"42"])
+            return ("OK", [b""])
+
+        with patch.object(tr, "_open_imap", return_value=(fake_imap, cfg)), \
+             patch.object(tr, "_close_imap"), \
+             patch.object(email_tool, "select_folder", return_value="INBOX"), \
+             patch.object(tr, "_uid_search", side_effect=_fake_uid_search):
+            folder, msgs = tr.search(folder="INBOX", query='TEXT "Aurora"', limit=5)
+            self.assertEqual(folder, "INBOX")
+            self.assertEqual(len(seen_criteria), 2)
+            self.assertEqual(seen_criteria[0][0], "SINCE")
+            self.assertEqual(seen_criteria[1], ["OR", "SUBJECT", "Aurora", "FROM", "Aurora"])
+            fake_imap.sock.settimeout.assert_any_call(12.0)
+            fake_imap.sock.settimeout.assert_any_call(30.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

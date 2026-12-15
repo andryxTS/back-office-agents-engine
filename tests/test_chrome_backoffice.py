@@ -249,6 +249,24 @@ class TestChromeBackOffice(unittest.TestCase):
             m_open.assert_not_called()
             self.assertEqual(call_order, [("activate", 9223, "T_DIRECT"), ("show", [9999])])
 
+    def test_cmd_start_defaults_to_hidden_and_respects_minimized(self) -> None:
+        parser = chrome_backoffice.build_parser()
+        args_default = parser.parse_args(["start", "--port", "9223"])
+        args_min = parser.parse_args(["start", "--port", "9223", "--minimized"])
+
+        with patch.object(chrome_backoffice, "cancel_idle_timer"), patch.object(
+            chrome_backoffice, "cdp_get_json", return_value={"Browser": "Chrome/Test", "webSocketDebuggerUrl": "ws://test"}
+        ), patch.object(chrome_backoffice, "get_chrome_pids_for_port", return_value=[]), patch.object(
+            chrome_backoffice, "print_json"
+        ) as m_print:
+            rc_def = chrome_backoffice.cmd_start(args_default)
+            self.assertEqual(rc_def, 0)
+            self.assertEqual(m_print.call_args[0][0]["mode"], "hidden")
+
+            rc_min = chrome_backoffice.cmd_start(args_min)
+            self.assertEqual(rc_min, 0)
+            self.assertEqual(m_print.call_args[0][0]["mode"], "minimized")
+
 
 if __name__ == "__main__":
     unittest.main()

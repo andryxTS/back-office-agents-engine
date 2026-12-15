@@ -6,7 +6,10 @@ description: Guida operativa completa per il coworking collaborativo su Gmail, c
 # Skill: Coworking Collaborativo su Gmail
 
 > [!IMPORTANT]
-> **Setup Iniziale & Provisioning Multi-PC**: Per l'installazione su un nuovo PC, la configurazione iniziale del progetto Google Cloud, la generazione dei token permanenti e il setup dell'infrastruttura locale (Sidecar, Docking, Bridge AHK), fare riferimento alla Master Skill:
+> **Priorità Casella & Plugin Nativo `gmail`**:
+> 1. **NON usare Gmail prima della casella primaria aziendale** se `email_ordinaria.indirizzo_primario` in `profilo_azienda.json` non è `@gmail.com` (interroga sempre prima `email_tool.py`; passa a Gmail solo se il primario dà 0 risultati o su richiesta esplicita).
+> 2. **Plugin nativo `gmail` (Priorità 1 su `@gmail.com`)**: se `list_plugin_accounts` mostra `plugin gmail` connesso, usa direttamente la CLI Go nativa (`gmail readonly search "<query>"`, `gmail readonly read "<query>"`, `gmail mutate create-draft ...` — vedi skill `gmail`), evitando errori `invalid_grant` del vecchio `gmail_token.json`. Usa `gmail_tool.py` solo come fallback legacy.
+> 3. **Setup Iniziale & Provisioning Multi-PC**: Per l'installazione su un nuovo PC, la configurazione iniziale del progetto Google Cloud, la generazione dei token permanenti e il setup dell'infrastruttura locale (Sidecar, Docking, Bridge AHK), fare riferimento alla Master Skill:
 > 👉 [`SKILL_INSTALLAZIONE_BACKOFFICE.md`](./SKILL_INSTALLAZIONE_BACKOFFICE.md)
 
 Questa skill definisce l'architettura tecnica e il flusso operativo per consentire all'agente di interagire in modo rapido, sicuro e trasparente con la casella email (**Gmail** — account `<utente>@gmail.com`), azzerando il rischio di invii accidentali e garantendo la massima continuità operativa senza interruzioni per l'utente.

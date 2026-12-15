@@ -926,6 +926,45 @@ def evaluate_triggers(
 # RENDERING PRO-FORMA PDF (PyMuPDF Story) + .DOCX OPZIONALE
 # ==============================================================================
 
+def resolve_primary_sender_email(profilo: Optional[Dict[str, Any]]) -> str:
+    """
+    Risolve l'indirizzo email mittente primario in modo retrocompatibile:
+      1) account `standard` attivo con `is_default: true` in `canali_comunicazione.email_accounts[]`;
+      2) `canali_comunicazione.email_ordinaria.indirizzo_primario`;
+      3) `canali_comunicazione.email_ordinaria.indirizzo_secondario`.
+    Ignora sempre stringhe vuote o placeholder `[NON CONFIGURATO]`.
+    """
+    def _clean_email(val: Any) -> str:
+        s = str(val or "").strip()
+        if not s or "[NON CONFIGURATO]" in s.upper():
+            return ""
+        return s
+
+    canali = (profilo or {}).get("canali_comunicazione")
+    if not isinstance(canali, dict):
+        return ""
+
+    accounts = canali.get("email_accounts")
+    if isinstance(accounts, list):
+        for acc in accounts:
+            if not isinstance(acc, dict):
+                continue
+            tipo = str(acc.get("tipo") or "standard").strip().lower()
+            stato = str(acc.get("stato") or "CONFIGURATO").strip().upper()
+            if tipo == "standard" and stato != "DISABILITATO" and bool(acc.get("is_default")):
+                cand = _clean_email(acc.get("email"))
+                if cand:
+                    return cand
+
+    email_ord = canali.get("email_ordinaria")
+    if isinstance(email_ord, dict):
+        for key in ("indirizzo_primario", "indirizzo_secondario"):
+            cand = _clean_email(email_ord.get(key))
+            if cand:
+                return cand
+    return ""
+
+
 def _build_proforma_html(
     quote: Dict[str, Any],
     profilo: Dict[str, Any],
@@ -934,8 +973,7 @@ def _build_proforma_html(
     anag = profilo.get("anagrafica") or {}
     iban_list = (profilo.get("coordinate_bancarie") or {}).get("iban_principali") or []
     iban_main = next((i for i in iban_list if i.get("principale")), iban_list[0] if iban_list else {})
-    email_ord = (profilo.get("canali_comunicazione") or {}).get("email_ordinaria") or {}
-    sender_email = email_ord.get("indirizzo_secondario") or email_ord.get("indirizzo_primario") or ""
+    sender_email = resolve_primary_sender_email(profilo)
 
     primary = html_lib.escape(str(config.get("primary_color") or "#1B365D"))
     accent = html_lib.escape(str(config.get("accent_color") or "#2B5B84"))
@@ -1879,8 +1917,7 @@ def _save_or_update_quote(
 
         eml_draft_path: Optional[Path] = None
         imap_result: Optional[Dict[str, Any]] = None
-        email_ord = (profilo.get("canali_comunicazione") or {}).get("email_ordinaria") or {}
-        from_addr = email_ord.get("indirizzo_secondario") or email_ord.get("indirizzo_primario") or ""
+        from_addr = resolve_primary_sender_email(profilo)
         att_list = [pdf_path] if (pdf_path and pdf_path.is_file()) else []
 
         if save_eml and cliente_email:

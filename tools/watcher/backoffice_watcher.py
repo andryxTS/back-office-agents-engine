@@ -4814,8 +4814,7 @@ def cmd_run(
             if quote.get("eml_draft_path") and body_raw:
                 try:
                     profilo = preventivi_engine.load_profilo_azienda(user_root)
-                    email_ord = (profilo.get("canali_comunicazione") or {}).get("email_ordinaria") or {}
-                    from_addr = str(email_ord.get("indirizzo_secondario") or email_ord.get("indirizzo_primario") or "")
+                    from_addr = preventivi_engine.resolve_primary_sender_email(profilo)
                     preventivi_engine.write_unsent_eml(
                         to_addr=to_addr,
                         subject=subject,

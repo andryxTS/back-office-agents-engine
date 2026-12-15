@@ -2894,10 +2894,17 @@ def add_email_account(
         accounts.append(entry)
         action = "added"
 
-    # Sincronizzazione retrocompatibile con campi email_ordinaria / pec (solo se vuoti/placeholder)
+    # Sincronizzazione retrocompatibile con campi email_ordinaria / pec
     if tipo_norm == "standard":
         email_ord = canali.setdefault("email_ordinaria", {})
-        if _is_placeholder(email_ord.get("indirizzo_primario")):
+        prev_primary = email_ord.get("indirizzo_primario")
+        if _is_placeholder(prev_primary) or bool(is_default):
+            if (
+                not _is_placeholder(prev_primary)
+                and str(prev_primary).strip().lower() != email_norm.lower()
+                and _is_placeholder(email_ord.get("indirizzo_secondario"))
+            ):
+                email_ord["indirizzo_secondario"] = str(prev_primary).strip()
             email_ord["indirizzo_primario"] = email_norm
             if _is_placeholder(email_ord.get("tipo")):
                 email_ord["tipo"] = "imap"

@@ -238,6 +238,55 @@ class TestPreventiviAndTodo(unittest.TestCase):
         self.assertTrue(docx_res["ok"])
         self.assertTrue(Path(docx_res["docx_path"]).is_file())
 
+    def test_resolve_primary_sender_email_priority_and_placeholders(self) -> None:
+        # 1. Account standard is_default=True vince anche se indirizzo_primario e' disallineato su Gmail
+        p_default = {
+            "canali_comunicazione": {
+                "email_ordinaria": {
+                    "indirizzo_primario": "vecchio@gmail.com",
+                    "indirizzo_secondario": "altro@azienda.it",
+                },
+                "email_accounts": [
+                    {"alias": "pec1", "email": "pec@pec.it", "tipo": "pec", "is_default": True, "stato": "CONFIGURATO"},
+                    {"alias": "main", "email": "info@azienda.it", "tipo": "standard", "is_default": True, "stato": "CONFIGURATO"},
+                ],
+            }
+        }
+        self.assertEqual(preventivi_engine.resolve_primary_sender_email(p_default), "info@azienda.it")
+
+        # 2. Senza email_accounts: primario vince su secondario [NON CONFIGURATO]
+        p_placeholder = {
+            "canali_comunicazione": {
+                "email_ordinaria": {
+                    "indirizzo_primario": "info@azienda.it",
+                    "indirizzo_secondario": "[NON CONFIGURATO]",
+                }
+            }
+        }
+        self.assertEqual(preventivi_engine.resolve_primary_sender_email(p_placeholder), "info@azienda.it")
+
+        # 3. Senza email_accounts: primario vince su secondario Gmail
+        p_both = {
+            "canali_comunicazione": {
+                "email_ordinaria": {
+                    "indirizzo_primario": "info@azienda.it",
+                    "indirizzo_secondario": "personale@gmail.com",
+                }
+            }
+        }
+        self.assertEqual(preventivi_engine.resolve_primary_sender_email(p_both), "info@azienda.it")
+
+        # 4. Primario [NON CONFIGURATO] -> fallback al secondario valido
+        p_sec_only = {
+            "canali_comunicazione": {
+                "email_ordinaria": {
+                    "indirizzo_primario": "[NON CONFIGURATO]",
+                    "indirizzo_secondario": "fallback@azienda.it",
+                }
+            }
+        }
+        self.assertEqual(preventivi_engine.resolve_primary_sender_email(p_sec_only), "fallback@azienda.it")
+
 
 if __name__ == "__main__":
     unittest.main()

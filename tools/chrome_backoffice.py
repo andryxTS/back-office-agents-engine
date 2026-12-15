@@ -1842,14 +1842,14 @@ def cmd_start(args: argparse.Namespace) -> int:
     idle_stop_min: Optional[float] = getattr(args, "idle_stop", None)
     armed_by: str = str(getattr(args, "armed_by", None) or "start")
     dock_enabled: bool = bool(getattr(args, "dock", True))
-    if args.hidden:
-        mode = "hidden"
+    if args.minimized:
+        mode = "minimized"
     elif args.visible:
         mode = "visible"
     elif args.headless:
         mode = "headless"
     else:
-        mode = "minimized"
+        mode = "hidden"
 
     # Ogni start disarma eventuali timer di inattivita' precedenti
     cancel_idle_timer(profile_dir, port=port, remove_task=False)
@@ -2543,12 +2543,12 @@ def build_parser() -> argparse.ArgumentParser:
     mode_group.add_argument(
         "--minimized",
         action="store_true",
-        help="Avvia Chrome reale minimizzato sulla taskbar senza lampeggio (default).",
+        help="Avvia Chrome reale minimizzato sulla taskbar senza lampeggio.",
     )
     mode_group.add_argument(
         "--hidden",
         action="store_true",
-        help="Avvia Chrome nascosto (SW_HIDE, zero icona sulla taskbar; ripristinabile con show).",
+        help="Avvia Chrome nascosto (SW_HIDE, zero icona sulla taskbar; ripristinabile con show) (default).",
     )
     mode_group.add_argument(
         "--visible",
@@ -2733,7 +2733,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_li.add_argument(
         "--mode",
         choices=("minimized", "hidden", "visible", "headless"),
-        default="minimized",
+        default="hidden",
     )
     p_li.add_argument("--url", type=str, default=None)
     p_li.set_defaults(func=cmd_launch_interactive)
