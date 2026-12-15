@@ -939,6 +939,66 @@ namespace Antigravity.ComputerUse
             return false;
         }
 
+        private bool WaitForElementValueReflect(
+            IntPtr el,
+            string beforeVal,
+            string expectedVal,
+            bool hasBeforeVal,
+            int maxWaitMs,
+            bool preferFastRead,
+            out string observedVal)
+        {
+            observedVal = null;
+            if (el == IntPtr.Zero) return false;
+
+            string targetExpected = expectedVal ?? "";
+            bool readOk = preferFastRead ? TryReadElementValueFast(el, out observedVal) : TryUiaGetValue(el, out observedVal);
+            if (!readOk || observedVal == null)
+            {
+                return false;
+            }
+
+            // Fast-path 0ms: value already equals expected or already changed from beforeVal
+            if (string.Equals(observedVal, targetExpected, StringComparison.Ordinal))
+            {
+                return true;
+            }
+            if (!hasBeforeVal || !string.Equals(observedVal, beforeVal ?? "", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (maxWaitMs <= 0)
+            {
+                return true;
+            }
+
+            // Adaptive micro-polling for asynchronous accessibility bridges (Chromium/Electron/WebView2/WinUI3)
+            int[] steps = new int[] { 15, 25, 40, 40 };
+            int elapsed = 0;
+            for (int i = 0; i < steps.Length && elapsed < maxWaitMs; i++)
+            {
+                int sleepMs = Math.Min(steps[i], maxWaitMs - elapsed);
+                if (sleepMs <= 0) break;
+                Thread.Sleep(sleepMs);
+                elapsed += sleepMs;
+
+                string nextVal;
+                bool nextOk = preferFastRead ? TryReadElementValueFast(el, out nextVal) : TryUiaGetValue(el, out nextVal);
+                if (!nextOk || nextVal == null)
+                {
+                    break;
+                }
+                observedVal = nextVal;
+                if (string.Equals(observedVal, targetExpected, StringComparison.Ordinal) ||
+                    !string.Equals(observedVal, beforeVal ?? "", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return true;
+        }
+
         private static void SendPhysicalCtrlABack()
         {
             const ushort VK_CONTROL = 0x11;
@@ -4093,7 +4153,7 @@ namespace Antigravity.ComputerUse
                                         if (elCtType == 50004 || elCtType == 50003)
                                         {
                                             string postTypeVal;
-                                            if (TryUiaGetValue(el, out postTypeVal) &&
+                                            if (WaitForElementValueReflect(el, preTypeVal, valueStr, hasPreTypeVal, 120, false, out postTypeVal) &&
                                                 !string.Equals(postTypeVal, valueStr ?? "", StringComparison.Ordinal) &&
                                                 hasPreTypeVal && string.Equals(postTypeVal, preTypeVal, StringComparison.Ordinal))
                                             {
@@ -4327,7 +4387,7 @@ namespace Antigravity.ComputerUse
                                 if (ok && el != IntPtr.Zero && elHwnd == IntPtr.Zero && (elCtSet == 50004 || elCtSet == 50003))
                                 {
                                     string postSetVal;
-                                    if (TryUiaGetValue(el, out postSetVal) &&
+                                    if (WaitForElementValueReflect(el, preSetVal, valueStr, hasPreSetVal, 120, false, out postSetVal) &&
                                         !string.Equals(postSetVal, valueStr ?? "", StringComparison.Ordinal) &&
                                         hasPreSetVal && string.Equals(postSetVal, preSetVal, StringComparison.Ordinal))
                                     {
@@ -4352,7 +4412,7 @@ namespace Antigravity.ComputerUse
                                     if (ok && el != IntPtr.Zero && elHwnd == IntPtr.Zero && (elCtSet == 50004 || elCtSet == 50003))
                                     {
                                         string postMsaaVal;
-                                        if (TryUiaGetValue(el, out postMsaaVal) &&
+                                        if (WaitForElementValueReflect(el, preSetVal, valueStr, hasPreSetVal, 120, false, out postMsaaVal) &&
                                             !string.Equals(postMsaaVal, valueStr ?? "", StringComparison.Ordinal) &&
                                             hasPreSetVal && string.Equals(postMsaaVal, preSetVal, StringComparison.Ordinal))
                                         {
@@ -4560,6 +4620,24 @@ namespace Antigravity.ComputerUse
                             if (postCheckVal == null)
                             {
                                 TryReadElementValueFast(el, out postCheckVal);
+                            }
+                            if (postCheckVal != null &&
+                                string.Equals(postCheckVal, actionPreState.BeforeValue, StringComparison.Ordinal) &&
+                                !string.Equals(postCheckVal, valueStr, StringComparison.Ordinal))
+                            {
+                                string refreshedVal;
+                                IntPtr postElNativeHwnd = UiaCom.GetElementNativeHwnd(el);
+                                if (WaitForElementValueReflect(el, actionPreState.BeforeValue, valueStr, true, (postElNativeHwnd == IntPtr.Zero ? 120 : 60), true, out refreshedVal) &&
+                                    refreshedVal != null)
+                                {
+                                    postCheckVal = refreshedVal;
+                                    if (actionPostElState == null)
+                                    {
+                                        actionPostElState = new ActionPostElementState();
+                                    }
+                                    actionPostElState.HasAfterValue = true;
+                                    actionPostElState.AfterValue = refreshedVal;
+                                }
                             }
                             if (postCheckVal != null &&
                                 string.Equals(postCheckVal, actionPreState.BeforeValue, StringComparison.Ordinal) &&
