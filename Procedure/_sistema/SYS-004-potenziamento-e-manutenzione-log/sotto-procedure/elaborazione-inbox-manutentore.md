@@ -29,7 +29,7 @@ python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_en
 python tools/engine_proposals_inbox.py ack "<bundle_id>" --status processed --notes "Integrato in main (commit <sha>)" --json
 
 # 6. Avviso proattivo al Manutentore (solo se Corsia Gialla / test fallito / repo sporco)
-python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py" notify-blocked --title "Ottimizzazione: azione richiesta" --body "..." --details "..." --json
+python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py" notify-blocked --title "Ottimizzazione: approvazione richiesta (PROP-XX)" --body "..." --problem "<qual è il problema in 1-2 frasi chiare>" --fix "<come è stato pensato il fix in 1-2 frasi chiare>" --reason "<perché serve approvazione: cambio architetturale / algoritmo / modifica distruttiva>" --bundle-id "<bundle_id>" --proposal-id "<PROP-XX>" --json
 ```
 
 ---
@@ -51,8 +51,11 @@ python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_en
    - **Anti-Regressione**: preserva sempre tutti i fix/commit recenti su `HEAD` elencati in `recent_head_commits_to_preserve`. Scarta proposte già risolte in `HEAD` (`LIKELY_ALREADY_RESOLVED`, documentandole in `--skipped`) o affette da overfitting su un singolo cliente.
 4. **Classificazione 2 Corsie, Atomicità & Piramide 4 Livelli (`analyze-bundle` / `classify-risk`)**:
    - Verifica la `lane` calcolata da `analyze-bundle` (o `classify-risk --paths "..." --json`):
-     - **Corsia Verde (`lane == "green"`, zero-HITL)**: fix universali e capacità generali **additive/retrocompatibili** (anche con `clients_count == 1`) su `Skills/*.md`, sotto-spoke `Skills/<dominio>/*.md`, `Procedure/_sistema/`, fix chirurgici o flag additivi su `tools/*.py|*.cjs|*.mjs` e script root (`email_tool.py`, `calendar_tool.py`).
-     - **Corsia Gialla (`lane == "yellow"`, notifica Manutentore)**: **`AGENTS.md` (sempre congelato)**, `tools/engine_auto_update.py`, `tools/watcher/backoffice_watcher.py`, `tools/credentials_manager.py`, `installer/*`, `.agents/plugins/*`, `tools/remote_support/*`, `remote_support_worker/*`, `docs_sidecar.py`, `docx_preview_sidecar/server.mjs`, qualsiasi **patch ampia (`is_large_patch == true`: `> 150` righe aggiunte o `> 200` righe modificate totali, es. nuove feature)**, oppure qualsiasi proposta i cui test falliscano o che alteri in modo rischioso flussi core esistenti.
+     - **Corsia Verde (`lane == "green"`, zero-HITL)**: bugfix, prevenzione errori, fallback difensivi, fix di quoting/path/encoding e capacità generali **additive/retrocompatibili** (anche con `clients_count == 1`) su `Skills/*.md`, sotto-spoke `Skills/<dominio>/*.md`, `Procedure/_sistema/`, `tools/*`, `.agents/plugins/*`, script root (`email_tool.py`, `calendar_tool.py`) e sidecar (`docs_sidecar.py`, `docx_preview_sidecar/server.mjs`, `tools/watcher/backoffice_watcher.py`), purché non distruttivi e con test verdi.
+     - **Corsia Gialla (`lane == "yellow"`, approvazione Manutentore SOLO quando serve davvero)**:
+       * **File strutturalmente protetti**: **`AGENTS.md` (mai modificato o sintetizzato in autonomia)**, `tools/credentials_manager.py` (Vault), `tools/engine_auto_update.py`, `Installa_BackOffice.cmd`, `installer/*`, `remote_support_worker/*`.
+       * **Operazioni potenzialmente distruttive (`is_destructive_patch == true`)**: eliminazione file, rimozione consistente di codice/regole esistenti (`>= 40` righe rimosse con saldo fortemente negativo).
+       * **Cambi architetturali, sostituzione di un algoritmo core o patch ampie (`is_large_patch == true`: `> 150` aggiunte o `> 200` totali)**, oppure qualsiasi proposta i cui test falliscano.
      - **Atomicità Proposte Miste**: se una singola `PROP-XX` tocca sia file Verdi sia file Gialli (`is_mixed_proposal == true`), **NON applicarla a metà**: l'intera `PROP-XX` va in Corsia Gialla (`--blocked` + `notify-blocked`), mentre le altre proposte 100% Verdi dello stesso bundle vengono applicate e pubblicate normalmente (lasciando il bundle `pending` fino alla chiusura delle proposte bloccate).
      - **De-saturazione Deterministica & Spoke Ramificati**: risolvi prima nel codice deterministico (+ `hint` su errore), poi nello Spoke `Skills/SKILL_*.md` (`<= 15 KB`); se supera ~15 KB, sposta i dettagli in un sotto-spoke `Skills/<dominio>/<argomento>.md` con 1 riga indice nello Spoke padre. **Mai gonfiare `AGENTS.md`.**
 5. **Applicazione Corsia Verde, Test & Gestione Blocchi**:

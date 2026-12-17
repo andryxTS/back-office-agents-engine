@@ -1225,6 +1225,155 @@ class TestProactiveWatcherSuite(unittest.TestCase):
             self.assertNotIn("hydrogen", wakeup_adapter.resolve_agy_model(m_maint).lower())
             self.assertNotIn("hydrogen", wakeup_adapter.resolve_agy_model(m_cli).lower())
 
+    def test_yellow_lane_ui_card_and_handle_optimizer_decision(self) -> None:
+        import urllib.request
+        import unittest.mock
+        import backoffice_watcher as bw  # type: ignore
+        from notifications_ui import NotificationsUIServer  # type: ignore
+        import wakeup_adapter  # type: ignore
+
+        fake_engine = self.user_root / "_fake_engine_opt"
+        inbox_dir = fake_engine / "Manutentore" / "engine_proposals_inbox"
+        bdir = inbox_dir / "OPT-20261217-120000-zz99"
+        pdir = bdir / "proposals" / "PROP-03-sidecar-fix"
+        pdir.mkdir(parents=True, exist_ok=True)
+        (bdir / "manifest.json").write_text(
+            json.dumps({
+                "bundle_id": "OPT-20261217-120000-zz99",
+                "client_alias": "cli-test",
+                "maintainer_status": "pending",
+                "proposals": [{
+                    "id": "PROP-03",
+                    "folder": "PROP-03-sidecar-fix",
+                    "title": "PROP-03: Sidecar fix",
+                    "kind": "tool_patch",
+                    "target_path": "docs_sidecar.py",
+                    "severity": "medium",
+                    "occurrences": 1,
+                }],
+            }),
+            encoding="utf-8",
+        )
+        (pdir / "PROPOSAL.md").write_text("# PROP-03: Sidecar fix\n\n## Diagnosi\nDettaglio test.\n", encoding="utf-8")
+        (pdir / "patch.diff").write_text("--- a/docs_sidecar.py\n+++ b/docs_sidecar.py\n@@ -1,1 +1,2 @@\n+# test\n", encoding="utf-8")
+
+        ev_id, _ = self.store.record_event(
+            source="auto_optimizer",
+            account="maintainer",
+            external_id="sys004_blocked_ui_test_1",
+            title="Ottimizzazione: azione richiesta (PROP-03 Corsia Gialla)",
+            action="notify_only",
+            rule_id="sys004_blocked",
+            status="unread",
+            wakeup_status="completed",
+            payload={
+                "summary": "Nel bundle OPT-20261217-120000-zz99 PROP-03 bloccata in Corsia Gialla.",
+                "details": "Target PROP-03-sidecar-fix: docs_sidecar.py.",
+            },
+        )
+
+        # 1. UI Server: HTML contiene renderAutoOptimizerDetail e /api/optimizer/decision instrada al callback
+        captured_dec: List[Dict[str, Any]] = []
+        ui = NotificationsUIServer(
+            store=self.store,
+            rules_path=self.rules_path,
+            user_root=self.user_root,
+            dry_run=True,
+            port=0,
+            on_optimizer_decision=lambda d: (captured_dec.append(d) or {"ok": True, "message": "ok"}),
+        )
+        url = ui.start()
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                html_txt = resp.read().decode("utf-8")
+            self.assertIn("renderAutoOptimizerDetail", html_txt)
+            self.assertIn("submitOptimizerDecision", html_txt)
+            self.assertIn("api/optimizer/decision", html_txt)
+            self.assertIn("Il problema", html_txt)
+            self.assertIn("Il fix proposto", html_txt)
+            self.assertNotIn("renderDiffHtml", html_txt)
+            self.assertNotIn("Anteprima codice (patch.diff)", html_txt)
+
+            req = urllib.request.Request(
+                f"{url.rstrip('/')}/api/optimizer/decision",
+                data=json.dumps({"event_id": ev_id, "decision": "reject", "note": "test"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp2:
+                out_dec = json.loads(resp2.read().decode("utf-8"))
+            self.assertTrue(out_dec["ok"])
+            self.assertEqual(captured_dec[0]["decision"], "reject")
+        finally:
+            ui.stop()
+
+        # 2. handle_optimizer_decision(reject): 0 token, aggiorna manifest, diario, bacheca e store
+        bacheca_f = self.user_root / "notifiche" / "notifica_bacheca_agente_locale.md"
+        bacheca_f.parent.mkdir(parents=True, exist_ok=True)
+        bacheca_f.write_text(
+            "- **[2026-12-17 12:00 UTC]** [SYS-004 Ottimizzazione] PROP-03 bloccata OPT-20261217-120000-zz99\n"
+            "- **[2026-12-17 12:01 UTC]** Nota diversa da preservare\n",
+            encoding="utf-8",
+        )
+        res_rej = bw.handle_optimizer_decision(
+            user_root=self.user_root,
+            store=self.store,
+            data={"event_id": ev_id, "decision": "reject", "note": "Non necessaria"},
+            dry_run=True,
+            engine_root_override=fake_engine,
+        )
+        self.assertTrue(res_rej["ok"])
+        self.assertEqual(res_rej["opt_decision"]["status"], "rejected")
+        mf_after = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(mf_after["maintainer_status"], "processed")
+        self.assertEqual(mf_after["proposal_decisions"]["PROP-03"]["status"], "rejected")
+        self.assertTrue((fake_engine / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md").is_file())
+        b_after = bacheca_f.read_text(encoding="utf-8")
+        self.assertIn("Nota diversa da preservare", b_after)
+        self.assertNotIn("OPT-20261217-120000-zz99", b_after)
+
+        # 3. handle_optimizer_decision(approve): dirty tree fallisce subito a 0 token
+        ev_id2, _ = self.store.record_event(
+            source="auto_optimizer",
+            account="maintainer",
+            external_id="sys004_blocked_ui_test_2",
+            title="Ottimizzazione: azione richiesta (PROP-03 Corsia Gialla)",
+            action="notify_only",
+            rule_id="sys004_blocked",
+            status="unread",
+            wakeup_status="completed",
+            payload={"summary": "OPT-20261217-120000-zz99 PROP-03"},
+        )
+        opt_m = bw._load_optimizer_engine_module(bw.ENGINE_ROOT)
+        with unittest.mock.patch.object(
+            opt_m,
+            "detect_environment_role",
+            return_value={"can_auto_publish": False, "branch": "main", "dirty_tracked_count": 2},
+        ), unittest.mock.patch.object(wakeup_adapter, "create_antigravity_conversation") as mock_create:
+            res_dirty = bw.handle_optimizer_decision(
+                user_root=self.user_root,
+                store=self.store,
+                data={"event_id": ev_id2, "decision": "approve"},
+                dry_run=False,
+                engine_root_override=fake_engine,
+            )
+            self.assertFalse(res_dirty["ok"])
+            self.assertEqual(res_dirty["error"], "dirty_tree")
+            mock_create.assert_not_called()
+
+        # 4. handle_optimizer_decision(approve, dry_run=True): risolve modello orchestrator (mai hydrogen)
+        res_ok = bw.handle_optimizer_decision(
+            user_root=self.user_root,
+            store=self.store,
+            data={"event_id": ev_id2, "decision": "approve", "note": "ok procedi"},
+            rules_cfg={"auto_optimizer": {"model": "gemini-4-hydrogen-low"}},
+            dry_run=True,
+            engine_root_override=fake_engine,
+        )
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(wakeup_adapter.resolve_agy_model(res_ok["model"]), "gemini-pro-orchestrator-neon")
+        self.assertNotIn("hydrogen", wakeup_adapter.resolve_agy_model(res_ok["model"]).lower())
+
     def test_live_bridge_keeps_proactive_deliverable_ready_after_chat_deleted(self) -> None:
         import live_bridge  # type: ignore
 

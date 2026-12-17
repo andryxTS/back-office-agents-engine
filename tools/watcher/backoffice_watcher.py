@@ -2707,22 +2707,27 @@ def run_auto_optimizer_batch(
     )
     if role == "maintainer":
         prompt = (
-            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.3 (trigger=watcher_auto, role=maintainer).\n"
+            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.4 (trigger=watcher_auto, role=maintainer).\n"
             f"0. {single_chat_rule}\n"
             "1. Leggi `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md` e "
             "`Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/sotto-procedure/elaborazione-inbox-manutentore.md`.\n"
             f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --min-friction {min_friction} --json` (ispeziona con `inspect --top 5 --min-friction {min_friction}`), "
             "scarica i bundle pendenti con `python tools/engine_proposals_inbox.py fetch --all-pending --json` e lancia subito "
             "`python \"Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py\" analyze-bundle --json` per il cross-diff deterministico.\n"
-            f"3. Budget per ciclo (OBBLIGATORIO): elabora e auto-applica in Corsia Verde AL MASSIMO {max_proposals} micro-fix / patch Skill sicuri per giro "
+            f"3. Budget per ciclo (OBBLIGATORIO): elabora e auto-applica in Corsia Verde AL MASSIMO {max_proposals} fix/miglioramenti per giro "
             "(ordinati per `clients_count` desc, `severity` desc; eventuali proposte eccedenti restano `pending` per il ciclo successivo):\n"
             "   - Piramide conoscenza: NON toccare `AGENTS.md` (sempre Corsia Gialla); risolvi prima nel codice deterministico (+ `hint` su errore), poi nella Skill (`<= 15 KB`) o in sotto-spoke `Skills/<dominio>/*.md`.\n"
-            "   - Corsia Verde (zero-HITL su micro-fix universali e patch Skill sicuri): applica su `main`, verifica con `py_compile`/`node --check` e SOLO gli unit test pertinenti ai file toccati (VIETATO lanciare l'intera test suite del repo), "
+            "   - Corsia Verde (zero-HITL — auto-applica, testa e pubblica): bugfix, prevenzione errori, fallback difensivi, fix di quoting/path/encoding, aggiornamenti Skills/sotto-spoke e `Procedure/_sistema/` — "
+            "anche su `docs_sidecar.py`, `backoffice_watcher.py`, `server.mjs`, `tools/*`, `.agents/plugins/*` — purché non distruttivi e con test verdi. "
+            "Verifica con `py_compile`/`node --check` e SOLO gli unit test pertinenti ai file toccati (VIETATO lanciare l'intera test suite del repo), "
             "registra con `optimizer_engine.py log-run --trigger watcher_auto ...`, fai `ack` solo dei bundle senza proposte bloccate, "
             "aggiorna `mark-analyzed`, fai commit atomico `chore(auto-opt): ...` + `git push origin main` "
             "+ `python tools/engine_auto_update.py publish --dry-run --json` -> `publish --json`.\n"
-            "   - Corsia Gialla (`lane == \"yellow\"`, `is_large_patch == true`, `YELLOW_ATOMIC_BLOCK`, `YELLOW_LARGE_PATCH`, o test fallito): NON auto-applicare; annota in `log-run --blocked ...`, "
-            "lascia il bundle `pending` e avvisa proattivamente il Manutentore con `optimizer_engine.py notify-blocked --title \"...\" --body \"...\" --json`.\n"
+            "   - Corsia Gialla (chiedi approvazione nel Centro Notifiche SOLO quando serve davvero): cambio architetturale, sostituzione di un algoritmo core, "
+            "operazione potenzialmente distruttiva (es. modifica/sintesi di `AGENTS.md`, eliminazione file o rimozione consistente di codice/regole, modifiche a Vault `tools/credentials_manager.py`, "
+            "`tools/engine_auto_update.py`, `installer/`, `remote_support_worker/`), `is_large_patch` / `is_destructive_patch`, oppure test fallito. "
+            "NON auto-applicare; annota in `log-run --blocked ...`, lascia il bundle `pending` e avvisa il Manutentore con "
+            "`optimizer_engine.py notify-blocked --title \"...\" --body \"...\" --problem \"<qual è il problema in 1-2 frasi chiare>\" --fix \"<come è stato pensato il fix in 1-2 frasi chiare>\" --reason \"<perché serve approvazione>\" --bundle-id \"<bundle_id>\" --proposal-id \"<PROP-XX>\" --json`.\n"
             f"4. {silence_rule}"
         )
     else:
@@ -2811,6 +2816,382 @@ def run_auto_optimizer_batch(
     if logger:
         logger.info("Auto-optimizer completato: role=%s cid=%s", role, cid)
     return {"ok": True, "role": role, "conversation_id": cid}
+
+
+def handle_optimizer_decision(
+    user_root: Path,
+    store: WatcherStateStore,
+    data: Dict[str, Any],
+    *,
+    rules_cfg: Optional[Dict[str, Any]] = None,
+    dry_run: bool = False,
+    stop_ev: Optional[threading.Event] = None,
+    sync_badge_cb: Optional[Callable[[], None]] = None,
+    logger: Optional[logging.Logger] = None,
+    engine_root_override: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Gestisce la decisione del Manutentore dal Centro Notifiche su una proposta Corsia Gialla:
+    - `reject`: 100% deterministico, 0 token, aggiorna manifest.json, ack bundle se chiuso,
+      diario OTTIMIZZAZIONI_APPLICATE.md, bacheca locale e stato evento.
+    - `approve`: verifica clean tree su main, poi avvia 1 singola chat silenziosa con
+      modello `_resolve_auto_optimizer_model(opt_cfg, "maintainer")` (Orchestrator, MAI hydrogen)
+      e monitora l'esito fino a completamento/cleanup silenzioso.
+    """
+    ev_id_raw = data.get("event_id") if data.get("event_id") is not None else data.get("id")
+    if ev_id_raw is None or not str(ev_id_raw).isdigit():
+        return {"ok": False, "error": "event_id_mancante", "message": "Identificativo notifica non valido."}
+    ev_id = int(str(ev_id_raw))
+    decision = str(data.get("decision") or "").strip().lower()
+    if decision not in ("approve", "reject"):
+        return {"ok": False, "error": "decisione_non_valida", "message": "Decisione non valida (usa approve o reject)."}
+    note = str(data.get("note") or "").strip()
+
+    evs = store.recent_events(unread_only=False, limit=150)
+    ev = next((item for item in evs if int(item.get("id") or 0) == ev_id), None)
+    if not ev:
+        return {"ok": False, "error": "evento_non_trovato", "message": "Notifica non trovata."}
+
+    payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+    existing_dec = payload.get("opt_decision") if isinstance(payload.get("opt_decision"), dict) else {}
+    existing_st = str(existing_dec.get("status") or "").strip().lower()
+    if existing_st in ("running", "approved"):
+        return {
+            "ok": False,
+            "error": "already_in_progress_or_applied",
+            "message": "Decisione già in corso o già applicata.",
+        }
+
+    engine_root = Path(engine_root_override).resolve() if engine_root_override else workspace_paths.get_engine_root()
+    opt_mod = _load_optimizer_engine_module(engine_root) or _load_optimizer_engine_module(ENGINE_ROOT)
+    if opt_mod is None:
+        return {"ok": False, "error": "optimizer_engine_not_found", "message": "Motore SYS-004 non disponibile."}
+
+    stored_rev = payload.get("optimizer_review") if isinstance(payload.get("optimizer_review"), dict) else {}
+    review_ctx = opt_mod.resolve_proposal_review_context(
+        engine_root=engine_root,
+        bundle_id=str(stored_rev.get("bundle_id") or ""),
+        proposal_id=str(stored_rev.get("proposal_id") or ""),
+        title=str(ev.get("title") or ""),
+        summary=str(payload.get("summary") or ""),
+        details=str(payload.get("details") or ""),
+        kind=str(stored_rev.get("kind") or ""),
+        reason=str(stored_rev.get("block_reason") or ""),
+    )
+    bundle_id = str(review_ctx.get("bundle_id") or "").strip()
+    proposal_id = str(review_ctx.get("proposal_id") or "").strip()
+    proposal_folder = str(review_ctx.get("proposal_folder") or "").strip()
+    now_iso_str = opt_mod.now_iso()
+
+    def _call_sync_badge() -> None:
+        if sync_badge_cb:
+            try:
+                sync_badge_cb()
+            except Exception:
+                pass
+
+    if decision == "reject":
+        if bundle_id and proposal_id:
+            try:
+                opt_mod.record_proposal_decision_in_manifest(
+                    engine_root=engine_root,
+                    bundle_id=bundle_id,
+                    proposal_id=proposal_id,
+                    status="rejected",
+                    note=note,
+                    event_id=ev_id,
+                )
+            except Exception as exc_m:
+                if logger:
+                    logger.warning("Errore aggiornamento manifest su reject %s/%s: %s", bundle_id, proposal_id, exc_m)
+
+        # Verifica se restano altre notifiche Corsia Gialla pendenti sullo stesso bundle
+        other_pending_same_bundle = False
+        if bundle_id:
+            for other in evs:
+                if int(other.get("id") or 0) == ev_id:
+                    continue
+                if str(other.get("source") or "").lower() != "auto_optimizer":
+                    continue
+                o_pl = other.get("payload") if isinstance(other.get("payload"), dict) else {}
+                if o_pl.get("dismissed_at"):
+                    continue
+                o_dec = o_pl.get("opt_decision") if isinstance(o_pl.get("opt_decision"), dict) else {}
+                if str(o_dec.get("status") or "").lower() in ("approved", "rejected"):
+                    continue
+                o_rev = o_pl.get("optimizer_review") if isinstance(o_pl.get("optimizer_review"), dict) else {}
+                o_bid = str(o_rev.get("bundle_id") or "")
+                if not o_bid:
+                    o_txt = f"{other.get('title') or ''} {o_pl.get('summary') or ''} {o_pl.get('details') or ''}"
+                    if bundle_id in o_txt:
+                        o_bid = bundle_id
+                if o_bid == bundle_id:
+                    other_pending_same_bundle = True
+                    break
+
+        if bundle_id and not other_pending_same_bundle:
+            inbox_dir = workspace_paths.get_maintainer_proposals_inbox_dir(engine_root=engine_root)
+            mf_path = inbox_dir / bundle_id / "manifest.json"
+            if mf_path.is_file():
+                try:
+                    m_obj = json.loads(mf_path.read_text(encoding="utf-8-sig"))
+                    if isinstance(m_obj, dict):
+                        m_obj["maintainer_status"] = "processed"
+                        m_obj["maintainer_notes"] = f"Scartata {proposal_id or 'proposta'} da Centro Notifiche" + (f": {note}" if note else "")
+                        opt_mod._atomic_write_json(mf_path, m_obj)
+                except Exception:
+                    pass
+            try:
+                from tools import engine_proposals_inbox as epi
+
+                if inbox_dir.is_dir():
+                    epi.build_aggregated_summary(inbox_dir)
+                if not dry_run:
+                    relay_url, m_key = epi.load_maintainer_config()
+                    if m_key:
+                        epi.ack_proposal(
+                            relay_url,
+                            m_key,
+                            bundle_id,
+                            status="processed",
+                            notes=f"Scartata {proposal_id or 'proposta'} da Centro Notifiche" + (f": {note}" if note else ""),
+                            out_dir=inbox_dir,
+                        )
+            except Exception as exc_ack:
+                if logger:
+                    logger.warning("Ack remoto bundle %s su reject non riuscito (locale aggiornato): %s", bundle_id, exc_ack)
+
+        label_prop = proposal_id or str(ev.get("title") or "proposta")
+        try:
+            opt_mod.append_optimization_log(
+                engine_root=engine_root,
+                trigger="manual",
+                summary=f"Decisione Centro Notifiche: scartata {label_prop}",
+                skipped=[f"{label_prop} (scartata dal Manutentore" + (f": {note})" if note else ")")],
+                bundles=[bundle_id] if bundle_id else [],
+            )
+        except Exception as exc_log:
+            if logger:
+                logger.warning("Errore scrittura diario su reject: %s", exc_log)
+
+        try:
+            opt_mod.remove_sys004_bacheca_entries(
+                user_root,
+                [proposal_id, bundle_id, str(ev.get("title") or "")[:40]],
+            )
+        except Exception:
+            pass
+
+        opt_decision = {
+            "status": "rejected",
+            "decision": "reject",
+            "bundle_id": bundle_id,
+            "proposal_id": proposal_id,
+            "note": note,
+            "decided_at": now_iso_str,
+            "updated_at": now_iso_str,
+            "completed_at": now_iso_str,
+            "message": f"Proposta {proposal_id} scartata e archiviata.".replace("  ", " ").strip(),
+        }
+        store.update_event_payload(ev_id, {"opt_decision": opt_decision})
+        store.mark_read(ev_id)
+        _call_sync_badge()
+        return {
+            "ok": True,
+            "decision": "reject",
+            "opt_decision": opt_decision,
+            "message": opt_decision["message"],
+        }
+
+    # --- Branch APPROVE ---
+    if not dry_run:
+        env_info = opt_mod.detect_environment_role(engine_root, user_root)
+        if not env_info.get("can_auto_publish"):
+            br = env_info.get("branch") or "?"
+            dirty_cnt = int(env_info.get("dirty_tracked_count") or 0)
+            return {
+                "ok": False,
+                "error": "dirty_tree",
+                "message": f"Repository Engine non pronto (branch={br}, file modificati={dirty_cnt}). Committa o pulisci prima di applicare.",
+            }
+        if not wakeup_adapter.has_agentapi_runtime() and not wakeup_adapter._has_ls_env():
+            return {
+                "ok": False,
+                "error": "agentapi_non_disponibile",
+                "message": "Antigravity non raggiungibile in questo momento. Apri Antigravity e riprova.",
+            }
+
+    cfg_all = rules_cfg if isinstance(rules_cfg, dict) else load_watcher_rules(get_rules_path(user_root))
+    opt_cfg = cfg_all.get("auto_optimizer") if isinstance(cfg_all.get("auto_optimizer"), dict) else {}
+    model = _resolve_auto_optimizer_model(opt_cfg, "maintainer")
+
+    opt_decision = {
+        "status": "running",
+        "decision": "approve",
+        "bundle_id": bundle_id,
+        "proposal_id": proposal_id,
+        "note": note,
+        "model": model,
+        "started_at": now_iso_str,
+        "updated_at": now_iso_str,
+        "completed_at": None,
+        "message": f"Applicazione di {proposal_id or 'proposta'} in corso in background...",
+    }
+    store.update_event_payload(ev_id, {"opt_decision": opt_decision})
+    store.mark_read(ev_id)
+    _call_sync_badge()
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "decision": "approve",
+            "model": model,
+            "opt_decision": opt_decision,
+            "message": "Simulazione: approvazione registrata.",
+        }
+
+    def _bg_apply() -> None:
+        silence_rule = (
+            "SILENZIO NOTIFICA (OBBLIGATORIO): al termine dell'esecuzione NON scrivere una risposta testuale finale di chiusura "
+            "(che farebbe suonare la notifica desktop). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` "
+            "e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni)."
+        )
+        single_chat_rule = (
+            "ESECUZIONE SNELLA IN 1 SOLA CHAT (OBBLIGATORIO — deroga alla gerarchia 3 livelli): "
+            "NON creare Team Leader L2 né catene L1->L2->L3. Opera direttamente in questa singola conversazione."
+        )
+        prop_md_p = str(review_ctx.get("proposal_md_path") or "")
+        patch_p = str(review_ctx.get("patch_diff_path") or "")
+        note_line = f"\n- Nota aggiuntiva del Manutentore: {note}" if note else ""
+        opt_cli = 'python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py"'
+        prompt = (
+            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Approvazione esplicita Manutentore dal Centro Notifiche (event_id={ev_id}).\n"
+            f"0. {single_chat_rule}\n"
+            f"1. Il Manutentore ha APPROVATO l'applicazione della proposta Corsia Gialla:\n"
+            f"   - Bundle: {bundle_id or 'N/D'}\n"
+            f"   - Proposta: {proposal_id or ev.get('title')} ({proposal_folder or 'N/D'})\n"
+            f"   - PROPOSAL.md: {prop_md_p or 'vedi summary/details'}\n"
+            f"   - patch.diff: {patch_p or 'N/D'}{note_line}\n"
+            f"   - Riepilogo: {str(payload.get('summary') or '')[:500]}\n"
+            f"2. Leggi PROPOSAL.md e patch.diff, applica la modifica su `main` in modo semantico preservando eventuali commit recenti su HEAD.\n"
+            f"3. Verifica con `python -m py_compile` / `node --check` sui file toccati e lancia SOLO gli unit test pertinenti ai file modificati (VIETATO lanciare l'intera test suite del repo).\n"
+            f"4. Se un test fallisce: annulla le modifiche (`git checkout -- <file>`) e registra l'errore con:\n"
+            f"   `{opt_cli} record-decision-result --event-id {ev_id} --status error --bundle-id \"{bundle_id}\" --proposal-id \"{proposal_id}\" --message \"<motivo breve>\" --json`\n"
+            f"5. Se i test passano:\n"
+            f"   - Aggiorna il diario con `{opt_cli} log-run --trigger manual --summary \"Approvata {proposal_id or 'proposta'} da Centro Notifiche\" --applied \"{proposal_id or ev.get('title')}\" --bundles \"{bundle_id}\" --tests \"OK\" --commit \"<sha>\" --published --json`.\n"
+            f"   - Se non restano altre proposte bloccate nel bundle `{bundle_id}`, marca il bundle con `python tools/engine_proposals_inbox.py ack \"{bundle_id}\" --status processed --notes \"Approvata {proposal_id} da Centro Notifiche\" --json`.\n"
+            f"   - Commit atomico su `main` (`git add <file_toccati> Manutentore/OTTIMIZZAZIONI_APPLICATE.md`, `git commit -m \"chore(auto-opt): approvata {proposal_id or 'proposta'}\"`, `git push origin main`) + release `SYS-005` (`python tools/engine_auto_update.py publish --dry-run --json` -> `publish --json`).\n"
+            f"   - Chiudi registrando l'esito nel Centro Notifiche:\n"
+            f"     `{opt_cli} record-decision-result --event-id {ev_id} --status approved --commit \"<sha>\" --published --bundle-id \"{bundle_id}\" --proposal-id \"{proposal_id}\" --message \"Approvata, testata e pubblicata su main/release.\" --json`\n"
+            f"6. {silence_rule}"
+        )
+        res = wakeup_adapter.create_antigravity_conversation(
+            prompt=prompt,
+            title=f"Approvazione {proposal_id or 'proposta'} (SYS-004)",
+            model=model,
+            tags=["watcher", "auto_optimizer"],
+            timeout=20,
+        )
+        if not res.get("ok"):
+            err_iso = opt_mod.now_iso()
+            store.update_event_payload(
+                ev_id,
+                {
+                    "opt_decision": {
+                        **opt_decision,
+                        "status": "error",
+                        "updated_at": err_iso,
+                        "completed_at": err_iso,
+                        "message": f"Impossibile avviare l'applicazione: {res.get('error') or 'errore sconosciuto'}",
+                    }
+                },
+            )
+            return
+
+        cid = str(res.get("conversation_id") or "").strip()
+        store.update_event_payload(
+            ev_id,
+            {"opt_decision": {**opt_decision, "conversation_id": cid, "updated_at": opt_mod.now_iso()}},
+        )
+
+        log_file = engine_root / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"
+        before_log_mtime = log_file.stat().st_mtime if log_file.is_file() else 0.0
+        deadline = time.time() + 900.0
+        finished = False
+        while time.time() < deadline:
+            if stop_ev is not None and stop_ev.is_set():
+                break
+            cur_evs = store.recent_events(unread_only=False, limit=150)
+            cur_ev = next((x for x in cur_evs if int(x.get("id") or 0) == ev_id), None)
+            cur_dec = ((cur_ev or {}).get("payload") or {}).get("opt_decision") if isinstance(cur_ev, dict) else None
+            cur_st = str((cur_dec or {}).get("status") or "").lower()
+            if cur_st in ("approved", "error", "rejected"):
+                finished = True
+                break
+            cur_log_mtime = log_file.stat().st_mtime if log_file.is_file() else 0.0
+            if cur_log_mtime > before_log_mtime:
+                done_iso = opt_mod.now_iso()
+                store.update_event_payload(
+                    ev_id,
+                    {
+                        "opt_decision": {
+                            **opt_decision,
+                            "conversation_id": cid,
+                            "status": "approved",
+                            "updated_at": done_iso,
+                            "completed_at": done_iso,
+                            "message": f"Proposta {proposal_id or ''} applicata e registrata nel diario.".replace("  ", " ").strip(),
+                        }
+                    },
+                )
+                try:
+                    opt_mod.remove_sys004_bacheca_entries(user_root, [proposal_id, bundle_id])
+                except Exception:
+                    pass
+                finished = True
+                break
+            if stop_ev is not None:
+                if stop_ev.wait(4.0):
+                    break
+            else:
+                time.sleep(4.0)
+
+        if not finished:
+            to_iso = opt_mod.now_iso()
+            store.update_event_payload(
+                ev_id,
+                {
+                    "opt_decision": {
+                        **opt_decision,
+                        "conversation_id": cid,
+                        "status": "error",
+                        "updated_at": to_iso,
+                        "completed_at": to_iso,
+                        "message": "Timeout durante l'applicazione in background (15 min). Verifica lo stato del repo o apri in chat.",
+                    }
+                },
+            )
+
+        _call_sync_badge()
+        if cid:
+            _schedule_silent_conversation_delete(
+                target_cid=cid,
+                stop_ev=stop_ev,
+                logger=logger,
+                label="auto_optimizer_approve",
+                delay_sec=4.0,
+                retry_delay_sec=4.0,
+            )
+
+    threading.Thread(target=_bg_apply, daemon=True, name=f"opt-approve-{ev_id}").start()
+    return {
+        "ok": True,
+        "decision": "approve",
+        "model": model,
+        "opt_decision": opt_decision,
+        "message": opt_decision["message"],
+    }
 
 
 def run_auto_procedure_builder_batch(
@@ -4651,7 +5032,22 @@ def cmd_run(
             import datetime as _dt
 
             now_iso_str = _dt.datetime.now().isoformat(timespec="seconds")
-            if src_low in ("scadenziario", "scheduled_task", "calendar", "proactive_digest", "stale_followup"):
+            if src_low in ("scadenziario", "scheduled_task", "calendar", "proactive_digest", "stale_followup", "auto_optimizer", "mailing_list_digest"):
+                if src_low == "auto_optimizer":
+                    try:
+                        opt_mod_d = _load_optimizer_engine_module(ENGINE_ROOT)
+                        if opt_mod_d is not None:
+                            rev_d = ev_payload.get("optimizer_review") if isinstance(ev_payload.get("optimizer_review"), dict) else {}
+                            opt_mod_d.remove_sys004_bacheca_entries(
+                                user_root,
+                                [
+                                    str(rev_d.get("proposal_id") or ""),
+                                    str(rev_d.get("bundle_id") or ""),
+                                    str(ev.get("title") or "")[:40],
+                                ],
+                            )
+                    except Exception:
+                        pass
                 store.update_event_payload(ev_id, {"dismissed_at": now_iso_str})
                 store.dismiss_event(ev_id)
                 _sync_badge(store.unread_count())
@@ -5216,6 +5612,13 @@ def cmd_run(
         user_instruction = str(prompt or "").strip()
         explicit_title = str(title or "").strip()
         is_scad = bool(ev and str(ev.get("source") or "").strip().lower() == "scadenziario")
+        is_auto_opt = bool(
+            ev
+            and (
+                str(ev.get("source") or "").strip().lower() == "auto_optimizer"
+                or str(ev.get("rule_id") or "").strip().lower() == "sys004_blocked"
+            )
+        )
 
         payload = (ev.get("payload") or {}) if ev else {}
         sig = (payload.get("signal") or {}) if ev else {}
@@ -5341,6 +5744,43 @@ def cmd_run(
                     "o altri portali autenticati usa SEMPRE `whatsapp_tool.py draft --show` o `chrome_backoffice.py show --url ...` "
                     "(profilo ChromeBackOffice :9223), MAI il browser integrato `TypeName: browser`."
                 )
+            elif is_auto_opt:
+                opt_mod_ch = _load_optimizer_engine_module(ENGINE_ROOT)
+                stored_r = payload.get("optimizer_review") if isinstance(payload.get("optimizer_review"), dict) else {}
+                rev_ch = (
+                    opt_mod_ch.resolve_proposal_review_context(
+                        engine_root=ENGINE_ROOT,
+                        bundle_id=str(stored_r.get("bundle_id") or ""),
+                        proposal_id=str(stored_r.get("proposal_id") or ""),
+                        title=str(ev.get("title") or ""),
+                        summary=str(payload.get("summary") or ""),
+                        details=str(payload.get("details") or ""),
+                    )
+                    if opt_mod_ch is not None
+                    else stored_r
+                )
+                pid_ch = str(rev_ch.get("proposal_id") or "").strip()
+                bid_ch = str(rev_ch.get("bundle_id") or "").strip()
+                if not conv_title:
+                    conv_title = f"Corsia Gialla · {pid_ch}" if pid_ch else f"Ottimizzazione · {str(ev.get('title') or '')[:45]}"
+                ctx_lines.extend([
+                    f"PROPOSTA OTTIMIZZAZIONE CORSIA GIALLA (event_id={ev_id_num}):",
+                    f"- Titolo: {ev.get('title') or ''}",
+                ])
+                if bid_ch:
+                    ctx_lines.append(f"- Bundle: {bid_ch}")
+                if pid_ch:
+                    ctx_lines.append(f"- Proposta: {pid_ch} ({rev_ch.get('proposal_folder') or ''})")
+                if rev_ch.get("block_reason"):
+                    ctx_lines.append(f"- Motivo blocco: {rev_ch.get('block_reason')}")
+                if payload.get("summary"):
+                    ctx_lines.append(f"- Riepilogo: {payload.get('summary')}")
+                if payload.get("details"):
+                    ctx_lines.append(f"- Dettagli: {payload.get('details')}")
+                if rev_ch.get("proposal_md_path"):
+                    ctx_lines.append(f"- PROPOSAL.md: {rev_ch.get('proposal_md_path')}")
+                if rev_ch.get("patch_diff_path"):
+                    ctx_lines.append(f"- patch.diff: {rev_ch.get('patch_diff_path')}")
             else:
                 if not conv_title:
                     conv_title = f"Pratica #{ev_id_num} · {company_short}"
@@ -5397,13 +5837,18 @@ def cmd_run(
                 "message": f'Simulazione: chat "{conv_title}" pronta.',
             }
 
-        w_cfg = load_watcher_rules(get_rules_path(user_root)).get("wakeup") or {}
-        resolved_model = (
-            str(model or "").strip()
-            or str(w_cfg.get("interactive_model") or "").strip()
-            or str(w_cfg.get("model") or "gemini-4-neon-low").strip()
-        )
-        tags = ["watcher", "scadenziario"] if is_scad else ["watcher"]
+        cfg_open = load_watcher_rules(get_rules_path(user_root))
+        w_cfg = cfg_open.get("wakeup") or {}
+        if is_auto_opt and not str(model or "").strip():
+            opt_cfg_open = cfg_open.get("auto_optimizer") if isinstance(cfg_open.get("auto_optimizer"), dict) else {}
+            resolved_model = _resolve_auto_optimizer_model(opt_cfg_open, "maintainer")
+        else:
+            resolved_model = (
+                str(model or "").strip()
+                or str(w_cfg.get("interactive_model") or "").strip()
+                or str(w_cfg.get("model") or "gemini-4-neon-low").strip()
+            )
+        tags = ["watcher", "scadenziario"] if is_scad else (["watcher", "auto_optimizer"] if is_auto_opt else ["watcher"])
         res = wakeup_adapter.create_antigravity_conversation(
             prompt=full_prompt,
             title=conv_title,
@@ -6356,6 +6801,18 @@ def cmd_run(
                 _sync_badge()
                 return {"ok": True, "emitted": 1, "event_id": ev_id, "message": f"Riepilogo pronto nel Centro Notifiche ({sig.title})."}
 
+            def _on_optimizer_decision(data: Dict[str, Any]) -> Dict[str, Any]:
+                return handle_optimizer_decision(
+                    user_root=user_root,
+                    store=store,
+                    data=data,
+                    rules_cfg=load_watcher_rules(get_rules_path(user_root)),
+                    dry_run=dry_run,
+                    stop_ev=stop_ev,
+                    sync_badge_cb=_sync_badge,
+                    logger=logger,
+                )
+
             def _make_ui_server(target_port: int) -> NotificationsUIServer:
                 return NotificationsUIServer(
                     store=store,
@@ -6385,6 +6842,7 @@ def cmd_run(
                     on_snooze_toast=lambda ev_id, mins=None: _snooze_event_toast(user_root, store, ev_id, minutes=mins, logger=logger, sync_kv=not dry_run),
                     on_mailing_list_confirm_digest=_on_mailing_list_confirm_digest,
                     on_mailing_list_trigger_digest=_on_mailing_list_trigger_digest,
+                    on_optimizer_decision=_on_optimizer_decision,
                 )
 
             ui_server = _make_ui_server(web_port)

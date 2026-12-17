@@ -1220,6 +1220,10 @@ class TestSys004V2OptimizerAndDropBox(unittest.TestCase):
         )
         (p1 / "patch.diff").write_text(raw_diff, encoding="utf-8")
 
+        # Micro-fix su docs_sidecar.py ora è Corsia Verde (bugfix / prevenzione errori)
+        ds_risk = oe.classify_target_paths(["docs_sidecar.py", "calendar_tool.py"], engine_root=self.engine_dir)
+        self.assertEqual(ds_risk["lane"], "green")
+
         p2 = bdir / "proposals" / "PROP-02-mixed-yellow"
         p2.mkdir(parents=True, exist_ok=True)
         (p2 / "PROPOSAL.md").write_text(
@@ -1228,7 +1232,7 @@ class TestSys004V2OptimizerAndDropBox(unittest.TestCase):
         )
         (p2 / "patch.diff").write_text(
             "--- a/calendar_tool.py\n+++ b/calendar_tool.py\n@@ -1,1 +1,2 @@\n+# ok\n"
-            "--- a/docs_sidecar.py\n+++ b/docs_sidecar.py\n@@ -1,1 +1,2 @@\n+# yellow\n",
+            "--- a/tools/credentials_manager.py\n+++ b/tools/credentials_manager.py\n@@ -1,1 +1,2 @@\n+# yellow\n",
             encoding="utf-8",
         )
 
@@ -1259,7 +1263,7 @@ class TestSys004V2OptimizerAndDropBox(unittest.TestCase):
         self.assertEqual(by_id["PROP-02"]["lane"], "yellow")
         self.assertTrue(by_id["PROP-02"]["is_mixed_proposal"])
         self.assertEqual(by_id["PROP-02"]["recommended_action"], "YELLOW_ATOMIC_BLOCK")
-        self.assertIn("docs_sidecar.py", by_id["PROP-02"]["yellow_paths"])
+        self.assertIn("tools/credentials_manager.py", by_id["PROP-02"]["yellow_paths"])
 
     def test_v23_large_patch_promoted_to_yellow_and_min_friction_probe(self) -> None:
         import optimizer_engine as oe  # type: ignore
@@ -1293,6 +1297,29 @@ class TestSys004V2OptimizerAndDropBox(unittest.TestCase):
         self.assertEqual(prop["lane"], "yellow")
         self.assertEqual(prop["recommended_action"], "YELLOW_LARGE_PATCH")
 
+        # 1b. Una patch distruttiva (eliminazione file +++ /dev/null) su file altrimenti Verde va in Corsia Gialla
+        bdir_del = self.user_dir / "manutentore" / "engine_proposals" / "OPT-DESTR-TEST"
+        p_del = bdir_del / "proposals" / "PROP-01-delete-tool"
+        p_del.mkdir(parents=True, exist_ok=True)
+        (bdir_del / "manifest.json").write_text(
+            json.dumps({"bundle_id": "OPT-DESTR-TEST", "client_alias": "cli-test"}),
+            encoding="utf-8",
+        )
+        (p_del / "PROPOSAL.md").write_text(
+            "# Delete Tool\n- kind: tool_patch\n- target_path: tools/demo_big.py\n- severity: medium\n",
+            encoding="utf-8",
+        )
+        (p_del / "patch.diff").write_text(
+            "--- a/tools/demo_big.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-def f():\n-    pass\n",
+            encoding="utf-8",
+        )
+        ab_del = oe.analyze_bundle(bdir_del, engine_root=self.engine_dir)
+        self.assertTrue(ab_del["ok"])
+        prop_del = ab_del["proposals"][0]
+        self.assertTrue(prop_del["is_destructive_patch"])
+        self.assertEqual(prop_del["lane"], "yellow")
+        self.assertEqual(prop_del["recommended_action"], "YELLOW_DESTRUCTIVE_PATCH")
+
         # 2. probe_pending_work(..., min_friction=5) ignora chat pulite / a basso attrito
         low_conv = self.brain_dir / "conv-low-friction-1" / ".system_generated" / "logs"
         low_conv.mkdir(parents=True, exist_ok=True)
@@ -1310,6 +1337,101 @@ class TestSys004V2OptimizerAndDropBox(unittest.TestCase):
         )
         self.assertTrue(pr["ok"])
         self.assertEqual(pr["actionable_local_count"], 0)
+
+    def test_yellow_lane_review_context_decision_and_bacheca_cleanup(self) -> None:
+        import optimizer_engine as oe  # type: ignore
+
+        inbox_dir = self.engine_dir / "Manutentore" / "engine_proposals_inbox"
+        bdir = inbox_dir / "OPT-20261217-101010-abcd"
+        pdir = bdir / "proposals" / "PROP-03-calendar-fallback"
+        pdir.mkdir(parents=True, exist_ok=True)
+        (bdir / "manifest.json").write_text(
+            json.dumps({
+                "bundle_id": "OPT-20261217-101010-abcd",
+                "client_alias": "cli-test01",
+                "maintainer_status": "pending",
+                "proposals": [{
+                    "id": "PROP-03",
+                    "folder": "PROP-03-calendar-fallback",
+                    "title": "PROP-03: Fallback token Calendar",
+                    "kind": "tool_patch",
+                    "target_path": "calendar_tool.py",
+                    "severity": "medium",
+                    "occurrences": 2,
+                }],
+            }),
+            encoding="utf-8",
+        )
+        (pdir / "PROPOSAL.md").write_text(
+            "# PROP-03: Sintesi AGENTS.md\n\n## Diagnosi\nIl file AGENTS.md si avvicina al limite di dimensione.\n\n"
+            "## Modifica Proposta\nSintetizza la sezione regole mantenendo i trigger.\n\n## Verifica Consigliata\nControlla i byte.\n",
+            encoding="utf-8",
+        )
+        (pdir / "patch.diff").write_text(
+            "--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1,1 +1,2 @@\n+# sintesi\n"
+            "--- a/calendar_tool.py\n+++ b/calendar_tool.py\n@@ -1,1 +1,2 @@\n+# ok\n",
+            encoding="utf-8",
+        )
+
+        # 1. Estrazione legacy da summary/details senza bundle_id/proposal_id espliciti
+        ctx = oe.resolve_proposal_review_context(
+            self.engine_dir,
+            title="Ottimizzazione: azione richiesta (PROP-03 Corsia Gialla)",
+            summary="Nel bundle OPT-20261217-101010-abcd PROP-03 bloccata in Corsia Gialla.",
+            details="Target PROP-03-calendar-fallback: AGENTS.md + calendar_tool.py.",
+        )
+        self.assertEqual(ctx["kind"], "yellow_proposal")
+        self.assertEqual(ctx["bundle_id"], "OPT-20261217-101010-abcd")
+        self.assertEqual(ctx["proposal_id"], "PROP-03")
+        self.assertTrue(ctx["can_approve"])
+        self.assertIn("AGENTS.md", ctx["yellow_paths"])
+        self.assertIn("calendar_tool.py", ctx["green_paths"])
+        self.assertIn("limite di dimensione", ctx["problem_summary"])
+        self.assertIn("Sintetizza la sezione regole", ctx["fix_summary"])
+        self.assertNotIn("Verifica Consigliata", ctx["fix_summary"])
+        self.assertIn("AGENTS.md", ctx["block_reason"])
+
+        # 2. notify_maintainer_blocked salva optimizer_review nel payload SQLite e bacheca
+        db_path = self.user_dir / "runtime" / "test_watcher_state.sqlite"
+        bacheca_file = self.user_dir / "notifiche" / "notifica_bacheca_agente_locale.md"
+        bacheca_file.parent.mkdir(parents=True, exist_ok=True)
+        bacheca_file.write_text("- **[2026-12-17 10:00 UTC]** Altra notifica importante da conservare\n", encoding="utf-8")
+
+        nb = oe.notify_maintainer_blocked(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            title="Ottimizzazione: azione richiesta (PROP-03 Corsia Gialla)",
+            body="Bloccata PROP-03 nel bundle OPT-20261217-101010-abcd.",
+            bundle_id="OPT-20261217-101010-abcd",
+            proposal_id="PROP-03",
+            send_toast=False,
+            state_db=db_path,
+        )
+        self.assertTrue(nb["ok"])
+        ev_id = int(nb["event_id"])
+
+        # 3. record_decision_result aggiorna opt_decision, manifest.json e pulisce SOLO la riga SYS-004
+        rd = oe.record_decision_result(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            event_id=ev_id,
+            status="rejected",
+            message="Scartata dal Manutentore.",
+            note="Non serve piu",
+            bundle_id="OPT-20261217-101010-abcd",
+            proposal_id="PROP-03",
+            state_db=db_path,
+        )
+        self.assertTrue(rd["ok"])
+        self.assertEqual(rd["opt_decision"]["status"], "rejected")
+        bacheca_after = bacheca_file.read_text(encoding="utf-8")
+        self.assertIn("Altra notifica importante da conservare", bacheca_after)
+        self.assertNotIn("[SYS-004 Ottimizzazione]", bacheca_after)
+
+        # 4. analyze_bundle marca la proposta decisa come SKIP_ALREADY_DECIDED
+        ab = oe.analyze_bundle(bdir, engine_root=self.engine_dir)
+        self.assertEqual(ab["proposals"][0]["recommended_action"], "SKIP_ALREADY_DECIDED")
+        self.assertEqual(ab["proposals"][0]["maintainer_decision"]["status"], "rejected")
 
 
 if __name__ == "__main__":

@@ -218,6 +218,10 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .btn-ghost:hover:not(:disabled) { background: var(--surface-soft); }
   .btn-done { background: var(--ok-bg); color: var(--ok-fg); border-color: rgba(27, 127, 55, 0.24); }
   .btn-done:hover:not(:disabled) { opacity: 0.88; }
+  .btn-danger-soft { background: var(--err-bg); color: var(--err-fg); border-color: rgba(255, 59, 48, 0.24); }
+  .btn-danger-soft:hover:not(:disabled) { opacity: 0.88; }
+  .opt-section { margin-top: 12px; }
+  .opt-section-lbl { font-size: 0.74rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 4px; }
   .btn-sm { padding: 6px 12px; font-size: 0.79rem; }
   .ico { width: 15px; height: 15px; flex-shrink: 0; }
 
@@ -2281,6 +2285,14 @@ function isScadenziarioEvent(ev) {
   return String((ev && ev.source) || '').toLowerCase() === 'scadenziario';
 }
 
+const optNoteInputs = {};
+
+function isAutoOptimizerEvent(ev) {
+  const src = String((ev && ev.source) || '').toLowerCase();
+  const rid = String((ev && ev.rule_id) || '').toLowerCase();
+  return src === 'auto_optimizer' || rid === 'sys004_blocked';
+}
+
 function formatItalianDate(isoStr) {
   const raw = String(isoStr || '').trim();
   if (!raw) return '';
@@ -2353,6 +2365,17 @@ function humanStatus(ev) {
     return ev.status === 'unread'
       ? { text: 'Da leggere', cls: 'badge-unread', working: false }
       : { text: 'Letto', cls: 'badge-ok', working: false };
+  }
+  if (isAutoOptimizerEvent(ev)) {
+    const dec = (payload && payload.opt_decision) || null;
+    const decSt = dec ? String(dec.status || '').toLowerCase() : '';
+    if (decSt === 'running') return { text: 'Applicazione in corso...', cls: 'badge-unread', working: true };
+    if (decSt === 'approved') return { text: 'Approvata e applicata', cls: 'badge-ok', working: false };
+    if (decSt === 'rejected') return { text: 'Scartata', cls: 'badge-ok', working: false };
+    if (decSt === 'error') return { text: 'Verifica richiesta', cls: 'badge-err', working: false };
+    if (payload.dismissed_at) return { text: 'Archiviata', cls: 'badge-ok', working: false };
+    if (ev.status === 'unread') return { text: 'Corsia Gialla · In attesa', cls: 'badge-warn', working: false };
+    return { text: 'In attesa di decisione', cls: 'badge-warn', working: false };
   }
   if (ev.action === 'notify_only') {
     if (phase === 'working' || phase === 'starting') return { text: 'Analisi in corso...', cls: 'badge-unread', working: true };
@@ -3096,6 +3119,178 @@ async function submitMailingListDigest(evId, btn) {
   }
 }
 
+function renderAutoOptimizerDetail(ev, baseArchiveUrl) {
+  const evId = Number(ev.id);
+  const payload = ev.payload || {};
+  const live = ev.live || {};
+  const review = (live && live.optimizer_review) || payload.optimizer_review || {};
+  const dec = payload.opt_decision || null;
+  const decStatus = dec ? String(dec.status || '').toLowerCase() : '';
+  const isRunning = decStatus === 'running';
+  const isApproved = decStatus === 'approved';
+  const isRejected = decStatus === 'rejected';
+  const isError = decStatus === 'error';
+  const isLocked = isRunning || isApproved || isRejected;
+  const isDismissed = Boolean(payload.dismissed_at);
+  const st = humanStatus(ev);
+  const dateLabel = formatItalianDate(ev.created_at);
+  const kind = String(review.kind || 'yellow_proposal').toLowerCase();
+  const eyebrow = kind === 'dirty_tree'
+    ? 'Ottimizzazione sistema'
+    : 'Ottimizzazione sistema · Approvazione richiesta';
+  const title = review.proposal_title || ev.title || 'Proposta di ottimizzazione';
+  const summaryText = String(payload.summary || '').trim();
+  const detailsText = String(payload.details || '').trim();
+  const problemText = String(review.problem_summary || '').trim();
+  const fixText = String(review.fix_summary || '').trim();
+  const canApprove = Boolean(review.can_approve);
+  const noteVal = optNoteInputs[evId] !== undefined ? optNoteInputs[evId] : '';
+
+  const blockReasonHtml = review.block_reason
+    ? `<div class="trig-note" style="margin-top:0;margin-bottom:12px;"><strong>Perché richiede approvazione:</strong> ${esc(review.block_reason)}</div>`
+    : '';
+
+  let contentBlocksHtml = '';
+  if (kind !== 'dirty_tree' && (problemText || fixText)) {
+    if (problemText) {
+      contentBlocksHtml += `
+        <div class="opt-section">
+          <div class="opt-section-lbl">Il problema</div>
+          <div class="md-box">${renderMarkdownSafe(problemText)}</div>
+        </div>`;
+    }
+    if (fixText) {
+      contentBlocksHtml += `
+        <div class="opt-section">
+          <div class="opt-section-lbl">Il fix proposto</div>
+          <div class="md-box">${renderMarkdownSafe(fixText)}</div>
+        </div>`;
+    }
+  } else {
+    if (summaryText) {
+      contentBlocksHtml += `<div class="md-box" style="margin-top:6px;">${renderMarkdownSafe(summaryText)}</div>`;
+    }
+    if (detailsText && detailsText !== summaryText) {
+      contentBlocksHtml += `<div class="md-box" style="margin-top:8px;">${renderMarkdownSafe(detailsText)}</div>`;
+    }
+  }
+
+  let statusBannerHtml = '';
+  if (isRunning) {
+    statusBannerHtml = `
+      <div class="working-row" style="margin-bottom:12px;">
+        <span class="spinner"></span>
+        <div>
+          <div>${esc((dec && dec.message) || 'Applicazione in corso con Orchestrator...')}</div>
+          <div style="font-size:0.79rem;font-weight:400;opacity:0.88;margin-top:2px;">L'esito apparirà qui automaticamente al termine (nessuna finestra verrà aperta).</div>
+        </div>
+      </div>
+    `;
+  } else if (isApproved) {
+    const commitBadge = dec && dec.commit_sha ? ` · Commit ${esc(String(dec.commit_sha).slice(0, 8))}` : '';
+    const pubBadge = dec && dec.published ? ' · Pubblicata su release' : '';
+    statusBannerHtml = `
+      <div style="padding:11px 14px;border-radius:11px;background:var(--ok-bg);color:var(--ok-fg);font-size:0.88rem;font-weight:600;margin-bottom:12px;">
+        ✓ ${esc((dec && dec.message) || 'Proposta approvata e applicata.')}${commitBadge}${pubBadge}
+      </div>
+    `;
+  } else if (isRejected) {
+    const notePart = dec && dec.note ? `<div style="font-size:0.8rem;font-weight:400;margin-top:3px;opacity:0.88;">Nota: ${esc(dec.note)}</div>` : '';
+    statusBannerHtml = `
+      <div style="padding:11px 14px;border-radius:11px;background:var(--surface-soft);border:1px solid var(--border);color:var(--text-soft);font-size:0.88rem;font-weight:600;margin-bottom:12px;">
+        ✕ ${esc((dec && dec.message) || 'Proposta scartata e archiviata.')}${notePart}
+      </div>
+    `;
+  } else if (isError) {
+    statusBannerHtml = `
+      <div class="err-note" style="margin-bottom:12px;">
+        <strong>Errore durante l'applicazione:</strong> ${esc((dec && dec.message) || 'Verifica lo stato del repository o riprova.')}
+      </div>
+    `;
+  }
+
+  let actionsSectionHtml = '';
+  if (canApprove && !isLocked) {
+    actionsSectionHtml = `
+      <div class="correction-row" style="margin-bottom:10px;">
+        <input id="opt-note-${evId}" type="text" placeholder="Nota opzionale (es. modifica approccio o motivo dello scarto)..." value="${esc(noteVal)}" oninput="optNoteInputs[${evId}]=this.value" />
+      </div>
+      <div class="actions-row" style="margin-top:0;padding-top:0;border-top:none;">
+        <button type="button" class="btn-primary" onclick="submitOptimizerDecision(${evId}, 'approve', this)">${svgIcon('check')}${isError ? 'Riprova applicazione' : 'Approva e applica'}</button>
+        <button type="button" class="btn-danger-soft" onclick="submitOptimizerDecision(${evId}, 'reject', this)">${svgIcon('trash')}Scarta proposta</button>
+        <button type="button" class="btn-ghost btn-sm" onclick="openOptimizerInChat(${evId}, this)">${svgIcon('sparkles')}Discuti in chat</button>
+      </div>
+    `;
+  } else {
+    actionsSectionHtml = `
+      <div class="actions-row" style="margin-top:0;padding-top:0;border-top:none;">
+        <button type="button" class="btn-ghost btn-sm" onclick="openOptimizerInChat(${evId}, this)">${svgIcon('sparkles')}Apri in chat</button>
+        ${!isDismissed ? `<button type="button" class="btn-ghost btn-sm" onclick="dismissEvent(${evId})">Archivia</button>` : ''}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="stack">
+      <section class="ios-card">
+        <div class="card-eyebrow">
+          <span>${esc(eyebrow)}</span>
+          <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <span class="pill ${esc(st.cls)}"><span class="dot ${st.working ? 'pulse' : ''}"></span>${esc(st.text)}</span>
+            ${!isDismissed ? `<button class="btn-ghost btn-sm" onclick="dismissEvent(${evId})" title="Archivia questo avviso">${svgIcon('trash')}Archivia</button>` : ''}
+          </span>
+        </div>
+        <h2 class="mail-subject">${esc(title)}</h2>
+        ${dateLabel ? `<div style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;">${esc(dateLabel)}</div>` : ''}
+        ${blockReasonHtml}
+        ${contentBlocksHtml}
+      </section>
+
+      <section class="ios-card">
+        <div class="card-eyebrow">
+          <span>Decisione</span>
+        </div>
+        ${statusBannerHtml}
+        ${actionsSectionHtml}
+      </section>
+    </div>
+  `;
+}
+
+async function submitOptimizerDecision(evId, decision, btn) {
+  const isApprove = decision === 'approve';
+  const confirmMsg = isApprove
+    ? "Confermi di voler approvare e applicare questa proposta in background?\nVerrà eseguita in 1 singola chat silenziosa (Orchestrator), testata e pubblicata su main/release."
+    : "Confermi di voler scartare questa proposta?\nVerrà archiviata e non verrà riproposta nei cicli successivi.";
+  if (!window.confirm(confirmMsg)) return;
+  const noteEl = document.getElementById(`opt-note-${evId}`);
+  const noteVal = noteEl ? noteEl.value.trim() : (optNoteInputs[evId] || '').trim();
+  await withButtonBusy(btn, isApprove ? 'Avvio...' : 'Scarto...', async () => {
+    showMsg(isApprove ? 'Avvio applicazione in background...' : 'Scarto proposta in corso...');
+    const res = await postJson('api/optimizer/decision', {
+      event_id: Number(evId),
+      decision,
+      note: noteVal,
+    });
+    if (res && res.ok) {
+      delete optNoteInputs[evId];
+      showMsg(res.message || (isApprove ? 'Applicazione avviata in background.' : 'Proposta scartata.'));
+      await fetchState();
+      scheduleNextPoll();
+    } else {
+      showMsg((res && (res.message || res.error)) || 'Operazione non riuscita.');
+    }
+  });
+}
+
+async function openOptimizerInChat(evId, btn) {
+  await withButtonBusy(btn, 'Apertura...', async () => {
+    showMsg('Apertura conversazione in Antigravity...');
+    const res = await postJson('api/open-in-antigravity', { id: Number(evId), mode: 'standby', focus: true });
+    showMsg((res && (res.message || res.error)) || 'Conversazione pronta.');
+  });
+}
+
 function renderDetail(ev, baseArchiveUrl) {
   if (isScadenziarioEvent(ev)) {
     return renderScadenziarioDetail(ev, baseArchiveUrl);
@@ -3105,6 +3300,9 @@ function renderDetail(ev, baseArchiveUrl) {
   }
   if (isProactiveEvent(ev)) {
     return renderProactiveDetail(ev, baseArchiveUrl);
+  }
+  if (isAutoOptimizerEvent(ev)) {
+    return renderAutoOptimizerDetail(ev, baseArchiveUrl);
   }
   const evId = Number(ev.id);
   const sig = (ev.payload && ev.payload.signal) || {};
@@ -3446,7 +3644,8 @@ function buildRenderFingerprint(data, visible, activeEv, singleMode) {
       ds: e.payload ? e.payload.draft_saved_at : null,
       es: e.payload ? e.payload.email_sent_at : null,
       dm: e.payload ? e.payload.dismissed_at : null,
-      ml: (e.payload && e.payload.ml_execution) ? `${e.payload.ml_execution.status || ''}:${e.payload.ml_execution.updated_at || ''}` : null
+      ml: (e.payload && e.payload.ml_execution) ? `${e.payload.ml_execution.status || ''}:${e.payload.ml_execution.updated_at || ''}` : null,
+      opt: (e.payload && e.payload.opt_decision) ? `${e.payload.opt_decision.status || ''}:${e.payload.opt_decision.updated_at || ''}` : null
     }))
   });
 }
@@ -3562,12 +3761,20 @@ function render(data) {
             const st = humanStatus(ev);
             const isScad = isScadenziarioEvent(ev);
             const isPro = isProactiveEvent(ev);
+            const isOpt = isAutoOptimizerEvent(ev);
+            const optRev = (ev.live && ev.live.optimizer_review) || (ev.payload && ev.payload.optimizer_review) || null;
             const q = ev.live && ev.live.quote;
             const scad = ev.live && ev.live.scadenziario;
             const rightMetric = isScad
               ? ((scad && scad.total_count) ? `${scad.total_count} anomalie` : '')
-              : (q && Number(q.totale || 0) > 0 ? formatEuro(q.totale) : '');
-            const who = isScad ? 'Controllo scadenziario' : (isPro ? proactiveEyebrowLabel(ev) : (sig.sender_name || ev.sender || 'Mittente'));
+              : (isOpt
+                  ? ((optRev && optRev.proposal_id) ? optRev.proposal_id : '')
+                  : (q && Number(q.totale || 0) > 0 ? formatEuro(q.totale) : ''));
+            const who = isScad
+              ? 'Controllo scadenziario'
+              : (isOpt
+                  ? 'Ottimizzazione sistema'
+                  : (isPro ? proactiveEyebrowLabel(ev) : (sig.sender_name || ev.sender || 'Mittente')));
             const subj = sig.subject || ev.title || 'Richiesta';
             const datePart = formatItalianShortTime(ev.created_at);
             return `
@@ -3728,6 +3935,14 @@ function scheduleAutoAckIfViewed(ev) {
     return;
   }
   const evId = Number(ev.id);
+  if (isAutoOptimizerEvent(ev)) {
+    const optRev = (ev.live && ev.live.optimizer_review) || (ev.payload && ev.payload.optimizer_review) || {};
+    const hasOptDec = Boolean(ev.payload && ev.payload.opt_decision);
+    if (!hasOptDec && optRev.can_approve) {
+      clearAutoAckTimer();
+      return;
+    }
+  }
   if (!evId || ev.status !== 'unread' || autoAckedIds.has(evId)) {
     if (autoAckTargetId !== evId) clearAutoAckTimer();
     return;
@@ -3768,12 +3983,12 @@ async function ackOne(id) {
 
 async function dismissEvent(id) {
   const ev = ((lastState && lastState.events) || []).find(item => Number(item.id) === Number(id));
-  const isScad = isScadenziarioEvent(ev);
-  showMsg(isScad ? 'Archiviazione avviso in corso...' : 'Scarto email in corso...');
+  const isNonEmail = isScadenziarioEvent(ev) || isAutoOptimizerEvent(ev) || isMailingListDigestEvent(ev) || isProactiveEvent(ev);
+  showMsg(isNonEmail ? 'Archiviazione avviso in corso...' : 'Scarto email in corso...');
   const res = await postJson('api/event-action', { id: Number(id), action: 'dismiss' });
   if (Number(selectedId) === Number(id)) selectedId = null;
   lastFingerprint = '';
-  showMsg((res && (res.message || res.error)) || (isScad ? 'Avviso archiviato.' : 'Email scartata.'));
+  showMsg((res && (res.message || res.error)) || (isNonEmail ? 'Avviso archiviato.' : 'Email scartata.'));
   await fetchState();
 }
 
@@ -5039,6 +5254,7 @@ class NotificationsUIServer:
         on_snooze_toast: Optional[Callable[[int, Optional[int]], Dict[str, Any]]] = None,
         on_mailing_list_confirm_digest: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         on_mailing_list_trigger_digest: Optional[Callable[[], Dict[str, Any]]] = None,
+        on_optimizer_decision: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         cli_brain_dir: Optional[Path] = None,
         app_brain_dir: Optional[Path] = None,
     ) -> None:
@@ -5070,6 +5286,8 @@ class NotificationsUIServer:
         self.on_snooze_toast = on_snooze_toast
         self.on_mailing_list_confirm_digest = on_mailing_list_confirm_digest
         self.on_mailing_list_trigger_digest = on_mailing_list_trigger_digest
+        self.on_optimizer_decision = on_optimizer_decision
+        self._opt_review_cache: Dict[Tuple[int, str], Dict[str, Any]] = {}
         self.cli_brain_dir = Path(cli_brain_dir) if cli_brain_dir is not None else None
         self.app_brain_dir = Path(app_brain_dir) if app_brain_dir is not None else None
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -5108,6 +5326,10 @@ class NotificationsUIServer:
                 app_brain_dir=self.app_brain_dir,
             )
             ev["live"] = live
+            if str(ev.get("source") or "").lower() == "auto_optimizer" or str(ev.get("rule_id") or "").lower() == "sys004_blocked":
+                opt_rev = self._enrich_auto_optimizer_event(ev)
+                if opt_rev:
+                    ev["live"]["optimizer_review"] = opt_rev
             payload = ev.get("payload") or {}
             if live.get("conv_id") and not payload.get("ai_conv_id"):
                 self.store.update_event_payload(int(ev["id"]), {"ai_conv_id": live["conv_id"]})
@@ -5185,6 +5407,41 @@ class NotificationsUIServer:
         tools_dir = str(Path(__file__).resolve().parent.parent)
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
+
+    def _enrich_auto_optimizer_event(self, ev: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Arricchisce in sola lettura (<2ms, cached) le notifiche Corsia Gialla con PROPOSAL.md e patch.diff."""
+        ev_id = int(ev.get("id") or 0)
+        cache_key = (ev_id, str(ev.get("updated_at") or ""))
+        if cache_key in self._opt_review_cache:
+            return self._opt_review_cache[cache_key]
+        payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+        stored = payload.get("optimizer_review") if isinstance(payload.get("optimizer_review"), dict) else {}
+        if stored and (stored.get("problem_summary") or stored.get("fix_summary") or stored.get("kind") == "dirty_tree"):
+            self._opt_review_cache[cache_key] = stored
+            return stored
+        try:
+            engine_root = Path(__file__).resolve().parent.parent.parent
+            sys004_dir = engine_root / "Procedure" / "_sistema" / "SYS-004-potenziamento-e-manutenzione-log"
+            if sys004_dir.is_dir() and str(sys004_dir) not in sys.path:
+                sys.path.insert(0, str(sys004_dir))
+            import optimizer_engine  # type: ignore
+
+            ctx = optimizer_engine.resolve_proposal_review_context(
+                engine_root=engine_root,
+                bundle_id=str(stored.get("bundle_id") or ""),
+                proposal_id=str(stored.get("proposal_id") or ""),
+                title=str(ev.get("title") or ""),
+                summary=str(payload.get("summary") or ""),
+                details=str(payload.get("details") or ""),
+                kind=str(stored.get("kind") or ""),
+                reason=str(stored.get("block_reason") or ""),
+                problem=str(stored.get("problem_summary") or ""),
+                fix=str(stored.get("fix_summary") or ""),
+            )
+            self._opt_review_cache[cache_key] = ctx
+            return ctx
+        except Exception:
+            return stored or None
 
     def _handle_open_chrome_backoffice(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Apre un URL autenticato nel profilo ChromeBackOffice (:9223) senza duplicare tab WhatsApp."""
@@ -6777,6 +7034,13 @@ class NotificationsUIServer:
                     if path == "/api/mailing-lists/trigger-digest":
                         if parent.on_mailing_list_trigger_digest:
                             res = parent.on_mailing_list_trigger_digest()
+                        else:
+                            res = {"ok": False, "error": "no_handler", "message": "Servizio non attivo."}
+                        self._send_json(200, res)
+                        return
+                    if path == "/api/optimizer/decision":
+                        if parent.on_optimizer_decision:
+                            res = parent.on_optimizer_decision(data)
                         else:
                             res = {"ok": False, "error": "no_handler", "message": "Servizio non attivo."}
                         self._send_json(200, res)

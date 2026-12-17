@@ -60,18 +60,13 @@ DEFAULT_RELAY_URL = "https://backoffice-remote-support.sgaia.workers.dev"
 
 YELLOW_PATH_PREFIXES = (
     "installer/",
-    ".agents/plugins/",
-    "tools/remote_support/",
     "remote_support_worker/",
 )
 YELLOW_EXACT_PATHS = frozenset({
     "AGENTS.md",
     "tools/engine_auto_update.py",
-    "tools/watcher/backoffice_watcher.py",
     "tools/credentials_manager.py",
     "Installa_BackOffice.cmd",
-    "docs_sidecar.py",
-    "docx_preview_sidecar/server.mjs",
 })
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -295,22 +290,25 @@ def classify_target_paths(
         reason = ""
         if norm_low == "agents.md":
             is_yellow = True
-            sz_note = ""
-            if engine_root is not None:
-                ag_path = engine_root / "AGENTS.md"
-                if ag_path.is_file():
-                    try:
-                        sz = ag_path.stat().st_size
-                        sz_note = f" ({sz} B, cap 24 KB)"
-                    except OSError:
-                        pass
-            reason = f"AGENTS.md: hub critico congelato{sz_note} — Corsia Gialla obbligatoria; usare Skills/*.md o sotto-spoke"
+            reason = "Modifica ad AGENTS.md (file centrale di regole): non viene toccato o sintetizzato in autonomia."
+        elif norm_low == "tools/credentials_manager.py":
+            is_yellow = True
+            reason = "Modifica alla gestione credenziali e sicurezza (Vault)."
+        elif norm_low == "tools/engine_auto_update.py":
+            is_yellow = True
+            reason = "Modifica al meccanismo di aggiornamento automatico della suite."
+        elif norm_low == "installa_backoffice.cmd" or norm_low.startswith("installer/"):
+            is_yellow = True
+            reason = "Modifica alla procedura di installazione sui PC."
+        elif norm_low.startswith("remote_support_worker/"):
+            is_yellow = True
+            reason = "Modifica al servizio cloud remoto (richiede verifica prima del rilascio)."
         elif norm in YELLOW_EXACT_PATHS or norm_low in {p.lower() for p in YELLOW_EXACT_PATHS}:
             is_yellow = True
-            reason = f"{norm}: file infrastrutturale critico (Corsia Gialla)"
+            reason = f"{norm}: file protetto (richiede conferma)."
         elif any(norm_low.startswith(pref.lower()) for pref in YELLOW_PATH_PREFIXES):
             is_yellow = True
-            reason = f"{norm}: area infrastrutturale/plugin sensibile (Corsia Gialla)"
+            reason = f"{norm}: area protetta (richiede conferma)."
 
         if is_yellow:
             yellow_paths.append(norm)
@@ -1693,6 +1691,401 @@ def append_optimization_log(
     return {"ok": True, "log_path": str(target), "timestamp": ts_local, "trigger": trig_clean}
 
 
+def _extract_problem_and_fix_from_proposal_md(md_text: str) -> Tuple[str, str]:
+    """Estrae in modo pulito 'Il problema' e 'Il fix proposto' da PROPOSAL.md ignorando metadati e test."""
+    raw = str(md_text or "").strip()
+    if not raw:
+        return "", ""
+
+    sections: List[Tuple[str, str]] = []
+    cur_heading = ""
+    cur_lines: List[str] = []
+    for line in raw.splitlines():
+        m_h = re.match(r"^\s*##+\s+(.+?)\s*$", line)
+        if m_h:
+            if cur_heading or cur_lines:
+                sections.append((cur_heading, "\n".join(cur_lines).strip()))
+            cur_heading = m_h.group(1).strip()
+            cur_lines = []
+        else:
+            cur_lines.append(line)
+    if cur_heading or cur_lines:
+        sections.append((cur_heading, "\n".join(cur_lines).strip()))
+
+    def _clean_body(txt: str, max_chars: int = 900) -> str:
+        s = re.sub(r"\n{3,}", "\n\n", str(txt or "").strip())
+        if len(s) > max_chars:
+            s = s[:max_chars].rstrip() + "..."
+        return s
+
+    problem_parts: List[str] = []
+    fix_parts: List[str] = []
+    has_named_sections = any(bool(h) for h, _ in sections)
+
+    if has_named_sections:
+        for heading, body in sections:
+            if not heading or not body:
+                continue
+            h_low = heading.lower()
+            if any(k in h_low for k in ("verifica", "test")):
+                continue
+            if any(k in h_low for k in ("diagnosi", "problema", "causa", "contesto", "collo di bottiglia")):
+                problem_parts.append(body)
+            elif any(k in h_low for k in ("modifica", "fix", "soluzione", "proposta", "intervento")):
+                fix_parts.append(body)
+        return _clean_body("\n\n".join(problem_parts)), _clean_body("\n\n".join(fix_parts))
+
+    # Fallback senza sezioni ##: rimuovi # Titolo e bullet metadati (- **kind**: ...)
+    body_lines: List[str] = []
+    for line in raw.splitlines():
+        st = line.strip()
+        if st.startswith("# "):
+            continue
+        if re.match(r"^-\s+\*?\*?(?:kind|target_path|severity|occurrences|source_sessions)\*?\*?\s*:", st, re.IGNORECASE):
+            continue
+        body_lines.append(line)
+    return _clean_body("\n".join(body_lines)), ""
+
+
+def resolve_proposal_review_context(
+    engine_root: Path,
+    *,
+    bundle_id: str = "",
+    proposal_id: str = "",
+    title: str = "",
+    summary: str = "",
+    details: str = "",
+    kind: str = "",
+    reason: str = "",
+    problem: str = "",
+    fix: str = "",
+    files: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """
+    Risolve in pure-Python (0 subprocess git, <2ms) il contesto strutturato di una
+    notifica Corsia Gialla leggendo manifest.json, PROPOSAL.md e patch.diff dall'inbox locale.
+    Funziona anche retroattivamente su eventi legacy estraendo OPT-... / PROP-... via regex.
+    """
+    eng = Path(engine_root).expanduser().resolve()
+    combined = "\n".join(x for x in (title, summary, details) if str(x or "").strip())
+
+    bid = str(bundle_id or "").strip()
+    if not bid:
+        m_b = re.search(r"\b(OPT-\d{8}-\d{6}-[A-Za-z0-9]+)\b", combined)
+        if m_b:
+            bid = m_b.group(1)
+
+    pid_raw = str(proposal_id or "").strip()
+    if not pid_raw:
+        m_pf = re.search(r"\b(PROP-\d+(?:-[a-z0-9]+)+)\b", combined, re.IGNORECASE)
+        if m_pf:
+            pid_raw = m_pf.group(1)
+        else:
+            m_p = re.search(r"\b(PROP-\d+)\b", combined, re.IGNORECASE)
+            if m_p:
+                pid_raw = m_p.group(1).upper()
+
+    pid_short = ""
+    if pid_raw:
+        m_sh = re.match(r"^(PROP-\d+)", pid_raw, re.IGNORECASE)
+        pid_short = m_sh.group(1).upper() if m_sh else pid_raw
+
+    inbox_dir = workspace_paths.get_maintainer_proposals_inbox_dir(engine_root=eng)
+    bdir = (inbox_dir / bid) if bid else None
+    manifest: Dict[str, Any] = {}
+    if bdir and (bdir / "manifest.json").is_file():
+        try:
+            raw_m = json.loads((bdir / "manifest.json").read_text(encoding="utf-8-sig"))
+            if isinstance(raw_m, dict):
+                manifest = raw_m
+        except Exception:
+            manifest = {}
+
+    client_alias = str(manifest.get("client_alias") or "").strip()
+    prop_entry: Optional[Dict[str, Any]] = None
+    folder_name = ""
+    if bdir and bdir.is_dir():
+        props_list = manifest.get("proposals") if isinstance(manifest.get("proposals"), list) else []
+        for p in props_list:
+            if not isinstance(p, dict):
+                continue
+            p_id = str(p.get("id") or "").strip().upper()
+            p_folder = str(p.get("folder") or p.get("slug") or "").strip()
+            if pid_raw and (p_folder.lower() == pid_raw.lower() or p_id == pid_short.upper()):
+                prop_entry = p
+                folder_name = p_folder
+                if not pid_short and p_id:
+                    pid_short = p_id
+                break
+        if not folder_name and (bdir / "proposals").is_dir() and pid_raw:
+            for d in sorted((bdir / "proposals").iterdir()):
+                if not d.is_dir():
+                    continue
+                if d.name.lower() == pid_raw.lower() or (pid_short and d.name.upper().startswith(pid_short + "-")):
+                    folder_name = d.name
+                    break
+
+    prop_dir = (bdir / "proposals" / folder_name) if (bdir and folder_name) else None
+    prop_md_path = (prop_dir / "PROPOSAL.md") if prop_dir else None
+    patch_path = (prop_dir / "patch.diff") if prop_dir else None
+
+    prop_md_text = ""
+    if prop_md_path and prop_md_path.is_file():
+        try:
+            raw_md = prop_md_path.read_text(encoding="utf-8", errors="replace").strip()
+            prop_md_text = raw_md[:6000] + ("\n\n...(troncato)" if len(raw_md) > 6000 else "")
+        except Exception:
+            prop_md_text = ""
+
+    added_lines = 0
+    removed_lines = 0
+    hunks_count = 0
+    diff_files: List[str] = []
+    is_destructive_patch = False
+    if patch_path and patch_path.is_file():
+        try:
+            raw_diff = patch_path.read_text(encoding="utf-8", errors="replace")
+            diff_info = _parse_unified_diff(raw_diff)
+            added_lines = int(diff_info.get("added_lines") or 0)
+            removed_lines = int(diff_info.get("removed_lines") or 0)
+            hunks_count = int(diff_info.get("hunks_count") or 0)
+            diff_files = list(diff_info.get("files") or [])
+            is_destructive_patch = _is_destructive_diff(diff_info)
+        except Exception:
+            is_destructive_patch = False
+
+    all_files: List[str] = []
+    seen_f: set[str] = set()
+    candidates: List[str] = list(files or ())
+    candidates.extend(diff_files)
+    if prop_md_text:
+        candidates.extend(_extract_paths_from_proposal_md(prop_md_text))
+    if isinstance(prop_entry, dict) and prop_entry.get("target_path"):
+        candidates.append(str(prop_entry.get("target_path")))
+    for fp in candidates:
+        norm = str(fp or "").strip().replace("\\", "/").lstrip("./")
+        if norm and norm not in seen_f:
+            seen_f.add(norm)
+            all_files.append(norm)
+
+    risk = classify_target_paths(all_files, engine_root=eng)
+    yellow_set = set(risk.get("yellow_paths") or [])
+    ordered_files = list(risk.get("yellow_paths") or []) + list(risk.get("green_paths") or [])
+
+    cfg = load_config()
+    max_added = int(cfg.get("large_patch_max_added_lines", 150))
+    max_total = int(cfg.get("large_patch_max_total_lines", 200))
+    is_large_patch = bool(
+        (added_lines > max_added) or ((added_lines + removed_lines) > max_total)
+    )
+
+    eff_kind = str(kind or "").strip().lower()
+    if not eff_kind:
+        low_head = f"{title}\n{summary}".lower()
+        if any(k in low_head for k in ("repo non pulito", "dirty", "branch '", "rimandata")) and not prop_md_text and not pid_short:
+            eff_kind = "dirty_tree"
+        elif prop_md_text or pid_short or ("corsia gialla" in combined.lower()):
+            eff_kind = "yellow_proposal"
+        else:
+            eff_kind = "generic"
+
+    extracted_problem, extracted_fix = _extract_problem_and_fix_from_proposal_md(prop_md_text)
+    problem_summary = str(problem or "").strip() or extracted_problem or str(summary or "").strip()
+    details_clean = str(details or "").strip()
+    is_details_path_dump = details_clean.lower().startswith("target ")
+    fix_summary = str(fix or "").strip() or extracted_fix
+    if not fix_summary and details_clean and details_clean != problem_summary and not is_details_path_dump:
+        fix_summary = details_clean
+
+    block_reason = str(reason or "").strip()
+    if not block_reason:
+        r_parts: List[str] = []
+        if risk.get("reasons"):
+            r_parts.extend(str(r) for r in risk["reasons"][:3])
+        if is_destructive_patch:
+            r_parts.append("Operazione potenzialmente distruttiva (eliminazione file o rimozione consistente di codice esistente).")
+        if is_large_patch:
+            r_parts.append("Modifica ampia (probabile cambio architetturale o nuova funzionalità estesa).")
+        if r_parts:
+            block_reason = " · ".join(r_parts)
+        elif eff_kind == "dirty_tree":
+            block_reason = "Repository con modifiche locali non ancora salvate o su branch diverso da main."
+        elif eff_kind == "yellow_proposal":
+            block_reason = "Richiede la tua conferma prima di procedere."
+        else:
+            block_reason = "Richiede la tua conferma prima di procedere."
+
+    prop_title = str((prop_entry or {}).get("title") or "").strip()
+    severity = str((prop_entry or {}).get("severity") or "").strip()
+    occurrences = int((prop_entry or {}).get("occurrences") or 0) if isinstance(prop_entry, dict) else 0
+
+    return {
+        "kind": eff_kind,
+        "bundle_id": bid,
+        "proposal_id": pid_short,
+        "proposal_folder": folder_name,
+        "proposal_title": prop_title,
+        "client_alias": client_alias,
+        "severity": severity,
+        "occurrences": occurrences,
+        "block_reason": block_reason,
+        "problem_summary": problem_summary,
+        "fix_summary": fix_summary,
+        "proposal_markdown": prop_md_text,
+        "added_lines": added_lines,
+        "removed_lines": removed_lines,
+        "hunks_count": hunks_count,
+        "is_large_patch": is_large_patch,
+        "is_destructive_patch": is_destructive_patch,
+        "files": [{"path": p, "lane": "yellow" if p in yellow_set else "green"} for p in ordered_files],
+        "yellow_paths": list(risk.get("yellow_paths") or []),
+        "green_paths": list(risk.get("green_paths") or []),
+        "proposal_md_path": str(prop_md_path) if (prop_md_path and prop_md_path.is_file()) else "",
+        "patch_diff_path": str(patch_path) if (patch_path and patch_path.is_file()) else "",
+        "log_path": str(eng / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"),
+        "can_approve": bool(eff_kind == "yellow_proposal" and (bid or pid_short or prop_md_text)),
+    }
+
+
+def remove_sys004_bacheca_entries(user_root: Path, needles: Sequence[str] = ()) -> Dict[str, Any]:
+    """Rimuove selettivamente le righe [SYS-004 Ottimizzazione] corrispondenti dalla bacheca locale."""
+    fpath = Path(user_root).expanduser().resolve() / "notifiche" / "notifica_bacheca_agente_locale.md"
+    if not fpath.is_file():
+        return {"ok": True, "removed": 0, "remaining": 0}
+    raw = fpath.read_text(encoding="utf-8", errors="replace")
+    lines = raw.splitlines()
+    clean_needles = [str(n or "").strip().lower() for n in needles if str(n or "").strip()]
+    kept: List[str] = []
+    removed = 0
+    for ln in lines:
+        low = ln.lower()
+        is_sys004 = "[sys-004 ottimizzazione]" in low
+        if is_sys004 and (not clean_needles or any(nd in low for nd in clean_needles)):
+            removed += 1
+            continue
+        kept.append(ln)
+    new_text = ("\n".join(kept).strip() + "\n") if any(x.strip() for x in kept) else ""
+    _atomic_write_text(fpath, new_text)
+    return {"ok": True, "removed": removed, "remaining": len([x for x in kept if x.strip()])}
+
+
+def record_proposal_decision_in_manifest(
+    engine_root: Path,
+    bundle_id: str,
+    proposal_id: str,
+    status: str,
+    note: str = "",
+    event_id: Optional[int] = None,
+    commit_sha: str = "",
+) -> Dict[str, Any]:
+    """Registra la decisione del Manutentore (approved|rejected) dentro manifest.json del bundle locale."""
+    bid = str(bundle_id or "").strip()
+    pid = str(proposal_id or "").strip()
+    if not bid or not pid:
+        return {"ok": False, "error": "missing_bundle_or_proposal_id"}
+    inbox_dir = workspace_paths.get_maintainer_proposals_inbox_dir(engine_root=engine_root)
+    mf = inbox_dir / bid / "manifest.json"
+    if not mf.is_file():
+        return {"ok": False, "error": "manifest_not_found", "path": str(mf)}
+    try:
+        m = json.loads(mf.read_text(encoding="utf-8-sig"))
+        if not isinstance(m, dict):
+            return {"ok": False, "error": "manifest_invalid"}
+    except Exception as exc:
+        return {"ok": False, "error": f"manifest_read_error: {exc}"}
+    decs = m.setdefault("proposal_decisions", {})
+    if not isinstance(decs, dict):
+        decs = {}
+        m["proposal_decisions"] = decs
+    decs[pid] = {
+        "status": str(status or "").strip().lower(),
+        "at": now_iso(),
+        "note": str(note or "").strip(),
+        "event_id": int(event_id) if event_id is not None else None,
+        "commit_sha": str(commit_sha or "").strip(),
+    }
+    _atomic_write_json(mf, m)
+    return {"ok": True, "manifest_path": str(mf), "proposal_id": pid, "status": decs[pid]["status"]}
+
+
+def record_decision_result(
+    engine_root: Path,
+    user_root: Path,
+    *,
+    event_id: int,
+    status: str,
+    message: str,
+    commit_sha: str = "",
+    published: bool = False,
+    note: str = "",
+    bundle_id: str = "",
+    proposal_id: str = "",
+    state_db: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Aggiorna lo stato `opt_decision` su watcher_state.sqlite, manifest.json e bacheca locale."""
+    for watcher_dir in (engine_root / "tools" / "watcher", _ENGINE_ROOT_DEFAULT / "tools" / "watcher"):
+        if watcher_dir.is_dir() and str(watcher_dir) not in sys.path:
+            sys.path.insert(0, str(watcher_dir))
+    import state_store  # type: ignore
+
+    db_path = Path(state_db).expanduser().resolve() if state_db else state_store.get_default_state_db(user_root)
+    store = state_store.WatcherStateStore(db_path)
+    evs = store.recent_events(unread_only=False, limit=200)
+    ev = next((x for x in evs if int(x.get("id") or 0) == int(event_id)), None)
+    prev_dec: Dict[str, Any] = {}
+    if isinstance(ev, dict):
+        pl = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+        if isinstance(pl.get("opt_decision"), dict):
+            prev_dec = dict(pl["opt_decision"])
+
+    ts = now_iso()
+    st_clean = str(status or "").strip().lower()
+    if st_clean not in ("approved", "rejected", "error"):
+        st_clean = "error"
+    eff_bid = str(bundle_id or prev_dec.get("bundle_id") or "").strip()
+    eff_pid = str(proposal_id or prev_dec.get("proposal_id") or "").strip()
+    eff_note = str(note or prev_dec.get("note") or "").strip()
+
+    new_dec = {
+        **prev_dec,
+        "status": st_clean,
+        "decision": prev_dec.get("decision") or ("approve" if st_clean == "approved" else ("reject" if st_clean == "rejected" else "approve")),
+        "bundle_id": eff_bid,
+        "proposal_id": eff_pid,
+        "note": eff_note,
+        "commit_sha": str(commit_sha or prev_dec.get("commit_sha") or "").strip(),
+        "published": bool(published or prev_dec.get("published", False)),
+        "message": str(message or "").strip(),
+        "updated_at": ts,
+        "completed_at": ts,
+    }
+    store.update_event_payload(int(event_id), {"opt_decision": new_dec})
+    store.mark_read(int(event_id))
+
+    manifest_res: Optional[Dict[str, Any]] = None
+    bacheca_res: Optional[Dict[str, Any]] = None
+    if st_clean in ("approved", "rejected"):
+        if eff_bid and eff_pid:
+            manifest_res = record_proposal_decision_in_manifest(
+                engine_root=engine_root,
+                bundle_id=eff_bid,
+                proposal_id=eff_pid,
+                status=st_clean,
+                note=eff_note,
+                event_id=int(event_id),
+                commit_sha=new_dec["commit_sha"],
+            )
+        bacheca_res = remove_sys004_bacheca_entries(user_root, [eff_pid, eff_bid])
+
+    return {
+        "ok": True,
+        "event_id": int(event_id),
+        "opt_decision": new_dec,
+        "manifest": manifest_res,
+        "bacheca": bacheca_res,
+    }
+
+
 def notify_maintainer_blocked(
     engine_root: Path,
     user_root: Path,
@@ -1703,11 +2096,32 @@ def notify_maintainer_blocked(
     write_bacheca: bool = True,
     record_watcher_event: bool = True,
     state_db: Optional[Path] = None,
+    bundle_id: str = "",
+    proposal_id: str = "",
+    kind: str = "",
+    reason: str = "",
+    problem: str = "",
+    fix: str = "",
+    files: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Notifica proattivamente il Manutentore su proposte Corsia Gialla, test falliti o repo sporco."""
     for watcher_dir in (engine_root / "tools" / "watcher", _ENGINE_ROOT_DEFAULT / "tools" / "watcher"):
         if watcher_dir.is_dir() and str(watcher_dir) not in sys.path:
             sys.path.insert(0, str(watcher_dir))
+
+    review_ctx = resolve_proposal_review_context(
+        engine_root=engine_root,
+        bundle_id=bundle_id,
+        proposal_id=proposal_id,
+        title=title,
+        summary=body,
+        details=details,
+        kind=kind,
+        reason=reason,
+        problem=problem,
+        fix=fix,
+        files=files,
+    )
 
     event_id: Optional[int] = None
     event_err = ""
@@ -1730,6 +2144,7 @@ def notify_maintainer_blocked(
                     "summary": body.strip(),
                     "details": details.strip(),
                     "log_path": str(engine_root / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"),
+                    "optimizer_review": review_ctx,
                 },
             )
             event_id = int(ev_id)
@@ -2039,6 +2454,7 @@ def _run_git_ro(engine_root: Path, args: List[str], timeout: int = 8) -> Tuple[i
 def _parse_unified_diff(diff_text: str) -> Dict[str, Any]:
     files_order: List[str] = []
     files_set: set = set()
+    deleted_files: List[str] = []
     added_lines = 0
     removed_lines = 0
     hunks: List[Dict[str, Any]] = []
@@ -2066,6 +2482,9 @@ def _parse_unified_diff(diff_text: str) -> Dict[str, Any]:
                 cur_file = f
             cur_hunk = None
         elif line.startswith("+++ "):
+            raw_plus = line[4:].strip().split("\t")[0].strip()
+            if raw_plus in ("/dev/null", "dev/null") and cur_file and cur_file not in deleted_files:
+                deleted_files.append(cur_file)
             f = _register_file(line[4:])
             if f:
                 cur_file = f
@@ -2099,12 +2518,22 @@ def _parse_unified_diff(diff_text: str) -> Dict[str, Any]:
 
     return {
         "files": files_order,
+        "deleted_files": deleted_files,
         "added_lines": added_lines,
         "removed_lines": removed_lines,
         "hunks_count": len(hunks),
         "hunks": hunks,
         "symbols_by_file": symbols_by_file,
     }
+
+
+def _is_destructive_diff(diff_info: Dict[str, Any]) -> bool:
+    """Rileva deterministicamente eliminazioni di file o rimozioni consistenti di codice/regole."""
+    if diff_info.get("deleted_files"):
+        return True
+    removed = int(diff_info.get("removed_lines") or 0)
+    added = int(diff_info.get("added_lines") or 0)
+    return removed >= 40 and removed > (added * 1.5)
 
 
 def _extract_paths_from_proposal_md(text: str) -> List[str]:
@@ -2213,12 +2642,20 @@ def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
             max_total = int(cfg_ab.get("large_patch_max_total_lines", 200))
             total_changed = int(diff_info["added_lines"]) + int(diff_info["removed_lines"])
             is_large = (int(diff_info["added_lines"]) > max_added) or (total_changed > max_total)
+            is_destructive = _is_destructive_diff(diff_info)
+            promoted_destructive_to_yellow = False
+            if is_destructive and lane == "green":
+                lane = "yellow"
+                promoted_destructive_to_yellow = True
+                risk["reasons"].append(
+                    "Operazione potenzialmente distruttiva (eliminazione file o rimozione consistente di codice esistente)."
+                )
             promoted_large_to_yellow = False
             if is_large and lane == "green":
                 lane = "yellow"
                 promoted_large_to_yellow = True
                 risk["reasons"].append(
-                    f"large_patch (+{diff_info['added_lines']}/-{diff_info['removed_lines']} righe > soglia {max_added}/{max_total})"
+                    f"Modifica ampia (+{diff_info['added_lines']}/-{diff_info['removed_lines']} righe > soglia {max_added}/{max_total})"
                 )
 
             files_analysis: List[Dict[str, Any]] = []
@@ -2306,8 +2743,18 @@ def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
                     "hunk_anchors_in_head": hunk_anchors,
                 })
 
-            if lane == "yellow":
-                rec_action = "YELLOW_LARGE_PATCH" if (promoted_large_to_yellow and not risk["yellow_paths"]) else "YELLOW_ATOMIC_BLOCK"
+            prop_id_short = entry.name.split("-", 2)[0] + "-" + entry.name.split("-", 2)[1] if len(entry.name.split("-")) >= 2 else entry.name
+            decisions_map = manifest.get("proposal_decisions") if isinstance(manifest.get("proposal_decisions"), dict) else {}
+            maint_dec = decisions_map.get(prop_id_short) or decisions_map.get(entry.name) or None
+            dec_status = str((maint_dec or {}).get("status") or "").strip().lower() if isinstance(maint_dec, dict) else ""
+
+            if dec_status in ("approved", "rejected"):
+                rec_action = "SKIP_ALREADY_DECIDED"
+            elif lane == "yellow":
+                if not risk["yellow_paths"]:
+                    rec_action = "YELLOW_DESTRUCTIVE_PATCH" if promoted_destructive_to_yellow else "YELLOW_LARGE_PATCH"
+                else:
+                    rec_action = "YELLOW_ATOMIC_BLOCK"
             elif has_patch and total_syms_checked >= 2 and total_syms_missing == 0:
                 rec_action = "LIKELY_ALREADY_RESOLVED"
             elif has_patch and (git_apply_clean or git_apply_ignore_ws_clean):
@@ -2318,6 +2765,10 @@ def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
                 rec_action = "GREEN_SPEC_ONLY"
 
             advisory_notes: List[str] = []
+            if dec_status in ("approved", "rejected"):
+                advisory_notes.append(
+                    f"Proposta già decisa dal Manutentore ({dec_status}): salta nei cicli successivi."
+                )
             if is_mixed:
                 advisory_notes.append(
                     f"Proposta mista Verde+Giallo ({', '.join(risk['yellow_paths'])}): blocco atomico dell'intera proposta con notify-blocked."
@@ -2328,7 +2779,7 @@ def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
                 )
 
             proposals_report.append({
-                "id": entry.name.split("-", 2)[0] + "-" + entry.name.split("-", 2)[1] if len(entry.name.split("-")) >= 2 else entry.name,
+                "id": prop_id_short,
                 "folder": entry.name,
                 "title": pmeta.get("title") or entry.name,
                 "kind": pmeta.get("kind") or "",
@@ -2339,6 +2790,7 @@ def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
                 "removed_lines": diff_info["removed_lines"],
                 "hunks_count": diff_info["hunks_count"],
                 "is_large_patch": is_large,
+                "is_destructive_patch": is_destructive,
                 "git_apply_clean": git_apply_clean,
                 "git_apply_ignore_ws_clean": git_apply_ignore_ws_clean,
                 "git_apply_errors": git_apply_errors,
@@ -2347,6 +2799,7 @@ def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
                 "green_paths": risk["green_paths"],
                 "yellow_paths": risk["yellow_paths"],
                 "risk_reasons": risk["reasons"],
+                "maintainer_decision": maint_dec,
                 "recommended_action": rec_action,
                 "advisory_notes": advisory_notes,
                 "files": files_analysis,
@@ -2515,9 +2968,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_nb.add_argument("--title", required=True)
     p_nb.add_argument("--body", required=True)
     p_nb.add_argument("--details", default="")
+    p_nb.add_argument("--bundle-id", default="")
+    p_nb.add_argument("--proposal-id", default="")
+    p_nb.add_argument("--kind", default="")
+    p_nb.add_argument("--reason", default="")
+    p_nb.add_argument("--problem", default="")
+    p_nb.add_argument("--fix", default="")
+    p_nb.add_argument("--files", default="")
     p_nb.add_argument("--no-toast", action="store_true")
     p_nb.add_argument("--state-db", default=None)
     p_nb.add_argument("--json", action="store_true")
+
+    p_rd = sub.add_parser("record-decision-result", help="Registra l'esito finale (approved|rejected|error) su watcher_state.sqlite e bacheca.")
+    p_rd.add_argument("--event-id", type=int, required=True)
+    p_rd.add_argument("--status", choices=["approved", "rejected", "error"], required=True)
+    p_rd.add_argument("--message", required=True)
+    p_rd.add_argument("--commit", default="")
+    p_rd.add_argument("--published", action="store_true")
+    p_rd.add_argument("--note", default="")
+    p_rd.add_argument("--bundle-id", default="")
+    p_rd.add_argument("--proposal-id", default="")
+    p_rd.add_argument("--state-db", default=None)
+    p_rd.add_argument("--json", action="store_true")
 
     return p
 
@@ -2633,6 +3105,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             log_path=Path(args.log_path) if args.log_path else None,
         )
     elif args.command == "notify-blocked":
+        flist = [x.strip() for x in str(args.files or "").split(",") if x.strip()]
         res = notify_maintainer_blocked(
             engine_root=eng,
             user_root=usr,
@@ -2640,6 +3113,27 @@ def main(argv: Optional[List[str]] = None) -> int:
             body=args.body,
             details=args.details,
             send_toast=not bool(args.no_toast),
+            state_db=Path(args.state_db) if args.state_db else None,
+            bundle_id=args.bundle_id,
+            proposal_id=args.proposal_id,
+            kind=args.kind,
+            reason=args.reason,
+            problem=args.problem,
+            fix=args.fix,
+            files=flist,
+        )
+    elif args.command == "record-decision-result":
+        res = record_decision_result(
+            engine_root=eng,
+            user_root=usr,
+            event_id=int(args.event_id),
+            status=args.status,
+            message=args.message,
+            commit_sha=args.commit,
+            published=bool(args.published),
+            note=args.note,
+            bundle_id=args.bundle_id,
+            proposal_id=args.proposal_id,
             state_db=Path(args.state_db) if args.state_db else None,
         )
     else:
