@@ -76,6 +76,7 @@ graph TD
     `C:\Users\<utente>\.gemini\antigravity\plugin_data\gcalendar\token.json`
   - Il modulo [`calendar_tool.py`](../calendar_tool.py) e il Sidecar [`docs_sidecar.py`](../docs_sidecar.py) **leggono nativamente e direttamente questo file di token**, estraendone `access_token`, `refresh_token`, `client_id` e `client_secret`.
   - In questo modo, **CLI e Sidecar REST condividono lo stesso token**, azzerando il rischio di collisioni di token o duplicazioni di autenticazione.
+  - **Eccezione `delivery: env` (OAuth gestito dal plugin Antigravity)**: se il plugin `gcalendar` autentica via ambiente (`GCLI_ACCESS_TOKEN` / `list_plugin_accounts`) senza salvare `token.json` su disco, [`calendar_tool.py`](../calendar_tool.py) e [`docs_sidecar.py`](../docs_sidecar.py) applicano il fallback su `GCLI_ACCESS_TOKEN` / `GOOGLE_OAUTH_ACCESS_TOKEN` (se valorizzati nell'ambiente); se il Sidecar è fuori dal contesto plugin e `token.json` manca, usa direttamente `gcalendar readonly ...`.
 
 ### 🚫 Trappola 3: Abilitazione Obbligatoria dell'API su Google Cloud Platform
 - **Errore Comune**: Eseguire il login OAuth su un progetto GCP dove l'API Google Calendar non è stata abilitata.
@@ -103,7 +104,7 @@ graph TD
   - Per consultare l'agenda di oggi o verificare la disponibilità durante la chat, eseguire **SEMPRE come prima scelta**:  
     `Invoke-RestMethod -Uri "http://127.0.0.1:3055/calendar/today"` oppure `python calendar_tool.py today`
   - Il demone Sidecar `:3055` mantiene le librerie Python caricate in memoria: la risposta viene elaborata in poche decine di millisecondi senza attendere lo spawn di processi esterni.
-  - Riservare la CLI `gcalendar` per operazioni specialistiche (`conflicts`, `freebusy`, `next-free`, `colors`, `acl`) o in assenza del Sidecar.
+  - Riservare la CLI `gcalendar` per operazioni specialistiche (`conflicts`, `freebusy`, `next-free`, `colors`, `acl`), in assenza del Sidecar, oppure quando `token.json` locale non è presente e il plugin Antigravity autentica via `delivery: env` (`GCLI_ACCESS_TOKEN` / `list_plugin_accounts`, senza file su disco).
 
 ---
 

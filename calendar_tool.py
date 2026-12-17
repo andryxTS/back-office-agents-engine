@@ -46,6 +46,7 @@ def get_calendar_credentials():
     Priorità:
     1. Plugin token ufficiale gcalendar (~\\.gemini\\antigravity\\plugin_data\\gcalendar\\token.json)
     2. Token locale calendar_token.json
+    3. Fallback bearer da ambiente (GCLI_ACCESS_TOKEN / GOOGLE_OAUTH_ACCESS_TOKEN)
     """
     token_path = None
     is_plugin_format = False
@@ -57,10 +58,16 @@ def get_calendar_credentials():
         token_path = LOCAL_TOKEN_FILE
         is_plugin_format = False
     else:
+        gcli_bearer = (
+            (os.environ.get("GCLI_ACCESS_TOKEN") or "").strip()
+            or (os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN") or "").strip()
+        )
+        if gcli_bearer:
+            return Credentials(gcli_bearer, scopes=SCOPES)
         raise FileNotFoundError(
             f"Nessun file token trovato per Google Calendar.\n"
             f"Verifica '{PLUGIN_TOKEN_FILE}' o '{LOCAL_TOKEN_FILE}'.\n"
-            f"Esegui l'autenticazione tramite 'gcalendar auth login' o 'python auth_gcalendar.py'."
+            f"Se il plugin Antigravity usa OAuth gestito (GCLI_ACCESS_TOKEN), usa direttamente `gcalendar readonly ...` oppure esegui `gcalendar auth login` / `python auth_gcalendar.py`."
         )
 
     with open(token_path, 'r', encoding='utf-8') as f:

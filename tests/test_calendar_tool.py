@@ -6,16 +6,91 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import calendar_tool  # noqa: E402
+
+
+class TestCalendarToolCredentialsFallback(unittest.TestCase):
+    def test_fallback_uses_gcli_access_token_when_token_files_absent(self) -> None:
+        env = {"GCLI_ACCESS_TOKEN": "  ya29.test-gcli-bearer  ", "GOOGLE_OAUTH_ACCESS_TOKEN": ""}
+        with (
+            mock.patch.object(calendar_tool, "PLUGIN_TOKEN_FILE", str(REPO_ROOT / "__missing_plugin_token.json")),
+            mock.patch.object(calendar_tool, "LOCAL_TOKEN_FILE", str(REPO_ROOT / "__missing_local_token.json")),
+            mock.patch.dict(os.environ, env, clear=False),
+        ):
+            creds = calendar_tool.get_calendar_credentials()
+            self.assertEqual(creds.token, "ya29.test-gcli-bearer")
+            self.assertEqual(list(creds.scopes or []), calendar_tool.SCOPES)
+            self.assertTrue(creds.valid)
+            self.assertFalse(creds.expired)
+
+    def test_fallback_uses_google_oauth_access_token_when_gcli_empty(self) -> None:
+        env = {"GCLI_ACCESS_TOKEN": "   ", "GOOGLE_OAUTH_ACCESS_TOKEN": "ya29.test-oauth-bearer"}
+        with (
+            mock.patch.object(calendar_tool, "PLUGIN_TOKEN_FILE", str(REPO_ROOT / "__missing_plugin_token.json")),
+            mock.patch.object(calendar_tool, "LOCAL_TOKEN_FILE", str(REPO_ROOT / "__missing_local_token.json")),
+            mock.patch.dict(os.environ, env, clear=False),
+        ):
+            creds = calendar_tool.get_calendar_credentials()
+            self.assertEqual(creds.token, "ya29.test-oauth-bearer")
+
+    def test_raises_file_not_found_with_gcli_hint_when_no_files_or_env(self) -> None:
+        with (
+            mock.patch.object(calendar_tool, "PLUGIN_TOKEN_FILE", str(REPO_ROOT / "__missing_plugin_token.json")),
+            mock.patch.object(calendar_tool, "LOCAL_TOKEN_FILE", str(REPO_ROOT / "__missing_local_token.json")),
+            mock.patch.dict(os.environ, {"GCLI_ACCESS_TOKEN": "", "GOOGLE_OAUTH_ACCESS_TOKEN": ""}, clear=False),
+        ):
+            with self.assertRaises(FileNotFoundError) as ctx:
+                calendar_tool.get_calendar_credentials()
+            msg = str(ctx.exception)
+            self.assertIn("GCLI_ACCESS_TOKEN", msg)
+            self.assertIn("gcalendar readonly", msg)
+
+    def test_docs_sidecar_health_reflects_gcli_access_token(self) -> None:
+        if "docs_sidecar" in sys.modules:
+            docs_sidecar = sys.modules["docs_sidecar"]
+        else:
+            with (
+                mock.patch.dict(os.environ, {"BACKOFFICE_DEFAULT_GDOC_ID": ""}, clear=False),
+                mock.patch("google.oauth2.credentials.Credentials.from_authorized_user_file", side_effect=OSError("offline test")),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                import docs_sidecar  # noqa: E402
+
+        def _invoke_health(env_overrides: dict[str, str]) -> dict:
+            captured: list[tuple[int, dict]] = []
+            handler = docs_sidecar.SidecarHandler.__new__(docs_sidecar.SidecarHandler)
+            handler.path = "/health"
+            handler._send_json = lambda status, payload: captured.append((status, payload))  # type: ignore[method-assign]
+            missing_path = REPO_ROOT / "__missing_calendar_token.json"
+            with (
+                mock.patch("docs_sidecar.os.path.exists", return_value=False),
+                mock.patch("tools.workspace_paths.resolve_oauth_file", return_value=missing_path),
+                mock.patch.dict(os.environ, env_overrides, clear=False),
+            ):
+                handler.do_GET()
+            self.assertEqual(len(captured), 1)
+            self.assertEqual(captured[0][0], 200)
+            return captured[0][1]
+
+        res_with_env = _invoke_health({"GCLI_ACCESS_TOKEN": "ya29.sidecar-token", "GOOGLE_OAUTH_ACCESS_TOKEN": ""})
+        self.assertTrue(res_with_env["calendar_enabled"])
+
+        res_with_alt_env = _invoke_health({"GCLI_ACCESS_TOKEN": "  ", "GOOGLE_OAUTH_ACCESS_TOKEN": "ya29.oauth-token"})
+        self.assertTrue(res_with_alt_env["calendar_enabled"])
+
+        res_without_env = _invoke_health({"GCLI_ACCESS_TOKEN": "", "GOOGLE_OAUTH_ACCESS_TOKEN": ""})
+        self.assertFalse(res_without_env["calendar_enabled"])
 
 
 class TestCalendarToolCLI(unittest.TestCase):

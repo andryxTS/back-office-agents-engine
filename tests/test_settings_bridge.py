@@ -472,6 +472,14 @@ class TestSettingsBridge(unittest.TestCase):
         self.assertFalse(r_copy_nodk["drop_key_bundled"])
         self.assertFalse(seed_file.exists())
 
+    def test_settings_ui_no_dangling_loginreq_reference(self):
+        plugin_root = sb.ENGINE_ROOT / ".agents" / "plugins" / "backoffice-suite"
+        src_js = (plugin_root / "src" / "settings.js").read_text(encoding="utf-8")
+        dist_html = (plugin_root / "dist" / "settings.html").read_text(encoding="utf-8")
+        self.assertNotIn("loginReq", src_js)
+        self.assertNotIn("loginReq", dist_html)
+        self.assertGreater(len(dist_html), 50000)
+
 
 if __name__ == "__main__":
     unittest.main()

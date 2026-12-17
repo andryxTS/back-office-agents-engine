@@ -336,7 +336,7 @@ function renderGeneralSection(d) {
           <div class="s-row-info">
             <div class="inline-controls">
               <span class="setting-name">Sincronizzazione promemoria</span>
-              <span class="pill ${loginReq ? "is-warn" : (qCount > 0 ? "is-info" : "is-ok")}">${loginReq ? "Accesso richiesto" : (qCount > 0 ? `${qCount} in attesa` : "Allineato")}</span>
+              <span class="pill ${qCount > 0 ? "is-info" : "is-ok"}">${qCount > 0 ? `${qCount} in attesa` : "Allineato"}</span>
             </div>
             <div class="setting-desc">${live.online ? "Servizio notifiche attivo sul PC." : "Servizio notifiche attualmente non attivo."}</div>
           </div>

@@ -1527,7 +1527,7 @@ container holding the app. Specify either width or maxWidth, and either height o
           <div class="s-row-info">
             <div class="inline-controls">
               <span class="setting-name">Sincronizzazione promemoria</span>
-              <span class="pill ${loginReq?"is-warn":m>0?"is-info":"is-ok"}">${loginReq?"Accesso richiesto":m>0?`${m} in attesa`:"Allineato"}</span>
+              <span class="pill ${m>0?"is-info":"is-ok"}">${m>0?`${m} in attesa`:"Allineato"}</span>
             </div>
             <div class="setting-desc">${r.online?"Servizio notifiche attivo sul PC.":"Servizio notifiche attualmente non attivo."}</div>
           </div>

@@ -229,7 +229,11 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 email_accounts_exist = (_get_user_cfg_dir(engine_root=DIR_PATH) / 'email_accounts.json').is_file()
             plugin_token_exists = os.path.exists(os.path.expanduser(r'~\.gemini\antigravity\plugin_data\gcalendar\token.json'))
             local_token_exists = _res_oauth('calendar_token.json', engine_root=DIR_PATH, for_write=False).is_file()
-            calendar_enabled = plugin_token_exists or local_token_exists
+            env_gcli_active = bool(
+                (os.environ.get("GCLI_ACCESS_TOKEN") or "").strip()
+                or (os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN") or "").strip()
+            )
+            calendar_enabled = plugin_token_exists or local_token_exists or env_gcli_active
             self._send_json(200, {
                 "status": "ready",
                 "active_doc_id": state.active_doc_id,
