@@ -40,6 +40,8 @@ _MODEL_ALIAS_MAP = {
     "flash_lite": "gemini-4-hydrogen-low",
     "pro": "gemini-4-neon-medium",
     "orchestrator": "gemini-pro-orchestrator-neon",
+    "neon_high": "gemini-4-neon-high",
+    "neon_medium": "gemini-4-neon-medium",
     "neon_low": "gemini-4-neon-low",
 }
 
@@ -616,7 +618,7 @@ def _try_conversation_service(
     if not addr or not csrf:
         return {"ok": False, "backend": "conversation_service", "error": "ANTIGRAVITY_LS_ADDRESS/CSRF mancanti"}
     url = f"http://{addr}/product.v1.ConversationService/CreateConversation"
-    clean_model = (model or "gemini-4-neon-low").strip()
+    clean_model = resolve_agy_model(model or "gemini-4-neon-low")
     body: Dict[str, Any] = {
         "title": title,
         "model": clean_model,
@@ -1037,7 +1039,7 @@ def start_agentapi_conversation(
     single_line_prompt = " ".join(str(prompt or "").split())
     if not single_line_prompt:
         return {"ok": False, "backend": "agentapi", "error": "Prompt vuoto"}
-    clean_model = (model or "gemini-4-neon-low").strip()
+    clean_model = resolve_agy_model(model or "gemini-4-neon-low")
     cmd = [*_resolve_agentapi_cmd(bin_path), "new-conversation", f"--model={clean_model}", f"--title={title}", single_line_prompt]
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:

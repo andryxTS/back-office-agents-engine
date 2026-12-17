@@ -2574,6 +2574,22 @@ def should_run_scheduled_auto_optimizer(
     return False, f"first_run_grace ({elapsed_first_h:.1f}h/24h)"
 
 
+def _resolve_auto_optimizer_model(opt_cfg: Dict[str, Any], role: str) -> str:
+    """Seleziona il modello per il loop SYS-004 garantendo che non scenda mai su hydrogen-*."""
+    is_maint = str(role or "").strip().lower() == "maintainer"
+    default_alias = "orchestrator" if is_maint else "neon_medium"
+    raw = str(
+        opt_cfg.get("maintainer_model" if is_maint else "client_model")
+        or opt_cfg.get("model")
+        or default_alias
+    ).strip()
+    low = raw.lower()
+    resolved = wakeup_adapter.resolve_agy_model(raw).lower()
+    if low in ("", "pro", "flash", "flash_lite") or "hydrogen" in low or "hydrogen" in resolved:
+        return default_alias
+    return raw
+
+
 def run_auto_optimizer_batch(
     user_root: Path,
     rules_cfg: Optional[Dict[str, Any]] = None,
@@ -2612,12 +2628,15 @@ def run_auto_optimizer_batch(
         return {"ok": False, "error": "optimizer_engine_not_found"}
 
     scan_limit = max(5, int(opt_cfg.get("scan_limit") or 40))
+    min_friction = max(1, int(opt_cfg.get("min_friction_score") or 5))
+    max_proposals = max(1, int(opt_cfg.get("max_proposals_per_run") or 3))
     probe = opt_mod.probe_pending_work(
         engine_root=engine_root,
         user_root=user_root,
         limit=scan_limit,
         brain_dir=brain_dir,
         check_inbox=check_inbox,
+        min_friction=min_friction,
     )
     if not probe.get("should_run"):
         if not dry_run:
@@ -2682,36 +2701,43 @@ def run_auto_optimizer_batch(
         "(che farebbe suonare la notifica desktop). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` "
         "e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni). Se in seguito ricevi un `<SYSTEM_MESSAGE>` di sistema, rispondi solo `ok` e termina subito."
     )
+    single_chat_rule = (
+        "ESECUZIONE SNELLA IN 1 SOLA CHAT (OBBLIGATORIO — deroga alla gerarchia 3 livelli): "
+        "NON creare Team Leader L2 né catene L1->L2->L3. Opera direttamente in questa singola conversazione con Zero-Waste Tooling (niente subagenti a cascata)."
+    )
     if role == "maintainer":
         prompt = (
-            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.2 (trigger=watcher_auto, role=maintainer).\n"
+            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.3 (trigger=watcher_auto, role=maintainer).\n"
+            f"0. {single_chat_rule}\n"
             "1. Leggi `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md` e "
             "`Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/sotto-procedure/elaborazione-inbox-manutentore.md`.\n"
-            f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --json`, analizza eventuali chat locali nuove, "
-            "scarica tutti i bundle pendenti con `python tools/engine_proposals_inbox.py fetch --all-pending --json` e lancia subito "
+            f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --min-friction {min_friction} --json` (ispeziona con `inspect --top 5 --min-friction {min_friction}`), "
+            "scarica i bundle pendenti con `python tools/engine_proposals_inbox.py fetch --all-pending --json` e lancia subito "
             "`python \"Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py\" analyze-bundle --json` per il cross-diff deterministico.\n"
-            "3. Esegui in modo AUTONOMO la revisione semantica rispetto a HEAD su `main` preservando sempre i commit recenti segnalati da `analyze-bundle`:\n"
+            f"3. Budget per ciclo (OBBLIGATORIO): elabora e auto-applica in Corsia Verde AL MASSIMO {max_proposals} micro-fix / patch Skill sicuri per giro "
+            "(ordinati per `clients_count` desc, `severity` desc; eventuali proposte eccedenti restano `pending` per il ciclo successivo):\n"
             "   - Piramide conoscenza: NON toccare `AGENTS.md` (sempre Corsia Gialla); risolvi prima nel codice deterministico (+ `hint` su errore), poi nella Skill (`<= 15 KB`) o in sotto-spoke `Skills/<dominio>/*.md`.\n"
-            "   - Corsia Verde (zero-HITL su fix universali e capacità additive generali retrocompatibili, anche `clients_count=1`): applica su `main`, verifica con test unitari/sintassi, "
-            "registra con `optimizer_engine.py log-run --trigger watcher_auto ...` (annotando eventuale verifica live consigliata), fai `ack` solo dei bundle senza proposte bloccate, "
+            "   - Corsia Verde (zero-HITL su micro-fix universali e patch Skill sicuri): applica su `main`, verifica con `py_compile`/`node --check` e SOLO gli unit test pertinenti ai file toccati (VIETATO lanciare l'intera test suite del repo), "
+            "registra con `optimizer_engine.py log-run --trigger watcher_auto ...`, fai `ack` solo dei bundle senza proposte bloccate, "
             "aggiorna `mark-analyzed`, fai commit atomico `chore(auto-opt): ...` + `git push origin main` "
             "+ `python tools/engine_auto_update.py publish --dry-run --json` -> `publish --json`.\n"
-            "   - Corsia Gialla (blocco atomico anche su proposte miste Verde+Giallo) o test fallito: NON auto-pubblicare quelle proposte; annotale in `log-run --blocked ...`, "
+            "   - Corsia Gialla (`lane == \"yellow\"`, `is_large_patch == true`, `YELLOW_ATOMIC_BLOCK`, `YELLOW_LARGE_PATCH`, o test fallito): NON auto-applicare; annota in `log-run --blocked ...`, "
             "lascia il bundle `pending` e avvisa proattivamente il Manutentore con `optimizer_engine.py notify-blocked --title \"...\" --body \"...\" --json`.\n"
             f"4. {silence_rule}"
         )
     else:
         prompt = (
-            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.2 (trigger=watcher_auto, role=client).\n"
+            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.3 (trigger=watcher_auto, role=client).\n"
+            f"0. {single_chat_rule}\n"
             "1. Leggi `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md`.\n"
-            f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --json`, ispeziona le chat nuove, "
+            f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --min-friction {min_friction} --json`, ispeziona solo le chat con attrito reale (`inspect --top 5 --min-friction {min_friction}`), "
             "gestisci eventuali `APROC-*` locali (soglia 2; per attriti iper-specifici utente alla 1a occorrenza salva anche una breve lezione locale via "
             "`memory_manager.py remember --kind lesson --source inferred`), impacchetta/sanitizza e invia eventuali proposte Engine al Drop-Box "
             "(`pack --sanitize` + `upload`), e aggiorna sempre il cursore con `mark-analyzed`.\n"
             f"3. {silence_rule}"
         )
 
-    model = str(opt_cfg.get("model") or "pro")
+    model = _resolve_auto_optimizer_model(opt_cfg, role)
     title = "Ottimizzazione automatica sistema (SYS-004)"
     res = wakeup_adapter.create_antigravity_conversation(
         prompt=prompt,

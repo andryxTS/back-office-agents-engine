@@ -1177,6 +1177,54 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         self.assertIn("solo carattere", p_task)
         self.assertNotIn("termina senza altro testo", p_task)
 
+    def test_wakeup_adapter_model_resolution_and_auto_optimizer_no_hydrogen(self) -> None:
+        import unittest.mock
+        import backoffice_watcher as bw  # type: ignore
+        import wakeup_adapter  # type: ignore
+
+        self.assertEqual(wakeup_adapter.resolve_agy_model("orchestrator"), "gemini-pro-orchestrator-neon")
+        self.assertEqual(wakeup_adapter.resolve_agy_model("neon_high"), "gemini-4-neon-high")
+        self.assertEqual(wakeup_adapter.resolve_agy_model("neon_medium"), "gemini-4-neon-medium")
+        self.assertEqual(wakeup_adapter.resolve_agy_model("pro"), "gemini-4-neon-medium")
+
+        captured_bodies: List[Dict[str, Any]] = []
+
+        class _FakeResp:
+            def read(self) -> bytes:
+                return json.dumps({"conversation": {"id": "cid_mod_1"}}).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_urlopen(req, timeout=10):
+            if req.full_url.endswith("/CreateConversation"):
+                captured_bodies.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp()
+
+        env_patch = {
+            "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:49999",
+            "ANTIGRAVITY_CSRF_TOKEN": "tok_test",
+            "ANTIGRAVITY_PROJECT_ID": "proj_test",
+        }
+        with unittest.mock.patch.dict(os.environ, env_patch, clear=False), unittest.mock.patch.object(
+            wakeup_adapter.urllib.request, "urlopen", side_effect=_fake_urlopen
+        ):
+            r = wakeup_adapter._try_conversation_service("prompt", "title", "orchestrator", tags=["watcher"])
+            self.assertTrue(r["ok"])
+        self.assertEqual(captured_bodies[0]["model"], "gemini-pro-orchestrator-neon")
+
+        # Guardia anti-hydrogen su auto_optimizer (sia maintainer sia client, anche con config legacy)
+        for legacy in ({}, {"model": "pro"}, {"model": "flash"}, {"model": "gemini-4-hydrogen-low"}):
+            m_maint = bw._resolve_auto_optimizer_model(legacy, "maintainer")
+            m_cli = bw._resolve_auto_optimizer_model(legacy, "client")
+            self.assertEqual(wakeup_adapter.resolve_agy_model(m_maint), "gemini-pro-orchestrator-neon")
+            self.assertEqual(wakeup_adapter.resolve_agy_model(m_cli), "gemini-4-neon-medium")
+            self.assertNotIn("hydrogen", wakeup_adapter.resolve_agy_model(m_maint).lower())
+            self.assertNotIn("hydrogen", wakeup_adapter.resolve_agy_model(m_cli).lower())
+
     def test_live_bridge_keeps_proactive_deliverable_ready_after_chat_deleted(self) -> None:
         import live_bridge  # type: ignore
 

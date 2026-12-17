@@ -1261,6 +1261,56 @@ class TestSys004V2OptimizerAndDropBox(unittest.TestCase):
         self.assertEqual(by_id["PROP-02"]["recommended_action"], "YELLOW_ATOMIC_BLOCK")
         self.assertIn("docs_sidecar.py", by_id["PROP-02"]["yellow_paths"])
 
+    def test_v23_large_patch_promoted_to_yellow_and_min_friction_probe(self) -> None:
+        import optimizer_engine as oe  # type: ignore
+
+        # 1. Una patch > 150 righe su file altrimenti Verde viene promossa in Corsia Gialla
+        bdir = self.user_dir / "manutentore" / "engine_proposals" / "OPT-LARGE-TEST"
+        p_large = bdir / "proposals" / "PROP-01-big-feature"
+        p_large.mkdir(parents=True, exist_ok=True)
+        (bdir / "manifest.json").write_text(
+            json.dumps({"bundle_id": "OPT-LARGE-TEST", "client_alias": "cli-test"}),
+            encoding="utf-8",
+        )
+        (p_large / "PROPOSAL.md").write_text(
+            "# Big Feature\n- kind: tool_patch\n- target_path: tools/demo_big.py\n- severity: medium\n",
+            encoding="utf-8",
+        )
+        big_lines = "\n".join(f"+    x_{i} = {i}" for i in range(160))
+        (p_large / "patch.diff").write_text(
+            "--- a/tools/demo_big.py\n+++ b/tools/demo_big.py\n@@ -1,1 +1,161 @@\n def f():\n"
+            + big_lines
+            + "\n",
+            encoding="utf-8",
+        )
+        (self.engine_dir / "tools").mkdir(parents=True, exist_ok=True)
+        (self.engine_dir / "tools" / "demo_big.py").write_text("def f():\n    pass\n", encoding="utf-8")
+
+        ab = oe.analyze_bundle(bdir, engine_root=self.engine_dir)
+        self.assertTrue(ab["ok"])
+        prop = ab["proposals"][0]
+        self.assertTrue(prop["is_large_patch"])
+        self.assertEqual(prop["lane"], "yellow")
+        self.assertEqual(prop["recommended_action"], "YELLOW_LARGE_PATCH")
+
+        # 2. probe_pending_work(..., min_friction=5) ignora chat pulite / a basso attrito
+        low_conv = self.brain_dir / "conv-low-friction-1" / ".system_generated" / "logs"
+        low_conv.mkdir(parents=True, exist_ok=True)
+        (low_conv / "transcript.jsonl").write_text(
+            json.dumps({"type": "USER_INPUT", "content": "Ciao, apri il documento."}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "content": "Fatto."}) + "\n",
+            encoding="utf-8",
+        )
+        pr = oe.probe_pending_work(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            brain_dir=self.brain_dir,
+            check_inbox=False,
+            min_friction=5,
+        )
+        self.assertTrue(pr["ok"])
+        self.assertEqual(pr["actionable_local_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

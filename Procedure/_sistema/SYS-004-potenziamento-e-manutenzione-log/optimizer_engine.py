@@ -82,6 +82,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "command_failure_alert": True,
     "repetition_cluster_threshold": 2,
     "default_scan_limit": 40,
+    "min_actionable_friction": 5,
+    "large_patch_max_added_lines": 150,
+    "large_patch_max_total_lines": 200,
     "max_excerpt_steps": 24,
     "max_bundle_bytes": 1500000,
     "relay_url": DEFAULT_RELAY_URL,
@@ -1021,6 +1024,7 @@ def _scan_pending_sessions_data(
     brain_dir: Optional[Path | str] = None,
     exclude_conv_id: Optional[str] = None,
     config: Optional[Dict[str, Any]] = None,
+    min_friction: int = 0,
 ) -> Dict[str, Any]:
     cfg = config or load_config()
     bpath = Path(brain_dir or cfg.get("brain_directory") or DEFAULT_CONFIG["brain_directory"]).expanduser()
@@ -1059,6 +1063,8 @@ def _scan_pending_sessions_data(
         if parsed["is_dev_task"] and not include_dev:
             skipped_dev += 1
             continue
+        if min_friction > 0 and int(parsed.get("friction_score") or 0) < int(min_friction):
+            parsed["bucket"] = "clean"
         sessions_analyzed.append(parsed)
 
     # Ordina per friction_score decrescente
@@ -1122,6 +1128,7 @@ def prepare_optimization_workpack(
     brain_dir: Optional[Path | str] = None,
     exclude_conv_id: Optional[str] = None,
     config: Optional[Dict[str, Any]] = None,
+    min_friction: int = 0,
 ) -> Dict[str, Any]:
     scan = _scan_pending_sessions_data(
         engine_root=engine_root,
@@ -1132,6 +1139,7 @@ def prepare_optimization_workpack(
         brain_dir=brain_dir,
         exclude_conv_id=exclude_conv_id,
         config=config,
+        min_friction=min_friction,
     )
     env_info = scan["environment"]
 
@@ -1172,8 +1180,11 @@ def probe_pending_work(
     brain_dir: Optional[Path | str] = None,
     check_inbox: bool = True,
     inbox_timeout: int = 8,
+    min_friction: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Pre-check a 0 token (sola lettura, NON scrive workpack né modifica il cursore)."""
+    cfg = load_config()
+    thresh = int(min_friction) if min_friction is not None else int(cfg.get("min_actionable_friction", 5))
     scan = _scan_pending_sessions_data(
         engine_root=engine_root,
         user_root=user_root,
@@ -1181,10 +1192,13 @@ def probe_pending_work(
         include_all=False,
         include_dev=False,
         brain_dir=brain_dir,
+        config=cfg,
     )
     env_info = scan["environment"]
     counts = scan["counts"]
-    actionable_local = int(counts.get("existing_skill_or_proc", 0)) + int(counts.get("no_skill_or_proc", 0))
+    buckets_scan = scan.get("buckets") or {}
+    actionable_pool = list(buckets_scan.get("existing_skill_or_proc") or []) + list(buckets_scan.get("no_skill_or_proc") or [])
+    actionable_local = sum(1 for s in actionable_pool if int(s.get("friction_score") or 0) >= thresh)
 
     ready_clusters = [
         c for c in (scan.get("auto_proc_clusters") or [])
@@ -1850,6 +1864,7 @@ def inspect_workpack(
     conv_id: Optional[str] = None,
     bucket: Optional[str] = None,
     include_excerpt: bool = False,
+    min_friction: int = 0,
 ) -> Dict[str, Any]:
     wp_path = workspace_paths.get_optimizer_workpack_path(user_root=user_root, engine_root=engine_root)
     if not wp_path.is_file():
@@ -1883,6 +1898,9 @@ def inspect_workpack(
         pool = list(buckets.get(bucket) or [])
     else:
         pool = list(buckets.get("existing_skill_or_proc") or []) + list(buckets.get("no_skill_or_proc") or [])
+
+    if min_friction > 0:
+        pool = [s for s in pool if int(s.get("friction_score") or 0) >= int(min_friction)]
 
     pool.sort(
         key=lambda s: (int(s.get("friction_score") or 0), int(s.get("errors_count") or 0), int(s.get("turns_count") or 0)),
@@ -2190,7 +2208,18 @@ def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
             risk = classify_target_paths(all_paths, engine_root=eng)
             lane = risk["lane"]
             is_mixed = bool(risk["green_paths"] and risk["yellow_paths"])
-            is_large = diff_info["added_lines"] >= 120
+            cfg_ab = load_config()
+            max_added = int(cfg_ab.get("large_patch_max_added_lines", 150))
+            max_total = int(cfg_ab.get("large_patch_max_total_lines", 200))
+            total_changed = int(diff_info["added_lines"]) + int(diff_info["removed_lines"])
+            is_large = (int(diff_info["added_lines"]) > max_added) or (total_changed > max_total)
+            promoted_large_to_yellow = False
+            if is_large and lane == "green":
+                lane = "yellow"
+                promoted_large_to_yellow = True
+                risk["reasons"].append(
+                    f"large_patch (+{diff_info['added_lines']}/-{diff_info['removed_lines']} righe > soglia {max_added}/{max_total})"
+                )
 
             files_analysis: List[Dict[str, Any]] = []
             total_syms_checked = 0
@@ -2278,7 +2307,7 @@ def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
                 })
 
             if lane == "yellow":
-                rec_action = "YELLOW_ATOMIC_BLOCK"
+                rec_action = "YELLOW_LARGE_PATCH" if (promoted_large_to_yellow and not risk["yellow_paths"]) else "YELLOW_ATOMIC_BLOCK"
             elif has_patch and total_syms_checked >= 2 and total_syms_missing == 0:
                 rec_action = "LIKELY_ALREADY_RESOLVED"
             elif has_patch and (git_apply_clean or git_apply_ignore_ws_clean):
@@ -2295,7 +2324,7 @@ def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
                 )
             if is_large:
                 advisory_notes.append(
-                    f"Patch ampia (+{diff_info['added_lines']}/-{diff_info['removed_lines']} righe): verificare stretta additività e non-regressione sui flussi esistenti."
+                    f"Patch ampia (+{diff_info['added_lines']}/-{diff_info['removed_lines']} righe, soglia micro-fix <= {max_added} aggiunte / {max_total} totali): spostata automaticamente in Corsia Gialla per revisione Manutentore."
                 )
 
             proposals_report.append({
@@ -2401,6 +2430,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_prep = sub.add_parser("prepare", help="Scansiona solo le chat nuove e prepara optimizer_workpack.json.")
     p_prep.add_argument("--limit", type=int, default=40)
+    p_prep.add_argument("--min-friction", type=int, default=0)
     p_prep.add_argument("--all", action="store_true", dest="include_all")
     p_prep.add_argument("--include-dev", action="store_true")
     p_prep.add_argument("--exclude-conv", default=None)
@@ -2408,6 +2438,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_insp = sub.add_parser("inspect", help="Mostra in modo leggibile le top sessioni o una sessione specifica di optimizer_workpack.json.")
     p_insp.add_argument("--top", type=int, default=8)
+    p_insp.add_argument("--min-friction", type=int, default=0)
     p_insp.add_argument("--conv-id", default=None)
     p_insp.add_argument("--bucket", choices=["existing_skill_or_proc", "no_skill_or_proc", "clean"], default=None)
     p_insp.add_argument("--excerpt", action="store_true")
@@ -2505,6 +2536,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             include_dev=args.include_dev,
             brain_dir=args.brain_dir,
             exclude_conv_id=args.exclude_conv,
+            min_friction=int(args.min_friction or 0),
         )
     elif args.command == "inspect":
         res = inspect_workpack(
@@ -2514,6 +2546,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             conv_id=args.conv_id,
             bucket=args.bucket,
             include_excerpt=bool(args.excerpt),
+            min_friction=int(args.min_friction or 0),
         )
         if not args.json and res.get("ok"):
             print(format_inspect_text(res))
