@@ -1171,6 +1171,23 @@ def prepare_optimization_workpack(
     }
 
 
+def _load_changelog_tracker_module(engine_root: Optional[Path] = None) -> Optional[Any]:
+    import importlib.util
+
+    eng = Path(engine_root).expanduser().resolve() if engine_root else _ENGINE_ROOT_DEFAULT
+    script = eng / "Procedure" / "_sistema" / "SYS-004-potenziamento-e-manutenzione-log" / "changelog_tracker.py"
+    if not script.is_file():
+        script = Path(__file__).resolve().parent / "changelog_tracker.py"
+    if not script.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_sys004_changelog_tracker", str(script))
+    if not spec or not spec.loader:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def probe_pending_work(
     engine_root: Path,
     user_root: Path,
@@ -1179,6 +1196,9 @@ def probe_pending_work(
     check_inbox: bool = True,
     inbox_timeout: int = 8,
     min_friction: Optional[int] = None,
+    check_changelog: bool = False,
+    increment_changelog_cycle: bool = False,
+    force_changelog: bool = False,
 ) -> Dict[str, Any]:
     """Pre-check a 0 token (sola lettura, NON scrive workpack né modifica il cursore)."""
     cfg = load_config()
@@ -1231,11 +1251,33 @@ def probe_pending_work(
         except Exception as exc:
             inbox_error = str(exc)
 
+    changelog_pending_count = 0
+    changelog_due = False
+    changelog_pending_releases: List[Dict[str, Any]] = []
+    changelog_error = ""
+    if env_info.get("is_maintainer") and check_changelog:
+        try:
+            ct_mod = _load_changelog_tracker_module(engine_root)
+            if ct_mod is not None:
+                ct_res = ct_mod.probe_changelog(
+                    engine_root=engine_root,
+                    force=bool(force_changelog),
+                    increment_cycle=bool(increment_changelog_cycle),
+                )
+                changelog_due = bool(ct_res.get("due"))
+                changelog_pending_count = int(ct_res.get("pending_count") or 0)
+                changelog_pending_releases = list(ct_res.get("pending_releases") or [])
+                if not ct_res.get("ok"):
+                    changelog_error = str(ct_res.get("error") or "changelog_probe_failed")
+        except Exception as exc:
+            changelog_error = str(exc)
+
     should_run = bool(
         actionable_local > 0
         or len(ready_clusters) > 0
         or pending_signals_count > 0
         or inbox_pending_count > 0
+        or changelog_pending_count > 0
     )
     reasons: List[str] = []
     if actionable_local > 0:
@@ -1246,6 +1288,8 @@ def probe_pending_work(
         reasons.append(f"pending_signals={pending_signals_count}")
     if inbox_pending_count > 0:
         reasons.append(f"inbox_pending={inbox_pending_count}")
+    if changelog_pending_count > 0:
+        reasons.append(f"changelog_pending={changelog_pending_count}")
 
     return {
         "ok": True,
@@ -1257,6 +1301,10 @@ def probe_pending_work(
         "inbox_pending_count": inbox_pending_count,
         "inbox_bundle_ids": inbox_bundle_ids,
         "inbox_error": inbox_error,
+        "changelog_due": changelog_due,
+        "changelog_pending_count": changelog_pending_count,
+        "changelog_pending_releases": changelog_pending_releases,
+        "changelog_error": changelog_error,
         "should_run": should_run,
         "reason": ", ".join(reasons) if reasons else "nothing_pending",
     }
@@ -1771,7 +1819,7 @@ def resolve_proposal_review_context(
 
     bid = str(bundle_id or "").strip()
     if not bid:
-        m_b = re.search(r"\b(OPT-\d{8}-\d{6}-[A-Za-z0-9]+)\b", combined)
+        m_b = re.search(r"\b((?:OPT|AGY-CHANGELOG)-\d{8}-\d{6}-[A-Za-z0-9]+)\b", combined)
         if m_b:
             bid = m_b.group(1)
 
@@ -2005,6 +2053,20 @@ def record_proposal_decision_in_manifest(
         "commit_sha": str(commit_sha or "").strip(),
     }
     _atomic_write_json(mf, m)
+    if bid.startswith("AGY-CHANGELOG-") or str(m.get("source") or "").strip().lower() == "antigravity_changelog":
+        try:
+            ct_mod = _load_changelog_tracker_module(engine_root)
+            if ct_mod is not None:
+                ct_mod.record_proposal_decision(
+                    engine_root=engine_root,
+                    bundle_id=bid,
+                    proposal_id=pid,
+                    status=decs[pid]["status"],
+                    note=str(note or "").strip(),
+                    commit_sha=str(commit_sha or "").strip(),
+                )
+        except Exception:
+            pass
     return {"ok": True, "manifest_path": str(mf), "proposal_id": pid, "status": decs[pid]["status"]}
 
 
@@ -2840,6 +2902,8 @@ def analyze_inbox_bundles(inbox_dir: Path, engine_root: Path) -> Dict[str, Any]:
             continue
         if m.get("maintainer_status") in ("processed", "archived"):
             continue
+        if str(m.get("source") or "").strip().lower() == "antigravity_changelog" or entry.name.startswith("AGY-CHANGELOG-"):
+            continue
         results.append(analyze_bundle(entry, engine_root=engine_root))
     return {
         "ok": True,
@@ -2937,6 +3001,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_pr = sub.add_parser("probe", help="Pre-check a 0 token (ruolo, chat nuove actionable, bundle pending in inbox).")
     p_pr.add_argument("--limit", type=int, default=40)
     p_pr.add_argument("--no-inbox", action="store_true")
+    p_pr.add_argument("--check-changelog", action="store_true")
+    p_pr.add_argument("--force-changelog", action="store_true")
     p_pr.add_argument("--json", action="store_true")
 
     p_cr = sub.add_parser("classify-risk", help="Classifica path target in Corsia Verde vs Corsia Gialla.")
@@ -3071,6 +3137,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             limit=args.limit,
             brain_dir=args.brain_dir,
             check_inbox=not bool(args.no_inbox),
+            check_changelog=bool(args.check_changelog or args.force_changelog),
+            force_changelog=bool(args.force_changelog),
         )
     elif args.command == "classify-risk":
         plist = [x.strip() for x in str(args.paths or "").split(",") if x.strip()]

@@ -124,6 +124,9 @@ data/*.db
 
 # Inbox locale Manutentore per pacchetti ottimizzazione Engine (scaricati dal Drop-Box)
 Manutentore/engine_proposals_inbox/
+Manutentore/antigravity_changelog.sqlite
+Manutentore/antigravity_changelog.sqlite-wal
+Manutentore/antigravity_changelog.sqlite-shm
 installer/optimizer_seed.json
 
 .wrangler/

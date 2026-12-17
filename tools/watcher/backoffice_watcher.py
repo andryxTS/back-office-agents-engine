@@ -2637,6 +2637,8 @@ def run_auto_optimizer_batch(
         brain_dir=brain_dir,
         check_inbox=check_inbox,
         min_friction=min_friction,
+        check_changelog=bool(check_inbox),
+        increment_changelog_cycle=bool(check_inbox) and (not dry_run),
     )
     if not probe.get("should_run"):
         if not dry_run:
@@ -2706,8 +2708,19 @@ def run_auto_optimizer_batch(
         "NON creare Team Leader L2 né catene L1->L2->L3. Opera direttamente in questa singola conversazione con Zero-Waste Tooling (niente subagenti a cascata)."
     )
     if role == "maintainer":
+        changelog_cnt = int(probe.get("changelog_pending_count") or 0)
+        changelog_step = ""
+        if changelog_cnt > 0:
+            changelog_step = (
+                f"3b. Monitoraggio Changelog Antigravity ({changelog_cnt} release non ancora analizzate): "
+                "esegui `python \"Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/changelog_tracker.py\" export-pending --json` e applica il "
+                "**Filtro Rigoroso di Azionabilità Concreta**: proponi una card in Corsia Gialla (`changelog_tracker.py create-proposal --product <p> --version <v> --category <game_changer|risk_warning> --title \"...\" --problem \"...\" --fix \"...\" --reason \"...\" --target-files \"...\" --notify --json`) "
+                "SOLO se una novità o breaking change di Antigravity ha un'applicazione concreta, verificata sul codice reale della suite e immediatamente implementabile su file esistenti (o risolve un rischio/workaround reale verificato). "
+                "VIETATO notificare spunti generici o idee future senza target reale nella suite: marca le release senza azioni concrete con "
+                "`changelog_tracker.py mark-analyzed --product <p> --version <v> --status analyzed_no_action --summary \"...\" --json` (0 notifiche).\n"
+            )
         prompt = (
-            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.4 (trigger=watcher_auto, role=maintainer).\n"
+            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.5 (trigger=watcher_auto, role=maintainer).\n"
             f"0. {single_chat_rule}\n"
             "1. Leggi `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md` e "
             "`Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/sotto-procedure/elaborazione-inbox-manutentore.md`.\n"
@@ -2728,6 +2741,7 @@ def run_auto_optimizer_batch(
             "`tools/engine_auto_update.py`, `installer/`, `remote_support_worker/`), `is_large_patch` / `is_destructive_patch`, oppure test fallito. "
             "NON auto-applicare; annota in `log-run --blocked ...`, lascia il bundle `pending` e avvisa il Manutentore con "
             "`optimizer_engine.py notify-blocked --title \"...\" --body \"...\" --problem \"<qual è il problema in 1-2 frasi chiare>\" --fix \"<come è stato pensato il fix in 1-2 frasi chiare>\" --reason \"<perché serve approvazione>\" --bundle-id \"<bundle_id>\" --proposal-id \"<PROP-XX>\" --json`.\n"
+            f"{changelog_step}"
             "4. COME ULTIMISSIMO COMANDO (SOLO dopo aver completato `git push origin main` + `publish --json` e/o eventuali `notify-blocked`): "
             "esegui `python \"Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py\" mark-analyzed --json` "
             "(è il segnale finale che il ciclo è concluso per il watcher).\n"
@@ -2760,6 +2774,8 @@ def run_auto_optimizer_batch(
     cid = str(res.get("conversation_id") or "").strip()
     before_state = opt_mod.load_optimizer_state(user_root, engine_root=engine_root)
     before_last_run = before_state.get("last_run_at")
+    changelog_db_file = engine_root / "Manutentore" / "antigravity_changelog.sqlite"
+    before_cl_mtime = changelog_db_file.stat().st_mtime if changelog_db_file.is_file() else 0.0
 
     deadline = time.time() + 900.0
     completed = False
@@ -2768,7 +2784,8 @@ def run_auto_optimizer_batch(
             break
         cur_state = opt_mod.load_optimizer_state(user_root, engine_root=engine_root)
         cur_last_run = cur_state.get("last_run_at")
-        if cur_last_run and cur_last_run != before_last_run:
+        cur_cl_mtime = changelog_db_file.stat().st_mtime if changelog_db_file.is_file() else 0.0
+        if (cur_last_run and cur_last_run != before_last_run) or (cur_cl_mtime > before_cl_mtime):
             completed = True
             break
         if stop_ev is not None:
@@ -2941,25 +2958,27 @@ def handle_optimizer_decision(
                         opt_mod._atomic_write_json(mf_path, m_obj)
                 except Exception:
                     pass
-            try:
-                from tools import engine_proposals_inbox as epi
+            is_local_changelog = bundle_id.startswith("AGY-CHANGELOG-")
+            if not is_local_changelog:
+                try:
+                    from tools import engine_proposals_inbox as epi
 
-                if inbox_dir.is_dir():
-                    epi.build_aggregated_summary(inbox_dir)
-                if not dry_run:
-                    relay_url, m_key = epi.load_maintainer_config()
-                    if m_key:
-                        epi.ack_proposal(
-                            relay_url,
-                            m_key,
-                            bundle_id,
-                            status="processed",
-                            notes=f"Scartata {proposal_id or 'proposta'} da Centro Notifiche" + (f": {note}" if note else ""),
-                            out_dir=inbox_dir,
-                        )
-            except Exception as exc_ack:
-                if logger:
-                    logger.warning("Ack remoto bundle %s su reject non riuscito (locale aggiornato): %s", bundle_id, exc_ack)
+                    if inbox_dir.is_dir():
+                        epi.build_aggregated_summary(inbox_dir)
+                    if not dry_run:
+                        relay_url, m_key = epi.load_maintainer_config()
+                        if m_key:
+                            epi.ack_proposal(
+                                relay_url,
+                                m_key,
+                                bundle_id,
+                                status="processed",
+                                notes=f"Scartata {proposal_id or 'proposta'} da Centro Notifiche" + (f": {note}" if note else ""),
+                                out_dir=inbox_dir,
+                            )
+                except Exception as exc_ack:
+                    if logger:
+                        logger.warning("Ack remoto bundle %s su reject non riuscito (locale aggiornato): %s", bundle_id, exc_ack)
 
         label_prop = proposal_id or str(ev.get("title") or "proposta")
         try:
@@ -3065,6 +3084,18 @@ def handle_optimizer_decision(
         patch_p = str(review_ctx.get("patch_diff_path") or "")
         note_line = f"\n- Nota aggiuntiva del Manutentore: {note}" if note else ""
         opt_cli = 'python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py"'
+        is_local_changelog = bundle_id.startswith("AGY-CHANGELOG-")
+        apply_step = (
+            "2. Leggi PROPOSAL.md (specifica concreta basata su un aggiornamento di Antigravity; `patch.diff` può essere `N/D`). "
+            "Se utile consulta la doc ufficiale `.md` citata in PROPOSAL.md, poi implementa la modifica sui file target su `main` preservando i commit recenti su HEAD.\n"
+            if is_local_changelog
+            else "2. Leggi PROPOSAL.md e patch.diff, applica la modifica su `main` in modo semantico preservando eventuali commit recenti su HEAD.\n"
+        )
+        ack_step = (
+            ""
+            if is_local_changelog
+            else f"   b) Se non restano altre proposte bloccate nel bundle `{bundle_id}`, marca il bundle con `python tools/engine_proposals_inbox.py ack \"{bundle_id}\" --status processed --notes \"Approvata {proposal_id} da Centro Notifiche\" --json`.\n"
+        )
         prompt = (
             f"{opt_mod.AUTO_OPTIMIZER_MARKER} Approvazione esplicita Manutentore dal Centro Notifiche (event_id={ev_id}).\n"
             f"0. {single_chat_rule}\n"
@@ -3074,13 +3105,13 @@ def handle_optimizer_decision(
             f"   - PROPOSAL.md: {prop_md_p or 'vedi summary/details'}\n"
             f"   - patch.diff: {patch_p or 'N/D'}{note_line}\n"
             f"   - Riepilogo: {str(payload.get('summary') or '')[:500]}\n"
-            f"2. Leggi PROPOSAL.md e patch.diff, applica la modifica su `main` in modo semantico preservando eventuali commit recenti su HEAD.\n"
+            f"{apply_step}"
             f"3. Verifica con `python -m py_compile` / `node --check` sui file toccati e lancia SOLO gli unit test pertinenti ai file modificati (VIETATO lanciare l'intera test suite del repo).\n"
             f"4. Se un test fallisce: annulla le modifiche (`git checkout -- <file>`) e registra l'errore con:\n"
             f"   `{opt_cli} record-decision-result --event-id {ev_id} --status error --bundle-id \"{bundle_id}\" --proposal-id \"{proposal_id}\" --message \"<motivo breve>\" --json`\n"
             f"5. Se i test passano, esegui IN QUESTO ORDINE ESATTO:\n"
             f"   a) Aggiorna il diario con `{opt_cli} log-run --trigger manual --summary \"Approvata {proposal_id or 'proposta'} da Centro Notifiche\" --applied \"{proposal_id or ev.get('title')}\" --bundles \"{bundle_id}\" --tests \"OK\" --published --json`.\n"
-            f"   b) Se non restano altre proposte bloccate nel bundle `{bundle_id}`, marca il bundle con `python tools/engine_proposals_inbox.py ack \"{bundle_id}\" --status processed --notes \"Approvata {proposal_id} da Centro Notifiche\" --json`.\n"
+            f"{ack_step}"
             f"   c) Commit atomico su `main` (`git add <file_toccati> Manutentore/OTTIMIZZAZIONI_APPLICATE.md`, `git commit -m \"chore(auto-opt): approvata {proposal_id or 'proposta'}\"`, `git push origin main`), ricava `<sha>` con `git rev-parse --short HEAD` e pubblica la release `SYS-005` (`python tools/engine_auto_update.py publish --dry-run --json` -> `publish --json`).\n"
             f"   d) COME ULTIMISSIMO COMANDO (SOLO dopo che `git push` e `publish` sono andati a buon fine; è il segnale di completamento per il watcher), registra l'esito nel Centro Notifiche:\n"
             f"      `{opt_cli} record-decision-result --event-id {ev_id} --status approved --commit \"<sha>\" --published --bundle-id \"{bundle_id}\" --proposal-id \"{proposal_id}\" --message \"Approvata, testata e pubblicata su main/release.\" --json`\n"

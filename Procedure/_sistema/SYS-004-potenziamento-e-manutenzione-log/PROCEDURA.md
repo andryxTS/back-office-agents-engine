@@ -2,7 +2,7 @@
 
 > 📐 **Blueprint Standard**: v2.0 | **Tipo**: Sistema (`SYS-004`)
 > 📍 **Percorso**: `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md`
-> 🗂️ **Moduli**: [`optimizer_engine.py`](optimizer_engine.py), [`config.json`](config.json), [`log_analyzer.py`](log_analyzer.py) *(compat `audit-logs` / `SEGNALAZIONI_PENDENTI.json`)*, [`tools/engine_proposals_inbox.py`](../../../tools/engine_proposals_inbox.py), [`tools/auto_procedure_manager.py`](../../../tools/auto_procedure_manager.py)
+> 🗂️ **Moduli**: [`optimizer_engine.py`](optimizer_engine.py), [`changelog_tracker.py`](changelog_tracker.py) *(monitoraggio changelog Antigravity solo Manutentore)*, [`config.json`](config.json), [`log_analyzer.py`](log_analyzer.py) *(compat `audit-logs` / `SEGNALAZIONI_PENDENTI.json`)*, [`tools/engine_proposals_inbox.py`](../../../tools/engine_proposals_inbox.py), [`tools/auto_procedure_manager.py`](../../../tools/auto_procedure_manager.py)
 
 ---
 
@@ -12,10 +12,11 @@
 | :--- | :--- | :--- |
 | **Trigger Unico (Auto-Detect)** | *"fai partire l'ottimizzazione"*, *"ottimizzazione generale"*, *"ottimizzazione del sistema"*, *"ottimizza il sistema"*, *"manutenzione e ottimizzazione"*, *"analizza log sessioni"* | Lancia subito `optimizer_engine.py prepare --limit 40 --json` e legge `environment.role`:<br>• **`client` (PC Utente)**: esegue **Step 1–4** in locale, carica il bundle sul Drop-Box e chiude (tono Zero-Tech/Zero-Alarm).<br>• **`maintainer` (PC Manutentore)**: esegue l'analisi locale **E** scarica i bundle pendenti dal Drop-Box, poi esegue in autonomia la sotto-procedura 👉 [`sotto-procedure/elaborazione-inbox-manutentore.md`](sotto-procedure/elaborazione-inbox-manutentore.md) (2 Corsie, test, log `OTTIMIZZAZIONI_APPLICATE.md`, `ack`, commit/push/`publish`, notifica proattiva su blocchi). Si ferma al triage **solo** se il prompt chiede esplicitamente conferma/triage. |
 | **Solo Inbox Manutentore** | *"controlla le proposte di ottimizzazione"*, *"elabora i pacchetti di ottimizzazione"*, *"inbox ottimizzazioni engine"* | Postazione Manutentore ➔ vai direttamente a 👉 [`sotto-procedure/elaborazione-inbox-manutentore.md`](sotto-procedure/elaborazione-inbox-manutentore.md). |
+| **Changelog Antigravity** | *"controlla il changelog di Antigravity"*, *"novità Antigravity"*, *"aggiornamenti Antigravity"* | Solo Manutentore ➔ `changelog_tracker.py probe --force --json` + analisi in 👉 [`sotto-procedure/elaborazione-inbox-manutentore.md`](sotto-procedure/elaborazione-inbox-manutentore.md) (Sez. 3). |
 | **Segnalazioni Pendenti** | *"controlla segnalazioni pendenti"*, *"esporta segnalazione"* | Manutentore ➔ leggi on-demand 👉 [`sotto-procedure/gestione-segnalazioni-e-promozione.md`](sotto-procedure/gestione-segnalazioni-e-promozione.md). |
 | **Configurazione `drop_key`** | *"aggiungi la drop_key = ..."*, *"imposta la drop_key = ..."*, *"configura chiave ottimizzazione"* | Postazione utente: salva la chiave write-only in `local_machine.json` con 1 comando (Sez. 5). |
 
-> ⏱️ **Ciclo Automatico Silenzioso (ogni 3 giorni)**: il Watcher (`tools/watcher/backoffice_watcher.py`, blocco `auto_optimizer`, modello `pro`) esegue automaticamente un pre-check a **0 token** (`optimizer_engine.py probe --json`) ogni `72h` sia sui PC utenti sia sul PC Manutentore, avviando la chat silenziosa `[AUTO_OPTIMIZER]` solo se ci sono chat nuove con attrito o bundle `pending`.
+> ⏱️ **Ciclo Automatico Silenzioso (ogni 3 giorni + Changelog ogni 2 cicli)**: il Watcher (`tools/watcher/backoffice_watcher.py`, blocco `auto_optimizer`, modello `pro`/`orchestrator`) esegue automaticamente un pre-check a **0 token** (`optimizer_engine.py probe --json`) ogni `72h` sia sui PC utenti sia sul PC Manutentore, avviando la chat silenziosa `[AUTO_OPTIMIZER]` solo se ci sono chat nuove con attrito, bundle `pending` o (solo Manutentore, ogni 2 cicli / ~6gg) nuove release Antigravity non ancora analizzate in `Manutentore/antigravity_changelog.sqlite`.
 
 ---
 

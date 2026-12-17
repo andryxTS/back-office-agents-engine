@@ -185,6 +185,8 @@ def build_aggregated_summary(inbox_dir: Path) -> Dict[str, Any]:
             continue
         if m.get("maintainer_status") in ("processed", "archived"):
             continue
+        if str(m.get("source") or "").strip().lower() == "antigravity_changelog" or entry.name.startswith("AGY-CHANGELOG-"):
+            continue
         bundles_seen += 1
         bid = str(m.get("bundle_id") or entry.name)
         calias = str(m.get("client_alias") or "unknown")

@@ -10,5 +10,14 @@
   "max_bundle_bytes": 1500000,
   "relay_url": "https://backoffice-remote-support.sgaia.workers.dev",
   "pending_notes_file": "manutentore/SEGNALAZIONI_PENDENTI.json",
-  "pending_notes_fallback": "utente/manutentore/SEGNALAZIONI_PENDENTI.json"
+  "pending_notes_fallback": "utente/manutentore/SEGNALAZIONI_PENDENTI.json",
+  "changelog_monitor": {
+    "enabled": true,
+    "every_n_cycles": 2,
+    "products": ["hub", "models"],
+    "initial_analyze_count": 5,
+    "releases_url": "https://antigravity.google/api/releases.json",
+    "changelog_md_url": "https://antigravity.google/docs/changelog.md",
+    "http_timeout_sec": 10
+  }
 }

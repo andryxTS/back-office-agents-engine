@@ -70,4 +70,33 @@ python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_en
      2. Commit atomico mirato su `main`: `git add <file_modificati> Manutentore/OTTIMIZZAZIONI_APPLICATE.md` → `git commit -m "chore(auto-opt): <sintesi>"` → `git push origin main`.
      3. Pubblica su `release` (`SYS-005`): `python tools/engine_auto_update.py publish --dry-run --json` → `python tools/engine_auto_update.py publish --json`.
    - Se invece **nessuna** modifica è stata applicata (es. tutto già risolto o tutto bloccato): chiama comunque `log-run` per lasciare traccia nel diario e (se tutto risolto) chiudi i bundle con `ack`.
+
+---
+
+## 3. 🛰️ Monitoraggio Changelog Antigravity (ogni 2 cicli, solo Manutentore)
+
+- **Database locale (gitignored & escluso da `public-release`)**: `Manutentore/antigravity_changelog.sqlite`.
+- **Pre-check 0-token**: ogni 2 cicli del Watcher (~6 giorni) `probe_pending_work(..., check_changelog=True)` interroga `https://antigravity.google/api/releases.json` (prodotti di default: `hub`, `models`). Se non ci sono versioni nuove, **0 token spesi**.
+- **Comandi CLI (`changelog_tracker.py`)**:
+  ```powershell
+  # Pre-check manuale forzato
+  python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/changelog_tracker.py" probe --force --json
+
+  # Esporta solo il Markdown delle release non ancora analizzate
+  python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/changelog_tracker.py" export-pending --json
+
+  # Crea proposta Corsia Gialla nel Centro Notifiche (SOLO se supera il Gate di Azionabilità Concreta)
+  python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/changelog_tracker.py" create-proposal --product hub --version "2.41.1" --category game_changer --title "..." --problem "..." --fix "..." --reason "..." --target-files "path/reale.py" --notify --json
+
+  # Marca release senza azioni concrete (0 notifiche)
+  python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/changelog_tracker.py" mark-analyzed --product hub --version "2.41.2" --status analyzed_no_action --summary "..." --json
+
+  # Stato tracker
+  python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/changelog_tracker.py" status --json
+  ```
+- **Gate Rigoroso di Azionabilità Concreta (OBBLIGATORIO)**:
+  1. **Target reale verificato**: deve esistere un file/componente concreto già presente nella suite, ispezionato prima di proporre.
+  2. **Impatto immediato**: `game_changer` (rimuove un workaround reale o migliora concretamente un modulo esistente) oppure `risk_warning` (breaking change / conflitto reale verificato sul codice).
+  3. **Zero spunti generici**: mai notificare novità "da tenere a mente per il futuro" senza applicazione immediata; marca la release `analyzed_no_action` senza disturbare il Centro Notifiche.
+  4. **Approva / Scarta**: le proposte generate (`AGY-CHANGELOG-*` / `PROP-XX`) usano la stessa UX Corsia Gialla del Centro Notifiche (`handle_optimizer_decision`, senza `ack` remoto Cloudflare).
    - **COME ULTIMISSIMO COMANDO** (solo dopo `git push` + `publish` e/o eventuali `notify-blocked`): aggiorna il cursore locale con `optimizer_engine.py mark-analyzed --json` (eventualmente con `--conv-ids "..."`), che funge da segnale finale di completamento per il Watcher.
