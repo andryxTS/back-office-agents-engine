@@ -411,7 +411,7 @@ def reconcile_dataset(
                     ),
                     action_required=(
                         f"Sollecito sospeso per preservare la relazione. "
-                        f"Impostato promemoria Google Keep di verifica accredito per il {followup_date.isoformat()}."
+                        f"Impostato promemoria di verifica accredito per il {followup_date.isoformat()}."
                     ),
                     details={
                         "doc_id": inv.doc_id,
@@ -609,7 +609,7 @@ def reconcile_dataset(
                         ),
                         action_required=(
                             f"Emettere subito fattura per {fmt_eur(order.amount_gross)} "
-                            f"(promemoria urgente predisposto per Google Keep)."
+                            f"(promemoria urgente predisposto)."
                         ),
                         details=item,
                     )

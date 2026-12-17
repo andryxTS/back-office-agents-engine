@@ -231,65 +231,46 @@ class TestRemotePreventiviBridge(unittest.TestCase):
     def test_remote_todo_queue_and_consume_local_keep_retention_and_autosync(self) -> None:
         # 1. Lato Remoto: scrive file append-only in notifiche/todo_queue senza toccare Chrome
         prev_env = os.environ.get("BACKOFFICE_TODO_REMOTE_QUEUE")
-        prev_keep_dis = os.environ.get("BACKOFFICE_DISABLE_LIVE_KEEP")
         try:
             os.environ["BACKOFFICE_TODO_REMOTE_QUEUE"] = "1"
             prov_remote = todo_manager.get_provider(user_root=self.user_root)
-            with mock.patch("todo_manager._sync_google_keep_cdp") as m_cdp, \
-                 mock.patch("user_repo_git.commit_and_push_paths", return_value={"ok": True}) as m_git:
+            self.assertEqual(prov_remote.provider_id, "local_json")
+            with mock.patch("user_repo_git.commit_and_push_paths", return_value={"ok": True}) as m_git:
                 add_res = prov_remote.add(
                     title="Follow-up PREV-2026-0010",
                     category="followup",
                     ref="PREV-2026-0010",
                     due="2026-12-05",
                 )
-                self.assertEqual(add_res["sync_status"], "queued_remote_for_keep")
-                self.assertFalse(m_cdp.called)
+                self.assertEqual(add_res["sync_status"], "queued_remote")
                 self.assertTrue(m_git.called)
 
                 q_files = list((self.user_root / "notifiche" / "todo_queue").glob("*.json"))
                 self.assertEqual(len(q_files), 1)
                 done_res = prov_remote.mark_done(add_res["item"]["id"])
-                self.assertEqual(done_res["keep_sync"]["status"], "queued_remote_for_keep")
+                self.assertEqual(done_res["remote_sync"]["status"], "queued_remote")
                 self.assertEqual(len(list((self.user_root / "notifiche" / "todo_queue").glob("*.json"))), 2)
 
             # 2. Lato Locale: svuota backlog locale per simulare PC locale separato
             os.environ["BACKOFFICE_TODO_REMOTE_QUEUE"] = "0"
-            os.environ["BACKOFFICE_DISABLE_LIVE_KEEP"] = "0"
             (self.user_root / "data" / "todo_backlog.json").unlink(missing_ok=True)
 
-            # 2a. Keep restituisce login_required -> coda PRESERVATA (non cancellata!)
-            with mock.patch("todo_manager._sync_google_keep_cdp", return_value={"ok": False, "status": "login_required"}):
-                fail_res = todo_manager.consume_remote_queue(user_root=self.user_root, sync_keep=True, git_commit=False)
-                self.assertFalse(fail_res["ok"])
-                self.assertTrue(fail_res["queue_retained"])
-                self.assertEqual(fail_res["imported"], 1)
-                self.assertEqual(fail_res["done_updated"], 1)
-                self.assertEqual(len(list((self.user_root / "notifiche" / "todo_queue").glob("*.json"))), 2)
+            # Consuma la coda remota direttamente nel backlog locale privato (zero Keep/Chrome)
+            ok_res = todo_manager.consume_remote_queue(user_root=self.user_root, sync_keep=False, git_commit=False)
+            self.assertTrue(ok_res["ok"])
+            self.assertEqual(ok_res["imported"], 1)
+            self.assertEqual(ok_res["done_updated"], 1)
+            self.assertEqual(ok_res["synced"], 2)
+            self.assertEqual(list((self.user_root / "notifiche" / "todo_queue").glob("*.json")), [])
 
-            # 2b. Keep riesce -> coda svuotata, item sincronizzati (incluso done=True!)
-            with mock.patch("todo_manager._sync_google_keep_cdp", return_value={"ok": True, "status": "synced_keep_cdp"}) as m_cdp_ok:
-                ok_res = todo_manager.consume_remote_queue(user_root=self.user_root, sync_keep=True, git_commit=False)
-                self.assertTrue(ok_res["ok"])
-                self.assertEqual(ok_res["synced"], 1)
-                self.assertEqual(m_cdp_ok.call_args.kwargs["items"][0]["done"], True)
-                self.assertEqual(list((self.user_root / "notifiche" / "todo_queue").glob("*.json")), [])
-
-            # 2c. Fast-path: nulla pendente -> NON chiama Chrome!
-            with mock.patch("todo_manager._sync_google_keep_cdp") as m_cdp_skip:
-                prov_local = todo_manager.get_provider(user_root=self.user_root)
-                fast = prov_local.sync_all_to_keep(only_pending=True)
-                self.assertTrue(fast["skipped"])
-                self.assertFalse(m_cdp_skip.called)
+            # Fast-path: nulla pendente -> skip immediato
+            fast = todo_manager.consume_remote_queue(user_root=self.user_root, sync_keep=False, git_commit=False)
+            self.assertTrue(fast["skipped"])
         finally:
             if prev_env is None:
                 os.environ.pop("BACKOFFICE_TODO_REMOTE_QUEUE", None)
             else:
                 os.environ["BACKOFFICE_TODO_REMOTE_QUEUE"] = prev_env
-            if prev_keep_dis is None:
-                os.environ.pop("BACKOFFICE_DISABLE_LIVE_KEEP", None)
-            else:
-                os.environ["BACKOFFICE_DISABLE_LIVE_KEEP"] = prev_keep_dis
 
     def test_user_git_autosync_triggers_consume_remote_queue_when_queue_nonempty(self) -> None:
         # Crea repo Git reale locale + clone remoto + remote bare per verificare il flusso remoto -> locale
@@ -323,16 +304,13 @@ class TestRemotePreventiviBridge(unittest.TestCase):
             prov = todo_manager.get_provider(user_root=work_remote)
             prov.add(title="Promemoria remoto git", category="preventivo", ref="PREV-2026-0099")
 
-            # 2. Lato Locale fa autosync -> pulla la coda, la consuma su Keep mockato, elimina i file coda e pusha
+            # 2. Lato Locale fa autosync -> pulla la coda, la importa nel backlog locale, elimina i file coda e pusha
             os.environ["BACKOFFICE_TODO_REMOTE_QUEUE"] = "0"
-            os.environ["BACKOFFICE_DISABLE_LIVE_KEEP"] = "0"
 
             import tools.runtime_env  # noqa: F401
             import tools.todo_manager  # noqa: F401
             with mock.patch("runtime_env.is_remote_linux_vm", return_value=False), \
-                 mock.patch("tools.runtime_env.is_remote_linux_vm", return_value=False), \
-                 mock.patch("todo_manager._sync_google_keep_cdp", return_value={"ok": True, "status": "synced_keep_cdp"}), \
-                 mock.patch("tools.todo_manager._sync_google_keep_cdp", return_value={"ok": True, "status": "synced_keep_cdp"}):
+                 mock.patch("tools.runtime_env.is_remote_linux_vm", return_value=False):
                 sync_res = user_git_autosync.run_autosync(user_root=work_local, sync_remote_todos=True)
                 self.assertTrue(sync_res["ok"])
                 self.assertIn("todo_sync", sync_res)
@@ -373,8 +351,7 @@ class TestRemotePreventiviBridge(unittest.TestCase):
                 html_txt = resp.read().decode("utf-8")
                 html_lower = html_txt.lower()
                 self.assertIn("remoteBridgeBanner", html_txt)
-                self.assertIn("Sincronizzazione promemoria", html_txt)
-                self.assertIn("Promemoria dal telefono (Google Keep)", html_txt)
+                self.assertNotIn("Google Keep", html_txt)
                 self.assertIn("api/sync-remote", html_txt)
                 self.assertIn("api/clear-remote-notifications", html_txt)
                 self.assertNotIn(":3016", html_txt)

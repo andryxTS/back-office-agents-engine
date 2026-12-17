@@ -1770,12 +1770,11 @@ def action_watcher_action(payload: Dict[str, Any]) -> Dict[str, Any]:
         msg = (data.get("message") if isinstance(data, dict) else None) or ("Verifica email incerte avviata." if ok else err)
         return {"ok": ok, "message": msg}
 
-    if op == "sync_keep":
-        show_login = bool(payload.get("show_login", False))
+    if op in ("sync_remote", "sync_keep"):
         ok, data, err = _http_json(
             f"{ui_url}/api/sync-remote",
             method="POST",
-            body={"show_login": show_login},
+            body={},
             timeout=30.0,
         )
         msg = (data.get("message") if isinstance(data, dict) else None) or ("Sincronizzazione completata." if ok else err)

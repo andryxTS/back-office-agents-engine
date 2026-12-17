@@ -72,50 +72,35 @@ class TestMemoryManagerStep1(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             u_root = Path(td) / "user_repo"
             u_root.mkdir(parents=True)
-            keep_calls = []
+            prov = todo_manager.LocalJsonTodoProvider(user_root=u_root, config=dict(todo_manager.DEFAULT_CONFIG))
 
-            def _fake_sync(*args, **kwargs):
-                keep_calls.append((args, kwargs))
-                return {"ok": True, "status": "synced_keep_cdp"}
+            res_loop = prov.add(
+                title="Completare bozza offerta Rossi Srl",
+                category="preventivi",
+                origin="auto_chat_loop",
+                conv_id="conv_rossi_1",
+                entity="Rossi Srl",
+                files=["work://Preventivi/Rossi.pdf"],
+            )
+            self.assertTrue(res_loop["ok"])
+            self.assertEqual(res_loop["item"]["origin"], "auto_chat_loop")
+            self.assertFalse(res_loop["item"]["sync_to_keep"])
+            self.assertEqual(res_loop["item"]["sync_status"], "local_only")
 
-            env_patch = {k: v for k, v in os.environ.items() if k != "BACKOFFICE_DISABLE_LIVE_KEEP"}
-            with mock.patch.dict(os.environ, env_patch, clear=True), mock.patch.object(
-                todo_manager, "_sync_google_keep_cdp", side_effect=_fake_sync
-            ):
-                prov = todo_manager.GoogleKeepProvider(user_root=u_root, config=dict(todo_manager.DEFAULT_CONFIG))
+            st = todo_manager.get_remote_bridge_status(user_root=u_root)
+            self.assertEqual(st["unsynced_keep_count"], 0)
+            sync_res = prov.sync_all_to_keep(only_pending=True)
+            self.assertTrue(sync_res.get("skipped"))
 
-                res_loop = prov.add(
-                    title="Completare bozza offerta Rossi Srl",
-                    category="preventivi",
-                    origin="auto_chat_loop",
-                    conv_id="conv_rossi_1",
-                    entity="Rossi Srl",
-                    files=["work://Preventivi/Rossi.pdf"],
-                )
-                self.assertTrue(res_loop["ok"])
-                self.assertEqual(res_loop["item"]["origin"], "auto_chat_loop")
-                self.assertFalse(res_loop["item"]["sync_to_keep"])
-                self.assertEqual(res_loop["item"]["sync_status"], "local_only")
-                self.assertEqual(len(keep_calls), 0)
+            loops = prov.list_items(status_filter="open", origin="auto_chat_loop")
+            self.assertEqual(len(loops), 1)
+            self.assertEqual(loops[0]["entity"], "Rossi Srl")
+            self.assertEqual(prov.list_items(status_filter="open", origin="user_explicit"), [])
 
-                st = todo_manager.get_remote_bridge_status(user_root=u_root)
-                self.assertEqual(st["unsynced_keep_count"], 0)
-                sync_res = prov.sync_all_to_keep(only_pending=True)
-                self.assertTrue(sync_res.get("skipped"))
-                self.assertEqual(len(keep_calls), 0)
-
-                loops = prov.list_items(status_filter="open", origin="auto_chat_loop")
-                self.assertEqual(len(loops), 1)
-                self.assertEqual(loops[0]["entity"], "Rossi Srl")
-                self.assertEqual(prov.list_items(status_filter="open", origin="user_explicit"), [])
-
-                md_text = prov.markdown_path.read_text(encoding="utf-8")
-                self.assertIn("Pratiche in sospeso (auto)", md_text)
-
-                prom = prov.promote_to_keep(res_loop["item"]["id"])
-                self.assertTrue(prom["ok"])
-                self.assertTrue(prom["item"]["sync_to_keep"])
-                self.assertEqual(len(keep_calls), 1)
+            prom = prov.promote_to_keep(res_loop["item"]["id"])
+            self.assertTrue(prom["ok"])
+            self.assertEqual(prom["item"]["origin"], "user_explicit")
+            self.assertEqual(prom["item"]["sync_status"], "active_local")
 
     def test_sanitize_text_for_memory(self):
         raw = "Usa password=SuperSecret123 e Bearer abcdef1234567890 e sk-1234567890abcdefghij con IBAN IT23G0760102200000067386565"

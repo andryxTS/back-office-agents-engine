@@ -225,8 +225,7 @@ function renderGeneralSection(d) {
   const pr = (live.online && live.presence) ? live.presence : (w.presence || {});
   const paused = Boolean(pr.local_email_paused || pr.handoff_active);
   const rb = live.remote_bridge || {};
-  const qCount = Number(rb.pending_queue_count || 0) + Number(rb.unsynced_keep_count || 0);
-  const loginReq = Boolean(rb.keep_login_required);
+  const qCount = Number(rb.pending_queue_count || 0);
   const hasRemoteNotifs = Boolean(rb.has_notifications && rb.notifications_text);
   const curModel = String(w.interactive_model || "gemini-4-neon-low");
   const modelHasExact = CHAT_MODEL_OPTIONS.some((o) => o.id === curModel);
@@ -331,7 +330,7 @@ function renderGeneralSection(d) {
     </div>
 
     <div class="sec-block">
-      <div class="sec-head">Promemoria dal telefono (Google Keep) &amp; Azioni rapide</div>
+      <div class="sec-head">Promemoria dal telefono &amp; Azioni rapide</div>
       <div class="settings-card">
         <div class="s-row">
           <div class="s-row-info">
@@ -342,8 +341,7 @@ function renderGeneralSection(d) {
             <div class="setting-desc">${live.online ? "Servizio notifiche attivo sul PC." : "Servizio notifiche attualmente non attivo."}</div>
           </div>
           <div class="inline-controls">
-            <button type="button" class="btn btn-secondary btn-sm" data-action="watcher-op" data-op="sync_keep" ${!live.online ? "disabled" : ""}>Sincronizza ora</button>
-            ${loginReq ? `<button type="button" class="btn btn-primary btn-sm" data-action="watcher-op" data-op="sync_keep_login">Accedi a Google Keep</button>` : ""}
+            <button type="button" class="btn btn-secondary btn-sm" data-action="watcher-op" data-op="sync_remote" ${!live.online ? "disabled" : ""}>Sincronizza ora</button>
           </div>
         </div>
         ${hasRemoteNotifs ? `
@@ -945,7 +943,7 @@ function renderAutomationsSection(d) {
         </div>
         <div class="s-row">
           <div class="s-row-info">
-            <div class="setting-name">Promemoria automatici su Google Keep</div>
+            <div class="setting-name">Promemoria automatici scadenziario</div>
             <div class="setting-desc">Aggiunge automaticamente le anomalie scadenziario ai promemoria.</div>
           </div>
           <button type="button" class="ios-switch ${scad.sync_todo ? "on" : ""}" data-action="scad-toggle" data-key="sync_todo" data-val="${!scad.sync_todo}" role="switch" aria-checked="${Boolean(scad.sync_todo)}"><span class="ios-switch-knob"></span></button>
@@ -975,7 +973,6 @@ function renderProactiveSection(d) {
   const conflictOn = calOn && cal.conflict_alerts !== false;
   const digest = pro.daily_digest || {};
   const stale = pro.stale_followups || {};
-  const keepBi = pro.keep_bidirectional || {};
   const modelPref = String(pro.model || "flash").toLowerCase();
   const catchupHours = Number(pro.catchup_max_hours != null ? pro.catchup_max_hours : 48);
   const toastSnoozeMins = Number(pro.toast_snooze_minutes != null ? pro.toast_snooze_minutes : 10);
@@ -1054,10 +1051,6 @@ function renderProactiveSection(d) {
             <label class="time-field"><input id="proStaleDraft" type="checkbox" ${stale.prepare_draft !== false ? "checked" : ""} data-pro-field="1" /> Bozza</label>
             <button type="button" id="proStaleOn" class="ios-switch ${stale.enabled ? "on" : ""}" data-action="pro-toggle" role="switch" aria-checked="${Boolean(stale.enabled)}"><span class="ios-switch-knob"></span></button>
           </div>
-        </div>
-        <div class="s-row">
-          <div class="s-row-info"><div class="setting-name">Lettura bidirezionale Google Keep</div><div class="setting-desc">Allinea automaticamente i promemoria completati o aggiunti su Keep.</div></div>
-          <button type="button" id="proKeepOn" class="ios-switch ${keepBi.enabled ? "on" : ""}" data-action="pro-toggle" role="switch" aria-checked="${Boolean(keepBi.enabled)}"><span class="ios-switch-knob"></span></button>
         </div>
         <div class="s-row">
           <div class="s-row-info"><div class="setting-name">Modello assistente</div><div class="setting-desc">Flash è più rapido; Pro è indicato per analisi più articolate.</div></div>
@@ -2383,9 +2376,8 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (act === "watcher-op") {
-    const rawOp = btn.getAttribute("data-op");
-    const op = rawOp === "sync_keep_login" ? "sync_keep" : rawOp;
-    const r = await callCfgTool("bo_app_cfg_watcher_action", { op, show_login: rawOp === "sync_keep_login" });
+    const op = btn.getAttribute("data-op");
+    const r = await callCfgTool("bo_app_cfg_watcher_action", { op });
     showToast(r.message || r.error || "Operazione completata.", r.ok ? "success" : "error");
     await reloadAll(true);
     return;
@@ -2714,7 +2706,6 @@ document.addEventListener("click", async (ev) => {
           stale_days: Number(val("proStaleDays", 5)) || 5,
           prepare_draft: sw("proStaleDraft", true),
         },
-        keep_bidirectional: { enabled: sw("proKeepOn", false) },
         model: val("proModel", "flash"),
         catchup_max_hours: Number(val("proCatchupHours", 48)) || 48,
         toast_snooze_minutes: Math.max(1, Math.min(240, Number(val("proToastSnoozeMins", 10)) || 10)),

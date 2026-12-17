@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Generatore output Safe Drafts (.eml X-Unsent: 1), XML SEPA pain.001, ToDo Keep e Link :3016."""
+"""Generatore output Safe Drafts (.eml X-Unsent: 1), XML SEPA pain.001, Promemoria ToDo e Link :3016."""
 
 from __future__ import annotations
 
@@ -278,7 +278,7 @@ def generate_outputs(
             "url_3016": _url_3016_file(str(sepa_path), "&view=sepa"),
         }
 
-    # 4. Promemoria ToDo / Google Keep (TRIG-REC-02 e TRIG-REC-05)
+    # 4. Promemoria ToDo (TRIG-REC-02 e TRIG-REC-05)
     for t in report.triggers:
         if t.trigger_id == "TRIG-REC-02":
             todo_suggestions.append(
@@ -423,10 +423,10 @@ def render_markdown_report(report: ReconciliationReport, outputs: Dict[str, Any]
             )
     lines.append("")
 
-    # Promemoria ToDo/Keep
+    # Promemoria ToDo
     todos = outputs.get("todo_suggestions") or []
     if todos:
-        lines.append("### 📌 Promemoria Google Keep / ToDo Predisposti")
+        lines.append("### 📌 Promemoria Predisposti")
         for td in todos:
             lines.append(f"- `{td['due_date']}` — {td['title']} *(da `{td['source_trigger']}`)*")
         lines.append("")

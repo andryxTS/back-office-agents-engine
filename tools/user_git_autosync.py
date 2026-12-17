@@ -401,7 +401,7 @@ def run_autosync(
                         from tools import todo_manager
                         todo_sync_res = todo_manager.consume_remote_queue(
                             user_root=root,
-                            sync_keep=True,
+                            sync_keep=False,
                             git_commit=True,
                             push=True,
                         )

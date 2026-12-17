@@ -4000,19 +4000,15 @@ async function openDedicatedWindow() {
 
 function renderRemoteBridge(rb) {
   const qCount = Number(rb.pending_queue_count || 0);
-  const unsynced = Number(rb.unsynced_keep_count || 0);
-  const loginReq = Boolean(rb.keep_login_required);
   const hasNotifs = Boolean(rb.has_notifications);
   const qItems = Array.isArray(rb.pending_queue_items) ? rb.pending_queue_items : [];
   const isRunning = Boolean(rb.running);
   const lastFailed = Boolean(rb.last_result && rb.last_result.ok === false);
   const banner = document.getElementById('remoteBridgeBanner');
   if (banner) {
-    if (qCount > 0 || loginReq || hasNotifs) {
+    if (qCount > 0 || hasNotifs) {
       const parts = [];
-      if (loginReq) {
-        parts.push('Accesso a Google Keep richiesto per completare la sincronizzazione dei promemoria.');
-      } else if (qCount > 0) {
+      if (qCount > 0) {
         const titles = [];
         for (const it of qItems) {
           const t = String((it && it.title) || '').trim();
@@ -4022,11 +4018,11 @@ function renderRemoteBridge(rb) {
         const extra = titles.length > 3 ? ` e altri ${titles.length - 3}` : '';
         const titleSuffix = shown ? `: ${shown}${extra}` : '';
         if (isRunning) {
-          parts.push(`Sincronizzazione su Google Keep in corso${titleSuffix}...`);
+          parts.push(`Sincronizzazione promemoria dal telefono in corso${titleSuffix}...`);
         } else {
           const base = qCount === 1
-            ? '1 promemoria dal telefono in attesa per Google Keep'
-            : `${qCount} promemoria dal telefono in attesa per Google Keep`;
+            ? '1 promemoria dal telefono in attesa di sincronizzazione'
+            : `${qCount} promemoria dal telefono in attesa di sincronizzazione`;
           const retryNote = lastFailed ? ' (ultimo tentativo automatico non riuscito: riprova con Sincronizza ora)' : '';
           parts.push(`${base}${titleSuffix}.${retryNote}`);
         }
@@ -4036,12 +4032,11 @@ function renderRemoteBridge(rb) {
       banner.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 14px;box-shadow:var(--shadow);">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.86rem;font-weight:500;">
-            <span class="pill ${loginReq ? 'badge-warn' : 'badge-unread'}">${loginReq ? 'Accesso Keep' : 'Promemoria'}</span>
+            <span class="pill badge-unread">Promemoria</span>
             <span>${esc(parts.join(' '))}</span>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            ${loginReq ? `<button class="btn-primary btn-sm" onclick="syncRemoteBridge(true)">Accedi a Google Keep</button>` : ''}
-            ${(qCount > 0 || unsynced > 0) ? `<button class="btn-secondary btn-sm" onclick="syncRemoteBridge(false)">Sincronizza ora</button>` : ''}
+            ${qCount > 0 ? `<button class="btn-secondary btn-sm" onclick="syncRemoteBridge()">Sincronizza ora</button>` : ''}
             ${hasNotifs ? `<button class="btn-ghost btn-sm" onclick="clearRemoteNotifications()">Segna letti</button>` : ''}
           </div>
         </div>
@@ -4055,24 +4050,18 @@ function renderRemoteBridge(rb) {
   const statusPill = document.getElementById('remoteBridgeStatusPill');
   if (infoEl) {
     const syncTime = rb.last_sync_at ? `Ultimo controllo: ${String(rb.last_sync_at).replace('T', ' ').slice(0, 16)}.` : 'Controllo automatico attivo ogni 10 minuti.';
-    if (loginReq) infoEl.textContent = 'Accesso a Google Keep richiesto. ' + syncTime;
-    else if (qCount > 0 || unsynced > 0) infoEl.textContent = `${qCount} in coda remota, ${unsynced} da allineare su Keep. ${syncTime}`;
-    else infoEl.textContent = `Tutto allineato con Google Keep. ${syncTime}`;
+    if (qCount > 0) infoEl.textContent = `${qCount} promemoria dal telefono in attesa. ${syncTime}`;
+    else infoEl.textContent = `Tutto allineato con il telefono. ${syncTime}`;
   }
   if (statusPill) {
-    if (loginReq) {
-      statusPill.className = 'pill badge-warn';
-      statusPill.textContent = 'Accesso richiesto';
-    } else if (qCount > 0 || unsynced > 0) {
+    if (qCount > 0) {
       statusPill.className = 'pill badge-unread';
-      statusPill.textContent = `${qCount + unsynced} in sospeso`;
+      statusPill.textContent = `${qCount} in sospeso`;
     } else {
       statusPill.className = 'pill badge-ok';
       statusPill.textContent = 'Allineato';
     }
   }
-  const loginBtn = document.getElementById('keepLoginBtn');
-  if (loginBtn) loginBtn.style.display = loginReq ? 'inline-flex' : 'none';
   const notifSec = document.getElementById('remoteNotifSection');
   const notifList = document.getElementById('remoteNotifList');
   if (notifSec && notifList) {
@@ -4086,9 +4075,9 @@ function renderRemoteBridge(rb) {
   }
 }
 
-async function syncRemoteBridge(showLogin) {
-  showMsg(showLogin ? 'Apertura Google Keep per accesso...' : 'Sincronizzazione promemoria in corso...');
-  const res = await postJson('api/sync-remote', { show_login: Boolean(showLogin) });
+async function syncRemoteBridge() {
+  showMsg('Sincronizzazione promemoria in corso...');
+  const res = await postJson('api/sync-remote', {});
   showMsg((res && (res.message || res.error)) || 'Sincronizzazione completata.');
   await fetchState();
 }
@@ -4473,7 +4462,6 @@ function renderMemoryView() {
   const knowledgeList = st.knowledge || [];
   const autoProcs = st.auto_procedures || [];
   const trackingCount = Number(st.tracking_count || 0);
-  const allSyncedToKeep = allOpen.length > 0 && allOpen.every(it => Boolean(it.sync_to_keep));
 
   const lastUpdateTxt = st.last_digest_at
     ? `Ultimo aggiornamento automatico: ${formatItalianShortTime(st.last_digest_at)}`
@@ -4492,12 +4480,9 @@ function renderMemoryView() {
         const isOverdue = Boolean(it.is_overdue);
         const isHighPrio = String(it.priority || '').toLowerCase() === 'alta';
         const cardExtraCls = isOverdue ? 'mem-card-overdue' : (isHighPrio ? 'mem-card-prio-high' : '');
-        const showStatusPill = !allSyncedToKeep || it._isAutoLoop;
-        const badgeCls = it._isAutoLoop ? 'badge-warn' : (it.sync_to_keep ? 'badge-ok' : 'badge-unread');
-        const badgeTxt = it._isAutoLoop
-          ? 'Rilevata dalle chat'
-          : (it.sync_to_keep ? 'Su Google Keep' : 'Solo su questo PC');
-        const canPromote = !it.sync_to_keep;
+        const showStatusPill = Boolean(it._isAutoLoop);
+        const badgeCls = 'badge-warn';
+        const badgeTxt = 'Rilevata dalle chat';
         const dueLabel = it.due_date ? formatItalianDateShort(it.due_date) : '';
         const dueChip = dueLabel
           ? (isOverdue
@@ -4524,7 +4509,6 @@ function renderMemoryView() {
             ${chips ? `<div class="mem-meta-row">${chips}</div>` : ''}
             <div class="mem-actions">
               <button type="button" class="btn-soft-accent btn-sm" onclick="resumeMemoryChat('${rk}')">${svgIcon('sparkles')}Riprendi in nuova chat</button>
-              ${canPromote ? `<button type="button" class="btn-secondary btn-sm" onclick="todoMemoryAction('${esc(it.id || '')}', 'promote_keep')">${svgIcon('bookmark')}Salva su Google Keep</button>` : ''}
               <button type="button" class="btn-ghost btn-sm" onclick="todoMemoryAction('${esc(it.id || '')}', 'done')">${svgIcon('check')}Segna completata</button>
             </div>
           </div>
@@ -4716,7 +4700,6 @@ function renderMemoryView() {
             <h3 class="mem-sec-title">Pratiche in sospeso &amp; Promemoria <span class="mem-chip">${allOpen.length}</span></h3>
             <p class="mem-sec-sub">Riparti subito da una nuova chat pulita senza dover rispiegare tutto da capo.</p>
           </div>
-          ${allSyncedToKeep ? '<span class="pill badge-ok" style="font-size:0.72rem;padding:3px 10px;">Sincronizzati con Google Keep</span>' : ''}
         </div>
         <div class="mem-list">${openHtml}</div>
       </section>
@@ -6393,7 +6376,7 @@ class NotificationsUIServer:
                             if tools_dir not in sys.path:
                                 sys.path.insert(0, tools_dir)
                             import todo_manager  # type: ignore
-                            res = todo_manager.consume_remote_queue(user_root=parent.user_root, sync_keep=True)
+                            res = todo_manager.consume_remote_queue(user_root=parent.user_root, sync_keep=False)
                         self._send_json(200, res)
                         return
                     if path == "/api/clear-remote-notifications":
@@ -6538,9 +6521,9 @@ class NotificationsUIServer:
                                 msg = "Pratica non trovata."
                         else:
                             try:
-                                res_act = provider.promote_to_keep(item_id, async_sync=True)
+                                res_act = provider.promote_to_keep(item_id, async_sync=False)
                                 ok_flag = bool(res_act.get("ok")) if isinstance(res_act, dict) else False
-                                msg = "Promemoria salvato per Google Keep." if ok_flag else "Impossibile promuovere su Keep."
+                                msg = "Promemoria salvato nell'archivio locale." if ok_flag else "Impossibile aggiornare il promemoria."
                             except KeyError:
                                 ok_flag = False
                                 msg = "Promemoria non trovato."

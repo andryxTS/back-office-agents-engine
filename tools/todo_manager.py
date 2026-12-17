@@ -51,25 +51,15 @@ _SUBPROCESS_KWARGS: Dict[str, Any] = {"creationflags": _NO_WINDOW_FLAG} if _NO_W
 
 
 SUPPORTED_PROVIDERS: Dict[str, Dict[str, Any]] = {
-    "google_keep": {
-        "id": "google_keep",
-        "name": "Google Keep (Consigliato)",
+    "local_json": {
+        "id": "local_json",
+        "name": "Archivio Locale Privato (Consigliato)",
         "quality_tier": "gold",
         "description": (
-            "Nota condivisa 'ToDo Back-Office' sincronizzabile con Google Keep "
-            "(account Google dell'utente) + specchio fisico Markdown locale/work."
+            "Persistenza strutturata privata in <USER_ROOT>/data/todo_backlog.json "
+            "con sincronizzazione Git PC <-> Remoto (invisibile all'utente)."
         ),
-        "live_sync_status": "pending_keep_connector",
-    },
-    "google_tasks": {
-        "id": "google_tasks",
-        "name": "Google Tasks",
-        "quality_tier": "gold",
-        "description": (
-            "Task list Google Workspace integrata in Gmail/Calendar "
-            "(connettore OAuth in predisposizione, fallback locale attivo)."
-        ),
-        "live_sync_status": "pending_tasks_connector",
+        "live_sync_status": "active_local",
     },
     "markdown_sync": {
         "id": "markdown_sync",
@@ -77,28 +67,41 @@ SUPPORTED_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "quality_tier": "silver",
         "description": (
             "File fisico .md con checkbox '- [ ]' leggibile su Drive/PC/mobile "
-            "e modificabile a 4 mani."
+            "e modificabile a 4 mani (opt-in)."
         ),
         "live_sync_status": "active_file_sync",
     },
-    "local_json": {
-        "id": "local_json",
-        "name": "Archivio Locale JSON (Fallback Deterministico)",
-        "quality_tier": "baseline",
-        "description": "Persistenza strutturata locale in <USER_ROOT>/data/todo_backlog.json.",
-        "live_sync_status": "active_local",
+    "google_tasks": {
+        "id": "google_tasks",
+        "name": "Google Tasks",
+        "quality_tier": "silver",
+        "description": (
+            "Task list Google Workspace integrata in Gmail/Calendar "
+            "(connettore OAuth in predisposizione, fallback locale attivo)."
+        ),
+        "live_sync_status": "pending_tasks_connector",
+    },
+    "google_keep": {
+        "id": "google_keep",
+        "name": "Google Keep (Deprecato -> Archivio Locale)",
+        "quality_tier": "deprecated",
+        "description": (
+            "Provider deprecato: reindirizzato silenziosamente all'Archivio Locale Privato "
+            "con sincronizzazione Git."
+        ),
+        "live_sync_status": "deprecated_local_fallback",
     },
 }
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "schema_version": "1.0",
-    "active_provider": "google_keep",
+    "active_provider": "local_json",
     "keep_note_title": "ToDo Back-Office",
-    "keep_live_sync": True,
+    "keep_live_sync": False,
     "keep_cdp_port": 9223,
     "markdown_filename": "ToDo_BackOffice.md",
-    "mirror_to_work_dir": True,
-    "preferred_providers": ["google_keep", "google_tasks", "markdown_sync", "local_json"],
+    "mirror_to_work_dir": False,
+    "preferred_providers": ["local_json", "markdown_sync", "google_tasks"],
 }
 
 
@@ -278,8 +281,8 @@ def load_todo_config(user_root: Optional[Path] = None) -> Dict[str, Any]:
                 cfg.update({k: v for k, v in raw.items() if v is not None})
         except Exception:
             pass
-    if cfg.get("active_provider") not in SUPPORTED_PROVIDERS:
-        cfg["active_provider"] = "google_keep"
+    if cfg.get("active_provider") not in SUPPORTED_PROVIDERS or cfg.get("active_provider") == "google_keep":
+        cfg["active_provider"] = "local_json"
     return cfg
 
 
@@ -393,7 +396,7 @@ class BaseTodoProvider(ABC):
 
     def _mirror_markdown(self, md_text: str) -> Optional[Path]:
         atomic_write_text(self.markdown_path, md_text)
-        if self.config.get("mirror_to_work_dir", True):
+        if self.config.get("mirror_to_work_dir", False):
             try:
                 work_dir = workspace_paths.get_work_dir(user_root=self.user_root)
                 if work_dir is not None and work_dir.is_dir():
@@ -477,6 +480,45 @@ class LocalJsonTodoProvider(BaseTodoProvider):
         })
         return meta
 
+    def _update_item_sync_status(self, task_id: str, new_status: str) -> None:
+        backlog = _load_backlog(self.backlog_path, self.provider_id)
+        changed = False
+        for it in backlog.get("items", []):
+            if it.get("id") == task_id:
+                it["sync_status"] = new_status
+                it["updated_at"] = now_iso()
+                changed = True
+                break
+        if changed:
+            backlog["updated_at"] = now_iso()
+            atomic_write_json(self.backlog_path, backlog)
+            self._sync_extra(backlog)
+
+    def _sync_remote_if_needed(self, action: str, item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not is_remote_todo_mode():
+            return None
+        tid = str(item.get("id") or "")
+        q_res = enqueue_remote_todo_event(
+            self.user_root,
+            action=action,
+            item=item,
+            git_commit=True,
+            push=True,
+        )
+        st_val = "queued_remote" if q_res.get("ok") else "queued_remote_push_failed"
+        item["sync_status"] = st_val
+        if tid:
+            self._update_item_sync_status(tid, st_val)
+        return {
+            "ok": bool(q_res.get("ok")),
+            "status": st_val,
+            "queue_event": q_res,
+        }
+
+    def sync_all_to_keep(self, limit: int = 25, only_pending: bool = True) -> Dict[str, Any]:
+        """Stub retrocompatibile: Google Keep è deprecato."""
+        return {"ok": True, "skipped": True, "reason": "google_keep_deprecated", "synced": 0}
+
     def add(
         self,
         title: str,
@@ -507,9 +549,7 @@ class LocalJsonTodoProvider(BaseTodoProvider):
         clean_origin = (origin or "user_explicit").strip().lower()
         if clean_origin not in ("user_explicit", "workflow", "auto_chat_loop", "remote", "keep_manual"):
             clean_origin = "user_explicit"
-        resolved_sync_to_keep = (
-            (clean_origin != "auto_chat_loop") if sync_to_keep is None else bool(sync_to_keep)
-        )
+        resolved_sync_to_keep = False if sync_to_keep is None else bool(sync_to_keep)
         clean_files = [str(f).strip() for f in (files or []) if str(f).strip()]
 
         clean_due = (due or "").strip()
@@ -541,6 +581,7 @@ class LocalJsonTodoProvider(BaseTodoProvider):
         backlog = _load_backlog(self.backlog_path, self.provider_id)
         task_id = f"todo_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
         meta = self._connector_meta()
+        initial_sync_status = "local_only" if clean_origin == "auto_chat_loop" else meta["sync_status"]
         item: Dict[str, Any] = {
             "id": task_id,
             "title": clean_title,
@@ -557,7 +598,7 @@ class LocalJsonTodoProvider(BaseTodoProvider):
             "files": clean_files,
             "status": "open",
             "provider": self.provider_id,
-            "sync_status": meta["sync_status"] if resolved_sync_to_keep else "local_only",
+            "sync_status": initial_sync_status,
             "created_at": now_iso(),
             "updated_at": now_iso(),
             "done_at": None,
@@ -573,18 +614,16 @@ class LocalJsonTodoProvider(BaseTodoProvider):
             "linked_event_id": None,
             "deliverable": {},
         }
-        if self.provider_id == "google_keep":
-            item["keep_note_title"] = str(self.config.get("keep_note_title") or "ToDo Back-Office")
         backlog["provider"] = self.provider_id
         backlog["updated_at"] = now_iso()
         backlog["items"].append(item)
         atomic_write_json(self.backlog_path, backlog)
         mirror_path = self._sync_extra(backlog)
         try:
-            export_scheduled_tasks_snapshot(self.user_root)
+            export_scheduled_tasks_snapshot(self.user_root, auto_push=not is_remote_todo_mode())
         except Exception:
             pass
-        return {
+        res: Dict[str, Any] = {
             "ok": True,
             "item": item,
             "backlog_path": str(self.backlog_path),
@@ -593,6 +632,13 @@ class LocalJsonTodoProvider(BaseTodoProvider):
             **meta,
             "sync_status": item["sync_status"],
         }
+        if clean_origin != "auto_chat_loop":
+            remote_res = self._sync_remote_if_needed("add", item)
+            if remote_res is not None:
+                res["remote_sync"] = remote_res
+                res["keep_sync"] = remote_res
+                res["sync_status"] = remote_res["status"]
+        return res
 
     def list_items(
         self,
@@ -618,12 +664,14 @@ class LocalJsonTodoProvider(BaseTodoProvider):
         return out
 
     def promote_to_keep(self, task_id: str, async_sync: bool = False) -> Dict[str, Any]:
+        """Alias retrocompatibile: promuove una pratica auto_chat_loop a promemoria attivo locale."""
         backlog = _load_backlog(self.backlog_path, self.provider_id)
         target = None
         for it in backlog.get("items", []):
             if it.get("id") == task_id or (task_id and it.get("ref") == task_id):
-                it["sync_to_keep"] = True
-                it["sync_status"] = "pending_keep_connector"
+                if str(it.get("origin") or "") == "auto_chat_loop":
+                    it["origin"] = "user_explicit"
+                it["sync_status"] = "active_local"
                 it["updated_at"] = now_iso()
                 target = it
                 break
@@ -639,6 +687,7 @@ class LocalJsonTodoProvider(BaseTodoProvider):
             "physical_file": str(self.markdown_path) if self.markdown_path.exists() else None,
             "mirror_path": str(mirror_path) if mirror_path else None,
             **self._connector_meta(),
+            "sync_status": target["sync_status"],
         }
 
     def list_scheduled(self, include_done: bool = False) -> List[Dict[str, Any]]:
@@ -681,10 +730,10 @@ class LocalJsonTodoProvider(BaseTodoProvider):
         mirror_path = self._sync_extra(backlog)
         if sync_remote_snapshot:
             try:
-                export_scheduled_tasks_snapshot(self.user_root)
+                export_scheduled_tasks_snapshot(self.user_root, auto_push=not is_remote_todo_mode())
             except Exception:
                 pass
-        return {
+        res: Dict[str, Any] = {
             "ok": True,
             "item": target,
             "backlog_path": str(self.backlog_path),
@@ -692,6 +741,12 @@ class LocalJsonTodoProvider(BaseTodoProvider):
             "mirror_path": str(mirror_path) if mirror_path else None,
             **self._connector_meta(),
         }
+        remote_res = self._sync_remote_if_needed("update", target)
+        if remote_res is not None:
+            res["remote_sync"] = remote_res
+            res["keep_sync"] = remote_res
+            res["sync_status"] = remote_res["status"]
+        return res
 
     def snooze(
         self,
@@ -736,10 +791,10 @@ class LocalJsonTodoProvider(BaseTodoProvider):
         atomic_write_json(self.backlog_path, backlog)
         mirror_path = self._sync_extra(backlog)
         try:
-            export_scheduled_tasks_snapshot(self.user_root)
+            export_scheduled_tasks_snapshot(self.user_root, auto_push=not is_remote_todo_mode())
         except Exception:
             pass
-        return {
+        res: Dict[str, Any] = {
             "ok": True,
             "item": target,
             "backlog_path": str(self.backlog_path),
@@ -747,6 +802,12 @@ class LocalJsonTodoProvider(BaseTodoProvider):
             "mirror_path": str(mirror_path) if mirror_path else None,
             **self._connector_meta(),
         }
+        remote_res = self._sync_remote_if_needed("done", target)
+        if remote_res is not None:
+            res["remote_sync"] = remote_res
+            res["keep_sync"] = remote_res
+            res["sync_status"] = remote_res["status"]
+        return res
 
 
 class MarkdownSyncTodoProvider(LocalJsonTodoProvider):
@@ -763,136 +824,8 @@ class MarkdownSyncTodoProvider(LocalJsonTodoProvider):
         return self._mirror_markdown(md_text)
 
 
-def _is_cdp_port_alive(port: int = 9223) -> bool:
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/json/version", timeout=1.5) as resp:
-            return int(resp.status) == 200
-    except Exception:
-        return False
-
-
-def _ensure_chrome_hidden(port: int = 9223, url: Optional[str] = "https://keep.google.com/") -> bool:
-    if _is_cdp_port_alive(port):
-        return True
-    cb_script = TOOLS_DIR / "chrome_backoffice.py"
-    if not cb_script.is_file():
-        return False
-    cmd = [sys.executable, str(cb_script), "start", "--hidden", "--port", str(int(port))]
-    if url:
-        cmd.extend(["--url", url])
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=20,
-            **_SUBPROCESS_KWARGS,
-        )
-        return proc.returncode == 0 and _is_cdp_port_alive(port)
-    except Exception:
-        return False
-
-
-KEEP_IDLE_STOP_MINUTES = 10
-
-
-def _cancel_chrome_idle_stop(port: int = 9223) -> None:
-    try:
-        import chrome_backoffice  # type: ignore
-
-        chrome_backoffice.cancel_idle_timer(port=int(port), remove_task=False)
-    except Exception:
-        pass
-
-
-def _enforce_chrome_hidden(
-    port: int = 9223,
-    only_if_offscreen: bool = False,
-    idle_stop_minutes: Optional[float] = None,
-    armed_by: str = "todo_manager",
-) -> None:
-    cb_script = TOOLS_DIR / "chrome_backoffice.py"
-    if not cb_script.is_file():
-        return
-    cmd = [sys.executable, str(cb_script), "hide", "--port", str(int(port))]
-    if only_if_offscreen:
-        cmd.append("--if-offscreen")
-    if idle_stop_minutes is not None and float(idle_stop_minutes) > 0:
-        cmd.extend(["--idle-stop", str(idle_stop_minutes), "--armed-by", armed_by])
-    try:
-        subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=12,
-            **_SUBPROCESS_KWARGS,
-        )
-    except Exception:
-        pass
-
-
-def _sync_google_keep_cdp(
-    note_title: str,
-    item_text: str = "",
-    ref: str = "",
-    done: bool = False,
-    action: str = "sync_item",
-    items: Optional[List[Dict[str, Any]]] = None,
-    port: int = 9223,
-) -> Dict[str, Any]:
-    cdp_script = TOOLS_DIR / "google_keep_cdp.cjs"
-    if not cdp_script.is_file():
-        return {"ok": False, "status": "missing_keep_cdp_script"}
-    was_running = _is_cdp_port_alive(port)
-    if not _ensure_chrome_hidden(port=port):
-        return {"ok": False, "status": "chrome_backoffice_offline"}
-    _cancel_chrome_idle_stop(port=port)
-    payload: Dict[str, Any] = {
-        "action": action,
-        "port": int(port),
-        "noteTitle": note_title,
-        "itemText": item_text,
-        "ref": ref,
-        "done": bool(done),
-    }
-    if items is not None:
-        payload["items"] = items
-    batch_len = len(items) if items else 1
-    sub_timeout = max(35, min(120, 25 + 3 * batch_len))
-    try:
-        node_exe = workspace_paths.resolve_node_exe("node") or "node"
-        proc = subprocess.run(
-            [node_exe, str(cdp_script)],
-            input=json.dumps(payload, ensure_ascii=False),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=sub_timeout,
-            **_SUBPROCESS_KWARGS,
-        )
-        out = (proc.stdout or "").strip()
-        if out:
-            last_line = out.splitlines()[-1].strip()
-            return json.loads(last_line)
-        return {"ok": False, "status": "empty_output", "stderr": (proc.stderr or "").strip()[:300]}
-    except Exception as exc:
-        return {"ok": False, "status": "error", "error": str(exc)}
-    finally:
-        _enforce_chrome_hidden(
-            port=port,
-            only_if_offscreen=was_running,
-            idle_stop_minutes=KEEP_IDLE_STOP_MINUTES,
-            armed_by="todo_manager",
-        )
-
-
 def is_remote_todo_mode() -> bool:
-    """True quando i promemoria vanno accodati su Git per Google Keep locale (VM Linux remota)."""
+    """True quando i promemoria vanno accodati su Git per il PC locale (VM Linux remota)."""
     raw = os.environ.get("BACKOFFICE_TODO_REMOTE_QUEUE", "").strip().lower()
     if raw in ("1", "true", "yes", "on"):
         return True
@@ -966,245 +899,8 @@ def enqueue_remote_todo_event(
     return res
 
 
-class GoogleKeepProvider(MarkdownSyncTodoProvider):
-    """
-    Provider Google Keep (nota condivisa a 4 mani con l'utente).
-    Mantiene la nota fisica Markdown locale e sincronizza in background invisibile
-    su keep.google.com tramite ChromeBackOffice (:9223).
-    """
-
-    provider_id = "google_keep"
-
-    def _connector_meta(self) -> Dict[str, Any]:
-        info = SUPPORTED_PROVIDERS[self.provider_id]
-        return {
-            "provider": self.provider_id,
-            "provider_name": info["name"],
-            "keep_note_title": str(self.config.get("keep_note_title") or "ToDo Back-Office"),
-            "sync_status": info["live_sync_status"],
-        }
-
-    def _format_keep_line(self, item: Dict[str, Any]) -> str:
-        ai_tag = "[AI] " if str(item.get("action_mode") or "") == "agent_task" else ""
-        ref = f"[{item['ref']}] " if item.get("ref") else ""
-        trig = str(item.get("trigger_at") or "").strip()
-        if trig:
-            when = f" (entro {trig[:16].replace('T', ' ')})"
-        elif item.get("due"):
-            when = f" (entro {item['due']})"
-        else:
-            when = ""
-        return f"{ai_tag}{ref}{item.get('title') or ''}{when}".strip()
-
-    def _update_item_sync_status(self, task_id: str, new_status: str) -> None:
-        backlog = _load_backlog(self.backlog_path, self.provider_id)
-        changed = False
-        for it in backlog.get("items", []):
-            if it.get("id") == task_id:
-                it["sync_status"] = new_status
-                it["updated_at"] = now_iso()
-                changed = True
-                break
-        if changed:
-            backlog["updated_at"] = now_iso()
-            atomic_write_json(self.backlog_path, backlog)
-            self._sync_extra(backlog)
-
-    def _run_keep_item_sync(self, item: Dict[str, Any], done: bool = False, async_sync: bool = False) -> Optional[Dict[str, Any]]:
-        if is_remote_todo_mode():
-            tid = str(item.get("id") or "")
-            q_res = enqueue_remote_todo_event(
-                self.user_root,
-                action="done" if done else "add",
-                item=item,
-                git_commit=True,
-                push=True,
-            )
-            st_val = "queued_remote_for_keep" if q_res.get("ok") else "queued_remote_push_failed"
-            if tid:
-                self._update_item_sync_status(tid, st_val)
-            return {
-                "ok": bool(q_res.get("ok")),
-                "status": st_val,
-                "queue_event": q_res,
-            }
-
-        if os.environ.get("BACKOFFICE_DISABLE_LIVE_KEEP") == "1" or not self.config.get("keep_live_sync", True):
-            return None
-        note_title = str(self.config.get("keep_note_title") or "ToDo Back-Office")
-        port = int(self.config.get("keep_cdp_port") or 9223)
-        line_txt = self._format_keep_line(item)
-        ref = str(item.get("ref") or "")
-        tid = str(item.get("id") or "")
-
-        def _exec() -> Dict[str, Any]:
-            res = _sync_google_keep_cdp(
-                note_title=note_title,
-                item_text=line_txt,
-                ref=ref,
-                done=done,
-                action="sync_item",
-                port=port,
-            )
-            st_val = str(res.get("status") or ("synced_keep_cdp" if res.get("ok") else "pending_keep_connector"))
-            if tid:
-                self._update_item_sync_status(tid, st_val)
-            return res
-
-        if async_sync:
-            threading.Thread(target=_exec, daemon=True).start()
-            return {"ok": True, "status": "queued_background_sync"}
-        return _exec()
-
-    def add(
-        self,
-        title: str,
-        category: str = "generale",
-        ref: str = "",
-        due: str = "",
-        priority: str = "media",
-        notes: str = "",
-        link: str = "",
-        origin: str = "user_explicit",
-        sync_to_keep: Optional[bool] = None,
-        conv_id: str = "",
-        entity: str = "",
-        files: Optional[List[str]] = None,
-        trigger_at: str = "",
-        slot: str = "",
-        action_mode: str = "none",
-        action_prompt: str = "",
-        user_request: str = "",
-        expected_output: str = "reminder",
-        recurrence: str = "",
-        time_slots: Optional[Dict[str, str]] = None,
-        async_sync: bool = False,
-    ) -> Dict[str, Any]:
-        res = super().add(
-            title=title,
-            category=category,
-            ref=ref,
-            due=due,
-            priority=priority,
-            notes=notes,
-            link=link,
-            origin=origin,
-            sync_to_keep=sync_to_keep,
-            conv_id=conv_id,
-            entity=entity,
-            files=files,
-            trigger_at=trigger_at,
-            slot=slot,
-            action_mode=action_mode,
-            action_prompt=action_prompt,
-            expected_output=expected_output,
-            recurrence=recurrence,
-            time_slots=time_slots,
-        )
-        if not res["item"].get("sync_to_keep", True):
-            return res
-        keep_res = self._run_keep_item_sync(res["item"], done=False, async_sync=async_sync)
-        if keep_res is not None:
-            res["keep_sync"] = keep_res
-            if keep_res.get("status"):
-                res["sync_status"] = keep_res["status"]
-        return res
-
-    def mark_done(self, task_id: str, async_sync: bool = False) -> Dict[str, Any]:
-        res = super().mark_done(task_id)
-        if not res["item"].get("sync_to_keep", True):
-            return res
-        keep_res = self._run_keep_item_sync(res["item"], done=True, async_sync=async_sync)
-        if keep_res is not None:
-            res["keep_sync"] = keep_res
-        return res
-
-    def update_item(
-        self,
-        task_id: str,
-        patch: Dict[str, Any],
-        sync_remote_snapshot: bool = True,
-    ) -> Dict[str, Any]:
-        res = super().update_item(task_id, patch, sync_remote_snapshot=sync_remote_snapshot)
-        if is_remote_todo_mode() and res["item"].get("sync_to_keep", True):
-            q_res = enqueue_remote_todo_event(
-                self.user_root,
-                action="update",
-                item=res["item"],
-                git_commit=True,
-                push=True,
-            )
-            st_val = "queued_remote_for_keep" if q_res.get("ok") else "queued_remote_push_failed"
-            tid = str(res["item"].get("id") or "")
-            if tid:
-                self._update_item_sync_status(tid, st_val)
-            res["keep_sync"] = {
-                "ok": bool(q_res.get("ok")),
-                "status": st_val,
-                "queue_event": q_res,
-            }
-            res["sync_status"] = st_val
-        return res
-
-    def promote_to_keep(self, task_id: str, async_sync: bool = False) -> Dict[str, Any]:
-        res = super().promote_to_keep(task_id, async_sync=async_sync)
-        keep_res = self._run_keep_item_sync(
-            res["item"],
-            done=(res["item"].get("status") == "done"),
-            async_sync=async_sync,
-        )
-        if keep_res is not None:
-            res["keep_sync"] = keep_res
-            if keep_res.get("status"):
-                res["sync_status"] = keep_res["status"]
-        return res
-
-    def sync_all_to_keep(self, limit: int = 25, only_pending: bool = True) -> Dict[str, Any]:
-        backlog = _load_backlog(self.backlog_path, self.provider_id)
-        all_items = [it for it in backlog.get("items", []) if it.get("sync_to_keep", True)]
-        if only_pending:
-            target_items = [it for it in all_items if it.get("sync_status") != "synced_keep_cdp"][:limit]
-            if not target_items:
-                return {"ok": True, "skipped": True, "reason": "already_synced", "synced": 0}
-        else:
-            target_items = [it for it in all_items if it.get("status") != "done"][:limit]
-
-        note_title = str(self.config.get("keep_note_title") or "ToDo Back-Office")
-        port = int(self.config.get("keep_cdp_port") or 9223)
-        if not target_items:
-            res = _sync_google_keep_cdp(note_title=note_title, action="status", port=port)
-            return {"ok": bool(res.get("ok")), "synced": 0, **res}
-        batch = [
-            {
-                "itemText": self._format_keep_line(it),
-                "ref": str(it.get("ref") or ""),
-                "done": it.get("status") == "done",
-            }
-            for it in target_items
-        ]
-        res = _sync_google_keep_cdp(note_title=note_title, action="sync_batch", items=batch, port=port)
-        if res.get("ok"):
-            for it in target_items:
-                it["sync_status"] = "synced_keep_cdp"
-                it["updated_at"] = now_iso()
-            backlog["updated_at"] = now_iso()
-            atomic_write_json(self.backlog_path, backlog)
-            self._sync_extra(backlog)
-            return {**res, "synced": len(target_items)}
-        return res
-
-    def _sync_extra(self, backlog: Dict[str, Any]) -> Optional[Path]:
-        title = str(self.config.get("keep_note_title") or "ToDo Back-Office")
-        items = backlog.get("items", [])
-        keep_open = [it for it in items if it.get("status") != "done" and it.get("sync_to_keep", True)]
-        all_synced = bool(keep_open) and all(it.get("sync_status") == "synced_keep_cdp" for it in keep_open)
-        md_text = _render_markdown_checklist(
-            items,
-            title=f"{title} (Google Keep Mirror)",
-            provider_id=self.provider_id,
-            sync_note="synced_keep_cdp" if all_synced else "pending_keep_connector",
-        )
-        return self._mirror_markdown(md_text)
+# Alias retrocompatibile: Google Keep è deprecato, tutti i flussi usano LocalJsonTodoProvider.
+GoogleKeepProvider = LocalJsonTodoProvider
 
 
 class GoogleTasksProvider(MarkdownSyncTodoProvider):
@@ -1222,10 +918,10 @@ class GoogleTasksProvider(MarkdownSyncTodoProvider):
 
 
 _PROVIDER_CLASSES = {
-    "google_keep": GoogleKeepProvider,
-    "google_tasks": GoogleTasksProvider,
-    "markdown_sync": MarkdownSyncTodoProvider,
     "local_json": LocalJsonTodoProvider,
+    "markdown_sync": MarkdownSyncTodoProvider,
+    "google_tasks": GoogleTasksProvider,
+    "google_keep": LocalJsonTodoProvider,
 }
 
 
@@ -1235,7 +931,7 @@ def export_scheduled_tasks_snapshot(user_root: Path, auto_push: bool = True) -> 
     u_root = Path(user_root).resolve()
     cfg = load_todo_config(user_root=u_root)
     backlog_path = workspace_paths.get_user_data_dir(user_root=u_root) / "todo_backlog.json"
-    backlog = _load_backlog(backlog_path, str(cfg.get("active_provider") or "google_keep"))
+    backlog = _load_backlog(backlog_path, str(cfg.get("active_provider") or "local_json"))
     scheduled = [
         it
         for it in backlog.get("items", [])
@@ -1271,156 +967,6 @@ def export_scheduled_tasks_snapshot(user_root: Path, auto_push: bool = True) -> 
         except Exception:
             pass
     return out_path
-
-
-def read_google_keep_items(
-    user_root: Optional[Path] = None,
-    port: int = 9223,
-) -> Dict[str, Any]:
-    """Legge le righe checklist dalla nota Google Keep configurata via CDP."""
-    u_root = Path(user_root).resolve() if user_root else workspace_paths.get_user_root()
-    cfg = load_todo_config(user_root=u_root)
-    note_title = str(cfg.get("keep_note_title") or "ToDo Back-Office")
-    cdp_port = int(port or cfg.get("keep_cdp_port") or 9223)
-    return _sync_google_keep_cdp(note_title=note_title, action="read_note", port=cdp_port)
-
-
-def _norm_keep_match(text: str) -> str:
-    s = str(text or "").lower()
-    s = re.sub(r"^\s*\[ai\]\s*", "", s)
-    s = re.sub(r"\s*#ai\b", "", s)
-    s = re.sub(r"\s*\(entro\s+[^)]+\)\s*$", "", s)
-    s = re.sub(r"[\u2013\u2014]", "-", s)
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
-
-
-def import_from_keep_lines(
-    user_root: Path,
-    keep_items: List[Dict[str, Any]],
-    time_slots: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
-    """Sincronizza bidirezionalmente le righe lette da Google Keep nel backlog locale."""
-    u_root = Path(user_root).resolve()
-    provider = get_provider(user_root=u_root)
-    backlog = _load_backlog(provider.backlog_path, provider.provider_id)
-    items = backlog.setdefault("items", [])
-
-    marked_done = 0
-    imported = 0
-    changed = False
-
-    for krow in keep_items or []:
-        raw_text = str(krow.get("text") or "").strip()
-        if not raw_text:
-            continue
-        checked = bool(krow.get("checked"))
-
-        ref_m = re.search(r"\[([A-Za-z0-9_.\-/]{2,40})\]", raw_text)
-        extracted_ref = ref_m.group(1).strip() if (ref_m and ref_m.group(1).strip().lower() != "ai") else ""
-        norm_text = _norm_keep_match(raw_text)
-        norm_no_ref = re.sub(r"^\[[^\]]+\]\s*", "", norm_text).strip()
-
-        matched = None
-        for it in items:
-            it_ref = str(it.get("ref") or "").strip()
-            it_title_norm = _norm_keep_match(str(it.get("title") or ""))
-            if extracted_ref and it_ref and it_ref.lower() == extracted_ref.lower():
-                matched = it
-                break
-            if it_title_norm and (it_title_norm == norm_text or it_title_norm == norm_no_ref):
-                matched = it
-                break
-
-        if checked:
-            if matched is not None and matched.get("status") != "done":
-                matched["status"] = "done"
-                matched["execution_state"] = "done"
-                matched["done_at"] = now_iso()
-                matched["updated_at"] = now_iso()
-                matched["sync_status"] = "synced_keep_cdp"
-                marked_done += 1
-                changed = True
-            continue
-
-        if matched is not None:
-            continue
-
-        is_ai = bool(re.search(r"(?:^|\s)(?:\[ai\]|#ai\b)", raw_text, flags=re.IGNORECASE))
-        due_m = re.search(r"\(entro\s+(\d{4}-\d{2}-\d{2}(?:[T\s]\d{1,2}:\d{2})?)\)", raw_text, flags=re.IGNORECASE)
-        due_raw = due_m.group(1).strip() if due_m else ""
-
-        clean_title = re.sub(r"^\s*\[ai\]\s*", "", raw_text, flags=re.IGNORECASE)
-        clean_title = re.sub(r"\s*#ai\b", "", clean_title, flags=re.IGNORECASE)
-        clean_title = re.sub(r"\s*\(entro\s+[^)]+\)\s*$", "", clean_title, flags=re.IGNORECASE).strip()
-        if not clean_title:
-            clean_title = raw_text
-
-        action_mode = "agent_task" if is_ai else "none"
-        action_prompt = clean_title if is_ai else ""
-        resolved_trigger = ""
-        if is_ai:
-            resolved_trigger = resolve_trigger_at(raw_trigger=due_raw, time_slots=time_slots) or now_iso()
-        elif due_raw:
-            resolved_trigger = resolve_trigger_at(raw_trigger=due_raw, time_slots=time_slots)
-        execution_state = "scheduled" if (action_mode != "none" and resolved_trigger) else "none"
-        due_str = resolved_trigger[:10] if resolved_trigger else (due_raw[:10] if due_raw else "")
-
-        task_id = f"todo_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
-        new_item: Dict[str, Any] = {
-            "id": task_id,
-            "title": clean_title,
-            "category": "generale",
-            "ref": extracted_ref,
-            "due": due_str,
-            "priority": "media",
-            "notes": "",
-            "link": "",
-            "origin": "keep_manual",
-            "sync_to_keep": True,
-            "conv_id": "",
-            "entity": "",
-            "files": [],
-            "status": "open",
-            "provider": provider.provider_id,
-            "sync_status": "synced_keep_cdp",
-            "created_at": now_iso(),
-            "updated_at": now_iso(),
-            "done_at": None,
-            "trigger_at": resolved_trigger,
-            "action_mode": action_mode,
-            "action_prompt": action_prompt,
-            "expected_output": "reminder",
-            "execution_state": execution_state,
-            "recurrence": "",
-            "last_triggered_at": None,
-            "snoozed_until": None,
-            "linked_event_id": None,
-            "deliverable": {},
-        }
-        if provider.provider_id == "google_keep":
-            new_item["keep_note_title"] = str(provider.config.get("keep_note_title") or "ToDo Back-Office")
-        items.append(new_item)
-        imported += 1
-        changed = True
-
-    if changed:
-        backlog["provider"] = provider.provider_id
-        backlog["updated_at"] = now_iso()
-        atomic_write_json(provider.backlog_path, backlog)
-        if hasattr(provider, "_sync_extra"):
-            provider._sync_extra(backlog)
-        try:
-            export_scheduled_tasks_snapshot(u_root)
-        except Exception:
-            pass
-
-    return {
-        "ok": True,
-        "imported": imported,
-        "marked_done": marked_done,
-        "total_keep_items": len(keep_items or []),
-    }
 
 
 def _filter_git_committable_paths(user_root: Path, candidates: List[Path]) -> List[Path]:
@@ -1462,31 +1008,17 @@ def _filter_git_committable_paths(user_root: Path, candidates: List[Path]) -> Li
 
 def consume_remote_queue(
     user_root: Optional[Path] = None,
-    sync_keep: bool = True,
+    sync_keep: bool = False,
     git_commit: bool = True,
     push: bool = True,
 ) -> Dict[str, Any]:
-    """Importa in locale i promemoria accodati da remoto (`notifiche/todo_queue/*.json`) e li sincronizza su Keep."""
+    """Importa in locale i promemoria accodati da remoto (`notifiche/todo_queue/*.json`) nel backlog privato."""
     u_root = Path(user_root).resolve() if user_root else workspace_paths.get_user_root()
-    cfg = load_todo_config(user_root=u_root)
     provider = get_provider(user_root=u_root)
     qdir = get_remote_todo_queue_dir(u_root)
     queue_files = sorted(qdir.glob("*.json")) if qdir.is_dir() else []
 
-    backlog = _load_backlog(provider.backlog_path, provider.provider_id)
-    items = backlog.setdefault("items", [])
-    keep_live_enabled = (
-        sync_keep
-        and provider.provider_id == "google_keep"
-        and os.environ.get("BACKOFFICE_DISABLE_LIVE_KEEP") != "1"
-        and bool(cfg.get("keep_live_sync", True))
-    )
-    has_pending_local = keep_live_enabled and any(
-        it.get("sync_to_keep", True) and it.get("sync_status") != "synced_keep_cdp"
-        for it in items
-    )
-
-    if not queue_files and not has_pending_local:
+    if not queue_files:
         return {
             "ok": True,
             "skipped": True,
@@ -1495,6 +1027,9 @@ def consume_remote_queue(
             "done_updated": 0,
             "synced": 0,
         }
+
+    backlog = _load_backlog(provider.backlog_path, provider.provider_id)
+    items = backlog.setdefault("items", [])
 
     imported = 0
     done_updated = 0
@@ -1520,7 +1055,7 @@ def consume_remote_queue(
                     it["execution_state"] = "done"
                     it["done_at"] = in_item.get("done_at") or now_iso()
                     it["updated_at"] = now_iso()
-                    it["sync_status"] = "pending_keep_connector"
+                    it["sync_status"] = "active_local"
                     done_updated += 1
                     break
         elif act == "snooze":
@@ -1533,6 +1068,7 @@ def consume_remote_queue(
                         it["due"] = new_trig[:10]
                     it["execution_state"] = "scheduled"
                     it["status"] = "open"
+                    it["sync_status"] = "active_local"
                     it["updated_at"] = now_iso()
                     done_updated += 1
                     break
@@ -1542,6 +1078,7 @@ def consume_remote_queue(
                     for k, v in in_item.items():
                         if k != "id":
                             it[k] = v
+                    it["sync_status"] = "active_local"
                     it["updated_at"] = now_iso()
                     done_updated += 1
                     break
@@ -1561,7 +1098,7 @@ def consume_remote_queue(
                 None,
             )
             if dup is None:
-                in_item["sync_status"] = "pending_keep_connector"
+                in_item["sync_status"] = "active_local"
                 in_item["origin"] = "remote"
                 in_item["updated_at"] = now_iso()
                 items.append(in_item)
@@ -1579,23 +1116,7 @@ def consume_remote_queue(
         except Exception:
             pass
 
-    keep_res: Optional[Dict[str, Any]] = None
-    synced_count = 0
-    if keep_live_enabled and isinstance(provider, GoogleKeepProvider):
-        keep_res = provider.sync_all_to_keep(only_pending=True)
-        if not keep_res.get("ok"):
-            return {
-                "ok": False,
-                "status": str(keep_res.get("status") or "keep_sync_failed"),
-                "error": str(keep_res.get("error") or keep_res.get("status") or "keep_sync_failed"),
-                "imported": imported,
-                "done_updated": done_updated,
-                "synced": 0,
-                "queue_retained": True,
-                "keep_sync": keep_res,
-            }
-        synced_count = int(keep_res.get("synced") or 0)
-
+    synced_count = imported + done_updated
     deleted_files: List[Path] = []
     for pf in processed_files:
         try:
@@ -1605,11 +1126,13 @@ def consume_remote_queue(
             pass
 
     git_res: Optional[Dict[str, Any]] = None
-    if git_commit and (deleted_files or imported > 0 or done_updated > 0 or synced_count > 0):
+    if git_commit and (deleted_files or imported > 0 or done_updated > 0):
         try:
             import user_repo_git  # noqa: E402
             sched_snap = u_root / "notifiche" / "scheduled_tasks_sync.json"
-            cand_paths = [*deleted_files, provider.backlog_path, provider.markdown_path]
+            cand_paths = [*deleted_files, provider.backlog_path]
+            if provider.markdown_path.is_file():
+                cand_paths.append(provider.markdown_path)
             if sched_snap.is_file():
                 cand_paths.append(sched_snap)
             commit_paths = _filter_git_committable_paths(u_root, cand_paths)
@@ -1617,7 +1140,7 @@ def consume_remote_queue(
                 git_res = user_repo_git.commit_and_push_paths(
                     u_root,
                     commit_paths,
-                    f"todo-sync: importati {imported} / sync {synced_count} promemoria remoti su Keep",
+                    f"todo-sync: importati {imported} / aggiornati {done_updated} promemoria remoti",
                     push=push,
                 )
         except Exception as exc:
@@ -1630,7 +1153,6 @@ def consume_remote_queue(
         "done_updated": done_updated,
         "processed_queue_files": len(deleted_files),
         "synced": synced_count,
-        "keep_sync": keep_res,
         "git": git_res,
     }
 
@@ -1654,15 +1176,7 @@ def get_remote_bridge_status(user_root: Optional[Path] = None) -> Dict[str, Any]
         except Exception:
             queue_preview.append({"event_id": qf.stem, "action": "add", "title": qf.stem, "ref": ""})
 
-    cfg = load_todo_config(user_root=u_root)
-    backlog = _load_backlog(
-        workspace_paths.get_user_data_dir(user_root=u_root) / "todo_backlog.json",
-        str(cfg.get("active_provider") or "google_keep"),
-    )
-    unsynced_keep = sum(
-        1 for it in backlog.get("items", [])
-        if it.get("sync_to_keep", True) and it.get("sync_status") != "synced_keep_cdp"
-    )
+    unsynced_keep = 0
 
     notif_path = u_root / "notifiche" / "notifica_bacheca_agente_locale.md"
     notif_text = ""
@@ -1700,8 +1214,10 @@ def get_provider(
 ) -> BaseTodoProvider:
     u_root = Path(user_root).resolve() if user_root else workspace_paths.get_user_root()
     cfg = load_todo_config(user_root=u_root)
-    pid = (provider_override or cfg.get("active_provider") or "google_keep").strip().lower()
-    cls = _PROVIDER_CLASSES.get(pid, GoogleKeepProvider)
+    pid = (provider_override or cfg.get("active_provider") or "local_json").strip().lower()
+    if pid == "google_keep":
+        pid = "local_json"
+    cls = _PROVIDER_CLASSES.get(pid, LocalJsonTodoProvider)
     return cls(user_root=u_root, config=cfg)
 
 
@@ -2019,22 +1535,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "sync-keep":
-        if not isinstance(provider, GoogleKeepProvider):
-            resolved_u_root = Path(args.user_root).resolve() if args.user_root else workspace_paths.get_user_root()
-            provider = GoogleKeepProvider(user_root=resolved_u_root, config=load_todo_config(user_root=resolved_u_root))
-        res = provider.sync_all_to_keep()
-        if not res.get("ok") and res.get("status") == "login_required" and args.show_login:
-            cb_script = TOOLS_DIR / "chrome_backoffice.py"
-            subprocess.run(
-                [sys.executable, str(cb_script), "show", "--url", "https://keep.google.com/"],
-                timeout=15,
-                **_SUBPROCESS_KWARGS,
-            )
+        res = {
+            "ok": True,
+            "deprecated": True,
+            "status": "google_keep_deprecated",
+            "message": "Google Keep è stato deprecato: i promemoria sono salvati in locale e sincronizzati via Git privato.",
+        }
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
         else:
-            print(f"Sync Google Keep: ok={res.get('ok')} status={res.get('status')}")
-        return 0 if res.get("ok") else 1
+            print(res["message"])
+        return 0
 
     if args.command == "scheduled":
         items = provider.list_scheduled(include_done=bool(args.include_done))
@@ -2083,20 +1594,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "sync-keep-pull":
-        resolved_u_root = u_root or workspace_paths.get_user_root()
-        read_res = read_google_keep_items(user_root=resolved_u_root)
-        if not read_res.get("ok"):
-            if args.json:
-                print(json.dumps(read_res, ensure_ascii=False, indent=2))
-            else:
-                print(f"Sync Keep Pull fallito: {read_res.get('status') or read_res.get('error')}")
-            return 1
-        imp_res = import_from_keep_lines(resolved_u_root, read_res.get("items") or [])
-        payload = {"ok": True, "keep_read": read_res, **imp_res}
+        res = {
+            "ok": True,
+            "deprecated": True,
+            "status": "google_keep_deprecated",
+            "message": "Google Keep è stato deprecato: la lettura bidirezionale Keep non è più attiva.",
+        }
         if args.json:
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            print(json.dumps(res, ensure_ascii=False, indent=2))
         else:
-            print(f"Sync Keep Pull: importate={imp_res.get('imported', 0)}, completate={imp_res.get('marked_done', 0)}")
+            print(res["message"])
         return 0
 
     return 1

@@ -2064,7 +2064,7 @@ python tools/engine_auto_update.py publish --from-origin-main --json
 
 ---
 
-## 15. 🔔 SIDECAR WATCHER (`backoffice-suite/backoffice_watcher`), TRAY BADGE, STARTUP WINDOWS & GOOGLE KEEP CDP
+## 15. 🔔 SIDECAR WATCHER (`backoffice-suite/backoffice_watcher`), TRAY BADGE & STARTUP WINDOWS
 
 Per mantenere il monitoraggio email attivo in background a zero token (con avvio automatico degli agenti tramite `agentapi` solo su regole pertinenti), Windows Tray Badge e UI dedicata:
 

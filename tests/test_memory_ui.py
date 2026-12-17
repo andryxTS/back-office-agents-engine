@@ -388,9 +388,10 @@ class TestMemoryUI(unittest.TestCase):
             {"id": tid, "action": "promote_keep"},
         )
         self.assertTrue(r_prom["ok"])
-        loop_after = [x for x in r_prom["memory"]["open_loops"] if x["id"] == tid]
+        all_after = (r_prom["memory"].get("open_loops") or []) + (r_prom["memory"].get("open_todos") or [])
+        loop_after = [x for x in all_after if x["id"] == tid]
         self.assertEqual(len(loop_after), 1)
-        self.assertTrue(loop_after[0]["sync_to_keep"])
+        self.assertEqual(loop_after[0]["origin"], "user_explicit")
 
         r_done = _http_post_json(
             f"{self.base_url}/api/memory/todo-action",

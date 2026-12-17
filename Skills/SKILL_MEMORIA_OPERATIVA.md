@@ -84,7 +84,7 @@ L'utente usa linguaggio naturale senza distinguere contenitori ("Works Like Magi
 - **Indice rigenerabile locale (`<USER_ROOT>/data/indices/memory_index.sqlite`, gitignored)**:
   - Indicizza insieme `knowledge.json`, `episodes_archive.jsonl`, `timeline.json`, `config/MEMO.md` (sola lettura), `data/todo_backlog.json` (open) e `archivi/rubrica_contatti.json`.
   - **Hybrid Search**: FTS5 BM25 + embeddings ONNX (`fastembed`) + Reciprocal Rank Fusion + caching incrementale `content_hash`. In VM Linux remota degrada automaticamente a FTS5 se `fastembed` non è presente (o con `BACKOFFICE_MEMORY_DISABLE_VECTORS=1`).
-- **Pratiche Aperte (Accorpamento ToDo)**: i sospesi rilevati automaticamente dal distillatore entrano in `data/todo_backlog.json` tramite `todo_manager.py` con `origin="auto_chat_loop"` e `sync_to_keep=False` (non sporcano Google Keep sul telefono finché l'utente non li promuove con `promote-keep`).
+- **Pratiche Aperte (Accorpamento ToDo)**: i sospesi rilevati automaticamente dal distillatore entrano in `data/todo_backlog.json` tramite `todo_manager.py` con `origin="auto_chat_loop"` (visibili nella sezione Pratiche in sospeso del Centro Notifiche).
 
 ---
 

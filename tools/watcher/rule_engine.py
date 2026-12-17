@@ -133,10 +133,6 @@ DEFAULT_WATCHER_RULES: Dict[str, Any] = {
             "prepare_draft": True,
             "check_time": "10:00",
         },
-        "keep_bidirectional": {
-            "enabled": False,
-            "interval_minutes": 15,
-        },
     },
     "email": {
         "account": None,
@@ -286,7 +282,6 @@ _PROACTIVE_SUBDICTS = (
     "calendar",
     "daily_digest",
     "stale_followups",
-    "keep_bidirectional",
 )
 
 
@@ -305,18 +300,16 @@ def _deep_merge_proactive(base: Dict[str, Any], override: Optional[Dict[str, Any
 
 
 def apply_proactive_preset(current_proactive: Dict[str, Any], preset_name: str) -> Dict[str, Any]:
-    """Applica un preset proattivo preservando time_slots personalizzati e keep_bidirectional opt-in."""
+    """Applica un preset proattivo preservando time_slots personalizzati e toast_snooze_minutes."""
     merged = _deep_merge_proactive(DEFAULT_WATCHER_RULES["proactive"], current_proactive)
     clean_preset = str(preset_name or "").strip().lower()
     if clean_preset not in PROACTIVE_PRESETS:
         return merged
     preserved_slots = copy.deepcopy(merged.get("time_slots") or DEFAULT_WATCHER_RULES["proactive"]["time_slots"])
-    preserved_keep = copy.deepcopy(merged.get("keep_bidirectional") or DEFAULT_WATCHER_RULES["proactive"]["keep_bidirectional"])
     preserved_snooze = merged.get("toast_snooze_minutes", DEFAULT_WATCHER_RULES["proactive"]["toast_snooze_minutes"])
     applied = _deep_merge_proactive(merged, PROACTIVE_PRESETS[clean_preset])
     applied["preset"] = clean_preset
     applied["time_slots"] = preserved_slots
-    applied["keep_bidirectional"] = preserved_keep
     applied["toast_snooze_minutes"] = preserved_snooze
     return applied
 
@@ -1570,18 +1563,6 @@ def update_watcher_settings(
             if "check_time" in sf_in:
                 sf["check_time"] = _normalize_hhmm(sf_in.get("check_time"), str(sf.get("check_time") or "10:00"))
             cur_p["stale_followups"] = sf
-
-        kb_in = pro_in.get("keep_bidirectional")
-        if isinstance(kb_in, dict):
-            kb = dict(cur_p.get("keep_bidirectional") or {})
-            if "enabled" in kb_in:
-                kb["enabled"] = bool(kb_in["enabled"])
-            if "interval_minutes" in kb_in and kb_in.get("interval_minutes") is not None:
-                try:
-                    kb["interval_minutes"] = max(5, min(120, int(kb_in["interval_minutes"])))
-                except (TypeError, ValueError):
-                    pass
-            cur_p["keep_bidirectional"] = kb
 
         cfg["proactive"] = cur_p
 

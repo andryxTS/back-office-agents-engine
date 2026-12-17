@@ -1,14 +1,5 @@
 {
   "schema_version": "1.0",
-  "active_provider": "google_keep",
-  "keep_note_title": "ToDo Back-Office",
-  "markdown_filename": "ToDo_BackOffice.md",
-  "mirror_to_work_dir": true,
-  "preferred_providers": [
-    "google_keep",
-    "google_tasks",
-    "markdown_sync",
-    "local_json"
-  ],
-  "items": []
+  "active_provider": "local_json",
+  "mirror_to_work_dir": false
 }

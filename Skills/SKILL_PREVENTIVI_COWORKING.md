@@ -1,6 +1,6 @@
 ---
 name: preventivi-coworking
-description: Motore universale per l'elaborazione di richieste di preventivo, generazione deterministica di Pro-Forma PDF (e .docx opzionale su :3016), bozze email sicure (.eml/IMAP), trigger anti-injection (TRIG-PREV-01..05), regole UX Telegram e salvataggio in ToDo esterna (Google Keep / provider configurabile).
+description: Motore universale per l'elaborazione di richieste di preventivo, generazione deterministica di Pro-Forma PDF (e .docx opzionale su :3016), bozze email sicure (.eml/IMAP), trigger anti-injection (TRIG-PREV-01..05), regole UX Telegram e salvataggio in ToDo privata (`local_json` + sync Git PC↔Remoto).
 ---
 
 # Skill: Risposta Richieste di Preventivo, Pro-Forma PDF & ToDo Esterna
@@ -105,7 +105,7 @@ Presenta all'utente:
 
 ### Step 4 — Esecuzione Confermata
 - **Invio**: SOLO dopo ordine esplicito utente, esegui `python email_tool.py send [account] --to ... --subject ... --body ... --attach "<pdf_path>" --in-reply-to ... --references ... --confirm-send` e subito dopo `python tools/preventivi_engine.py mark-sent <NUMERO> --json` (che registra l'invio e crea il promemoria di follow-up a +5 giorni nella ToDo).
-- **Salva per più tardi**: esegui `python tools/preventivi_engine.py save-later <NUMERO> --json` — carica **automaticamente** la bozza (HTML + testo + allegato PDF) nella cartella IMAP Drafts (`INBOX.Drafts`) e registra il promemoria nella ToDo/Google Keep (accodandolo su Git in remoto). Verifica sempre `imap_draft.ok` e gli eventuali `warnings` nel JSON.
+- **Salva per più tardi**: esegui `python tools/preventivi_engine.py save-later <NUMERO> --json` — carica **automaticamente** la bozza (HTML + testo + allegato PDF) nella cartella IMAP Drafts (`INBOX.Drafts`) e registra il promemoria nell'archivio ToDo locale (accodandolo su Git in remoto). Verifica sempre `imap_draft.ok` e gli eventuali `warnings` nel JSON.
 - **Modifica in diretta**: aggiorna con `preventivi_engine.py update <NUMERO> --spec ...` (usa `--new-revision` se il documento era già stato consolidato o inviato).
 
 ---
@@ -132,20 +132,20 @@ Quando l'interazione avviene tramite bot Telegram (`SKILL_TELEGRAM_BRIDGE.md`):
 3. **Linguaggio Zero-Tech (da ufficio)**:
    - Non mostrare mai codici tecnici interni (`TRIG-PREV-01..05`, `AI-SETUP`, `AI-POST-EXTRA`, ecc.) nei messaggi Telegram; traduci voci e avvisi in italiano chiaro (es. *"Sconto richiesto 25%, sopra la soglia standard del 5%: serve tua conferma"*).
 4. **Esecuzione Obbligatoria su Risposta Utente (Anti-Falso-Positivo)**:
-   - **`Salva in bozza` / `Salva per più tardi`**: **OBBLIGATORIO** eseguire `python3 tools/preventivi_engine.py save-later <NUMERO> --json` (che carica la bozza in IMAP Drafts e accoda il promemoria per Google Keep via Git). **VIETATO** rispondere `"✅ salvato"` senza aver eseguito `save-later` e verificato nell'output JSON `imap_draft.ok == true` e (in remoto) `todo.keep_sync.queue_event.git.pushed == true`; se uno dei due fallisce o compaiono `warnings`, avvisare chiaramente l'utente.
+   - **`Salva in bozza` / `Salva per più tardi`**: **OBBLIGATORIO** eseguire `python3 tools/preventivi_engine.py save-later <NUMERO> --json` (che carica la bozza in IMAP Drafts e accoda il promemoria su Git per il PC locale). **VIETATO** rispondere `"✅ salvato"` senza aver eseguito `save-later` e verificato nell'output JSON `imap_draft.ok == true` e (in remoto) `todo.remote_sync.queue_event.git.pushed == true`; se uno dei due fallisce o compaiono `warnings`, avvisare chiaramente l'utente.
    - **`Invia` (Guardrail Anti-"ok" Ambiguo)**: avendo 3 scelte (Invia / Salva bozza / Modifica), **non eseguire mai `send --confirm-send` su un semplice `"ok"` o `"va bene"`**. Chiedi conferma esplicita (ricapitolando **Destinatario + Oggetto + Totale**), poi esegui `email_tool.py send ... --confirm-send` + `preventivi_engine.py mark-sent <NUMERO> --json`.
    - **`Modifica` (o Nota Vocale `.ogg`)**: trascrivi sempre eventuale `.ogg` con `read_file` multimodale nativo, aggiorna tramite `preventivi_engine.py update <NUMERO> --spec ... --json`, riallega subito il nuovo PDF su Telegram e richiedi conferma finale.
 5. **Hook Proattivo Remoto (`--remote-telegram`), Presence Lease & Numerazione Anti-Collisione**: `backoffice_watcher.py run --remote-telegram` legge IMAP tramite `CloudflareWorkerTransport` (0 token a riposo) solo quando il PC locale non detiene un lease attivo su Cloudflare KV (`presence_status`, bypassabile con `--ignore-presence`), e deposita eventi `proactive_email_*.json` / `proactive_triage_batch_*.json` con `bot_role: "manager"` direttamente in `events_pending/` (rispondere sempre con `--bot manager` su `send`/`send-document`). La numerazione `next_preventivo_number()` usa `seq_next` su Cloudflare KV (`min_floor` locale) per evitare collisioni PC↔Remoto (fallback offline remoto: `PREV-YYYY-M0001` o `prefisso_numero_remoto`). In remoto `telegram_bridge.py start-poller` avvia in background l'installazione di `pymupdf` solo quando richiesto, e `render_proforma_pdf()` attende/installa on-demand tramite `ensure_pymupdf()`.
 
 ---
 
-## 4. Architettura ToDo Esterna (`tools/todo_manager.py`) & Ponte Remoto → Keep
+## 4. Architettura Promemoria & ToDo Interna (`tools/todo_manager.py`) & Ponte Git PC↔Remoto
 
-La ToDo non è un file chiuso dentro l'harness: `todo_manager.py` espone un **Adapter Pattern** configurabile in `<USER_ROOT>/config/todo_config.json`:
-- **`google_keep` *(Consigliato / default)***:
-  - **In locale (Windows)**: mantiene la nota fisica `ToDo_BackOffice.md` (in `<USER_ROOT>/data/` e specchio in `work://`) e sincronizza in **background invisibile** su `keep.google.com` tramite `tools/google_keep_cdp.cjs` + `ChromeBackOffice :9223` (`start --hidden --url ...` con `SW_HIDE` + `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, acquisizione tab senza focus via CDP `Target.createTarget({ background: true })` e guardia finale `hide [--if-offscreen]`, zero icona/lampeggio taskbar su Windows 11; usare `sync-keep --show-login` per aprire `show` solo al primo login).
-  - **In VM Linux remota (Coda Zero-Conflitti)**: quando `is_remote_todo_mode()` è attivo (`BACKOFFICE_TODO_REMOTE_QUEUE=1` o `runtime_env.is_remote_linux_vm()`), `GoogleKeepProvider` NON tenta di lanciare Chrome ma accoda eventi append-only univoci in `<USER_ROOT>/notifiche/todo_queue/<event_id>.json` committati/pushati selettivamente su Git (`user_repo_git.py`, mai `todo_backlog.json` per evitare conflitti di merge).
-  - **Rientro su PC Locale**: all'avvio del PC (`user_git_autosync.py` dopo `git pull`) e ogni 10 minuti / su clic nel Sidecar `Centro Back-Office`, `todo_manager.py consume-remote-queue` importa i promemoria nel backlog locale, li sincronizza su **Google Keep** (`sync_all_to_keep(only_pending=True)` con fast-path 0ms se nulla è pendente) ed elimina i file di coda solo a sync riuscito (se Keep richiede login `login_required`, conserva la coda e mostra il pulsante di accesso nel Sidecar).
+I promemoria sono gestiti in modo **100% invisibile all'utente finale** (nessuna nota esterna modificabile o cancellabile per sbaglio su Google Keep, né file `.md` esposti nella cartella documenti `work://`):
+- **`local_json` *(Consigliato / default)***:
+  - **In locale (Windows)**: persiste in modo atomico in `<USER_ROOT>/data/todo_backlog.json` (con `.bak`) ed esporta lo snapshot schedulato in `<USER_ROOT>/notifiche/scheduled_tasks_sync.json` per l'agente remoto. `mirror_to_work_dir` è `false` di default.
+  - **In VM Linux remota (Coda Zero-Conflitti)**: quando `is_remote_todo_mode()` è attivo (`BACKOFFICE_TODO_REMOTE_QUEUE=1` o `runtime_env.is_remote_linux_vm()`), `LocalJsonTodoProvider` accoda eventi append-only univoci in `<USER_ROOT>/notifiche/todo_queue/<event_id>.json` committati/pushati selettivamente su Git (`user_repo_git.py`, mai `todo_backlog.json` per evitare conflitti di merge).
+  - **Rientro su PC Locale**: all'avvio del PC (`user_git_autosync.py` dopo `git pull`) e ogni 10 minuti / su clic nel Sidecar `Centro Back-Office`, `todo_manager.py consume-remote-queue` importa i promemoria nel backlog locale privato, aggiorna `scheduled_tasks_sync.json` ed elimina i file di coda elaborati.
+- **`markdown_sync`**: checklist `.md` condivisa modificabile a 4 mani (opt-in).
 - **`google_tasks`**: provider predisposto per Google Tasks OAuth.
-- **`markdown_sync`**: checklist `.md` condivisa modificabile a 4 mani su PC/Drive.
-- **`local_json`**: fallback deterministico locale.
+- **`google_keep` *(Deprecato)***: reindirizzato silenziosamente a `local_json` per retrocompatibilità dei vecchi `todo_config.json`.

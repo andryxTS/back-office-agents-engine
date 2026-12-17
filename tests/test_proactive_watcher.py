@@ -126,23 +126,6 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         self.assertEqual(sn["item"]["trigger_at"], "2026-12-08T10:00:00")
         self.assertEqual(sn["item"]["execution_state"], "scheduled")
 
-        # import_from_keep_lines: spunta completata + nuova voce [AI]
-        imp = todo_manager.import_from_keep_lines(
-            self.user_root,
-            [
-                {"text": "Chiamare Marco", "checked": True},
-                {"text": "[AI] Prepara sollecito Studio Bianchi (entro 2026-12-09)", "checked": False},
-            ],
-        )
-        self.assertTrue(imp.get("ok"))
-        self.assertGreaterEqual(imp.get("marked_done", 0), 1)
-        self.assertGreaterEqual(imp.get("imported", 0), 1)
-        all_open = provider.list_items(status_filter="open")
-        ai_item = next((it for it in all_open if "Studio Bianchi" in it.get("title", "")), None)
-        self.assertIsNotNone(ai_item)
-        self.assertEqual(ai_item["action_mode"], "agent_task")
-        self.assertEqual(ai_item["execution_state"], "scheduled")
-
     # 2. rule_engine: Preset Assistente default, preset switching, settings, evaluate_signal
     def test_rule_engine_proactive_defaults_presets_and_evaluate(self) -> None:
         cfg = rule_engine.load_watcher_rules(self.rules_path)
@@ -156,7 +139,7 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         self.assertFalse(pro["calendar"]["pre_meeting_briefing"])
         self.assertFalse(pro["daily_digest"]["enabled"])
         self.assertFalse(pro["stale_followups"]["enabled"])
-        self.assertFalse(pro["keep_bidirectional"]["enabled"])
+        self.assertNotIn("keep_bidirectional", pro)
 
         # Switch preset -> silent e poi full
         silent_pro = rule_engine.apply_proactive_preset(pro, "silent")
@@ -777,7 +760,6 @@ class TestProactiveWatcherSuite(unittest.TestCase):
                 },
                 "daily_digest": {"enabled": True, "time": "08:40"},
                 "stale_followups": {"enabled": True, "stale_days": 7, "prepare_draft": True},
-                "keep_bidirectional": {"enabled": True},
                 "model": "pro",
                 "catchup_max_hours": 72,
             }
@@ -790,7 +772,6 @@ class TestProactiveWatcherSuite(unittest.TestCase):
             self.assertEqual(pro_st["calendar"]["briefing_lead_minutes"], 30)
             self.assertTrue(pro_st["daily_digest"]["enabled"])
             self.assertEqual(pro_st["stale_followups"]["stale_days"], 7)
-            self.assertTrue(pro_st["keep_bidirectional"]["enabled"])
             self.assertEqual(pro_st["catchup_max_hours"], 72)
 
             # 2. /api/scheduled/create (remind_only con trigger vuoto -> default tomorrow_morning con slot 08:15; agent_task)
@@ -960,14 +941,14 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         )
         base_url = ui.start().rstrip("/")
         captured_kwargs: Dict[str, Any] = {}
-        orig_add = todo_manager.GoogleKeepProvider.add
+        orig_add = todo_manager.LocalJsonTodoProvider.add
 
         def _spy_add(prov_self, *args, **kwargs):
             captured_kwargs.update(kwargs)
             return orig_add(prov_self, *args, **kwargs)
 
         try:
-            with unittest.mock.patch.object(todo_manager.GoogleKeepProvider, "add", new=_spy_add):
+            with unittest.mock.patch.object(todo_manager.LocalJsonTodoProvider, "add", new=_spy_add):
                 res = _http_json(
                     f"{base_url}/api/scheduled/create",
                     method="POST",

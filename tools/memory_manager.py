@@ -3199,7 +3199,7 @@ def apply_digest(
         except Exception:
             continue
 
-    # 4. ToDo Ops (accorpate in `todo_manager.py`, `origin="auto_chat_loop"`, `sync_to_keep=False`)
+    # 4. ToDo Ops (accorpate in `todo_manager.py`, `origin="auto_chat_loop"`)
     todo_opened = 0
     todo_closed = 0
     todo_ops = payload.get("todo_ops") or []

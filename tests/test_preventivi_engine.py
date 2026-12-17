@@ -63,7 +63,14 @@ class TestPreventiviAndTodo(unittest.TestCase):
 
     def test_todo_provider_google_keep_and_fallback(self) -> None:
         prov = todo_manager.get_provider(user_root=self.user_root)
-        self.assertEqual(prov.provider_id, "google_keep")
+        self.assertEqual(prov.provider_id, "local_json")
+
+        # Retrocompatibilità: anche se un vecchio todo_config.json ha google_keep, fa fallback silenzioso a local_json
+        (self.user_root / "config" / "todo_config.json").write_text(
+            json.dumps({"active_provider": "google_keep"}), encoding="utf-8"
+        )
+        prov_legacy = todo_manager.get_provider(user_root=self.user_root)
+        self.assertEqual(prov_legacy.provider_id, "local_json")
 
         res = prov.add(
             title="Completare PREV-2026-0001",
@@ -73,10 +80,10 @@ class TestPreventiviAndTodo(unittest.TestCase):
             priority="alta",
         )
         self.assertTrue(res["ok"])
-        self.assertEqual(res["sync_status"], "pending_keep_connector")
-        md_file = self.user_root / "data" / "ToDo_BackOffice.md"
-        self.assertTrue(md_file.is_file())
-        self.assertIn("PREV-2026-0001", md_file.read_text(encoding="utf-8"))
+        self.assertEqual(res["sync_status"], "active_local")
+        backlog_file = self.user_root / "data" / "todo_backlog.json"
+        self.assertTrue(backlog_file.is_file())
+        self.assertIn("PREV-2026-0001", backlog_file.read_text(encoding="utf-8"))
 
         done_res = prov.mark_done(res["item"]["id"])
         self.assertEqual(done_res["item"]["status"], "done")

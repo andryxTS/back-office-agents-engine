@@ -2287,10 +2287,10 @@ def cmd_save_later(
     if upload_imap_draft and not disable_live_imap and not bool((imap_draft_res or {}).get("ok")):
         err_msg = (imap_draft_res or {}).get("error") or (imap_draft_res or {}).get("reason") or "errore sconosciuto"
         warnings.append(f"Salvataggio bozza su IMAP Drafts fallito ({err_msg}).")
-    qev = ((todo_res.get("keep_sync") or {}).get("queue_event") or {})
+    qev = ((todo_res.get("remote_sync") or todo_res.get("keep_sync") or {}).get("queue_event") or {})
     if qev and not qev.get("ok"):
         q_err = qev.get("git_error") or (qev.get("git") or {}).get("stderr") or "git push non riuscito"
-        warnings.append(f"Sincronizzazione remota promemoria ToDo/Keep su Git non riuscita ({q_err}).")
+        warnings.append(f"Sincronizzazione remota promemoria su Git non riuscita ({q_err}).")
 
     return {
         "ok": True,
@@ -2428,7 +2428,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_up.add_argument("--new-revision", action="store_true")
     p_up.add_argument("--json", action="store_true")
 
-    p_sl = sub.add_parser("save-later", help="Salva bozza in IMAP Drafts, imposta IN_ATTESA e aggiunge task ToDo/Keep.")
+    p_sl = sub.add_parser("save-later", help="Salva bozza in IMAP Drafts, imposta IN_ATTESA e aggiunge promemoria.")
     p_sl.add_argument("numero")
     p_sl.add_argument("--note", default="")
     p_sl.add_argument("--due", default="")

@@ -114,7 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--rules", default=None, help="Percorso file rules.json (default: rules.json adiacente)")
     p_run.add_argument("--out-dir", default=None, help="Cartella output bozze/SEPA/report")
     p_run.add_argument("--date", default=None, help="Data riferimento YYYY-MM-DD (default: oggi)")
-    p_run.add_argument("--sync-todo", action="store_true", help="Sincronizza promemoria su Google Keep/ToDo")
+    p_run.add_argument("--sync-todo", action="store_true", help="Salva promemoria nell'archivio ToDo locale")
     p_run.add_argument("--json", action="store_true", help="Output JSON strutturato")
     p_run.set_defaults(func=cmd_run)
 
