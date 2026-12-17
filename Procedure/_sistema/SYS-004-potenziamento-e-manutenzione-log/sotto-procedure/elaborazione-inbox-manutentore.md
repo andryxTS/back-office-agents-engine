@@ -1,4 +1,4 @@
-# 📥 SOTTO-PROCEDURA: Elaborazione Autonoma Inbox & Rilascio Engine (PC Manutentore — `SYS-004` v2.1)
+# 📥 SOTTO-PROCEDURA: Elaborazione Autonoma Inbox & Rilascio Engine (PC Manutentore — `SYS-004` v2.2)
 
 > 📍 **Percorso**: `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/sotto-procedure/elaborazione-inbox-manutentore.md` | **Quickboot**: [`../PROCEDURA.md`](../PROCEDURA.md)
 > 🛠️ **CLI**: [`tools/engine_proposals_inbox.py`](../../../../tools/engine_proposals_inbox.py) · [`../optimizer_engine.py`](../optimizer_engine.py) · [`tools/engine_auto_update.py`](../../../../tools/engine_auto_update.py)
@@ -15,6 +15,9 @@ python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_en
 
 # 2. Scarica tutti i bundle pendenti e genera inbox_summary.json aggregato
 python tools/engine_proposals_inbox.py fetch --all-pending --json
+
+# 2b. Pre-flight cross-diff deterministico (0 token: commit recenti su HEAD, hunk anchor, simboli già presenti, lane atomica)
+python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py" analyze-bundle --json
 
 # 3. Classifica il rischio dei file target (Corsia Verde vs Corsia Gialla)
 python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py" classify-risk --paths "tools/whatsapp_cdp.cjs,Skills/SKILL_WHATSAPP_COWORKING.md" --json
@@ -42,17 +45,19 @@ python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_en
    - Esegui `python tools/engine_proposals_inbox.py fetch --all-pending --json`.
    - Unisci le proposte emerse dalle tue chat locali (Step 2 di `PROCEDURA.md`) con quelle in `Manutentore/engine_proposals_inbox/inbox_summary.json`, dando precedenza ai gruppi con **`clients_count >= 2`** e `severity: high`.
    - Se non ci sono proposte né locali né in inbox: aggiorna solo `mark-analyzed` se necessario e chiudi.
-3. **Analisi Semantica Critica (NO `git apply` cieco!)**:
-   - Confronta `base_engine_commit` del bundle con `HEAD` su `main`.
+3. **Pre-Flight Cross-Diff Deterministico & Analisi Semantica Anti-Regressione (NO `git apply` cieco!)**:
+   - Lancia subito `optimizer_engine.py analyze-bundle --json` (0 token): ti fornisce per ogni proposta `lane` atomica, `recommended_action`, `git_apply_clean`, `recent_head_commits_to_preserve`, `already_present_symbols`/`missing_symbols` e `hunk_anchors_in_head`.
    - Leggi `PROPOSAL.md`, `patch.diff` (o `files/`) e gli stralci pseudoanonimizzati in `excerpts/`.
-   - Scarta proposte già risolte in `HEAD` (documentandole in `--skipped`) o affette da overfitting su un singolo cliente.
-4. **Classificazione 2 Corsie (`classify-risk`)**:
-   - Passa tutti i `target_path` delle proposte valide a `optimizer_engine.py classify-risk --paths "..." --json`:
-     - **Corsia Verde (`lane == "green"`)**: `Skills/*.md`, `Procedure/_sistema/`, fix chirurgici su `tools/*.py|*.cjs|*.mjs`, `AGENTS.md` (solo se `<= 22.000` byte).
-     - **Corsia Gialla (`lane == "yellow"`)**: `tools/engine_auto_update.py`, `tools/watcher/backoffice_watcher.py`, `tools/credentials_manager.py`, `installer/*`, `.agents/plugins/*`, `tools/remote_support/*`, `remote_support_worker/*`, `docs_sidecar.py`, `docx_preview_sidecar/server.mjs`, oppure qualsiasi proposta i cui test falliscano.
+   - **Anti-Regressione**: preserva sempre tutti i fix/commit recenti su `HEAD` elencati in `recent_head_commits_to_preserve`. Scarta proposte già risolte in `HEAD` (`LIKELY_ALREADY_RESOLVED`, documentandole in `--skipped`) o affette da overfitting su un singolo cliente.
+4. **Classificazione 2 Corsie, Atomicità & Piramide 4 Livelli (`analyze-bundle` / `classify-risk`)**:
+   - Verifica la `lane` calcolata da `analyze-bundle` (o `classify-risk --paths "..." --json`):
+     - **Corsia Verde (`lane == "green"`, zero-HITL)**: fix universali e capacità generali **additive/retrocompatibili** (anche con `clients_count == 1`) su `Skills/*.md`, sotto-spoke `Skills/<dominio>/*.md`, `Procedure/_sistema/`, fix chirurgici o flag additivi su `tools/*.py|*.cjs|*.mjs` e script root (`email_tool.py`, `calendar_tool.py`).
+     - **Corsia Gialla (`lane == "yellow"`, notifica Manutentore)**: **`AGENTS.md` (sempre congelato)**, `tools/engine_auto_update.py`, `tools/watcher/backoffice_watcher.py`, `tools/credentials_manager.py`, `installer/*`, `.agents/plugins/*`, `tools/remote_support/*`, `remote_support_worker/*`, `docs_sidecar.py`, `docx_preview_sidecar/server.mjs`, oppure qualsiasi proposta i cui test falliscano o che alteri in modo rischioso flussi core esistenti.
+     - **Atomicità Proposte Miste**: se una singola `PROP-XX` tocca sia file Verdi sia file Gialli (`is_mixed_proposal == true`), **NON applicarla a metà**: l'intera `PROP-XX` va in Corsia Gialla (`--blocked` + `notify-blocked`), mentre le altre proposte 100% Verdi dello stesso bundle vengono applicate e pubblicate normalmente (lasciando il bundle `pending` fino alla chiusura delle proposte bloccate).
+     - **De-saturazione Deterministica & Spoke Ramificati**: risolvi prima nel codice deterministico (+ `hint` su errore), poi nello Spoke `Skills/SKILL_*.md` (`<= 15 KB`); se supera ~15 KB, sposta i dettagli in un sotto-spoke `Skills/<dominio>/<argomento>.md` con 1 riga indice nello Spoke padre. **Mai gonfiare `AGENTS.md`.**
 5. **Applicazione Corsia Verde, Test & Gestione Blocchi**:
-   - Applica su `main` **solo** le proposte in **Corsia Verde**.
-   - Verifica sempre: `python -m py_compile` sui `.py` toccati, `node --check` sui `.js/.cjs/.mjs` toccati, unit test pertinenti (`python -m unittest ...`), e `(Get-Item "AGENTS.md").Length -le 22000` se `AGENTS.md` è stato toccato.
+   - Applica su `main` **solo** le proposte 100% in **Corsia Verde**. Per capacità additive di UI/DOM senza test live automatici (es. `is_large_patch`), assicurati che il nuovo ramo sia strettamente isolato/retrocompatibile e aggiungi una breve nota *"Verifica live consigliata: ..."* in `log-run --notes` senza bloccare il rilascio.
+   - Verifica sempre: `python -m py_compile` sui `.py` toccati, `node --check` sui `.js/.cjs/.mjs` toccati, unit test pertinenti (`python -m unittest ...`).
    - Se un test fallisce: annulla quella singola patch (`git checkout -- <file>`) e spostala tra i **bloccati**.
    - Per ogni proposta in **Corsia Gialla** o fallita: **NON auto-pubblicare**; lasciala in lista `--blocked` e chiama **`optimizer_engine.py notify-blocked`** per avvisare proattivamente il Manutentore (Centro Notifiche + Windows Toast + bacheca locale).
 6. **Diario, Ack, Commit, Push & Release (`SYS-005`)**:

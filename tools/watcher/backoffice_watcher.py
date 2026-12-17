@@ -2655,26 +2655,29 @@ def run_auto_optimizer_batch(
     )
     if role == "maintainer":
         prompt = (
-            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 (trigger=watcher_auto, role=maintainer).\n"
+            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.2 (trigger=watcher_auto, role=maintainer).\n"
             "1. Leggi `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md` e "
             "`Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/sotto-procedure/elaborazione-inbox-manutentore.md`.\n"
-            f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --json`, analizza eventuali chat locali nuove "
-            "e scarica tutti i bundle pendenti con `python tools/engine_proposals_inbox.py fetch --all-pending --json`.\n"
-            "3. Esegui in modo AUTONOMO la revisione semantica rispetto a HEAD su `main`:\n"
-            "   - Classifica ogni modifica con `optimizer_engine.py classify-risk --paths \"...\" --json`.\n"
-            "   - Corsia Verde: applica su `main`, verifica con test unitari/sintassi, registra con `optimizer_engine.py log-run --trigger watcher_auto ...`, "
-            "fai `ack` dei bundle risolti, aggiorna `mark-analyzed`, fai commit atomico `chore(auto-opt): ...` + `git push origin main` "
+            f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --json`, analizza eventuali chat locali nuove, "
+            "scarica tutti i bundle pendenti con `python tools/engine_proposals_inbox.py fetch --all-pending --json` e lancia subito "
+            "`python \"Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py\" analyze-bundle --json` per il cross-diff deterministico.\n"
+            "3. Esegui in modo AUTONOMO la revisione semantica rispetto a HEAD su `main` preservando sempre i commit recenti segnalati da `analyze-bundle`:\n"
+            "   - Piramide conoscenza: NON toccare `AGENTS.md` (sempre Corsia Gialla); risolvi prima nel codice deterministico (+ `hint` su errore), poi nella Skill (`<= 15 KB`) o in sotto-spoke `Skills/<dominio>/*.md`.\n"
+            "   - Corsia Verde (zero-HITL su fix universali e capacità additive generali retrocompatibili, anche `clients_count=1`): applica su `main`, verifica con test unitari/sintassi, "
+            "registra con `optimizer_engine.py log-run --trigger watcher_auto ...` (annotando eventuale verifica live consigliata), fai `ack` solo dei bundle senza proposte bloccate, "
+            "aggiorna `mark-analyzed`, fai commit atomico `chore(auto-opt): ...` + `git push origin main` "
             "+ `python tools/engine_auto_update.py publish --dry-run --json` -> `publish --json`.\n"
-            "   - Corsia Gialla o test fallito o blocco: NON auto-pubblicare quelle proposte; annotale in `log-run --blocked ...` "
-            "e avvisa proattivamente il Manutentore con `optimizer_engine.py notify-blocked --title \"...\" --body \"...\" --json`.\n"
+            "   - Corsia Gialla (blocco atomico anche su proposte miste Verde+Giallo) o test fallito: NON auto-pubblicare quelle proposte; annotale in `log-run --blocked ...`, "
+            "lascia il bundle `pending` e avvisa proattivamente il Manutentore con `optimizer_engine.py notify-blocked --title \"...\" --body \"...\" --json`.\n"
             f"4. {silence_rule}"
         )
     else:
         prompt = (
-            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 (trigger=watcher_auto, role=client).\n"
+            f"{opt_mod.AUTO_OPTIMIZER_MARKER} Ciclo automatico silenzioso SYS-004 v2.2 (trigger=watcher_auto, role=client).\n"
             "1. Leggi `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md`.\n"
             f"2. Esegui `optimizer_engine.py prepare --limit {scan_limit} --json`, ispeziona le chat nuove, "
-            "gestisci eventuali `APROC-*` locali (soglia 2), impacchetta/sanitizza e invia eventuali proposte Engine al Drop-Box "
+            "gestisci eventuali `APROC-*` locali (soglia 2; per attriti iper-specifici utente alla 1a occorrenza salva anche una breve lezione locale via "
+            "`memory_manager.py remember --kind lesson --source inferred`), impacchetta/sanitizza e invia eventuali proposte Engine al Drop-Box "
             "(`pack --sanitize` + `upload`), e aggiorna sempre il cursore con `mark-analyzed`.\n"
             f"3. {silence_rule}"
         )
@@ -2697,7 +2700,7 @@ def run_auto_optimizer_batch(
     log_file = engine_root / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"
     before_log_mtime = log_file.stat().st_mtime if log_file.is_file() else 0.0
 
-    deadline = time.time() + 480.0
+    deadline = time.time() + 900.0
     completed = False
     while time.time() < deadline:
         if stop_ev is not None and stop_ev.is_set():
@@ -5492,17 +5495,6 @@ def cmd_run(
 
         if dry_run:
             return {"ok": True, "dry_run": True, "message": "Modalità simulazione attiva."}
-        if show_login:
-            cb_script = TOOLS_DIR / "chrome_backoffice.py"
-            try:
-                cflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-                subprocess.Popen(
-                    [sys.executable, str(cb_script), "show", "--url", "https://keep.google.com/"],
-                    creationflags=cflags,
-                )
-                return {"ok": True, "opened_login": True, "message": "Finestra Google Keep aperta per l'accesso."}
-            except Exception as exc:
-                return {"ok": False, "error": str(exc), "message": "Impossibile aprire Google Keep."}
 
         if not remote_sync_lock.acquire(blocking=False):
             return {"ok": True, "already_running": True, "message": "Sincronizzazione già in corso."}
@@ -5517,22 +5509,20 @@ def cmd_run(
             )
             todo_res = todo_manager.consume_remote_queue(
                 user_root=user_root,
-                sync_keep=True,
+                sync_keep=False,
                 git_commit=True,
                 push=True,
             )
-            login_req = str(todo_res.get("status") or "") == "login_required"
             ok_flag = bool(todo_res.get("ok"))
             ts_now = todo_manager.now_iso()
             remote_sync_state["last_sync_at"] = ts_now
-            remote_sync_state["keep_login_required"] = login_req
-            keep_err = str(
-                ((todo_res.get("keep_sync") or {}).get("error"))
-                or todo_res.get("error")
+            remote_sync_state["keep_login_required"] = False
+            sync_err = str(
+                todo_res.get("error")
                 or todo_res.get("status")
                 or ""
             )
-            remote_sync_state["last_error"] = "" if ok_flag else keep_err
+            remote_sync_state["last_error"] = "" if ok_flag else sync_err
             remote_sync_state["last_result"] = {
                 "ok": ok_flag,
                 "git_status": git_res.get("status"),
@@ -5540,15 +5530,13 @@ def cmd_run(
                 "synced": todo_res.get("synced", 0),
                 "status": todo_res.get("status") or ("ok" if ok_flag else "error"),
             }
-            if login_req:
-                msg = "Accesso a Google Keep richiesto per completare la sincronizzazione."
-            elif todo_res.get("skipped") and todo_res.get("reason") == "nothing_pending":
-                msg = "Tutto aggiornato: nessun nuovo promemoria da sincronizzare."
+            if todo_res.get("skipped") and todo_res.get("reason") == "nothing_pending":
+                msg = "Tutto aggiornato: nessun nuovo promemoria dal telefono da sincronizzare."
             elif ok_flag:
-                msg = f"Sincronizzati {todo_res.get('synced', 0)} promemoria su Google Keep."
+                msg = f"Sincronizzati {todo_res.get('synced', 0)} promemoria dal telefono."
             else:
                 msg = remote_sync_state["last_error"] or "Sincronizzazione incompleta."
-            return {"ok": ok_flag, "keep_login_required": login_req, "git": git_res, "todo": todo_res, "message": msg}
+            return {"ok": ok_flag, "keep_login_required": False, "git": git_res, "todo": todo_res, "message": msg}
         except Exception as exc:
             remote_sync_state["last_error"] = str(exc)
             logger.warning("Errore sync ponte remoto: %s", exc)
@@ -5930,22 +5918,6 @@ def cmd_run(
                             _sync_badge()
                         except Exception as exc:
                             logger.warning("Errore poll proactive_digest: %s", exc)
-            kb_lcfg = pro_loop_cfg.get("keep_bidirectional") if isinstance(pro_loop_cfg.get("keep_bidirectional"), dict) else {}
-            if kb_lcfg.get("enabled", False) and not remote_telegram and not dry_run:
-                kb_sec = max(300, int(kb_lcfg.get("interval_minutes") or 15) * 60)
-                if now_wall - last_keep_pull_wall >= kb_sec:
-                    last_keep_pull_wall = now_wall
-                    _slots_kb = pro_loop_cfg.get("time_slots") if isinstance(pro_loop_cfg.get("time_slots"), dict) else None
-                    def _pull_keep_bg() -> None:
-                        try:
-                            import todo_manager  # type: ignore
-
-                            r_k = todo_manager.read_google_keep_items(user_root=user_root)
-                            if r_k.get("ok") and r_k.get("items"):
-                                todo_manager.import_from_keep_lines(user_root, r_k["items"], time_slots=_slots_kb)
-                        except Exception as exc_k:
-                            logger.warning("Errore keep_bidirectional pull: %s", exc_k)
-                    threading.Thread(target=_pull_keep_bg, daemon=True).start()
             if use_sidecar or remote_telegram:
                 triage_cfg = cfg_loop.get("doubtful_triage") or {}
                 if triage_cfg.get("enabled", True):

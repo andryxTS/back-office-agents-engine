@@ -1181,6 +1181,86 @@ class TestSys004V2OptimizerAndDropBox(unittest.TestCase):
         self.assertTrue(dr.get("skipped"))
         self.assertEqual(dr.get("reason"), "nothing_pending")
 
+    def test_v22_agents_md_always_yellow_diff_sanitize_release_meta_and_analyze_bundle(self):
+        import optimizer_engine as oe
+
+        # 1. AGENTS.md sempre in Corsia Gialla anche se piccolo (< 22000 B)
+        (self.engine_dir / "AGENTS.md").write_text("# Small Hub\n", encoding="utf-8")
+        ag_risk = oe.classify_target_paths(["AGENTS.md"], engine_root=self.engine_dir)
+        self.assertEqual(ag_risk["lane"], "yellow")
+        self.assertIn("AGENTS.md", ag_risk["yellow_paths"])
+
+        # 2. get_git_info legge .engine_release_meta.json (source_main_commit)
+        (self.engine_dir / ".engine_release_meta.json").write_text(
+            json.dumps({"schema_version": "1.0", "source_main_commit": "deadbeef1234567890", "published_at": "2026-12-17T10:00:00Z"}),
+            encoding="utf-8",
+        )
+        ginfo = oe.get_git_info(self.engine_dir)
+        self.assertEqual(ginfo.get("source_main_commit"), "deadbeef1234567890")
+
+        # 3. sanitize_diff_text preserva contesto/rimozioni (-) e sanitizza solo (+)
+        #    audit_bundle_dir non fallisce sui (-) con percorsi hardcoded
+        b_res = oe.init_bundle(engine_root=self.engine_dir, user_root=self.user_dir)
+        bdir = Path(b_res["bundle_dir"])
+        p1 = bdir / "proposals" / "PROP-01-demo-tool"
+        p1.mkdir(parents=True, exist_ok=True)
+        (p1 / "PROPOSAL.md").write_text(
+            "# PROP-01: Demo tool\n- **kind**: `tool_patch`\n- **target_path**: `tools/demo_tool.py`\n- **severity**: `medium`\n- **occurrences**: `1`\n",
+            encoding="utf-8",
+        )
+        raw_diff = (
+            "--- a/tools/demo_tool.py\n"
+            "+++ b/tools/demo_tool.py\n"
+            "@@ -1,3 +1,4 @@\n"
+            " def run():\n"
+            "-    old_path = 'C:\\\\Users\\\\info\\\\test'\n"
+            "+    new_flag = '--my-new-flag'\n"
+            "+    contact = 'mario.rossi@example.com'\n"
+            "     return True\n"
+        )
+        (p1 / "patch.diff").write_text(raw_diff, encoding="utf-8")
+
+        p2 = bdir / "proposals" / "PROP-02-mixed-yellow"
+        p2.mkdir(parents=True, exist_ok=True)
+        (p2 / "PROPOSAL.md").write_text(
+            "# PROP-02: Mixed\n- **kind**: `tool_patch`\n- **target_path**: `calendar_tool.py`\n- **severity**: `medium`\n- **occurrences**: `1`\n",
+            encoding="utf-8",
+        )
+        (p2 / "patch.diff").write_text(
+            "--- a/calendar_tool.py\n+++ b/calendar_tool.py\n@@ -1,1 +1,2 @@\n+# ok\n"
+            "--- a/docs_sidecar.py\n+++ b/docs_sidecar.py\n@@ -1,1 +1,2 @@\n+# yellow\n",
+            encoding="utf-8",
+        )
+
+        pk = oe.pack_bundle(bdir, engine_root=self.engine_dir, user_root=self.user_dir, sanitize=True)
+        self.assertTrue(pk["ok"])
+        self.assertTrue(pk["privacy_audit"]["passed"], pk["privacy_audit"])
+        packed_diff = (p1 / "patch.diff").read_text(encoding="utf-8")
+        self.assertIn("-    old_path = 'C:\\\\Users\\\\info\\\\test'", packed_diff)
+        self.assertNotIn("mario.rossi@example.com", packed_diff)
+
+        mf = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(mf.get("source_main_commit"), "deadbeef1234567890")
+
+        # 4. analyze_bundle rileva blocco atomico Giallo su PROP-02 e simboli/anchor su PROP-01
+        (self.engine_dir / "tools").mkdir(parents=True, exist_ok=True)
+        (self.engine_dir / "tools" / "demo_tool.py").write_text(
+            "def run():\n    # refactored line\n    return True\n",
+            encoding="utf-8",
+        )
+        ab = oe.analyze_bundle(bdir, engine_root=self.engine_dir)
+        self.assertTrue(ab["ok"])
+        self.assertEqual(ab["proposals_count"], 2)
+        by_id = {x["id"]: x for x in ab["proposals"]}
+        self.assertEqual(by_id["PROP-01"]["lane"], "green")
+        self.assertEqual(by_id["PROP-01"]["recommended_action"], "GREEN_SEMANTIC_PORT")
+        f_demo = by_id["PROP-01"]["files"][0]
+        self.assertIn("--my-new-flag", f_demo["missing_symbols"])
+        self.assertEqual(by_id["PROP-02"]["lane"], "yellow")
+        self.assertTrue(by_id["PROP-02"]["is_mixed_proposal"])
+        self.assertEqual(by_id["PROP-02"]["recommended_action"], "YELLOW_ATOMIC_BLOCK")
+        self.assertIn("docs_sidecar.py", by_id["PROP-02"]["yellow_paths"])
+
 
 if __name__ == "__main__":
     unittest.main()

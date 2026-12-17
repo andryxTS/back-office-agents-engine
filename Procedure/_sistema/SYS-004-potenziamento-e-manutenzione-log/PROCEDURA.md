@@ -1,4 +1,4 @@
-# 🛠️ QUICKBOOT: Ottimizzazione Generale & Ciclo Autonomo (`SYS-004` v2.1)
+# 🛠️ QUICKBOOT: Ottimizzazione Generale & Ciclo Autonomo (`SYS-004` v2.2)
 
 > 📐 **Blueprint Standard**: v2.0 | **Tipo**: Sistema (`SYS-004`)
 > 📍 **Percorso**: `Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/PROCEDURA.md`
@@ -46,8 +46,11 @@ python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_en
 ```
 *(Se leggi direttamente `optimizer_workpack.json`, le chiavi esatte sono `detected_skills`, `detected_procedures`, `detected_tools`, `friction_score`, `errors_count`, `pseudo_excerpt`; non serve leggere il sorgente `optimizer_engine.py`.)*
 
-Applica la **regola anti-overfitting**:
-> *Se la soluzione vale per qualunque PMI/utente ➔ **Proposta Engine** (priorità alta). Se dipende da nomi di file, clienti, cartelle o regole specifiche di questa azienda ➔ **Procedura Utente** in `<USER_ROOT>/procedure/`.*
+Applica il **Filtro Qualitativo a 3 Classi** (indipendente dal numero di tester) e la **Piramide Conoscenza a 4 Livelli**:
+> - **Classe 1 — Fix Universali** (bug, quoting, portabilità path, fallback auth, error-hints): sempre **Proposta Engine** (priorità alta), anche da 1 solo utente.
+> - **Classe 2 — Capacità Generali Additive** (nuovi flag/flussi utili a qualsiasi PMI, isolati e retrocompatibili): **Proposta Engine** (priorità alta).
+> - **Classe 3 — Attriti Iper-Specifici Utente** (nomi file, clienti, cartelle o regole aziendali): **MAI nell'Engine** → gestiti in `<USER_ROOT>/` (1ª occorrenza: salva una breve lezione locale via `python tools/memory_manager.py remember --text "<lezione>" --kind lesson --source inferred --json` così l'utente beneficia subito del miglioramento + `auto_procedure_manager.py record`; 2ª occorrenza: genera `APROC-xxx`).
+> - **Piramide a 4 Livelli (Anti-Bloat)**: `AGENTS.md` è **congelato (sempre Corsia Gialla)** → risolvi **prima nel codice deterministico** (+ `hint` su errore), poi nella Skill (`Skills/SKILL_*.md`, budget morbido `<= 15 KB`); se la Skill supera ~15 KB o la nota è specialistica, crea/aggiorna un **sotto-spoke** `Skills/<dominio>/<argomento>.md` lasciando 1 sola riga indice nello Spoke padre.
 
 1. **Bucket 1 (Priorità 1) — Sessioni che usano Skill o Procedure esistenti con attrito (`friction_score > 0`)**:
    - Analizza errori di sintassi, comandi falliti, retry, giri a vuoto e file riletti negli stralci `pseudo_excerpt`.

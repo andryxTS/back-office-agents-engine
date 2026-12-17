@@ -65,6 +65,7 @@ YELLOW_PATH_PREFIXES = (
     "remote_support_worker/",
 )
 YELLOW_EXACT_PATHS = frozenset({
+    "AGENTS.md",
     "tools/engine_auto_update.py",
     "tools/watcher/backoffice_watcher.py",
     "tools/credentials_manager.py",
@@ -168,7 +169,7 @@ def _resolve_roots(
 
 
 def get_git_info(engine_root: Path) -> Dict[str, str]:
-    info = {"commit": "", "branch": ""}
+    info = {"commit": "", "branch": "", "source_main_commit": "", "release_published_at": ""}
     cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     for key, args in (("commit", ["rev-parse", "HEAD"]), ("branch", ["rev-parse", "--abbrev-ref", "HEAD"])):
         try:
@@ -186,6 +187,17 @@ def get_git_info(engine_root: Path) -> Dict[str, str]:
                 info[key] = (proc.stdout or "").strip()
         except Exception:
             pass
+    meta_path = engine_root / ".engine_release_meta.json"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict):
+                info["source_main_commit"] = str(meta.get("source_main_commit") or "").strip()
+                info["release_published_at"] = str(meta.get("published_at") or "").strip()
+        except Exception:
+            pass
+    if not info["source_main_commit"] and info["branch"] == "main" and info["commit"]:
+        info["source_main_commit"] = info["commit"]
     return info
 
 
@@ -278,22 +290,24 @@ def classify_target_paths(
 
         is_yellow = False
         reason = ""
-        if norm in YELLOW_EXACT_PATHS or norm_low in {p.lower() for p in YELLOW_EXACT_PATHS}:
+        if norm_low == "agents.md":
+            is_yellow = True
+            sz_note = ""
+            if engine_root is not None:
+                ag_path = engine_root / "AGENTS.md"
+                if ag_path.is_file():
+                    try:
+                        sz = ag_path.stat().st_size
+                        sz_note = f" ({sz} B, cap 24 KB)"
+                    except OSError:
+                        pass
+            reason = f"AGENTS.md: hub critico congelato{sz_note} — Corsia Gialla obbligatoria; usare Skills/*.md o sotto-spoke"
+        elif norm in YELLOW_EXACT_PATHS or norm_low in {p.lower() for p in YELLOW_EXACT_PATHS}:
             is_yellow = True
             reason = f"{norm}: file infrastrutturale critico (Corsia Gialla)"
         elif any(norm_low.startswith(pref.lower()) for pref in YELLOW_PATH_PREFIXES):
             is_yellow = True
             reason = f"{norm}: area infrastrutturale/plugin sensibile (Corsia Gialla)"
-        elif norm_low == "agents.md" and engine_root is not None:
-            ag_path = engine_root / "AGENTS.md"
-            if ag_path.is_file():
-                try:
-                    sz = ag_path.stat().st_size
-                    if sz > 22000:
-                        is_yellow = True
-                        reason = f"AGENTS.md supera 22000 byte ({sz} B, Corsia Gialla)"
-                except OSError:
-                    pass
 
         if is_yellow:
             yellow_paths.append(norm)
@@ -601,6 +615,27 @@ class PseudoAnonymizer:
                     findings.append({"file": rel_file, "kind": f"local_entity_{pref.lower()}", "snippet": term[:3] + "***"})
         return findings
 
+    def sanitize_diff_text(self, text: str) -> str:
+        """Sanitizza solo le righe aggiunte (`+`, escluso `+++ `) preservando header, contesto (` `) e rimozioni (`-`)."""
+        if not text:
+            return ""
+        out_lines: List[str] = []
+        for line in str(text).splitlines(keepends=True):
+            if line.startswith("+") and not line.startswith("+++ "):
+                eol = ""
+                if line.endswith("\r\n"):
+                    body = line[1:-2]
+                    eol = "\r\n"
+                elif line.endswith("\n"):
+                    body = line[1:-1]
+                    eol = "\n"
+                else:
+                    body = line[1:]
+                out_lines.append("+" + self.sanitize_text(body) + eol)
+            else:
+                out_lines.append(line)
+        return "".join(out_lines)
+
     def audit_bundle_dir(self, bundle_dir: Path) -> Dict[str, Any]:
         findings: List[Dict[str, str]] = []
         proposals_root = bundle_dir / "proposals"
@@ -613,7 +648,14 @@ class PseudoAnonymizer:
                     txt = p.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
-                findings.extend(self.audit_text(txt, rel_file=rel))
+                if p.suffix.lower() in (".diff", ".patch"):
+                    added_only = "\n".join(
+                        ln[1:] for ln in txt.splitlines()
+                        if ln.startswith("+") and not ln.startswith("+++ ")
+                    )
+                    findings.extend(self.audit_text(added_only, rel_file=rel))
+                else:
+                    findings.extend(self.audit_text(txt, rel_file=rel))
         return {
             "passed": len(findings) == 0,
             "findings_count": len(findings),
@@ -1288,7 +1330,10 @@ def pack_bundle(
         for p in sorted(props_dir.rglob("*")):
             if p.is_file() and p.suffix.lower() in TEXT_EXTENSIONS:
                 raw = p.read_text(encoding="utf-8", errors="replace")
-                cleaned = anonymizer.sanitize_text(raw)
+                if p.suffix.lower() in (".diff", ".patch"):
+                    cleaned = anonymizer.sanitize_diff_text(raw)
+                else:
+                    cleaned = anonymizer.sanitize_text(raw)
                 if cleaned != raw:
                     _atomic_write_text(p, cleaned)
 
@@ -1342,6 +1387,7 @@ def pack_bundle(
         "created_at": now_iso(),
         "client_alias": alias,
         "base_engine_commit": git_info["commit"],
+        "source_main_commit": git_info.get("source_main_commit", ""),
         "engine_branch": git_info["branch"],
         "analyzed_conv_count": int(analyzed_conv_count),
         "privacy_audit": privacy_audit,
@@ -1943,6 +1989,408 @@ def format_inspect_text(res: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # 5. CLI
 # ---------------------------------------------------------------------------
+# 6b. Helper Deterministico Cross-Diff (`analyze-bundle`)
+# ---------------------------------------------------------------------------
+
+_DIFF_SYMBOL_RES = (
+    re.compile(r"\bdef\s+([a-zA-Z_][a-zA-Z0-9_]{2,})\b"),
+    re.compile(r"\bfunction\s+([a-zA-Z_][a-zA-Z0-9_]{2,})\b"),
+    re.compile(r"(?<![A-Za-z0-9_-])(--[a-z][a-z0-9_-]{2,})\b"),
+    re.compile(r"\b([A-Z][A-Z0-9_]{5,})\b"),
+)
+
+
+def _run_git_ro(engine_root: Path, args: List[str], timeout: int = 8) -> Tuple[int, str, str]:
+    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(engine_root), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=cflags,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, (proc.stdout or ""), (proc.stderr or "")
+    except Exception as exc:
+        return 1, "", str(exc)
+
+
+def _parse_unified_diff(diff_text: str) -> Dict[str, Any]:
+    files_order: List[str] = []
+    files_set: set = set()
+    added_lines = 0
+    removed_lines = 0
+    hunks: List[Dict[str, Any]] = []
+    symbols_by_file: Dict[str, List[str]] = {}
+
+    cur_file = ""
+    cur_hunk: Optional[Dict[str, Any]] = None
+
+    def _register_file(raw_path: str) -> str:
+        p = raw_path.strip().split("\t")[0].strip()
+        if p.startswith("a/") or p.startswith("b/"):
+            p = p[2:]
+        p = p.replace("\\", "/").lstrip("/")
+        if p and p != "/dev/null" and p != "dev/null":
+            if p not in files_set:
+                files_set.add(p)
+                files_order.append(p)
+            return p
+        return ""
+
+    for line in diff_text.splitlines():
+        if line.startswith("--- "):
+            f = _register_file(line[4:])
+            if f:
+                cur_file = f
+            cur_hunk = None
+        elif line.startswith("+++ "):
+            f = _register_file(line[4:])
+            if f:
+                cur_file = f
+            cur_hunk = None
+        elif line.startswith("@@ "):
+            cur_hunk = {
+                "file": cur_file,
+                "header": line.strip(),
+                "anchors": [],
+            }
+            hunks.append(cur_hunk)
+        elif line.startswith("+") and not line.startswith("+++ "):
+            added_lines += 1
+            body = line[1:]
+            if cur_file:
+                syms = symbols_by_file.setdefault(cur_file, [])
+                for rx in _DIFF_SYMBOL_RES:
+                    for m in rx.finditer(body):
+                        tok = m.group(1)
+                        if tok not in syms and len(syms) < 25:
+                            syms.append(tok)
+        elif line.startswith("-") and not line.startswith("--- "):
+            removed_lines += 1
+            body_s = line[1:].strip()
+            if cur_hunk is not None and len(body_s) >= 18 and len(cur_hunk["anchors"]) < 3:
+                cur_hunk["anchors"].append(body_s[:140])
+        elif line.startswith(" "):
+            body_s = line[1:].strip()
+            if cur_hunk is not None and len(body_s) >= 18 and len(cur_hunk["anchors"]) < 3:
+                cur_hunk["anchors"].append(body_s[:140])
+
+    return {
+        "files": files_order,
+        "added_lines": added_lines,
+        "removed_lines": removed_lines,
+        "hunks_count": len(hunks),
+        "hunks": hunks,
+        "symbols_by_file": symbols_by_file,
+    }
+
+
+def _extract_paths_from_proposal_md(text: str) -> List[str]:
+    found: List[str] = []
+    seen: set = set()
+    rx = re.compile(
+        r"`((?:Skills|tools|Procedure|docs_sidecar|docx_preview_sidecar|installer|\.agents)[/\\][A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+|(?:email_tool|calendar_tool|docs_sidecar|gmail_tool|AGENTS)\.(?:py|md))`"
+    )
+    for m in rx.finditer(text or ""):
+        norm = m.group(1).replace("\\", "/").lstrip("/")
+        if norm and norm not in seen:
+            seen.add(norm)
+            found.append(norm)
+    return found
+
+
+def analyze_bundle(bundle_dir: Path, engine_root: Path) -> Dict[str, Any]:
+    """Analisi deterministica cross-diff di un bundle rispetto a HEAD su main (0 token LLM)."""
+    bdir = Path(bundle_dir).expanduser().resolve()
+    eng = Path(engine_root).expanduser().resolve()
+    mf_path = bdir / "manifest.json"
+    if not mf_path.is_file():
+        return {"ok": False, "error": f"manifest.json non trovato in {bdir}"}
+    try:
+        manifest = json.loads(mf_path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        return {"ok": False, "error": f"manifest.json invalido: {exc}"}
+
+    base_engine_commit = str(manifest.get("base_engine_commit") or "").strip()
+    source_main_commit = str(manifest.get("source_main_commit") or "").strip()
+    created_at = str(manifest.get("created_at") or "").strip()
+    head_info = get_git_info(eng)
+
+    resolved_base_commit = ""
+    base_resolution_mode = "date_fallback"
+    for cand, mode in ((source_main_commit, "exact_source_main"), (base_engine_commit, "exact_base_commit")):
+        if cand:
+            rc, _, _ = _run_git_ro(eng, ["cat-file", "-e", f"{cand}^{{commit}}"])
+            if rc == 0:
+                resolved_base_commit = cand
+                base_resolution_mode = mode
+                break
+
+    since_cutoff = ""
+    if created_at:
+        try:
+            dt = datetime.datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            since_cutoff = (dt - datetime.timedelta(days=3)).strftime("%Y-%m-%d")
+        except Exception:
+            since_cutoff = ""
+
+    props_dir = bdir / "proposals"
+    proposals_report: List[Dict[str, Any]] = []
+    if props_dir.is_dir():
+        for entry in sorted(props_dir.iterdir()):
+            if not entry.is_dir():
+                continue
+            prop_md = entry / "PROPOSAL.md"
+            pmeta = _parse_proposal_metadata(prop_md) if prop_md.is_file() else {
+                "title": entry.name, "kind": "", "target_path": "", "severity": "medium", "occurrences": 1
+            }
+            md_text = prop_md.read_text(encoding="utf-8", errors="replace") if prop_md.is_file() else ""
+            patch_path = entry / "patch.diff"
+            has_patch = patch_path.is_file()
+
+            diff_info: Dict[str, Any] = {
+                "files": [], "added_lines": 0, "removed_lines": 0,
+                "hunks_count": 0, "hunks": [], "symbols_by_file": {},
+            }
+            git_apply_clean = False
+            git_apply_ignore_ws_clean = False
+            git_apply_errors: List[str] = []
+
+            if has_patch:
+                diff_txt = patch_path.read_text(encoding="utf-8", errors="replace")
+                diff_info = _parse_unified_diff(diff_txt)
+                rc_a, _, err_a = _run_git_ro(eng, ["apply", "--check", "--verbose", str(patch_path)], timeout=10)
+                git_apply_clean = (rc_a == 0)
+                if not git_apply_clean:
+                    git_apply_errors = [l.strip() for l in err_a.splitlines() if l.strip()][:12]
+                    rc_ws, _, _ = _run_git_ro(eng, ["apply", "--check", "--ignore-whitespace", str(patch_path)], timeout=10)
+                    git_apply_ignore_ws_clean = (rc_ws == 0)
+
+            new_files: List[str] = []
+            files_sub = entry / "files"
+            if files_sub.is_dir():
+                new_files = sorted(
+                    f.relative_to(files_sub).as_posix()
+                    for f in files_sub.rglob("*")
+                    if f.is_file()
+                )
+
+            all_paths: List[str] = []
+            for p in ([pmeta.get("target_path", "")] + diff_info["files"] + new_files + (
+                _extract_paths_from_proposal_md(md_text) if not has_patch else []
+            )):
+                pn = str(p or "").strip().replace("\\", "/").lstrip("/")
+                if pn and pn not in all_paths:
+                    all_paths.append(pn)
+
+            risk = classify_target_paths(all_paths, engine_root=eng)
+            lane = risk["lane"]
+            is_mixed = bool(risk["green_paths"] and risk["yellow_paths"])
+            is_large = diff_info["added_lines"] >= 120
+
+            files_analysis: List[Dict[str, Any]] = []
+            total_syms_checked = 0
+            total_syms_present = 0
+            total_syms_missing = 0
+
+            for rel_f in all_paths:
+                abs_f = eng / rel_f
+                exists_on_head = abs_f.is_file()
+                head_text = ""
+                head_lines_list: List[str] = []
+                head_bytes = 0
+                if exists_on_head:
+                    try:
+                        head_bytes = abs_f.stat().st_size
+                        head_text = abs_f.read_text(encoding="utf-8", errors="replace")
+                        head_lines_list = head_text.splitlines()
+                    except OSError:
+                        pass
+
+                recent_commits: List[str] = []
+                diff_stat = ""
+                if resolved_base_commit:
+                    rc_l, out_l, _ = _run_git_ro(
+                        eng,
+                        ["log", "--date=short", "--pretty=format:%h|%ad|%s", f"{resolved_base_commit}..HEAD", "--", rel_f],
+                    )
+                    if rc_l == 0 and out_l.strip():
+                        recent_commits = [ln.strip() for ln in out_l.splitlines() if ln.strip()][:10]
+                    rc_d, out_d, _ = _run_git_ro(eng, ["diff", "--stat", f"{resolved_base_commit}..HEAD", "--", rel_f])
+                    if rc_d == 0:
+                        diff_stat = out_d.strip()
+                else:
+                    rc_l, out_l, _ = _run_git_ro(
+                        eng,
+                        ["log", "-n", "6", "--date=short", "--pretty=format:%h|%ad|%s", "--", rel_f],
+                    )
+                    if rc_l == 0 and out_l.strip():
+                        for ln in out_l.splitlines():
+                            parts = ln.strip().split("|", 2)
+                            if len(parts) == 3:
+                                if not since_cutoff or parts[1] >= since_cutoff:
+                                    recent_commits.append(ln.strip())
+                        if not recent_commits:
+                            recent_commits = [ln.strip() for ln in out_l.splitlines() if ln.strip()][:3]
+
+                syms = diff_info["symbols_by_file"].get(rel_f, [])
+                already_present = [s for s in syms if exists_on_head and s in head_text]
+                missing_syms = [s for s in syms if s not in already_present]
+                total_syms_checked += len(syms)
+                total_syms_present += len(already_present)
+                total_syms_missing += len(missing_syms)
+
+                hunk_anchors: List[Dict[str, Any]] = []
+                if has_patch and not git_apply_clean and exists_on_head:
+                    for hk in diff_info["hunks"]:
+                        if hk.get("file") != rel_f:
+                            continue
+                        matched_line = None
+                        matched_anchor = ""
+                        for anc in hk.get("anchors") or []:
+                            for idx_l, hline in enumerate(head_lines_list, 1):
+                                if anc in hline:
+                                    matched_line = idx_l
+                                    matched_anchor = anc[:90]
+                                    break
+                            if matched_line is not None:
+                                break
+                        hunk_anchors.append({
+                            "header": hk.get("header", ""),
+                            "head_line": matched_line,
+                            "anchor": matched_anchor,
+                        })
+
+                files_analysis.append({
+                    "path": rel_f,
+                    "exists_on_head": exists_on_head,
+                    "head_lines": len(head_lines_list),
+                    "head_bytes": head_bytes,
+                    "recent_head_commits_to_preserve": recent_commits,
+                    "diff_stat_since_base": diff_stat,
+                    "already_present_symbols": already_present,
+                    "missing_symbols": missing_syms,
+                    "hunk_anchors_in_head": hunk_anchors,
+                })
+
+            if lane == "yellow":
+                rec_action = "YELLOW_ATOMIC_BLOCK"
+            elif has_patch and total_syms_checked >= 2 and total_syms_missing == 0:
+                rec_action = "LIKELY_ALREADY_RESOLVED"
+            elif has_patch and (git_apply_clean or git_apply_ignore_ws_clean):
+                rec_action = "GREEN_APPLY_CLEAN"
+            elif has_patch:
+                rec_action = "GREEN_SEMANTIC_PORT"
+            else:
+                rec_action = "GREEN_SPEC_ONLY"
+
+            advisory_notes: List[str] = []
+            if is_mixed:
+                advisory_notes.append(
+                    f"Proposta mista Verde+Giallo ({', '.join(risk['yellow_paths'])}): blocco atomico dell'intera proposta con notify-blocked."
+                )
+            if is_large:
+                advisory_notes.append(
+                    f"Patch ampia (+{diff_info['added_lines']}/-{diff_info['removed_lines']} righe): verificare stretta additività e non-regressione sui flussi esistenti."
+                )
+
+            proposals_report.append({
+                "id": entry.name.split("-", 2)[0] + "-" + entry.name.split("-", 2)[1] if len(entry.name.split("-")) >= 2 else entry.name,
+                "folder": entry.name,
+                "title": pmeta.get("title") or entry.name,
+                "kind": pmeta.get("kind") or "",
+                "severity": pmeta.get("severity") or "medium",
+                "occurrences": pmeta.get("occurrences") or 1,
+                "has_patch": has_patch,
+                "added_lines": diff_info["added_lines"],
+                "removed_lines": diff_info["removed_lines"],
+                "hunks_count": diff_info["hunks_count"],
+                "is_large_patch": is_large,
+                "git_apply_clean": git_apply_clean,
+                "git_apply_ignore_ws_clean": git_apply_ignore_ws_clean,
+                "git_apply_errors": git_apply_errors,
+                "lane": lane,
+                "is_mixed_proposal": is_mixed,
+                "green_paths": risk["green_paths"],
+                "yellow_paths": risk["yellow_paths"],
+                "risk_reasons": risk["reasons"],
+                "recommended_action": rec_action,
+                "advisory_notes": advisory_notes,
+                "files": files_analysis,
+            })
+
+    return {
+        "ok": True,
+        "bundle_id": str(manifest.get("bundle_id") or bdir.name),
+        "bundle_dir": str(bdir),
+        "client_alias": str(manifest.get("client_alias") or ""),
+        "created_at": created_at,
+        "engine_branch": str(manifest.get("engine_branch") or ""),
+        "base_engine_commit": base_engine_commit,
+        "source_main_commit": source_main_commit,
+        "resolved_base_commit": resolved_base_commit,
+        "base_resolution_mode": base_resolution_mode,
+        "head_commit": head_info.get("commit", ""),
+        "head_branch": head_info.get("branch", ""),
+        "proposals_count": len(proposals_report),
+        "proposals": proposals_report,
+    }
+
+
+def analyze_inbox_bundles(inbox_dir: Path, engine_root: Path) -> Dict[str, Any]:
+    idir = Path(inbox_dir).expanduser().resolve()
+    if not idir.is_dir():
+        return {"ok": True, "inbox_dir": str(idir), "bundles_analyzed": 0, "bundles": []}
+    results: List[Dict[str, Any]] = []
+    for entry in sorted(idir.iterdir()):
+        if not entry.is_dir():
+            continue
+        mf = entry / "manifest.json"
+        if not mf.is_file():
+            continue
+        try:
+            m = json.loads(mf.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        if m.get("maintainer_status") in ("processed", "archived"):
+            continue
+        results.append(analyze_bundle(entry, engine_root=engine_root))
+    return {
+        "ok": True,
+        "inbox_dir": str(idir),
+        "bundles_analyzed": len(results),
+        "bundles": results,
+    }
+
+
+def format_analyze_bundle_text(res: Dict[str, Any]) -> str:
+    bundles = res.get("bundles") if "bundles" in res else [res]
+    lines: List[str] = []
+    for b in bundles:
+        lines.append(
+            f"=== BUNDLE {b.get('bundle_id')} ({b.get('client_alias')}) | base={b.get('base_resolution_mode')} | HEAD={str(b.get('head_commit'))[:8]} ==="
+        )
+        for p in b.get("proposals") or []:
+            lines.append(
+                f"  [{p.get('recommended_action')}] {p.get('id')} ({p.get('severity')}, lane={p.get('lane')}, +{p.get('added_lines')}/-{p.get('removed_lines')}) - {p.get('title')}"
+            )
+            for note in p.get("advisory_notes") or []:
+                lines.append(f"    ! {note}")
+            for f in p.get("files") or []:
+                rc = f.get("recent_head_commits_to_preserve") or []
+                lines.append(
+                    f"    - {f.get('path')} (exists={f.get('exists_on_head')}, commits_to_preserve={len(rc)}, present_syms={len(f.get('already_present_symbols') or [])}, missing_syms={len(f.get('missing_symbols') or [])})"
+                )
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 7. CLI Entry Point
+# ---------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="optimizer_engine", description="Motore SYS-004 v2 (Ottimizzazione Generale & Drop-Box Engine)")
@@ -2010,6 +2458,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cr = sub.add_parser("classify-risk", help="Classifica path target in Corsia Verde vs Corsia Gialla.")
     p_cr.add_argument("--paths", required=True, help="Lista path separati da virgola.")
     p_cr.add_argument("--json", action="store_true")
+
+    p_ab = sub.add_parser("analyze-bundle", help="Pre-flight cross-diff deterministico di un bundle o dell'intera inbox rispetto a HEAD.")
+    p_ab.add_argument("--bundle-dir", default=None, help="Cartella di un singolo bundle scaricato.")
+    p_ab.add_argument("--inbox-dir", default=None, help="Cartella inbox (default: Manutentore/engine_proposals_inbox).")
+    p_ab.add_argument("--json", action="store_true")
 
     p_lr = sub.add_parser("log-run", help="Appende un'entry al diario Manutentore/OTTIMIZZAZIONI_APPLICATE.md.")
     p_lr.add_argument("--trigger", choices=["manual", "watcher_auto"], default="manual")
@@ -2117,6 +2570,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args.command == "classify-risk":
         plist = [x.strip() for x in str(args.paths or "").split(",") if x.strip()]
         res = classify_target_paths(plist, engine_root=eng)
+    elif args.command == "analyze-bundle":
+        if args.bundle_dir:
+            res = analyze_bundle(Path(args.bundle_dir), engine_root=eng)
+        else:
+            idir = Path(args.inbox_dir) if args.inbox_dir else workspace_paths.get_maintainer_proposals_inbox_dir(engine_root=eng)
+            res = analyze_inbox_bundles(idir, engine_root=eng)
+        if not args.json and res.get("ok"):
+            print(format_analyze_bundle_text(res))
+            return 0
     elif args.command == "log-run":
         payload: Dict[str, Any] = {}
         if args.input_json:

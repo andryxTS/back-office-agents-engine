@@ -61,6 +61,7 @@ DEFAULT_INTERVAL_HOURS = 24
 DEFAULT_PUBLIC_MIRROR_REMOTE = "public-release"
 DEFAULT_PUBLIC_MIRROR_URL = "https://github.com/andryxTS/back-office-agents-engine.git"
 DEFAULT_PUBLIC_MIRROR_BRANCH = "release"
+RELEASE_META_FILENAME = ".engine_release_meta.json"
 PUBLIC_MIRROR_EXCLUDE_PATHS = (
     "Business_Plan_Agevolatore.md",
     "Dimensionamento_Quote_e_Costi_PMI.md",
@@ -959,12 +960,36 @@ def _build_filtered_public_snapshot(engine: Path, source_sha: str, dest_dir: Pat
         license_path.write_text(PUBLIC_MIRROR_LICENSE_TEXT, encoding="utf-8")
         license_added = True
 
+    commit_ts_proc = subprocess.run(
+        ["git", "-C", str(engine), "show", "-s", "--format=%cI", source_sha],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        creationflags=_creation_flags(),
+        timeout=10,
+        check=False,
+    )
+    published_at = (commit_ts_proc.stdout or "").strip() if commit_ts_proc.returncode == 0 else ""
+    release_meta_path = dest_dir / RELEASE_META_FILENAME
+    release_meta_payload = {
+        "schema_version": "1.0",
+        "source_main_commit": str(source_sha or "").strip(),
+        "published_at": published_at or "1970-01-01T00:00:00Z",
+    }
+    release_meta_path.write_text(
+        json.dumps(release_meta_payload, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
     files_count = sum(1 for p in dest_dir.rglob("*") if p.is_file())
     return {
         "files_count": files_count,
         "removed_paths": removed_paths,
         "sanitized_files": sanitized_files,
         "license_added": license_added,
+        "release_meta_written": True,
     }
 
 

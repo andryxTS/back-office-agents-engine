@@ -663,6 +663,25 @@ class EngineAutoUpdateTests(unittest.TestCase):
             self.assertEqual(Path(out["u"]).resolve(), usr_dir.resolve())
             self.assertEqual(Path(out["e"]).resolve(), eng_dir.resolve())
 
+    def test_10_public_snapshot_writes_release_meta_with_source_main_commit(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("engine_auto_update_mod", str(ENGINE_UPDATE_PY))
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+
+        head_sha = _git(self.maint_engine, "rev-parse", "HEAD")
+        with tempfile.TemporaryDirectory(prefix="test_pub_meta_") as td:
+            dest = Path(td) / "snap"
+            stats = mod._build_filtered_public_snapshot(self.maint_engine, head_sha, dest)
+            self.assertTrue(stats.get("release_meta_written"))
+            meta_file = dest / mod.RELEASE_META_FILENAME
+            self.assertTrue(meta_file.is_file())
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            self.assertEqual(meta.get("source_main_commit"), head_sha)
+            self.assertTrue(bool(meta.get("published_at")))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
