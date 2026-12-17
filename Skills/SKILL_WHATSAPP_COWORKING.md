@@ -27,12 +27,14 @@ Estrazione veloce e invisibile di chat, messaggi e transcript da **WhatsApp Web*
 > python tools/whatsapp_tool.py search --chat "Mario Rossi" --query "fattura" --days 7
 > python tools/whatsapp_tool.py search --query "bonifico" --days 3
 >
-> # 6. Invio / Bozza intelligente in 1 solo comando (legge send_policy.json + guardrail nomi parziali; ZERO check-send/record-prompt separati!)
+> # 6. Invio / Bozza intelligente in 1 solo comando (testo e/o allegati --file/--files [--as-media]; legge send_policy.json + guardrail nomi parziali; ZERO check-send/record-prompt separati!)
 > python tools/whatsapp_tool.py dispatch --chat "Mario Rossi" --text "Testo..."
-> # Dopo conferma esplicita utente (registra anche l'eventuale promemoria in automatico):
-> python tools/whatsapp_tool.py dispatch --chat-id "<id>" --text "Testo..." --confirm-send
-> # Bozza esplicita con apertura finestra (SOLO su clic/richiesta utente, mai in background):
-> python tools/whatsapp_tool.py draft --phone "393351234567" --text "Testo bozza..." --show
+> python tools/whatsapp_tool.py dispatch --chat "Mario Rossi" --text "Ecco i PDF" --file "C:\path\doc1.pdf" --file "C:\path\doc2.pdf"
+> python tools/whatsapp_tool.py dispatch --chat "Mario Rossi" --files "C:\path\foto1.jpg" "C:\path\foto2.jpg" --as-media
+> # Dopo conferma esplicita utente (registra anche l'eventuale promemoria in automatico; --text opzionale con --file/--files):
+> python tools/whatsapp_tool.py dispatch --chat-id "<id>" --text "Testo..." --file "C:\path\doc1.pdf" --confirm-send
+> # Bozza esplicita (testo e/o --file) con apertura finestra (SOLO su clic/richiesta utente, mai in background; stesso supporto su send):
+> python tools/whatsapp_tool.py draft --phone "393351234567" --text "Testo bozza..." --file "C:\path\doc1.pdf" --show
 > # Cambio opzione invio diretto / conferma su richiesta utente:
 > python tools/send_policy_manager.py set --channel whatsapp --require-confirmation false --json
 > ```
@@ -65,6 +67,7 @@ Se `status`, `chats`, `transcript` o `search` restituiscono `"needs_login": true
 ## 3. Sicurezza, Output & Safe Drafts
 
 - **Flusso 1-Call `dispatch` & Safe Drafts Configurabili (`tools/send_policy_manager.py`)**:
+  - **Allegati Multipli (`--file` / `--files` / `--as-media`)**: `whatsapp_tool.py dispatch`, `send` e `draft` supportano allegati locali (anche URI `work://`) tramite `--file A --file B` (ripetibile) oppure `--files A B`; con almeno un file, `--text`/`--text-file` è opzionale. Di default tutti gli allegati vengono inviati come **Documento** via `filechooser` (preserva qualità e nome originale di PDF, DOCX e immagini senza compressione); passa `--as-media` **solo** per inviare foto/video compressi come media (`Foto e video`). I file vengono verificati su disco prima dell'esecuzione: in bozza (`draft` o `dispatch` con `sent: false`) il tool **non apre** overlay bloccanti ma restituisce `files` e `files_count` nel JSON, mentre con `--confirm-send` o invio diretto non ambiguo allega e invia dall'overlay di anteprima (timeout scalato automaticamente sul numero di file). **Non improvvisare mai script Playwright DOM ad-hoc per inviare file su WhatsApp Web.**
   - **Skip `memory_manager.py recall` sui comandi secchi**: quando l'utente indica già destinatario e testo espliciti (*"manda un messaggio WhatsApp a X con scritto Y"*), **salta `memory_manager.py recall`** e lancia direttamente **`python tools/whatsapp_tool.py dispatch --chat "..." --text "..."`** (usa `recall` solo per richieste contestuali/vaghe o come fallback se `dispatch` non trova la chat).
   - **Zero `check-send` e zero `record-prompt` separati**: `dispatch` legge `send_policy.json` internamente in `< 1 ms`:
     - Se `require_confirmation: true` (default): prepara la bozza (`sent: false`, `needs_confirmation: true`, `confirmation_reason: "require_confirmation"`, senza `--show` in background) e attende conferma esplicita.
@@ -90,4 +93,4 @@ Quando una chat contiene messaggi vocali (`ptt`) o audio (`audio`) — **trascri
 
 - **`Nessuna chat trovata per "..."`**: lancia `python tools/whatsapp_tool.py chats --query "<parte_del_nome>"` per verificare il titolo esatto o usare `--chat-id "<id>"`.
 - **Chat con molti messaggi (> 40 pagine)**: aumenta `--max-pages` (es. `--max-pages 100`) e imposta `--limit 0` se vuoi disabilitare il cap predefinito di 500 messaggi.
-- **Tab `web.whatsapp.com` bloccata o Playwright mancante**: verifica che `C:\Users\info\.antigravity-tools\node_modules\playwright` esista (oppure imposta `BACKOFFICE_PLAYWRIGHT_PATH`), e controlla `python tools/chrome_backoffice.py status`.
+- **Tab `web.whatsapp.com` bloccata o Playwright mancante**: verifica che `%USERPROFILE%\.antigravity-tools\node_modules\playwright` (`$env:USERPROFILE\.antigravity-tools\node_modules\playwright` in PowerShell) esista (oppure imposta `BACKOFFICE_PLAYWRIGHT_PATH`), e controlla `python tools/chrome_backoffice.py status`.

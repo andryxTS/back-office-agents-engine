@@ -97,6 +97,376 @@ async function acquireWhatsAppPage(browser, context, waitMs) {
   return page;
 }
 
+async function readNormalizedEditableText(target) {
+  const raw = await target.evaluate((el) => String(el.innerText || el.textContent || ""));
+  return { raw, norm: raw.replace(/\r\n/g, "\n").trim() };
+}
+
+/**
+ * Sincronizza il testo di un input contenteditable (composer o didascalia overlay),
+ * svuotando eventuali residui preesistenti anche quando targetText e' vuoto.
+ */
+async function syncEditableText(page, target, targetText) {
+  const desired = String(targetText || "");
+  const normTarget = desired.replace(/\r\n/g, "\n").trim();
+  const { norm: normCurrent } = await readNormalizedEditableText(target);
+  if (normCurrent === normTarget) {
+    return false;
+  }
+
+  await target.click({ force: true, timeout: 2500 });
+  await target
+    .evaluate((el) => {
+      if (document.activeElement !== el && !el.contains(document.activeElement) && typeof el.focus === "function") {
+        el.focus();
+      }
+    })
+    .catch(() => {});
+
+  if (normCurrent.length > 0) {
+    await page.keyboard.press("Control+A");
+    await page.keyboard.press("Backspace");
+    if (normTarget.length === 0) {
+      const afterClear = await readNormalizedEditableText(target).catch(() => ({ norm: "" }));
+      if (afterClear.norm.length > 0) {
+        await page.keyboard.press("Control+A");
+        await page.keyboard.press("Delete");
+      }
+    }
+  }
+
+  if (desired.length > 0 && normTarget.length > 0) {
+    const lines = desired.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i]) {
+        await page.keyboard.insertText(lines[i]);
+      }
+      if (i < lines.length - 1) {
+        await page.keyboard.down("Shift");
+        await page.keyboard.press("Enter");
+        await page.keyboard.up("Shift");
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Individua il pulsante Invia dell'overlay preview allegati (strettamente fuori da <footer>
+ * e #pane-side, cosi' da non confondersi mai col pulsante Invia del composer testuale).
+ */
+async function findOverlaySendButtonHandle(page, { includeDisabled = false } = {}) {
+  const jsHandle = await page.evaluateHandle((allowDisabled) => {
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const style = window.getComputedStyle(el);
+      if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+        return false;
+      }
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const selectors = [
+      'div[role="button"][aria-label^="Invia"]',
+      'div[role="button"][aria-label^="Send"]',
+      'button[aria-label^="Invia"]',
+      'button[aria-label^="Send"]',
+      'span[data-icon="wds-ic-send-filled"]',
+      'span[data-icon="send"]',
+    ];
+    for (const sel of selectors) {
+      const candidates = document.querySelectorAll(sel);
+      for (const node of candidates) {
+        if (node.closest("footer") || node.closest("#pane-side")) continue;
+        const btn = node.closest('button, [role="button"]') || node;
+        if (btn.closest("footer") || btn.closest("#pane-side")) continue;
+        if (!allowDisabled && (btn.disabled || btn.getAttribute("aria-disabled") === "true")) continue;
+        if (isVisible(btn)) return btn;
+      }
+    }
+    return null;
+  }, Boolean(includeDisabled));
+  const el = jsHandle.asElement();
+  if (!el) {
+    await jsHandle.dispose().catch(() => {});
+    return null;
+  }
+  return el;
+}
+
+async function waitForOverlaySendButtonHandle(page, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const el = await findOverlaySendButtonHandle(page);
+    if (el) return el;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error("Timeout attesa pulsante Invia nell'overlay allegati WhatsApp Web.");
+}
+
+async function dismissStaleAttachmentOverlay(page) {
+  const initialBtn = await findOverlaySendButtonHandle(page, { includeDisabled: true });
+  if (!initialBtn) return false;
+  await initialBtn.dispose().catch(() => {});
+
+  // Chiude un eventuale overlay rimasto aperto da una precedente sessione fallita prima di preparare la chat.
+  const closeHandle = await page.evaluateHandle(() => {
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const style = window.getComputedStyle(el);
+      if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const closeSelectors = [
+      'div[role="button"][aria-label="Chiudi"]',
+      'div[role="button"][aria-label="Close"]',
+      'button[aria-label="Chiudi"]',
+      'button[aria-label="Close"]',
+      'span[data-icon="x"]',
+      'span[data-icon="close"]',
+    ];
+    for (const sel of closeSelectors) {
+      for (const node of document.querySelectorAll(sel)) {
+        if (node.closest("footer") || node.closest("#pane-side") || node.closest("header")) continue;
+        const btn = node.closest('button, [role="button"]') || node;
+        if (isVisible(btn)) return btn;
+      }
+    }
+    return null;
+  });
+  const closeEl = closeHandle.asElement();
+  if (closeEl) {
+    try {
+      await closeEl.click({ force: true, timeout: 1500 });
+    } catch (_) {
+    } finally {
+      await closeEl.dispose().catch(() => {});
+    }
+  } else {
+    await closeHandle.dispose().catch(() => {});
+    await page.keyboard.press("Escape").catch(() => {});
+  }
+
+  const deadline = Date.now() + 1800;
+  while (Date.now() < deadline) {
+    const stillOpen = await findOverlaySendButtonHandle(page, { includeDisabled: true });
+    if (!stillOpen) return true;
+    await stillOpen.dispose().catch(() => {});
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  await page.keyboard.press("Escape").catch(() => {});
+  return true;
+}
+
+/**
+ * Individua il campo didascalia dell'overlay preview allegati (cercando negli antenati del
+ * pulsante Invia dell'overlay, con fallback fuori da footer/pane-side/header e non search).
+ */
+async function findOverlayCaptionInputHandle(page, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const jsHandle = await page.evaluateHandle(() => {
+      const isVisible = (el) => {
+        if (!el || !el.isConnected) return false;
+        const style = window.getComputedStyle(el);
+        if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+          return false;
+        }
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+      const isSearchBox = (el) => {
+        const meta = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("aria-placeholder") || ""} ${el.getAttribute("title") || ""}`;
+        return /cerca|search/i.test(meta);
+      };
+      const isCaptionCandidate = (el) => {
+        if (!el || el.closest("footer") || el.closest("#pane-side") || el.closest("header")) return false;
+        if (isSearchBox(el)) return false;
+        return isVisible(el);
+      };
+
+      const sendSelectors = [
+        'div[role="button"][aria-label^="Invia"]',
+        'div[role="button"][aria-label^="Send"]',
+        'button[aria-label^="Invia"]',
+        'button[aria-label^="Send"]',
+        'span[data-icon="wds-ic-send-filled"]',
+        'span[data-icon="send"]',
+      ];
+      let overlaySendBtn = null;
+      for (const sel of sendSelectors) {
+        for (const node of document.querySelectorAll(sel)) {
+          if (node.closest("footer") || node.closest("#pane-side")) continue;
+          const btn = node.closest('button, [role="button"]') || node;
+          if (!btn.closest("footer") && !btn.closest("#pane-side") && isVisible(btn)) {
+            overlaySendBtn = btn;
+            break;
+          }
+        }
+        if (overlaySendBtn) break;
+      }
+
+      if (overlaySendBtn) {
+        let anc = overlaySendBtn.parentElement;
+        for (let depth = 0; depth < 12 && anc && anc !== document.body && anc.id !== "main"; depth++) {
+          if (anc.querySelector("footer")) break;
+          const innerInputs = anc.querySelectorAll('div[contenteditable="true"], [role="textbox"][contenteditable="true"]');
+          for (const inp of innerInputs) {
+            if (isCaptionCandidate(inp)) return inp;
+          }
+          anc = anc.parentElement;
+        }
+      }
+
+      const explicitSelectors = [
+        'div[contenteditable="true"][aria-label*="didascalia" i]',
+        'div[contenteditable="true"][aria-label*="caption" i]',
+        'div[contenteditable="true"][aria-placeholder*="didascalia" i]',
+        'div[contenteditable="true"][aria-placeholder*="caption" i]',
+        '[role="textbox"][contenteditable="true"][aria-label*="didascalia" i]',
+        '[role="textbox"][contenteditable="true"][aria-label*="caption" i]',
+        'div[contenteditable="true"][data-lexical-editor="true"]',
+        'div[contenteditable="true"][data-tab="10"]',
+        'div[contenteditable="true"][data-tab="6"]',
+      ];
+      for (const sel of explicitSelectors) {
+        for (const inp of document.querySelectorAll(sel)) {
+          if (isCaptionCandidate(inp)) return inp;
+        }
+      }
+      return null;
+    });
+    const el = jsHandle.asElement();
+    if (el) return el;
+    await jsHandle.dispose().catch(() => {});
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return null;
+}
+
+async function sendMainComposerMessage(page, mainComposerSel) {
+  const combinedSendSel = [
+    'footer button[aria-label="Invia"]',
+    'footer button[aria-label="Send"]',
+    'button[data-testid="compose-btn-send"]',
+    'footer span[data-icon="wds-ic-send-filled"]',
+    'footer span[data-icon="send"]',
+  ].join(", ");
+  let clickedSend = false;
+  try {
+    const hasSendBtn = await page.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      return Boolean(el && (el.offsetParent !== null || el.getBoundingClientRect().width > 0));
+    }, combinedSendSel);
+    if (hasSendBtn) {
+      await page.locator(combinedSendSel).first().click({ force: true, timeout: 2500 });
+      clickedSend = true;
+    }
+  } catch (_) {}
+  if (!clickedSend) {
+    try {
+      await page.locator(mainComposerSel).first().click({ force: true, timeout: 2500 });
+    } catch (_) {}
+    await page.keyboard.press("Enter");
+  }
+
+  // Attendi svuotamento composer (conferma invio)
+  const sendDeadline = Date.now() + 2500;
+  while (Date.now() < sendDeadline) {
+    try {
+      const remaining = await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        return el ? String(el.innerText || el.textContent || "").trim() : "";
+      }, mainComposerSel);
+      if (!remaining) break;
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  await new Promise((r) => setTimeout(r, 120));
+}
+
+async function attachFilesAndSend(page, { attachFiles, asMedia, draftText, mainComposerSel }) {
+  const itemPattern = asMedia
+    ? /^\s*(Foto e video|Photos\s*&\s*videos)\s*$/i
+    : /^\s*(Documento|Document)\s*$/i;
+  const fallbackSel = asMedia
+    ? '[role="menuitem"]:has-text("Foto e video"), [role="menuitem"]:has-text("Photos & videos")'
+    : '[role="menuitem"]:has-text("Documento"), [role="menuitem"]:has-text("Document")';
+  let targetItem = page.locator('[role="menuitem"]').filter({ hasText: itemPattern }).first();
+  if ((await targetItem.count()) === 0) {
+    targetItem = page.locator(fallbackSel).first();
+  }
+  // Evita toggle-close se il menu Allega risulta gia' aperto da un tentativo precedente
+  if ((await targetItem.count()) === 0) {
+    const attachBtn = page
+      .locator(
+        'footer button[aria-label="Allega"], footer button[aria-label="Attach"], footer span[data-icon="plus-rounded"], footer span[data-icon="plus"], footer span[data-icon="clip"]'
+      )
+      .first();
+    await attachBtn.waitFor({ state: "visible", timeout: 5000 });
+    await attachBtn.click();
+    targetItem = page.locator('[role="menuitem"]').filter({ hasText: itemPattern }).first();
+    try {
+      await targetItem.waitFor({ state: "attached", timeout: 5000 });
+    } catch (_) {
+      targetItem = page.locator(fallbackSel).first();
+      await targetItem.waitFor({ state: "attached", timeout: 3000 });
+    }
+  }
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent("filechooser", { timeout: 10000 }),
+    targetItem.click({ force: true }),
+  ]);
+  await fileChooser.setFiles(attachFiles);
+
+  const firstOverlayBtn = await waitForOverlaySendButtonHandle(page, 15000);
+  await firstOverlayBtn.dispose().catch(() => {});
+
+  const normCaption = String(draftText || "").replace(/\r\n/g, "\n").trim();
+  let captionMode = "none";
+  const captionHandle = await findOverlayCaptionInputHandle(page, normCaption ? 3000 : 400);
+  if (captionHandle) {
+    try {
+      if (normCaption.length > 0) {
+        await syncEditableText(page, captionHandle, draftText);
+        captionMode = "overlay";
+      } else {
+        // Garantisce didascalia vuota nell'overlay quando si inviano solo file senza --text.
+        await syncEditableText(page, captionHandle, "");
+        captionMode = "none";
+      }
+    } finally {
+      await captionHandle.dispose().catch(() => {});
+    }
+  } else if (normCaption.length > 0) {
+    captionMode = "separate_message_fallback";
+  }
+
+  // Re-acquisisce il pulsante Invia dell'overlay dopo l'eventuale re-render della didascalia.
+  const overlaySendBtn = await waitForOverlaySendButtonHandle(page, 5000);
+  try {
+    await overlaySendBtn.click({ force: true, timeout: 3000 });
+  } finally {
+    await overlaySendBtn.dispose().catch(() => {});
+  }
+
+  const uploadDeadline = Date.now() + Math.max(15000, 5000 * attachFiles.length);
+  while (Date.now() < uploadDeadline) {
+    const stillOpen = await findOverlaySendButtonHandle(page, { includeDisabled: true });
+    if (!stillOpen) break;
+    await stillOpen.dispose().catch(() => {});
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  await new Promise((r) => setTimeout(r, 400));
+
+  if (captionMode === "separate_message_fallback" && normCaption.length > 0) {
+    await syncEditableText(page, page.locator(mainComposerSel).first(), draftText);
+    await sendMainComposerMessage(page, mainComposerSel);
+  }
+  return { captionMode };
+}
+
 async function main() {
   const t0 = Date.now();
   const cfg = readConfigFromArgs();
@@ -169,6 +539,18 @@ async function main() {
       const isSendAction = action === "send";
       const guardAmbiguousRecipient = Boolean(cfg.guardAmbiguousRecipient);
       const draftText = String(cfg.text || "");
+      const attachFiles = Array.isArray(cfg.files)
+        ? cfg.files.map((x) => path.resolve(String(x || "").trim())).filter(Boolean)
+        : [];
+      const attachFilesMeta = Array.isArray(cfg.filesMeta)
+        ? cfg.filesMeta
+        : attachFiles.map((fp) => ({ name: path.basename(fp), path: fp }));
+      const asMedia = Boolean(cfg.asMedia);
+      for (const fp of attachFiles) {
+        if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) {
+          throw new Error(`File allegato non trovato: ${fp}`);
+        }
+      }
       const rawPhone = String(cfg.phone || "").replace(/\D+/g, "");
       const tResolve0 = Date.now();
       const resolved = await page.evaluate(
@@ -396,8 +778,15 @@ async function main() {
       const waUrl = phoneDigits
         ? `https://web.whatsapp.com/send?phone=${phoneDigits}&text=${encodeURIComponent(draftText)}`
         : "https://web.whatsapp.com";
+      const willSendAttachments = effectiveSendAction && attachFiles.length > 0;
+      // In send con allegati evitiamo di precompilare ?text= nel composer principale: la didascalia va nell'overlay.
+      const gotoUrl = phoneDigits && willSendAttachments
+        ? `https://web.whatsapp.com/send?phone=${phoneDigits}`
+        : waUrl;
+      const mainComposerTargetText = willSendAttachments ? "" : draftText;
 
       const composerSel = 'footer div[contenteditable="true"], div[contenteditable="true"][data-tab="10"]';
+      const mainComposerSel = 'footer div[contenteditable="true"]';
       const tOpen0 = Date.now();
       let openMethod = "in_spa";
       let inSpaOk = false;
@@ -437,31 +826,13 @@ async function main() {
 
         if (opened) {
           try {
+            await dismissStaleAttachmentOverlay(page);
             await page.waitForSelector(composerSel, { timeout: 3500 });
-            const currentText = await page.evaluate((sel) => {
-              const el = document.querySelector(sel);
-              return el ? String(el.innerText || el.textContent || "") : "";
-            }, composerSel);
-            const normCurrent = currentText.replace(/\r\n/g, "\n").trim();
-            const normTarget = draftText.replace(/\r\n/g, "\n").trim();
-            if (normCurrent !== normTarget) {
-              await page.locator(composerSel).first().click({ force: true, timeout: 2500 });
-              if (normCurrent.length > 0) {
-                await page.keyboard.press("Control+A");
-                await page.keyboard.press("Backspace");
-              }
-              const lines = draftText.split(/\r?\n/);
-              for (let i = 0; i < lines.length; i++) {
-                if (lines[i]) {
-                  await page.keyboard.insertText(lines[i]);
-                }
-                if (i < lines.length - 1) {
-                  await page.keyboard.down("Shift");
-                  await page.keyboard.press("Enter");
-                  await page.keyboard.up("Shift");
-                }
-              }
-            }
+            const mainComposerLoc =
+              (await page.locator(mainComposerSel).count()) > 0
+                ? page.locator(mainComposerSel).first()
+                : page.locator(composerSel).first();
+            await syncEditableText(page, mainComposerLoc, mainComposerTargetText);
             inSpaOk = true;
           } catch (_) {
             inSpaOk = false;
@@ -473,7 +844,7 @@ async function main() {
         if (phoneDigits) {
           openMethod = "goto_fallback";
           // Fallback per nuovi numeri mai chattati o se il fast-path in-SPA non riesce
-          await page.goto(waUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+          await page.goto(gotoUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
           const draftReady = await page
             .waitForFunction(
               () => {
@@ -512,6 +883,11 @@ async function main() {
             exitCode = 1;
             return;
           }
+          const fallbackComposerLoc =
+            (await page.locator(mainComposerSel).count()) > 0
+              ? page.locator(mainComposerSel).first()
+              : page.locator(composerSel).first();
+          await syncEditableText(page, fallbackComposerLoc, mainComposerTargetText);
         } else {
           console.log(
             JSON.stringify(
@@ -549,6 +925,11 @@ async function main() {
           whatsapp_url: waUrl,
           timings_ms: { total: Date.now() - t0, resolve: tResolveMs, open_and_fill: tOpenMs, method: openMethod },
         };
+        if (attachFilesMeta.length > 0) {
+          draftPayload.files = attachFilesMeta;
+          draftPayload.files_count = attachFilesMeta.length;
+          draftPayload.as_media = asMedia;
+        }
         if (downgradedToDraft) {
           draftPayload.requested_action = "send";
           draftPayload.needs_confirmation = true;
@@ -561,62 +942,38 @@ async function main() {
 
       // Invio esplicito autorizzato (policy invio diretto inequivocabile o --confirm-send verificato dal wrapper Python)
       const tSend0 = Date.now();
-      const combinedSendSel = [
-        'footer button[aria-label="Invia"]',
-        'footer button[aria-label="Send"]',
-        'button[data-testid="compose-btn-send"]',
-        'footer span[data-icon="wds-ic-send-filled"]',
-        'footer span[data-icon="send"]',
-      ].join(", ");
-      let clickedSend = false;
-      try {
-        const hasSendBtn = await page.evaluate((sel) => {
-          const el = document.querySelector(sel);
-          return Boolean(el && (el.offsetParent !== null || el.getBoundingClientRect().width > 0));
-        }, combinedSendSel);
-        if (hasSendBtn) {
-          await page.locator(combinedSendSel).first().click({ force: true, timeout: 2500 });
-          clickedSend = true;
-        }
-      } catch (_) {}
-      if (!clickedSend) {
-        try {
-          await page.locator(composerSel).first().click({ force: true, timeout: 2500 });
-        } catch (_) {}
-        await page.keyboard.press("Enter");
+      const effectiveMainComposerSel =
+        (await page.locator(mainComposerSel).count()) > 0 ? mainComposerSel : composerSel;
+      let attachOutcome = null;
+      if (attachFiles.length > 0) {
+        attachOutcome = await attachFilesAndSend(page, {
+          attachFiles,
+          asMedia,
+          draftText,
+          mainComposerSel: effectiveMainComposerSel,
+        });
+      } else {
+        await sendMainComposerMessage(page, effectiveMainComposerSel);
       }
-
-      // Attendi svuotamento composer (conferma invio)
-      const sendDeadline = Date.now() + 2500;
-      while (Date.now() < sendDeadline) {
-        try {
-          const remaining = await page.evaluate((sel) => {
-            const el = document.querySelector(sel);
-            return el ? String(el.innerText || el.textContent || "").trim() : "";
-          }, composerSel);
-          if (!remaining) break;
-        } catch (_) {}
-        await new Promise((r) => setTimeout(r, 80));
-      }
-      await new Promise((r) => setTimeout(r, 120));
       const tSendMs = Date.now() - tSend0;
 
-      console.log(
-        JSON.stringify(
-          {
-            ok: true,
-            logged_in: true,
-            action: "send",
-            draft_prepared: false,
-            sent: true,
-            chat: { id: resolved.chatId, title: resolved.title, phone: phoneDigits },
-            whatsapp_url: waUrl,
-            timings_ms: { total: Date.now() - t0, resolve: tResolveMs, open_and_fill: tOpenMs, send_click: tSendMs, method: openMethod },
-          },
-          null,
-          2
-        )
-      );
+      const sendPayload = {
+        ok: true,
+        logged_in: true,
+        action: "send",
+        draft_prepared: false,
+        sent: true,
+        chat: { id: resolved.chatId, title: resolved.title, phone: phoneDigits },
+        whatsapp_url: waUrl,
+        files_count: attachFiles.length,
+        files_sent: attachFiles.map((fp) => path.basename(fp)),
+        timings_ms: { total: Date.now() - t0, resolve: tResolveMs, open_and_fill: tOpenMs, send_click: tSendMs, method: openMethod },
+      };
+      if (attachOutcome) {
+        sendPayload.as_media = asMedia;
+        sendPayload.caption_mode = attachOutcome.captionMode;
+      }
+      console.log(JSON.stringify(sendPayload, null, 2));
       return;
     }
 

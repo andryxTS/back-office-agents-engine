@@ -2,7 +2,7 @@
 """
 calendar_tool.py - Modulo Core & CLI per Google Calendar API (Back-Office Coworking)
 Supporta doppio binario di autenticazione permanente:
-1. Token ufficiale del plugin gcalendar (C:\\Users\\info\\.gemini\\antigravity\\plugin_data\\gcalendar\\token.json)
+1. Token ufficiale del plugin gcalendar (%USERPROFILE%\\.gemini\\antigravity\\plugin_data\\gcalendar\\token.json)
 2. Token locale custom (calendar_token.json)
 
 Fornisce:
@@ -13,6 +13,7 @@ Fornisce:
 """
 
 import os
+import re
 import sys
 import json
 import datetime
@@ -231,8 +232,30 @@ def delete_event(event_id, calendar_id='primary'):
     return {'id': event_id, 'deleted': True}
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Calendar Tool - CLI di gestione Google Calendar")
+SEARCH_COMMAND_ALIASES = frozenset({"search", "find", "query", "cerca", "trova"})
+
+
+class _CalendarArgumentParser(argparse.ArgumentParser):
+    """Parser CLI con suggerimento deterministico su sottocomandi di ricerca non supportati."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        hint = ""
+        match = re.search(r"invalid choice:\s*'([^']+)'", message)
+        if match and match.group(1).strip().lower() in SEARCH_COMMAND_ALIASES:
+            bad_cmd = match.group(1)
+            hint = (
+                f"\nSuggerimento: il comando '{bad_cmd}' non esiste in calendar_tool.py. "
+                "Usa 'list' (con --start / --end / --max) o 'today --date YYYY-MM-DD' "
+                "per elencare gli eventi; per la ricerca testuale per parola chiave usa "
+                "'gcalendar readonly search \"<testo>\"'."
+            )
+        self.exit(2, f"{self.prog}: error: {message}{hint}\n")
+
+
+def build_parser():
+    """Costruisce e restituisce il parser CLI di calendar_tool.py."""
+    parser = _CalendarArgumentParser(description="Calendar Tool - CLI di gestione Google Calendar")
     subparsers = parser.add_subparsers(dest="command", help="Comando da eseguire")
 
     # Comando 'today'
@@ -262,8 +285,12 @@ def main():
 
     # Comando 'status'
     subparsers.add_parser("status", help="Verifica lo stato del token Google Calendar")
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if not args.command or args.command == "status":
         try:

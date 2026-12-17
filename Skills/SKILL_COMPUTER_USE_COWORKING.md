@@ -310,12 +310,12 @@ TU SEI UN ESECUTORE OPERATIVO DIRETTO. Svolgi direttamente il task applicando il
 > 📖 Procedura completa e vincolante in [`.agents/plugins/computer-use/OPTIMIZATION_PRINCIPLES.md`](../.agents/plugins/computer-use/OPTIMIZATION_PRINCIPLES.md) **Sezione 7**.
 
 1. **Build, Kill RAM, Pulizia Cache & Sync Runtime (`robocopy`)**:
-   - Antigravity esegue il server MCP del plugin dal percorso runtime globale `C:\Users\info\.gemini\config\plugins\computer-use\`.
+   - Antigravity esegue il server MCP del plugin dal percorso runtime globale `%USERPROFILE%\.gemini\config\plugins\computer-use\`.
    - Da `.agents\plugins\computer-use\`, compila e annota il nuovo `source_hash` (`$NEW_HASH`, 8 char) con `powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1`.
    - Termina **esclusivamente** i processi residui in RAM (`ComputerUseWorker*`, `StopOverlay.exe`, bridge `mcp-server.mjs`) verificando `.Count == 0`. 🛑 **DIVIETO ASSOLUTO**: non terminare **MAI** `language_server*` né l'IDE `Antigravity.exe` principale (privo di `mcp-server.mjs` in `CommandLine`)!
    - Pulisci i binari `ComputerUseWorker_*.exe` obsoleti in `bin\cache` (repo + runtime, conservando solo `$NEW_HASH`) e sincronizza tutto sul runtime path con `robocopy` preservando `mcp_config.json`:
      ```powershell
-     $rt = "C:\Users\info\.gemini\config\plugins\computer-use"
+     $rt = "$env:USERPROFILE\.gemini\config\plugins\computer-use"
      robocopy . $rt /E /XF mcp_config.json /XD .git node_modules
      ```
 

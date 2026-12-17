@@ -693,28 +693,63 @@ _IMAP_KEYWORDS = frozenset({
 
 _SEARCH_HEADER_FIELDS = "FROM TO CC DATE SUBJECT MESSAGE-ID CONTENT-TYPE X-RICEVUTA X-TRASPORTO"
 
+_VALUE_IMAP_KEYWORDS = frozenset({"FROM", "TO", "CC", "BCC", "SUBJECT", "BODY", "TEXT"})
+
+
+def _quote_imap_token(tok: str) -> str:
+    """Quota ed escapa un token IMAP se vuoto o contiene spazi, tab, doppi apici o backslash."""
+    if tok == "" or any(ch in tok for ch in (" ", "\t", '"', "\\")):
+        escaped = tok.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return tok
+
+
+def _coalesce_imap_value_tokens(tokens: List[str]) -> List[str]:
+    """Unisce token consecutivi non-keyword dopo FROM/TO/CC/BCC/SUBJECT/BODY/TEXT (fix quoting PowerShell 5.1)."""
+    out: List[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        up = tok.upper()
+        if up in _VALUE_IMAP_KEYWORDS and i + 1 < len(tokens):
+            out.append(up)
+            i += 1
+            val_parts: List[str] = [tokens[i]]
+            i += 1
+            while i < len(tokens) and tokens[i].upper() not in _IMAP_KEYWORDS:
+                val_parts.append(tokens[i])
+                i += 1
+            out.append(" ".join(val_parts))
+        else:
+            out.append(tok)
+            i += 1
+    return out
+
 
 def _build_imap_search_tokens(query: str) -> List[str]:
+    """Normalizza una query (keyword IMAP o testo libero) in lista di token IMAP."""
     q_strip = (query or "").strip() or "ALL"
     parts = q_strip.split()
     first_token = parts[0].upper() if parts else "ALL"
     if first_token in _IMAP_KEYWORDS:
         try:
-            return shlex.split(q_strip)
+            raw_tokens = shlex.split(q_strip)
         except Exception:
-            return parts
+            raw_tokens = [p.strip('"') if (p.count('"') % 2 == 1) else p for p in parts]
+        return _coalesce_imap_value_tokens(raw_tokens)
     return ["TEXT", q_strip]
 
 
 def _build_imap_search_string(query: str) -> str:
     """Normalizza una query (keyword IMAP o testo libero) in stringa IMAP valida per il Worker."""
-    q_strip = (query or "").strip() or "ALL"
-    parts = q_strip.split()
-    first_token = parts[0].upper() if parts else "ALL"
-    if first_token in _IMAP_KEYWORDS:
-        return q_strip
-    escaped = q_strip.replace("\\", "\\\\").replace('"', '\\"')
-    return f'TEXT "{escaped}"'
+    tokens = _build_imap_search_tokens(query)
+    formatted: List[str] = []
+    for idx, tok in enumerate(tokens):
+        if idx == 0 or tok.upper() in _IMAP_KEYWORDS:
+            formatted.append(tok)
+        else:
+            formatted.append(_quote_imap_token(tok))
+    return " ".join(formatted)
 
 
 _IMAP_MONTHS_EN = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -1481,17 +1516,11 @@ class DirectImapSmtpTransport(MailTransport):
     def _uid_search(self, imap: imaplib.IMAP4, criteria: List[str]) -> Tuple[str, Any]:
         has_non_ascii = any(any(ord(ch) > 127 for ch in tok) for tok in criteria)
         if not has_non_ascii:
-            return imap.uid("SEARCH", None, *criteria)
+            ascii_args = [_quote_imap_token(tok) for tok in criteria]
+            return imap.uid("SEARCH", None, *ascii_args)
 
-        # Fix CHARSET UTF-8: passa argomenti UTF-8 raw (quotati se contengono spazi)
-        encoded_args: List[bytes] = []
-        for tok in criteria:
-            raw = tok.encode("utf-8")
-            if b" " in raw or b"\t" in raw or b'"' in raw:
-                escaped = raw.replace(b"\\", b"\\\\").replace(b'"', b'\\"')
-                encoded_args.append(b'"' + escaped + b'"')
-            else:
-                encoded_args.append(raw)
+        # Fix CHARSET UTF-8: passa argomenti UTF-8 raw (quotati se contengono spazi/caratteri speciali)
+        encoded_args: List[bytes] = [_quote_imap_token(tok).encode("utf-8") for tok in criteria]
 
         prev_enc = getattr(imap, "_encoding", "ascii")
         try:
@@ -1506,8 +1535,11 @@ class DirectImapSmtpTransport(MailTransport):
             if hasattr(imap, "_encoding"):
                 imap._encoding = prev_enc
 
-        # Fallback automatico senza CHARSET UTF-8 (ASCII safe)
-        ascii_criteria = [tok.encode("ascii", errors="ignore").decode("ascii") or "ALL" for tok in criteria]
+        # Fallback automatico senza CHARSET UTF-8 (ASCII safe con quoting coerente)
+        ascii_criteria = [
+            _quote_imap_token(tok.encode("ascii", errors="ignore").decode("ascii") or ("ALL" if tok else ""))
+            for tok in criteria
+        ]
         return imap.uid("SEARCH", None, *ascii_criteria)
 
     def search(
@@ -3186,7 +3218,7 @@ def main() -> None:
     sub_search.add_argument("account", nargs="?", default=None, help="Alias/email account (opzionale se default presente)")
     sub_search.add_argument("--account", dest="account_opt", default=None, help="Alias o email account")
     sub_search.add_argument("--folder", default="INBOX", help="Cartella IMAP (default: INBOX)")
-    sub_search.add_argument("--query", default="ALL", help="Criterio di ricerca IMAP o testo libero (default: ALL)")
+    sub_search.add_argument("--query", nargs="+", default=["ALL"], help="Criterio di ricerca IMAP o testo libero (default: ALL)")
     sub_search.add_argument("--limit", type=int, default=10, help="Numero massimo di messaggi (default: 10)")
     sub_search.add_argument(
         "--days",
@@ -3373,10 +3405,12 @@ def main() -> None:
         elif args.command == "search":
             acc = _resolve_optional_account(args.account, args.account_opt)
             resolved_acc = resolve_account_name(acc)
+            raw_query = " ".join(args.query) if isinstance(args.query, list) else str(args.query or "")
+            query_str = raw_query.strip() or "ALL"
             results = search_emails(
                 account_name=resolved_acc,
                 folder=args.folder,
-                query=args.query,
+                query=query_str,
                 limit=args.limit,
                 transport_mode=effective_transport,
                 days=args.days,
@@ -3384,7 +3418,7 @@ def main() -> None:
             if args.json:
                 print(json.dumps(results, indent=2, ensure_ascii=False))
             else:
-                print(f"\nRisultati ricerca su '{resolved_acc}' [{args.folder}] (query: {args.query}): {len(results)} messaggi\n")
+                print(f"\nRisultati ricerca su '{resolved_acc}' [{args.folder}] (query: {query_str}): {len(results)} messaggi\n")
                 if not results:
                     print("Nessun messaggio trovato.")
                 for msg in results:

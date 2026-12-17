@@ -17,14 +17,14 @@ Questa skill definisce il flusso operativo per consentire all'agente di lavorare
 
 Tutte le operazioni di lettura, scrittura, formattazione, formule, tabelle, filtri, grafici ed esportazione sono delegate alla CLI ufficiale:
 
-> 👉 **CLI Ufficiale**: `gsheets` (script sorgente: `C:\Users\info\.gemini\config\plugins\gsheets\skills\gsheets\scripts\gsheets.cmd` o `$GSHEETS` in PATH).  
-> Guida di riferimento comandi: [Skill `gsheets`](file:///C:/Users/info/.gemini/config/plugins/gsheets/skills/gsheets/SKILL.md).
+> 👉 **CLI Ufficiale**: `gsheets` (script sorgente: `%USERPROFILE%\.gemini\config\plugins\gsheets\skills\gsheets\scripts\gsheets.cmd` o `$GSHEETS` in PATH).  
+> Guida di riferimento comandi: Skill `gsheets` (`%USERPROFILE%\.gemini\config\plugins\gsheets\skills\gsheets\SKILL.md`).
 
 ### Regole Fondamentali di Esecuzione:
 1. **Verifica Presenza nel PATH**:
    Se `gsheets` non è ancora registrato nel PATH dell'agente, eseguire una prima volta:
    ```powershell
-   & "C:\Users\info\.gemini\config\plugins\gsheets\skills\gsheets\scripts\gsheets.cmd" auth status
+   & "$env:USERPROFILE\.gemini\config\plugins\gsheets\skills\gsheets\scripts\gsheets.cmd" auth status
    ```
    Tutte le chiamate successive usano direttamente `gsheets`.
 2. **Scrittura al Minimo Raggio Utile**:

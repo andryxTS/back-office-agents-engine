@@ -2022,5 +2022,217 @@ class TestEmailSearchAntiHang(unittest.TestCase):
             fake_imap.sock.settimeout.assert_any_call(30.0)
 
 
+class TestEmailSearchPowerShellQuoting(unittest.TestCase):
+    def _sample_cfg(self) -> Dict[str, Any]:
+        return {
+            "name": "direct_acc",
+            "alias": "direct_acc",
+            "email": "info@example.com",
+            "username": "info@example.com",
+            "password": "secret",
+            "imap_host": "imap.example.com",
+            "imap_port": 993,
+            "imap_ssl": True,
+        }
+
+    def test_coalesce_imap_value_tokens(self):
+        self.assertEqual(
+            email_tool._coalesce_imap_value_tokens(["TEXT", "cliente", "test"]),
+            ["TEXT", "cliente test"],
+        )
+        self.assertEqual(
+            email_tool._coalesce_imap_value_tokens(["from", "mario", "rossi"]),
+            ["FROM", "mario rossi"],
+        )
+        self.assertEqual(
+            email_tool._coalesce_imap_value_tokens(
+                ["FROM", "mario", "rossi", "SUBJECT", "offerta", "giugno", "SINCE", "01-Nov-2026"]
+            ),
+            ["FROM", "mario rossi", "SUBJECT", "offerta giugno", "SINCE", "01-Nov-2026"],
+        )
+        self.assertEqual(
+            email_tool._coalesce_imap_value_tokens(["UNSEEN", "SUBJECT", "fattura", "acconto"]),
+            ["UNSEEN", "SUBJECT", "fattura acconto"],
+        )
+        self.assertEqual(
+            email_tool._coalesce_imap_value_tokens(["TEXT", "all", "inclusive"]),
+            ["TEXT", "all inclusive"],
+        )
+        self.assertEqual(email_tool._coalesce_imap_value_tokens(["TEXT"]), ["TEXT"])
+
+    def test_build_imap_search_tokens(self):
+        self.assertEqual(email_tool._build_imap_search_tokens(""), ["ALL"])
+        self.assertEqual(email_tool._build_imap_search_tokens("   "), ["ALL"])
+        self.assertEqual(email_tool._build_imap_search_tokens("cliente test"), ["TEXT", "cliente test"])
+        self.assertEqual(
+            email_tool._build_imap_search_tokens('FROM "info@cliente.it"'),
+            ["FROM", "info@cliente.it"],
+        )
+        self.assertEqual(
+            email_tool._build_imap_search_tokens('SUBJECT "fattura 2026"'),
+            ["SUBJECT", "fattura 2026"],
+        )
+        # Caso PowerShell 5.1: argv spezzato e ricongiunto senza doppi apici
+        self.assertEqual(
+            email_tool._build_imap_search_tokens("TEXT cliente test"),
+            ["TEXT", "cliente test"],
+        )
+        # Fallback con virgolette non bilanciate
+        self.assertEqual(
+            email_tool._build_imap_search_tokens('SUBJECT "preventivo 2026'),
+            ["SUBJECT", "preventivo 2026"],
+        )
+
+    def test_build_imap_search_string_and_shared_quote_helper(self):
+        self.assertEqual(email_tool._quote_imap_token("ALL"), "ALL")
+        self.assertEqual(email_tool._quote_imap_token(""), '""')
+        self.assertEqual(email_tool._quote_imap_token("a b"), '"a b"')
+        self.assertEqual(email_tool._quote_imap_token("a\tb"), '"a\\tb"'.replace("\\t", "\t"))
+        self.assertEqual(email_tool._quote_imap_token('a "b" c\\d'), '"a \\"b\\" c\\\\d"')
+
+        self.assertEqual(email_tool._build_imap_search_string(""), "ALL")
+        self.assertEqual(email_tool._build_imap_search_string("cliente test"), 'TEXT "cliente test"')
+        self.assertEqual(email_tool._build_imap_search_string("TEXT cliente test"), 'TEXT "cliente test"')
+        self.assertEqual(email_tool._build_imap_search_string('SUBJECT "preventivo"'), "SUBJECT preventivo")
+        self.assertEqual(
+            email_tool._build_imap_search_string("FROM mario rossi SUBJECT offerta giugno SINCE 01-Nov-2026"),
+            'FROM "mario rossi" SUBJECT "offerta giugno" SINCE 01-Nov-2026',
+        )
+        self.assertEqual(
+            email_tool._build_imap_search_string('TEXT "Mario \\"il grande\\" C:\\\\temp"'),
+            'TEXT "Mario \\"il grande\\" C:\\\\temp"',
+        )
+        self.assertEqual(email_tool._build_imap_search_string('SUBJECT ""'), 'SUBJECT ""')
+
+    def test_uid_search_ascii_and_non_ascii_fallback_quoting(self):
+        tr = email_tool.DirectImapSmtpTransport("direct_acc", self._sample_cfg())
+
+        # 1. Ramo ASCII con spazi, virgolette e backslash
+        mock_ascii = MagicMock()
+        mock_ascii.uid.return_value = ("OK", [b"11 12"])
+        st, data = tr._uid_search(
+            mock_ascii,
+            ["OR", "SUBJECT", "cliente test", "FROM", 'Mario "Rossi" \\ Co'],
+        )
+        self.assertEqual(st, "OK")
+        self.assertEqual(data, [b"11 12"])
+        self.assertEqual(
+            mock_ascii.uid.call_args[0],
+            ("SEARCH", None, "OR", "SUBJECT", '"cliente test"', "FROM", '"Mario \\"Rossi\\" \\\\ Co"'),
+        )
+
+        # 2. Ramo ASCII token singoli rimane invariato
+        mock_simple = MagicMock()
+        mock_simple.uid.return_value = ("OK", [b"15"])
+        tr._uid_search(mock_simple, ["UNSEEN", "SINCE", "01-Nov-2026"])
+        self.assertEqual(mock_simple.uid.call_args[0], ("SEARCH", None, "UNSEEN", "SINCE", "01-Nov-2026"))
+
+        # 3. Ramo UTF-8 con spazi e virgolette
+        mock_utf8 = MagicMock()
+        mock_utf8._encoding = "ascii"
+        mock_utf8.uid.return_value = ("OK", [b"21"])
+        st_u, _ = tr._uid_search(mock_utf8, ["TEXT", 'città "bella"'])
+        self.assertEqual(st_u, "OK")
+        self.assertEqual(
+            mock_utf8.uid.call_args[0],
+            ("SEARCH", "CHARSET", "UTF-8", b"TEXT", b'"citt\xc3\xa0 \\"bella\\""'),
+        )
+        self.assertEqual(mock_utf8._encoding, "ascii")
+
+        # 4. Ramo fallback ASCII dentro has_non_ascii (CHARSET UTF-8 -> BAD) deve quotare/escapare
+        mock_fb = MagicMock()
+        mock_fb._encoding = "ascii"
+        mock_fb.uid.side_effect = [
+            ("BAD", [b"CHARSET not supported"]),
+            ("OK", [b"31"]),
+        ]
+        st_fb, data_fb = tr._uid_search(
+            mock_fb,
+            ["OR", "SUBJECT", 'café "roma"', "FROM", "città\\nord"],
+        )
+        self.assertEqual(st_fb, "OK")
+        self.assertEqual(data_fb, [b"31"])
+        self.assertEqual(mock_fb.uid.call_count, 2)
+        self.assertEqual(
+            mock_fb.uid.call_args_list[1][0],
+            ("SEARCH", None, "OR", "SUBJECT", '"caf \\"roma\\""', "FROM", '"citt\\\\nord"'),
+        )
+        self.assertEqual(mock_fb._encoding, "ascii")
+
+        # 5. Edge case fallback ASCII: solo caratteri non-ASCII -> "ALL", spazi + non-ASCII -> '"   "'
+        mock_fb_edge = MagicMock()
+        mock_fb_edge._encoding = "ascii"
+        mock_fb_edge.uid.side_effect = [
+            RuntimeError("UTF-8 unsupported"),
+            ("OK", [b"41"]),
+        ]
+        tr._uid_search(mock_fb_edge, ["SUBJECT", "€", "BODY", "   €"])
+        self.assertEqual(
+            mock_fb_edge.uid.call_args_list[1][0],
+            ("SEARCH", None, "SUBJECT", "ALL", "BODY", '"   "'),
+        )
+
+    def test_cli_search_nargs_plus_powershell_split_and_direct_search_quoting(self):
+        # Simula CommandLineToArgvW di PowerShell 5.1 per `--query 'TEXT "cliente test"'`
+        buf = io.StringIO()
+        with patch.object(email_tool, "resolve_account_name", return_value="acc_test"), \
+             patch.object(email_tool, "search_emails", return_value=[]) as m_search, \
+             patch.object(
+                 sys,
+                 "argv",
+                 ["email_tool.py", "search", "acc_test", "--query", "TEXT cliente", "test", "--limit", "15", "--json"],
+             ), \
+             redirect_stdout(buf):
+            email_tool.main()
+
+        m_search.assert_called_once_with(
+            account_name="acc_test",
+            folder="INBOX",
+            query="TEXT cliente test",
+            limit=15,
+            transport_mode="auto",
+            days=None,
+        )
+        self.assertEqual(json.loads(buf.getvalue()), [])
+
+        # Verifica --query vuoto -> "ALL"
+        buf_empty = io.StringIO()
+        with patch.object(email_tool, "resolve_account_name", return_value="acc_test"), \
+             patch.object(email_tool, "search_emails", return_value=[]) as m_search_empty, \
+             patch.object(
+                 sys,
+                 "argv",
+                 ["email_tool.py", "search", "acc_test", "--query", "   ", "--json"],
+             ), \
+             redirect_stdout(buf_empty):
+            email_tool.main()
+        self.assertEqual(m_search_empty.call_args.kwargs["query"], "ALL")
+
+        # Verifica flusso completo DirectImapSmtpTransport.search con frase multi-parola
+        cfg = self._sample_cfg()
+        tr = email_tool.DirectImapSmtpTransport("direct_acc", cfg)
+        fake_imap = MagicMock()
+        fake_imap.sock = MagicMock()
+        fake_imap.sock.gettimeout.return_value = 30.0
+        fake_imap.uid.side_effect = [
+            ("OK", [b""]),   # Pass 1: SINCE 30d TEXT "cliente test" -> vuoto
+            ("OK", [b""]),   # Pass 2: OR SUBJECT "cliente test" FROM "cliente test" -> vuoto
+            ("OK", [b""]),   # Pass 3: SINCE 180d TEXT "cliente test" -> vuoto
+        ]
+        with patch.object(tr, "_open_imap", return_value=(fake_imap, cfg)), \
+             patch.object(tr, "_close_imap"), \
+             patch.object(email_tool, "select_folder", return_value="INBOX"):
+            folder, msgs = tr.search(folder="INBOX", query="TEXT cliente test", limit=5)
+
+        self.assertEqual(folder, "INBOX")
+        self.assertEqual(msgs, [])
+        self.assertEqual(fake_imap.uid.call_count, 3)
+        self.assertEqual(fake_imap.uid.call_args_list[0][0][4:], ("TEXT", '"cliente test"'))
+        self.assertEqual(
+            fake_imap.uid.call_args_list[1][0],
+            ("SEARCH", None, "OR", "SUBJECT", '"cliente test"', "FROM", '"cliente test"'),
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

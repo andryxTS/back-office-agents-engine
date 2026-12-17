@@ -10,8 +10,8 @@ Comandi CLI:
   chats       Elenca le chat recenti o filtra per --query
   transcript  Estrae il transcript di una chat (--today | --days N | --since YYYY-MM-DD | --export-audio DIR)
   search      Cerca testo nei messaggi di una chat o delle chat recenti
-  draft       Prepara una bozza sicura su WhatsApp Web senza mai inviare
-  send        Invia un messaggio (richiede --confirm-send o invio diretto abilitato)
+  draft       Prepara una bozza sicura su WhatsApp Web senza mai inviare (supporta testo e/o allegati --file/--files)
+  send        Invia un messaggio/allegati (richiede --confirm-send o invio diretto abilitato)
   dispatch    Comando unico 1-call: legge send_policy.json, invia se diretto+inequivocabile o prepara bozza
 """
 
@@ -647,12 +647,56 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0 if rc == 0 and res.get("ok") else 1
 
 
-def cmd_draft(args: argparse.Namespace) -> int:
-    """Prepara una bozza WhatsApp Web in ChromeBackOffice (:9223) senza MAI inviarla (Safe Drafts)."""
-    port = args.port
+def _collect_files(args: argparse.Namespace) -> Tuple[List[str], Optional[str]]:
+    """Raccoglie, risolve (inclusi URI work:///nas:///user:///runtime://) e valida gli allegati locali."""
+    raw_list: List[str] = []
+    if getattr(args, "file", None):
+        raw_list.extend(args.file)
+    if getattr(args, "files", None):
+        raw_list.extend(args.files)
+    resolved: List[str] = []
+    for raw in raw_list:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        try:
+            p = str(workspace_paths.resolve_uri(s).resolve())
+        except (workspace_paths.LocalMountUnavailableError, ValueError) as exc:
+            return [], str(exc)
+        except Exception:
+            p = os.path.abspath(os.path.expanduser(s))
+        if not os.path.isfile(p):
+            return [], f"File allegato non trovato: {p}"
+        resolved.append(p)
+    return resolved, None
+
+
+def _build_files_meta(files: List[str]) -> List[Dict[str, Any]]:
+    """Costruisce i metadati serializzabili (nome, percorso, dimensione) degli allegati."""
+    meta: List[Dict[str, Any]] = []
+    for fpath in files:
+        try:
+            size = os.path.getsize(fpath)
+        except OSError:
+            size = 0
+        meta.append({"name": os.path.basename(fpath), "path": fpath, "size": size})
+    return meta
+
+
+def _resolve_outbound_inputs(
+    args: argparse.Namespace,
+    include_sent_flag: bool = False,
+) -> Optional[Tuple[str, List[str]]]:
+    """Valida destinatario, testo (--text/--text-file) e allegati (--file/--files) per draft/send/dispatch."""
+    def _fail(msg: str) -> None:
+        payload: Dict[str, Any] = {"ok": False, "error": msg}
+        if include_sent_flag:
+            payload["sent"] = False
+        print_json(payload)
+
     if not args.chat and not args.chat_id and not args.phone:
-        print_json({"ok": False, "error": "Specifica --chat, --chat-id oppure --phone."})
-        return 1
+        _fail("Specifica --chat, --chat-id oppure --phone.")
+        return None
 
     text_val = args.text or ""
     if args.text_file:
@@ -660,47 +704,105 @@ def cmd_draft(args: argparse.Namespace) -> int:
             with open(args.text_file, "r", encoding="utf-8") as fh:
                 text_val = fh.read()
         except OSError as exc:
-            print_json({"ok": False, "error": f"Impossibile leggere --text-file: {exc}"})
-            return 1
-    if not str(text_val).strip():
-        print_json({"ok": False, "error": "Specifica --text oppure --text-file con il testo della bozza."})
-        return 1
+            _fail(f"Impossibile leggere --text-file: {exc}")
+            return None
 
+    files, file_err = _collect_files(args)
+    if file_err:
+        _fail(file_err)
+        return None
+
+    if not str(text_val).strip() and not files:
+        _fail("Specifica --text/--text-file oppure almeno un --file.")
+        return None
+
+    # Evita di digitare spazi bianchi come didascalia quando si inviano solo allegati.
+    if files and not str(text_val).strip():
+        text_val = ""
+
+    return text_val, files
+
+
+def _build_outbound_cdp_config(
+    cdp_action: str,
+    args: argparse.Namespace,
+    text_val: str,
+    files: List[str],
+    guard_ambiguous: Optional[bool] = None,
+) -> Tuple[Dict[str, Any], int]:
+    """Costruisce payload CDP e timeout scalato per draft/send/dispatch."""
+    cfg: Dict[str, Any] = {
+        "action": cdp_action,
+        "port": args.port,
+        "chat": args.chat,
+        "chatId": args.chat_id,
+        "phone": args.phone,
+        "text": text_val,
+        "files": files,
+        "filesMeta": _build_files_meta(files),
+        "asMedia": bool(getattr(args, "as_media", False)),
+    }
+    if guard_ambiguous is not None:
+        cfg["guardAmbiguousRecipient"] = guard_ambiguous
+    cdp_timeout = max(60, 45 + 30 * len(files)) if (cdp_action == "send" and files) else 45
+    return cfg, cdp_timeout
+
+
+def _execute_outbound_cdp(
+    port: int,
+    cdp_cfg: Dict[str, Any],
+    timeout: int,
+    allow_show: bool = False,
+    dock: bool = False,
+    track_window_shown: bool = False,
+) -> Tuple[int, Dict[str, Any]]:
+    """Esegue whatsapp_cdp.cjs su ChromeBackOffice gestendo headless/hidden, --show e idle-stop."""
     was_running = is_cdp_running(port)
-    ensure_chrome_hidden(port, prefer_headless=not bool(args.show))
+    ensure_chrome_hidden(port, prefer_headless=not allow_show)
     cancel_chrome_idle_stop(port)
 
     rc = 1
     res: Dict[str, Any] = {}
     try:
-        rc, res = run_node_cdp(
-            {
-                "action": "draft",
-                "port": port,
-                "chat": args.chat,
-                "chatId": args.chat_id,
-                "phone": args.phone,
-                "text": text_val,
-            },
-            timeout=45,
-        )
-        if args.show:
+        rc, res = run_node_cdp(cdp_cfg, timeout=timeout)
+        if allow_show:
             show_args = ["show", "--port", str(port), "--url", WHATSAPP_URL]
-            if getattr(args, "dock", False):
+            if dock:
                 show_args.append("--dock")
             show_rc, show_res = run_chrome_tool(show_args, timeout=15)
             res["window_shown"] = show_rc == 0
             res["show_details"] = show_res
-        else:
+        elif track_window_shown:
             res["window_shown"] = False
     finally:
-        if not args.show:
+        if not allow_show:
             enforce_chrome_hidden(
                 port,
                 only_if_offscreen=was_running,
                 idle_stop_minutes=IDLE_STOP_MINUTES,
                 armed_by="whatsapp_tool",
             )
+    return rc, res
+
+
+def cmd_draft(args: argparse.Namespace) -> int:
+    """Prepara una bozza WhatsApp Web in ChromeBackOffice (:9223) senza MAI inviarla (Safe Drafts)."""
+    port = args.port
+    resolved_in = _resolve_outbound_inputs(args, include_sent_flag=False)
+    if resolved_in is None:
+        return 1
+    text_val, files = resolved_in
+
+    show_win = bool(getattr(args, "show", False))
+    cdp_cfg, cdp_timeout = _build_outbound_cdp_config("draft", args, text_val, files)
+    rc, res = _execute_outbound_cdp(
+        port,
+        cdp_cfg,
+        timeout=cdp_timeout,
+        allow_show=show_win,
+        dock=bool(getattr(args, "dock", False)),
+        track_window_shown=True,
+    )
 
     res["sent"] = False
     pol = _check_whatsapp_send_policy()
@@ -764,68 +866,37 @@ def _maybe_record_whatsapp_prompt(pol: Dict[str, Any], no_record_prompt: bool = 
 
 
 def cmd_send(args: argparse.Namespace) -> int:
-    """Invia un messaggio WhatsApp Web in ChromeBackOffice (:9223) nel rispetto di send_policy.json."""
+    """Invia un messaggio o allegati WhatsApp Web in ChromeBackOffice (:9223) nel rispetto di send_policy.json."""
     port = args.port
-    if not args.chat and not args.chat_id and not args.phone:
-        print_json({"ok": False, "sent": False, "error": "Specifica --chat, --chat-id oppure --phone."})
+    resolved_in = _resolve_outbound_inputs(args, include_sent_flag=True)
+    if resolved_in is None:
         return 1
-
-    text_val = args.text or ""
-    if args.text_file:
-        try:
-            with open(args.text_file, "r", encoding="utf-8") as fh:
-                text_val = fh.read()
-        except OSError as exc:
-            print_json({"ok": False, "sent": False, "error": f"Impossibile leggere --text-file: {exc}"})
-            return 1
-    if not str(text_val).strip():
-        print_json({"ok": False, "sent": False, "error": "Specifica --text oppure --text-file con il testo del messaggio."})
-        return 1
+    text_val, files = resolved_in
 
     confirm_send = bool(getattr(args, "confirm_send", False))
     pol = _check_whatsapp_send_policy()
     if pol.get("require_confirmation", True) and not confirm_send:
-        print_json(
-            {
-                "ok": False,
-                "sent": False,
-                "blocked_by": "send_policy_guardrail",
-                "require_confirmation": True,
-                "error": (
-                    "Conferma invio richiesta per WhatsApp (Safe Drafts attivo). "
-                    "Prepara prima una bozza con `draft` oppure passa `--confirm-send` dopo conferma esplicita dell'utente."
-                ),
-            }
-        )
+        blocked_payload: Dict[str, Any] = {
+            "ok": False,
+            "sent": False,
+            "blocked_by": "send_policy_guardrail",
+            "require_confirmation": True,
+            "error": (
+                "Conferma invio richiesta per WhatsApp (Safe Drafts attivo). "
+                "Prepara prima una bozza con `draft` oppure passa `--confirm-send` dopo conferma esplicita dell'utente."
+            ),
+        }
+        if files:
+            blocked_payload["files"] = _build_files_meta(files)
+            blocked_payload["files_count"] = len(files)
+        print_json(blocked_payload)
         return 2
 
-    was_running = is_cdp_running(port)
-    ensure_chrome_hidden(port)
-    cancel_chrome_idle_stop(port)
-
     guard_ambiguous = bool(not confirm_send and not args.chat_id and not args.phone)
-    rc = 1
-    res: Dict[str, Any] = {}
-    try:
-        rc, res = run_node_cdp(
-            {
-                "action": "send",
-                "port": port,
-                "chat": args.chat,
-                "chatId": args.chat_id,
-                "phone": args.phone,
-                "text": text_val,
-                "guardAmbiguousRecipient": guard_ambiguous,
-            },
-            timeout=45,
-        )
-    finally:
-        enforce_chrome_hidden(
-            port,
-            only_if_offscreen=was_running,
-            idle_stop_minutes=IDLE_STOP_MINUTES,
-            armed_by="whatsapp_tool",
-        )
+    cdp_cfg, cdp_timeout = _build_outbound_cdp_config(
+        "send", args, text_val, files, guard_ambiguous=guard_ambiguous
+    )
+    rc, res = _execute_outbound_cdp(port, cdp_cfg, timeout=cdp_timeout, allow_show=False)
 
     if res.get("blocked_reason") == "ambiguous_recipient":
         res["sent"] = False
@@ -854,21 +925,10 @@ def cmd_send(args: argparse.Namespace) -> int:
 def cmd_dispatch(args: argparse.Namespace) -> int:
     """Comando unico 1-call: legge send_policy.json, invia se consentito e inequivocabile oppure prepara bozza."""
     port = args.port
-    if not args.chat and not args.chat_id and not args.phone:
-        print_json({"ok": False, "sent": False, "error": "Specifica --chat, --chat-id oppure --phone."})
+    resolved_in = _resolve_outbound_inputs(args, include_sent_flag=True)
+    if resolved_in is None:
         return 1
-
-    text_val = args.text or ""
-    if args.text_file:
-        try:
-            with open(args.text_file, "r", encoding="utf-8") as fh:
-                text_val = fh.read()
-        except OSError as exc:
-            print_json({"ok": False, "sent": False, "error": f"Impossibile leggere --text-file: {exc}"})
-            return 1
-    if not str(text_val).strip():
-        print_json({"ok": False, "sent": False, "error": "Specifica --text oppure --text-file con il testo del messaggio."})
-        return 1
+    text_val, files = resolved_in
 
     confirm_send = bool(getattr(args, "confirm_send", False))
     show_win = bool(getattr(args, "show", False))
@@ -883,42 +943,17 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         cdp_action = "send"
         guard_ambiguous = bool(not args.chat_id and not args.phone)
 
-    was_running = is_cdp_running(port)
-    ensure_chrome_hidden(port, prefer_headless=not (cdp_action == "draft" and show_win))
-    cancel_chrome_idle_stop(port)
-
-    rc = 1
-    res: Dict[str, Any] = {}
-    try:
-        rc, res = run_node_cdp(
-            {
-                "action": cdp_action,
-                "port": port,
-                "chat": args.chat,
-                "chatId": args.chat_id,
-                "phone": args.phone,
-                "text": text_val,
-                "guardAmbiguousRecipient": guard_ambiguous,
-            },
-            timeout=45,
-        )
-        if cdp_action == "draft" and show_win:
-            show_args = ["show", "--port", str(port), "--url", WHATSAPP_URL]
-            if getattr(args, "dock", False):
-                show_args.append("--dock")
-            show_rc, show_res = run_chrome_tool(show_args, timeout=15)
-            res["window_shown"] = show_rc == 0
-            res["show_details"] = show_res
-        elif cdp_action == "draft":
-            res["window_shown"] = False
-    finally:
-        if not (cdp_action == "draft" and show_win):
-            enforce_chrome_hidden(
-                port,
-                only_if_offscreen=was_running,
-                idle_stop_minutes=IDLE_STOP_MINUTES,
-                armed_by="whatsapp_tool",
-            )
+    cdp_cfg, cdp_timeout = _build_outbound_cdp_config(
+        cdp_action, args, text_val, files, guard_ambiguous=guard_ambiguous
+    )
+    rc, res = _execute_outbound_cdp(
+        port,
+        cdp_cfg,
+        timeout=cdp_timeout,
+        allow_show=(cdp_action == "draft" and show_win),
+        dock=bool(getattr(args, "dock", False)),
+        track_window_shown=(cdp_action == "draft"),
+    )
 
     if not res.get("logged_in"):
         res["send_policy"] = _format_send_policy_payload(pol)
@@ -952,6 +987,26 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         res["send_policy"] = _format_send_policy_payload(pol)
     print_json(res)
     return 0 if rc == 0 and res.get("ok") else 1
+
+
+def _add_outbound_common_args(
+    subparser: argparse.ArgumentParser,
+    text_help: str,
+    text_file_help: str,
+) -> None:
+    """Registra i flag comuni (destinatario, testo e allegati) per draft, send e dispatch."""
+    subparser.add_argument("--chat", type=str, default=None, help="Nome o parte del nome contatto/gruppo.")
+    subparser.add_argument("--chat-id", type=str, default=None, help="ID chat esatto (@lid, @c.us, @g.us).")
+    subparser.add_argument("--phone", type=str, default=None, help="Numero di telefono destinatario (es. 39335...).")
+    subparser.add_argument("--text", type=str, default=None, help=text_help)
+    subparser.add_argument("--text-file", type=str, default=None, help=text_file_help)
+    subparser.add_argument("--file", action="append", default=None, help="Percorso file da allegare (ripetibile).")
+    subparser.add_argument("--files", nargs="+", default=None, help="Lista di percorsi file da allegare.")
+    subparser.add_argument(
+        "--as-media",
+        action="store_true",
+        help="Allega immagini/video come media anziché Documento.",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1035,11 +1090,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_se.set_defaults(func=cmd_search)
 
     p_dr = sub.add_parser("draft", help="Prepara una bozza WhatsApp Web su ChromeBackOffice (:9223) senza inviarla.")
-    p_dr.add_argument("--chat", type=str, default=None, help="Nome o parte del nome contatto/gruppo.")
-    p_dr.add_argument("--chat-id", type=str, default=None, help="ID chat esatto (@lid, @c.us, @g.us).")
-    p_dr.add_argument("--phone", type=str, default=None, help="Numero di telefono destinatario (es. 39335...).")
-    p_dr.add_argument("--text", type=str, default=None, help="Testo della bozza da precompilare.")
-    p_dr.add_argument("--text-file", type=str, default=None, help="Percorso file UTF-8 contenente il testo della bozza.")
+    _add_outbound_common_args(
+        p_dr,
+        text_help="Testo della bozza da precompilare.",
+        text_file_help="Percorso file UTF-8 contenente il testo della bozza.",
+    )
     p_dr.add_argument(
         "--show",
         action="store_true",
@@ -1049,23 +1104,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_dr.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_dr.set_defaults(func=cmd_draft)
 
-    p_sd = sub.add_parser("send", help="Invia un messaggio WhatsApp Web su ChromeBackOffice (:9223) (richiede --confirm-send o invio diretto abilitato).")
-    p_sd.add_argument("--chat", type=str, default=None, help="Nome o parte del nome contatto/gruppo.")
-    p_sd.add_argument("--chat-id", type=str, default=None, help="ID chat esatto (@lid, @c.us, @g.us).")
-    p_sd.add_argument("--phone", type=str, default=None, help="Numero di telefono destinatario (es. 39335...).")
-    p_sd.add_argument("--text", type=str, default=None, help="Testo del messaggio da inviare.")
-    p_sd.add_argument("--text-file", type=str, default=None, help="Percorso file UTF-8 contenente il testo del messaggio.")
+    p_sd = sub.add_parser("send", help="Invia un messaggio o allegati WhatsApp Web su ChromeBackOffice (:9223) (richiede --confirm-send o invio diretto abilitato).")
+    _add_outbound_common_args(
+        p_sd,
+        text_help="Testo del messaggio da inviare.",
+        text_file_help="Percorso file UTF-8 contenente il testo del messaggio.",
+    )
     p_sd.add_argument("--confirm-send", action="store_true", help="Conferma esplicita dell'utente per invio reale.")
     p_sd.add_argument("--no-record-prompt", action="store_true", help="Non registrare automaticamente il promemoria invio diretto.")
     p_sd.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_sd.set_defaults(func=cmd_send)
 
     p_dp = sub.add_parser("dispatch", help="Comando unico 1-call: rispetta send_policy.json e guardrail nomi parziali (invia o prepara bozza).")
-    p_dp.add_argument("--chat", type=str, default=None, help="Nome o parte del nome contatto/gruppo.")
-    p_dp.add_argument("--chat-id", type=str, default=None, help="ID chat esatto (@lid, @c.us, @g.us).")
-    p_dp.add_argument("--phone", type=str, default=None, help="Numero di telefono destinatario (es. 39335...).")
-    p_dp.add_argument("--text", type=str, default=None, help="Testo del messaggio.")
-    p_dp.add_argument("--text-file", type=str, default=None, help="Percorso file UTF-8 contenente il testo del messaggio.")
+    _add_outbound_common_args(
+        p_dp,
+        text_help="Testo del messaggio.",
+        text_file_help="Percorso file UTF-8 contenente il testo del messaggio.",
+    )
     p_dp.add_argument("--confirm-send", action="store_true", help="Conferma esplicita dell'utente per invio reale.")
     p_dp.add_argument("--show", action="store_true", help="Mostra finestra se viene preparata una bozza (solo su richiesta utente).")
     p_dp.add_argument("--dock", action="store_true", help="Affianca con Antigravity Dock (con --show).")

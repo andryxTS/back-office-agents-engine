@@ -77,4 +77,4 @@ Quando una chat contiene messaggi vocali (`ptt`) o file audio (`audio`) — **tr
 
 - **`Nessuna chat trovata per "..."`**: lancia `python tools/telegram_web_tool.py chats --query "<parte_del_nome>"` per verificare il titolo esatto, l'`@username` o il `peerId` da passare con `--chat-id`.
 - **Chat con molti messaggi (> 40 pagine)**: aumenta `--max-pages` (es. `--max-pages 100`) e imposta `--limit 0` per disabilitare il cap predefinito di 500 messaggi.
-- **Tab `web.telegram.org` non loggata o Playwright mancante**: verifica che `C:\Users\info\.antigravity-tools\node_modules\playwright` esista e controlla `python tools/chrome_backoffice.py status`.
+- **Tab `web.telegram.org` non loggata o Playwright mancante**: verifica che `%USERPROFILE%\.antigravity-tools\node_modules\playwright` esista e controlla `python tools/chrome_backoffice.py status`.

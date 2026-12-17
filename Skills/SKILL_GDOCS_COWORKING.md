@@ -17,8 +17,8 @@ Questa skill definisce il flusso operativo per consentire all'agente di lavorare
 
 Per tutte le operazioni di lettura, scrittura, formattazione, tabelle, immagini, commenti, esportazione e sincronizzazione Markdown su **Google Docs**, **NON duplicare comandi né logiche proprietarie**:
 
-> 👉 **Fai riferimento esclusivo al plugin ufficiale**: [Skill `gdocs`](file:///C:/Users/info/.gemini/config/plugins/gdocs/skills/gdocs/SKILL.md)  
-> CLI Tool: `C:\Users\info\.gemini\config\plugins\gdocs\skills\gdocs\scripts\gdocs.cmd` (o `$GDOCS` in PATH)
+> 👉 **Fai riferimento esclusivo al plugin ufficiale**: Skill `gdocs` (`%USERPROFILE%\.gemini\config\plugins\gdocs\skills\gdocs\SKILL.md`)  
+> CLI Tool: `%USERPROFILE%\.gemini\config\plugins\gdocs\skills\gdocs\scripts\gdocs.cmd` (o `$GDOCS` in PATH)
 
 ### Principali capacità delegate al plugin:
 - **Lettura & Info**: `gdocs readonly read <docId>`, `gdocs readonly info <docId>`

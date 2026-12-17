@@ -231,12 +231,13 @@ python email_tool.py test azienda_mail
 ```
 
 ### 🔍 3. Ricerca Messaggi Email (`search`)
-Esegue ricerca IMAP per UID con `CHARSET UTF-8` (e fallback automatico su server legacy):
+Esegue ricerca IMAP per UID con `CHARSET UTF-8` (e fallback automatico su server legacy; in PowerShell 5.1 per frasi con spazi usa `--query "Mario Rossi"` o `--query "TEXT Mario Rossi"` evitando `'KEY "a b"'` che spezza gli argomenti):
 ```powershell
 # Ultime email non lette
 python email_tool.py search azienda_mail --query "UNSEEN" [--limit 10] [--folder "INBOX"]
 
-# Ricerca per mittente / oggetto / data
+# Frase con spazi o mittente / oggetto / data (PowerShell 5.1 safe)
+python email_tool.py search azienda_mail --query "TEXT Mario Rossi" --limit 5
 python email_tool.py search azienda_mail --query 'FROM "info@cliente.it"' --limit 5
 python email_tool.py search azienda_mail --query 'SUBJECT "preventivo" SINCE 01-Nov-2026'
 
