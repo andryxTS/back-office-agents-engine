@@ -1776,6 +1776,145 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         fix2 = wa.ensure_watcher_project_config(user_root=fake_usr, engine_root=fake_eng, projects_dir=pdir, dry_run=False)
         self.assertTrue(fix2["ok"] and not fix2["changed"])
 
+    def test_auto_optimizer_no_premature_delete_on_log_mtime(self):
+        """Writing OTTIMIZZAZIONI_APPLICATE.md must NOT trigger premature completion/delete before push/publish."""
+        import threading as _th
+        import time as _tm
+        from unittest import mock
+
+        fake_engine = self.user_root.parent / "fake_engine_race"
+        log_file = fake_engine / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text("# Diario\n", encoding="utf-8")
+
+        ev_id, _ = self.store.record_event(
+            source="auto_optimizer",
+            account="maintainer",
+            external_id="sys004_blocked:race_test_prop",
+            title="Ottimizzazione: approvazione richiesta (PROP-99)",
+            action="notify_only",
+            rule_id="sys004_blocked",
+            status="unread",
+            wakeup_status="completed",
+            payload={
+                "source": "auto_optimizer",
+                "bundle_id": "OPT-RACE-001",
+                "proposal_id": "PROP-99",
+                "summary": "Test race condition",
+            },
+        )
+
+        deleted_cids: list[str] = []
+        stop_ev = _th.Event()
+        prompts_seen: list[str] = []
+
+        def _fake_create_conv(prompt, title, model, tags=None, timeout=20):
+            prompts_seen.append(prompt)
+            return {"ok": True, "conversation_id": "cid-race-approve-1"}
+
+        def _fake_sched_delete(**kwargs):
+            deleted_cids.append(str(kwargs.get("target_cid") or ""))
+
+        opt_mod = bw._load_optimizer_engine_module(bw.ENGINE_ROOT)
+        with (
+            mock.patch.object(bw.wakeup_adapter, "has_agentapi_runtime", return_value=True),
+            mock.patch.object(bw.wakeup_adapter, "create_antigravity_conversation", side_effect=_fake_create_conv),
+            mock.patch.object(bw, "_schedule_silent_conversation_delete", side_effect=_fake_sched_delete),
+            mock.patch.object(bw, "_load_optimizer_engine_module", return_value=opt_mod),
+            mock.patch.object(
+                opt_mod,
+                "detect_environment_role",
+                return_value={"role": "maintainer", "can_auto_publish": True, "branch": "main", "clean_tracked_tree": True},
+            ),
+        ):
+            res = bw.handle_optimizer_decision(
+                user_root=self.user_root,
+                store=self.store,
+                data={"event_id": ev_id, "decision": "approve"},
+                stop_ev=stop_ev,
+                engine_root_override=fake_engine,
+            )
+            self.assertTrue(res["ok"], res)
+            # Wait briefly for background thread to enter polling loop
+            _tm.sleep(0.25)
+            # Touch OTTIMIZZAZIONI_APPLICATE.md (simulating log-run BEFORE git commit/push/publish)
+            log_file.write_text("# Diario\n## 2026-12-18 — PROP-99\n", encoding="utf-8")
+            _tm.sleep(0.35)
+            # Must STILL be running and NOT deleted!
+            ev_mid = self.store.get_event(ev_id)
+            self.assertEqual(ev_mid["payload"]["opt_decision"]["status"], "running")
+            self.assertEqual(deleted_cids, [])
+
+            # Now simulate final record-decision-result after push/publish
+            self.store.update_event_payload(
+                ev_id,
+                {
+                    "opt_decision": {
+                        **ev_mid["payload"]["opt_decision"],
+                        "status": "approved",
+                        "commit_sha": "abc1234",
+                        "published": True,
+                    }
+                },
+            )
+            stop_ev.set()
+            _tm.sleep(0.2)
+
+        # Verify prompt ordering: record-decision-result strictly AFTER git push & publish
+        self.assertEqual(len(prompts_seen), 1)
+        p_txt = prompts_seen[0]
+        self.assertGreater(p_txt.rfind("record-decision-result"), p_txt.find("git push origin main"))
+        self.assertGreater(p_txt.rfind("record-decision-result"), p_txt.find("engine_auto_update.py publish"))
+
+        # Also verify scheduled Maintainer prompt puts mark-analyzed strictly AFTER git push & publish
+        sched_prompts: list[str] = []
+        state_calls = {"n": 0}
+
+        def _fake_load_state(*_a, **_k):
+            state_calls["n"] += 1
+            if state_calls["n"] == 1:
+                return {"last_run_at": "2026-12-15T00:00:00Z"}
+            # Touch log_file on 2nd poll — must NOT complete until last_run_at changes on 3rd poll
+            if state_calls["n"] == 2:
+                log_file.write_text("# Diario\n## scheduled\n", encoding="utf-8")
+                return {"last_run_at": "2026-12-15T00:00:00Z"}
+            return {"last_run_at": "2026-12-18T00:15:00Z"}
+
+        with (
+            mock.patch.object(bw.wakeup_adapter, "has_agentapi_runtime", return_value=True),
+            mock.patch.object(
+                bw.wakeup_adapter,
+                "create_antigravity_conversation",
+                side_effect=lambda prompt, **kw: sched_prompts.append(prompt) or {"ok": True, "conversation_id": "cid-race-sched-1"},
+            ),
+            mock.patch.object(bw.wakeup_adapter, "cleanup_memory_digest_conversations", return_value={"ok": True}),
+            mock.patch.object(bw, "_schedule_silent_conversation_delete"),
+            mock.patch.object(bw, "_load_optimizer_engine_module", return_value=opt_mod),
+            mock.patch.object(
+                opt_mod,
+                "probe_pending_work",
+                return_value={
+                    "should_run": True,
+                    "environment": {"role": "maintainer", "can_auto_publish": True, "branch": "main", "clean_tracked_tree": True},
+                },
+            ),
+            mock.patch.object(opt_mod, "load_optimizer_state", side_effect=_fake_load_state),
+            mock.patch.object(bw.time, "sleep", return_value=None),
+        ):
+            r_sched = bw.run_auto_optimizer_batch(
+                user_root=self.user_root,
+                rules_cfg={"auto_optimizer": {"enabled": True, "interval_days": 3}},
+                dry_run=False,
+                force=True,
+                check_inbox=False,
+            )
+            self.assertTrue(r_sched["ok"], r_sched)
+            self.assertGreaterEqual(state_calls["n"], 3)
+            self.assertEqual(len(sched_prompts), 1)
+            sp_txt = sched_prompts[0]
+            self.assertGreater(sp_txt.rfind("mark-analyzed"), sp_txt.find("git push origin main"))
+            self.assertGreater(sp_txt.rfind("mark-analyzed"), sp_txt.find("engine_auto_update.py publish"))
+
 
 if __name__ == "__main__":
     unittest.main()

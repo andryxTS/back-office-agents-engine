@@ -2721,14 +2721,17 @@ def run_auto_optimizer_batch(
             "anche su `docs_sidecar.py`, `backoffice_watcher.py`, `server.mjs`, `tools/*`, `.agents/plugins/*` — purché non distruttivi e con test verdi. "
             "Verifica con `py_compile`/`node --check` e SOLO gli unit test pertinenti ai file toccati (VIETATO lanciare l'intera test suite del repo), "
             "registra con `optimizer_engine.py log-run --trigger watcher_auto ...`, fai `ack` solo dei bundle senza proposte bloccate, "
-            "aggiorna `mark-analyzed`, fai commit atomico `chore(auto-opt): ...` + `git push origin main` "
+            "fai commit atomico `chore(auto-opt): ...` (includendo `Manutentore/OTTIMIZZAZIONI_APPLICATE.md`) + `git push origin main` "
             "+ `python tools/engine_auto_update.py publish --dry-run --json` -> `publish --json`.\n"
             "   - Corsia Gialla (chiedi approvazione nel Centro Notifiche SOLO quando serve davvero): cambio architetturale, sostituzione di un algoritmo core, "
             "operazione potenzialmente distruttiva (es. modifica/sintesi di `AGENTS.md`, eliminazione file o rimozione consistente di codice/regole, modifiche a Vault `tools/credentials_manager.py`, "
             "`tools/engine_auto_update.py`, `installer/`, `remote_support_worker/`), `is_large_patch` / `is_destructive_patch`, oppure test fallito. "
             "NON auto-applicare; annota in `log-run --blocked ...`, lascia il bundle `pending` e avvisa il Manutentore con "
             "`optimizer_engine.py notify-blocked --title \"...\" --body \"...\" --problem \"<qual è il problema in 1-2 frasi chiare>\" --fix \"<come è stato pensato il fix in 1-2 frasi chiare>\" --reason \"<perché serve approvazione>\" --bundle-id \"<bundle_id>\" --proposal-id \"<PROP-XX>\" --json`.\n"
-            f"4. {silence_rule}"
+            "4. COME ULTIMISSIMO COMANDO (SOLO dopo aver completato `git push origin main` + `publish --json` e/o eventuali `notify-blocked`): "
+            "esegui `python \"Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_engine.py\" mark-analyzed --json` "
+            "(è il segnale finale che il ciclo è concluso per il watcher).\n"
+            f"5. {silence_rule}"
         )
     else:
         prompt = (
@@ -2757,8 +2760,6 @@ def run_auto_optimizer_batch(
     cid = str(res.get("conversation_id") or "").strip()
     before_state = opt_mod.load_optimizer_state(user_root, engine_root=engine_root)
     before_last_run = before_state.get("last_run_at")
-    log_file = engine_root / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"
-    before_log_mtime = log_file.stat().st_mtime if log_file.is_file() else 0.0
 
     deadline = time.time() + 900.0
     completed = False
@@ -2767,8 +2768,7 @@ def run_auto_optimizer_batch(
             break
         cur_state = opt_mod.load_optimizer_state(user_root, engine_root=engine_root)
         cur_last_run = cur_state.get("last_run_at")
-        cur_log_mtime = log_file.stat().st_mtime if log_file.is_file() else 0.0
-        if (cur_last_run and cur_last_run != before_last_run) or (cur_log_mtime > before_log_mtime):
+        if cur_last_run and cur_last_run != before_last_run:
             completed = True
             break
         if stop_ev is not None:
@@ -2809,8 +2809,8 @@ def run_auto_optimizer_batch(
             stop_ev=stop_ev,
             logger=logger,
             label="auto_optimizer",
-            delay_sec=4.0,
-            retry_delay_sec=4.0,
+            delay_sec=10.0,
+            retry_delay_sec=5.0,
         )
 
     if logger:
@@ -3078,12 +3078,12 @@ def handle_optimizer_decision(
             f"3. Verifica con `python -m py_compile` / `node --check` sui file toccati e lancia SOLO gli unit test pertinenti ai file modificati (VIETATO lanciare l'intera test suite del repo).\n"
             f"4. Se un test fallisce: annulla le modifiche (`git checkout -- <file>`) e registra l'errore con:\n"
             f"   `{opt_cli} record-decision-result --event-id {ev_id} --status error --bundle-id \"{bundle_id}\" --proposal-id \"{proposal_id}\" --message \"<motivo breve>\" --json`\n"
-            f"5. Se i test passano:\n"
-            f"   - Aggiorna il diario con `{opt_cli} log-run --trigger manual --summary \"Approvata {proposal_id or 'proposta'} da Centro Notifiche\" --applied \"{proposal_id or ev.get('title')}\" --bundles \"{bundle_id}\" --tests \"OK\" --commit \"<sha>\" --published --json`.\n"
-            f"   - Se non restano altre proposte bloccate nel bundle `{bundle_id}`, marca il bundle con `python tools/engine_proposals_inbox.py ack \"{bundle_id}\" --status processed --notes \"Approvata {proposal_id} da Centro Notifiche\" --json`.\n"
-            f"   - Commit atomico su `main` (`git add <file_toccati> Manutentore/OTTIMIZZAZIONI_APPLICATE.md`, `git commit -m \"chore(auto-opt): approvata {proposal_id or 'proposta'}\"`, `git push origin main`) + release `SYS-005` (`python tools/engine_auto_update.py publish --dry-run --json` -> `publish --json`).\n"
-            f"   - Chiudi registrando l'esito nel Centro Notifiche:\n"
-            f"     `{opt_cli} record-decision-result --event-id {ev_id} --status approved --commit \"<sha>\" --published --bundle-id \"{bundle_id}\" --proposal-id \"{proposal_id}\" --message \"Approvata, testata e pubblicata su main/release.\" --json`\n"
+            f"5. Se i test passano, esegui IN QUESTO ORDINE ESATTO:\n"
+            f"   a) Aggiorna il diario con `{opt_cli} log-run --trigger manual --summary \"Approvata {proposal_id or 'proposta'} da Centro Notifiche\" --applied \"{proposal_id or ev.get('title')}\" --bundles \"{bundle_id}\" --tests \"OK\" --published --json`.\n"
+            f"   b) Se non restano altre proposte bloccate nel bundle `{bundle_id}`, marca il bundle con `python tools/engine_proposals_inbox.py ack \"{bundle_id}\" --status processed --notes \"Approvata {proposal_id} da Centro Notifiche\" --json`.\n"
+            f"   c) Commit atomico su `main` (`git add <file_toccati> Manutentore/OTTIMIZZAZIONI_APPLICATE.md`, `git commit -m \"chore(auto-opt): approvata {proposal_id or 'proposta'}\"`, `git push origin main`), ricava `<sha>` con `git rev-parse --short HEAD` e pubblica la release `SYS-005` (`python tools/engine_auto_update.py publish --dry-run --json` -> `publish --json`).\n"
+            f"   d) COME ULTIMISSIMO COMANDO (SOLO dopo che `git push` e `publish` sono andati a buon fine; è il segnale di completamento per il watcher), registra l'esito nel Centro Notifiche:\n"
+            f"      `{opt_cli} record-decision-result --event-id {ev_id} --status approved --commit \"<sha>\" --published --bundle-id \"{bundle_id}\" --proposal-id \"{proposal_id}\" --message \"Approvata, testata e pubblicata su main/release.\" --json`\n"
             f"6. {silence_rule}"
         )
         res = wakeup_adapter.create_antigravity_conversation(
@@ -3115,8 +3115,6 @@ def handle_optimizer_decision(
             {"opt_decision": {**opt_decision, "conversation_id": cid, "updated_at": opt_mod.now_iso()}},
         )
 
-        log_file = engine_root / "Manutentore" / "OTTIMIZZAZIONI_APPLICATE.md"
-        before_log_mtime = log_file.stat().st_mtime if log_file.is_file() else 0.0
         deadline = time.time() + 900.0
         finished = False
         while time.time() < deadline:
@@ -3127,28 +3125,6 @@ def handle_optimizer_decision(
             cur_dec = ((cur_ev or {}).get("payload") or {}).get("opt_decision") if isinstance(cur_ev, dict) else None
             cur_st = str((cur_dec or {}).get("status") or "").lower()
             if cur_st in ("approved", "error", "rejected"):
-                finished = True
-                break
-            cur_log_mtime = log_file.stat().st_mtime if log_file.is_file() else 0.0
-            if cur_log_mtime > before_log_mtime:
-                done_iso = opt_mod.now_iso()
-                store.update_event_payload(
-                    ev_id,
-                    {
-                        "opt_decision": {
-                            **opt_decision,
-                            "conversation_id": cid,
-                            "status": "approved",
-                            "updated_at": done_iso,
-                            "completed_at": done_iso,
-                            "message": f"Proposta {proposal_id or ''} applicata e registrata nel diario.".replace("  ", " ").strip(),
-                        }
-                    },
-                )
-                try:
-                    opt_mod.remove_sys004_bacheca_entries(user_root, [proposal_id, bundle_id])
-                except Exception:
-                    pass
                 finished = True
                 break
             if stop_ev is not None:
@@ -3180,8 +3156,8 @@ def handle_optimizer_decision(
                 stop_ev=stop_ev,
                 logger=logger,
                 label="auto_optimizer_approve",
-                delay_sec=4.0,
-                retry_delay_sec=4.0,
+                delay_sec=10.0,
+                retry_delay_sec=5.0,
             )
 
     threading.Thread(target=_bg_apply, daemon=True, name=f"opt-approve-{ev_id}").start()

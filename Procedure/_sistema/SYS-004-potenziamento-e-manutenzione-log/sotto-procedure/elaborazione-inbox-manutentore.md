@@ -63,11 +63,11 @@ python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_en
    - Verifica sempre: `python -m py_compile` sui `.py` toccati, `node --check` sui `.js/.cjs/.mjs` toccati, e **solo** gli unit test pertinenti ai file modificati (`python -m unittest ...`, evitando di rilanciare l'intera test suite del repo).
    - Se un test fallisce: annulla quella singola patch (`git checkout -- <file>`) e spostala tra i **bloccati**.
    - Per ogni proposta in **Corsia Gialla** o fallita: **NON auto-pubblicare**; lasciala in lista `--blocked` e chiama **`optimizer_engine.py notify-blocked`** per avvisare proattivamente il Manutentore (Centro Notifiche + Windows Toast + bacheca locale).
-6. **Diario, Ack, Commit, Push & Release (`SYS-005`)**:
-   - Aggiorna il cursore locale con `optimizer_engine.py mark-analyzed --conv-ids "..." --json` (se ci sono chat locali analizzate).
+6. **Diario, Ack, Commit, Push, Release (`SYS-005`) & Chiusura Cursore**:
    - Marca con `engine_proposals_inbox.py ack "<bundle_id>" --status processed --notes "..." --json` i bundle le cui proposte sono state tutte applicate o scartate/già risolte (lascia `pending` i bundle che contengono ancora proposte bloccate in Corsia Gialla).
    - Se ci sono modifiche applicate in Corsia Verde:
      1. Scrivi il riepilogo nel diario con `optimizer_engine.py log-run --trigger <manual|watcher_auto> ...` (includendo `Manutentore/OTTIMIZZAZIONI_APPLICATE.md` nel commit!).
      2. Commit atomico mirato su `main`: `git add <file_modificati> Manutentore/OTTIMIZZAZIONI_APPLICATE.md` → `git commit -m "chore(auto-opt): <sintesi>"` → `git push origin main`.
      3. Pubblica su `release` (`SYS-005`): `python tools/engine_auto_update.py publish --dry-run --json` → `python tools/engine_auto_update.py publish --json`.
    - Se invece **nessuna** modifica è stata applicata (es. tutto già risolto o tutto bloccato): chiama comunque `log-run` per lasciare traccia nel diario e (se tutto risolto) chiudi i bundle con `ack`.
+   - **COME ULTIMISSIMO COMANDO** (solo dopo `git push` + `publish` e/o eventuali `notify-blocked`): aggiorna il cursore locale con `optimizer_engine.py mark-analyzed --json` (eventualmente con `--conv-ids "..."`), che funge da segnale finale di completamento per il Watcher.
