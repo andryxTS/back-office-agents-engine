@@ -1114,6 +1114,69 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         self.assertNotIn({"conversationId": "cid_keep"}, del_bodies)
         self.assertNotIn({"conversationId": "cid_normal"}, del_bodies)
 
+    def test_cleanup_idle_only_skips_running_and_silence_prompt_avoids_empty_turn(self) -> None:
+        import unittest.mock
+        import wakeup_adapter  # type: ignore
+        from sensors.scheduled_task_sensor import _build_agent_task_prompt  # type: ignore
+
+        calls: List[Tuple[str, Dict[str, Any]]] = []
+
+        class _FakeResp:
+            def __init__(self, payload: Dict[str, Any]) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_urlopen(req, timeout=10):
+            url = req.full_url
+            body = json.loads(req.data.decode("utf-8")) if req.data else {}
+            calls.append((url, body))
+            if url.endswith("/ListConversations"):
+                return _FakeResp(
+                    {
+                        "conversations": [
+                            {
+                                "id": "cid_running",
+                                "metadata": {"tags": ["watcher", "silent_worker", "memory_digest"]},
+                                "state": {"runState": "RUN_STATE_RUNNING"},
+                            },
+                            {
+                                "id": "cid_idle",
+                                "metadata": {"tags": ["watcher", "silent_worker", "memory_digest"]},
+                                "state": {"runState": "RUN_STATE_IDLE"},
+                            },
+                        ]
+                    }
+                )
+            return _FakeResp({})
+
+        env_patch = {"ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:49999", "ANTIGRAVITY_CSRF_TOKEN": "tok_test"}
+        with unittest.mock.patch.dict(os.environ, env_patch, clear=False), unittest.mock.patch.object(
+            wakeup_adapter.urllib.request, "urlopen", side_effect=_fake_urlopen
+        ):
+            r1 = wakeup_adapter.cleanup_silent_worker_conversations(keep_id="", idle_only=True)
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["deleted_ids"], ["cid_idle"])
+
+            r2 = wakeup_adapter.cleanup_memory_digest_conversations(keep_id="", idle_only=True)
+            self.assertTrue(r2["ok"])
+            self.assertEqual(r2["deleted_ids"], ["cid_idle"])
+
+        p_task = _build_agent_task_prompt(
+            {"id": "t2", "title": "Verifica", "action_prompt": "Verifica"},
+            "2026-12-17T16:00:00",
+        )
+        self.assertIn("schedule(DurationSeconds=259200, Prompt='idle_cleanup')", p_task)
+        self.assertIn("solo carattere", p_task)
+        self.assertNotIn("termina senza altro testo", p_task)
+
     def test_live_bridge_keeps_proactive_deliverable_ready_after_chat_deleted(self) -> None:
         import live_bridge  # type: ignore
 

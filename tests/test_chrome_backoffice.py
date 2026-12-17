@@ -1,5 +1,6 @@
 import ctypes
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -226,10 +227,13 @@ class TestChromeBackOffice(unittest.TestCase):
             chrome_backoffice, "find_windows_for_pids", return_value=[9999]
         ), patch.object(
             chrome_backoffice, "_apply_win32_show", side_effect=_fake_show
-        ):
+        ), patch.object(
+            chrome_backoffice, "_trigger_dock_best_effort", return_value=False
+        ) as m_dock:
             rc = chrome_backoffice.cmd_show(args)
             self.assertEqual(rc, 0)
             m_open.assert_not_called()
+            m_dock.assert_called_once()
             self.assertEqual(call_order, [("activate", 9223, "T_CS"), ("show", [9999])])
 
         # Anche --target-id deve attivare direttamente senza aprire nuove tab
@@ -243,11 +247,41 @@ class TestChromeBackOffice(unittest.TestCase):
             chrome_backoffice, "find_windows_for_pids", return_value=[9999]
         ), patch.object(
             chrome_backoffice, "_apply_win32_show", side_effect=_fake_show
-        ):
+        ), patch.object(
+            chrome_backoffice, "_trigger_dock_best_effort", return_value=False
+        ) as m_dock:
             rc = chrome_backoffice.cmd_show(args_tid)
             self.assertEqual(rc, 0)
             m_open.assert_not_called()
+            m_dock.assert_called_once()
             self.assertEqual(call_order, [("activate", 9223, "T_DIRECT"), ("show", [9999])])
+
+    def test_trigger_dock_suppressed_under_unittest_and_env(self) -> None:
+        with patch.object(chrome_backoffice.subprocess, "Popen") as m_popen:
+            # 1. Di default sotto unittest, _trigger_dock_best_effort deve essere soppresso
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("BACKOFFICE_ALLOW_DOCK_IN_TESTS", None)
+                os.environ.pop("BACKOFFICE_DISABLE_DOCK_TRIGGER", None)
+                self.assertFalse(chrome_backoffice._trigger_dock_best_effort())
+                m_popen.assert_not_called()
+
+            # 2. Con BACKOFFICE_DISABLE_DOCK_TRIGGER=1 resta soppresso anche se ALLOW=1
+            with patch.dict(
+                os.environ,
+                {"BACKOFFICE_ALLOW_DOCK_IN_TESTS": "1", "BACKOFFICE_DISABLE_DOCK_TRIGGER": "1"},
+                clear=False,
+            ):
+                self.assertFalse(chrome_backoffice._trigger_dock_best_effort())
+                m_popen.assert_not_called()
+
+            # 3. Con opt-in esplicito in test (e Popen mockato), avvia il subprocess
+            with patch.dict(
+                os.environ,
+                {"BACKOFFICE_ALLOW_DOCK_IN_TESTS": "1", "BACKOFFICE_DISABLE_DOCK_TRIGGER": "0"},
+                clear=False,
+            ), patch.object(Path, "is_file", return_value=True):
+                self.assertTrue(chrome_backoffice._trigger_dock_best_effort())
+                m_popen.assert_called_once()
 
     def test_cmd_start_defaults_to_hidden_and_respects_minimized(self) -> None:
         parser = chrome_backoffice.build_parser()

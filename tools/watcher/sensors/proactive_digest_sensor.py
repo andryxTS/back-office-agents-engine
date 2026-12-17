@@ -195,7 +195,7 @@ class ProactiveDigestSensor(BaseSensor):
                     'python tools/watcher/backoffice_watcher.py complete-task --event-id {event_id} --summary "..." --json\n'
                     'SILENZIO NOTIFICA (OBBLIGATORIO): appena complete-task risponde "ok": true, NON scrivere alcuna '
                     "risposta testuale finale di chiusura (che farebbe suonare una doppia notifica desktop da Antigravity). "
-                    "Chiama subito schedule(DurationSeconds=259200, Prompt='idle_cleanup') e termina senza altro testo: "
+                    "Chiama subito schedule(DurationSeconds=259200, Prompt='idle_cleanup') e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni): "
                     "la notifica all'utente la invia già il Centro Notifiche e questa chat di servizio verrà rimossa automaticamente."
                 )
             out.append(
@@ -252,7 +252,7 @@ class ProactiveDigestSensor(BaseSensor):
                                     'python tools/watcher/backoffice_watcher.py complete-task --event-id {event_id} --summary "..." --json\n'
                                     'SILENZIO NOTIFICA (OBBLIGATORIO): appena complete-task risponde "ok": true, NON scrivere alcuna '
                                     "risposta testuale finale di chiusura (che farebbe suonare una doppia notifica desktop da Antigravity). "
-                                    "Chiama subito schedule(DurationSeconds=259200, Prompt='idle_cleanup') e termina senza altro testo: "
+                                    "Chiama subito schedule(DurationSeconds=259200, Prompt='idle_cleanup') e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni): "
                                     "la notifica all'utente la invia già il Centro Notifiche e questa chat di servizio verrà rimossa automaticamente."
                                 )
                             out.append(

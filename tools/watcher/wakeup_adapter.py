@@ -747,6 +747,7 @@ def cleanup_memory_digest_conversations(
     title_prefix: str = "Aggiornamento memoria operativa",
     tag: str = "memory_digest",
     timeout: int = 10,
+    idle_only: bool = False,
 ) -> Dict[str, Any]:
     """
     Elimina le vecchie chat di servizio 'Aggiornamento memoria operativa' tramite
@@ -797,6 +798,10 @@ def cleanup_memory_digest_conversations(
             meta = c.get("metadata") if isinstance(c.get("metadata"), dict) else {}
             ann = c.get("annotations") if isinstance(c.get("annotations"), dict) else {}
             st_obj = c.get("state") if isinstance(c.get("state"), dict) else {}
+            if idle_only:
+                run_st = str(st_obj.get("runState") or "").strip().upper()
+                if run_st in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"):
+                    continue
             title_c = str(ann.get("title") or st_obj.get("summary") or "").strip()
             tags_c = [str(t).strip().lower() for t in ((meta.get("tags") or []) + (ann.get("tags") or []))]
             has_tag = bool(tag and tag.lower() in tags_c)
@@ -865,6 +870,7 @@ def cleanup_silent_worker_conversations(
     keep_id: str = "",
     tag: str = "silent_worker",
     timeout: int = 10,
+    idle_only: bool = False,
 ) -> Dict[str, Any]:
     """
     Elimina le chat di servizio silenziose marcate con `tag` (default `silent_worker`)
@@ -915,6 +921,11 @@ def cleanup_silent_worker_conversations(
                 continue
             meta = c.get("metadata") if isinstance(c.get("metadata"), dict) else {}
             ann = c.get("annotations") if isinstance(c.get("annotations"), dict) else {}
+            st_obj = c.get("state") if isinstance(c.get("state"), dict) else {}
+            if idle_only:
+                run_st = str(st_obj.get("runState") or "").strip().upper()
+                if run_st in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"):
+                    continue
             tags_c = [str(t).strip().lower() for t in ((meta.get("tags") or []) + (ann.get("tags") or []))]
             if clean_tag and clean_tag in tags_c:
                 seen_ids.add(cid)

@@ -183,6 +183,13 @@ def _trigger_dock_best_effort() -> bool:
     Richiama `tools/dock_control.py dock` in modo best-effort, non bloccante e silenzioso.
     Restituisce True se il processo è stato avviato, False in caso di assenza o errore.
     """
+    if os.environ.get("BACKOFFICE_DISABLE_DOCK_TRIGGER", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    if (
+        ("unittest" in sys.modules or "pytest" in sys.modules)
+        and os.environ.get("BACKOFFICE_ALLOW_DOCK_IN_TESTS", "").strip() != "1"
+    ):
+        return False
     try:
         dock_script = Path(__file__).resolve().with_name("dock_control.py")
         if not dock_script.is_file():

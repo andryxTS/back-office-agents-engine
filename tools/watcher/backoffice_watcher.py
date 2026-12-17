@@ -2111,6 +2111,61 @@ def should_run_scheduled_memory_digest(
     return False, ""
 
 
+def _schedule_silent_conversation_delete(
+    target_cid: str,
+    stop_ev: Optional[threading.Event],
+    logger: Optional[logging.Logger],
+    label: str,
+    delay_sec: float = 4.0,
+    retry_delay_sec: float = 4.0,
+    on_deleted: Optional[Callable[[], None]] = None,
+) -> None:
+    """Elimina in background una chat di servizio silenziosa con breve attesa e 1 retry."""
+    clean_cid = str(target_cid or "").strip()
+    if not clean_cid:
+        return
+
+    def _wait(seconds: float) -> bool:
+        if stop_ev is not None:
+            return bool(stop_ev.wait(seconds))
+        time.sleep(seconds)
+        return False
+
+    def _worker() -> None:
+        try:
+            if _wait(delay_sec):
+                return
+            del_res = wakeup_adapter.delete_antigravity_conversation(clean_cid)
+            if not del_res.get("ok"):
+                if _wait(retry_delay_sec):
+                    return
+                del_res = wakeup_adapter.delete_antigravity_conversation(clean_cid)
+            if del_res.get("ok") and on_deleted is not None:
+                try:
+                    on_deleted()
+                except Exception:
+                    pass
+            if logger:
+                if del_res.get("ok"):
+                    logger.info("Pulizia differita chat %s cid=%s ok=True", label, clean_cid)
+                else:
+                    logger.warning(
+                        "Pulizia differita chat %s fallita cid=%s err=%s",
+                        label,
+                        clean_cid,
+                        del_res.get("error") or del_res.get("reason") or "unknown",
+                    )
+        except Exception as exc:
+            if logger:
+                logger.warning("Errore pulizia differita chat %s cid=%s: %s", label, clean_cid, exc)
+
+    threading.Thread(
+        target=_worker,
+        name=f"cleanup-{label}-{clean_cid[:8]}",
+        daemon=True,
+    ).start()
+
+
 def run_memory_digest_batch(
     user_root: Path,
     rules_cfg: Optional[Dict[str, Any]] = None,
@@ -2260,7 +2315,7 @@ def run_memory_digest_batch(
         "6. Se noti lavori multi-step ricorrenti (>=2 turni/tool, non già coperti da PROC-*/APROC-*/SYS-*) che trarrebbero beneficio da una procedura dedicata, segnalali in procedure_candidates[] (riutilizzando cluster_id da tracking_procedure_clusters se simile, con title, keywords[], friction_notes). Segnala anche eventuali repetitive_task_signals[] per SYS-004.\n"
         f"7. OBBLIGATORIO: scrivi il JSON finale di OUTPUT in `{out_path}` con `write_file` (DIVIETO ASSOLUTO di passare `{in_path}` ad apply-digest!) e poi lancia:\n"
         f"python tools/memory_manager.py --user-root \"{user_root}\" apply-digest --input \"{out_path}\" {expect_flag}--auto-proc-threshold {ap_thresh} --json\n"
-        "8. SILENZIO NOTIFICA (OBBLIGATORIO): appena `apply-digest` risponde `\"ok\": true`, NON scrivere una risposta testuale finale di chiusura (che farebbe suonare la notifica desktop). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` e termina senza altro testo: la chat resterà silenziosa e verrà eliminata automaticamente dopo pochi secondi dal completamento. Se in seguito ricevi un `<SYSTEM_MESSAGE>` di sistema (es. background task interrotti al riavvio di Antigravity), NON richiamare mai `schedule`: rispondi semplicemente `ok` e termina subito.\n"
+        "8. SILENZIO NOTIFICA (OBBLIGATORIO): appena `apply-digest` risponde `\"ok\": true`, NON scrivere una risposta testuale finale di chiusura (che farebbe suonare la notifica desktop). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni): la chat resterà silenziosa e verrà eliminata automaticamente dopo pochi secondi dal completamento. Se in seguito ricevi un `<SYSTEM_MESSAGE>` di sistema (es. background task interrotti al riavvio di Antigravity), NON richiamare mai `schedule`: rispondi semplicemente `ok` e termina subito.\n"
         "Schema output JSON: "
         "{\"episodes\":[...],\"knowledge_ops\":[...],\"todo_ops\":[...],\"rollup_ops\":{\"weekly_summaries\":[],\"monthly_summaries\":[]},\"procedure_candidates\":[],\"repetitive_task_signals\":[],\"processed_convs\":[]}"
     )
@@ -2378,40 +2433,14 @@ def run_memory_digest_batch(
         pass
 
     if cid:
-        def _delayed_delete_memory_digest(target_cid: str) -> None:
-            try:
-                if stop_ev is not None:
-                    if stop_ev.wait(12.0):
-                        return
-                else:
-                    time.sleep(12.0)
-                del_res = wakeup_adapter.delete_antigravity_conversation(target_cid)
-                if not del_res.get("ok"):
-                    if stop_ev is not None:
-                        if stop_ev.wait(10.0):
-                            return
-                    else:
-                        time.sleep(10.0)
-                    del_res = wakeup_adapter.delete_antigravity_conversation(target_cid)
-                if logger:
-                    if del_res.get("ok"):
-                        logger.info("Pulizia differita chat memory_digest cid=%s ok=True", target_cid)
-                    else:
-                        logger.warning(
-                            "Pulizia differita chat memory_digest fallita cid=%s err=%s",
-                            target_cid,
-                            del_res.get("error") or del_res.get("reason") or "unknown",
-                        )
-            except Exception as exc:
-                if logger:
-                    logger.warning("Errore pulizia differita chat memory_digest cid=%s: %s", target_cid, exc)
-
-        threading.Thread(
-            target=_delayed_delete_memory_digest,
-            args=(cid,),
-            name=f"cleanup-memory-digest-{cid[:8]}",
-            daemon=True,
-        ).start()
+        _schedule_silent_conversation_delete(
+            target_cid=cid,
+            stop_ev=stop_ev,
+            logger=logger,
+            label="memory_digest",
+            delay_sec=4.0,
+            retry_delay_sec=4.0,
+        )
 
     if md_cfg.get("git_autosync", False):
         try:
@@ -2651,7 +2680,7 @@ def run_auto_optimizer_batch(
     silence_rule = (
         "SILENZIO NOTIFICA (OBBLIGATORIO): al termine dell'esecuzione NON scrivere una risposta testuale finale di chiusura "
         "(che farebbe suonare la notifica desktop). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` "
-        "e termina senza altro testo. Se in seguito ricevi un `<SYSTEM_MESSAGE>` di sistema, rispondi solo `ok` e termina subito."
+        "e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni). Se in seguito ricevi un `<SYSTEM_MESSAGE>` di sistema, rispondi solo `ok` e termina subito."
     )
     if role == "maintainer":
         prompt = (
@@ -2744,23 +2773,14 @@ def run_auto_optimizer_batch(
         pass
 
     if cid:
-        def _delayed_delete_auto_optimizer(target_cid: str) -> None:
-            try:
-                if stop_ev is not None:
-                    if stop_ev.wait(15.0):
-                        return
-                else:
-                    time.sleep(15.0)
-                wakeup_adapter.delete_antigravity_conversation(target_cid)
-            except Exception:
-                pass
-
-        threading.Thread(
-            target=_delayed_delete_auto_optimizer,
-            args=(cid,),
-            name=f"cleanup-auto-opt-{cid[:8]}",
-            daemon=True,
-        ).start()
+        _schedule_silent_conversation_delete(
+            target_cid=cid,
+            stop_ev=stop_ev,
+            logger=logger,
+            label="auto_optimizer",
+            delay_sec=4.0,
+            retry_delay_sec=4.0,
+        )
 
     if logger:
         logger.info("Auto-optimizer completato: role=%s cid=%s", role, cid)
@@ -2844,7 +2864,7 @@ def run_auto_procedure_builder_batch(
         f"--title \"{title}\" --triggers \"<frasi trigger separate da virgola>\" --summary \"<sintesi 1 riga>\" --json\n"
         "5. SILENZIO NOTIFICA (OBBLIGATORIO): appena `finalize-build` risponde `\"ok\": true`, NON scrivere una "
         "risposta testuale finale di chiusura (che farebbe suonare una doppia notifica desktop da Antigravity). "
-        "Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` e termina senza altro testo: "
+        "Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni): "
         "la chat di servizio verrà rimossa automaticamente.\n"
     )
 
@@ -2882,22 +2902,14 @@ def run_auto_procedure_builder_batch(
         except Exception:
             pass
         if cid_conv:
-            def _delayed_delete_builder(target_cid: str) -> None:
-                try:
-                    if stop_ev is not None:
-                        if stop_ev.wait(12.0):
-                            return
-                    else:
-                        time.sleep(12.0)
-                    wakeup_adapter.delete_antigravity_conversation(target_cid)
-                except Exception:
-                    pass
-            threading.Thread(
-                target=_delayed_delete_builder,
-                args=(cid_conv,),
-                name=f"cleanup-builder-{next_proc_id}",
-                daemon=True,
-            ).start()
+            _schedule_silent_conversation_delete(
+                target_cid=cid_conv,
+                stop_ev=stop_ev,
+                logger=logger,
+                label=f"builder-{next_proc_id}",
+                delay_sec=4.0,
+                retry_delay_sec=4.0,
+            )
 
     if logger:
         logger.info("Auto-procedure builder: cluster=%s proc=%s created=%s cid=%s", cid_cluster, next_proc_id, created_ok, cid_conv)
@@ -3736,7 +3748,7 @@ def cmd_run(
                 f'   python tools/watcher/backoffice_watcher.py dismiss-event --event-id {ev_id} --kind commercial_spam --reason "<motivo breve>" --json\n'
                 f'Appena il comando risponde "ok": true, NON scrivere alcuna risposta testuale finale di chiusura '
                 f'(che farebbe suonare una doppia notifica desktop da Antigravity). Chiama subito '
-                f"schedule(DurationSeconds=259200, Prompt='idle_cleanup') e termina senza altro testo: la notifica all'utente (se dovuta) la gestisce già il Centro Notifiche."
+                f"schedule(DurationSeconds=259200, Prompt='idle_cleanup') e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni): la notifica all'utente (se dovuta) la gestisce già il Centro Notifiche."
             )
             base_prompt = base_prompt + "\n\n" + "\n\n".join(extra_directives)
         marker = f"[Richiesta #{ev_id}]"
@@ -4005,25 +4017,14 @@ def cmd_run(
             except Exception:
                 pass
             if cid:
-                def _delayed_delete_silent_worker(target_cid: str, target_ev_id: int) -> None:
-                    try:
-                        if stop_ev.wait(12.0):
-                            return
-                        del_res = wakeup_adapter.delete_antigravity_conversation(target_cid)
-                        logger.info(
-                            "Pulizia differita chat silent_worker evento=%s cid=%s ok=%s",
-                            target_ev_id,
-                            target_cid,
-                            del_res.get("ok"),
-                        )
-                    except Exception:
-                        pass
-                threading.Thread(
-                    target=_delayed_delete_silent_worker,
-                    args=(cid, ev_id),
-                    name=f"cleanup-silent-worker-{ev_id}",
-                    daemon=True,
-                ).start()
+                _schedule_silent_conversation_delete(
+                    target_cid=cid,
+                    stop_ev=stop_ev,
+                    logger=logger,
+                    label=f"silent_worker-{ev_id}",
+                    delay_sec=4.0,
+                    retry_delay_sec=4.0,
+                )
             logger.info("Auto-prepare proattivo completato evento=%s cid=%s", ev_id, cid)
             return
 
@@ -4058,27 +4059,15 @@ def cmd_run(
             except Exception:
                 pass
             if cid:
-                def _delayed_delete_email_worker(target_cid: str, target_ev_id: int) -> None:
-                    try:
-                        if stop_ev.wait(12.0):
-                            return
-                        del_res = wakeup_adapter.delete_antigravity_conversation(target_cid)
-                        if del_res.get("ok"):
-                            store.update_event_payload(target_ev_id, {"ai_conv_id": ""})
-                        logger.info(
-                            "Pulizia differita chat email silent_worker evento=%s cid=%s ok=%s",
-                            target_ev_id,
-                            target_cid,
-                            del_res.get("ok"),
-                        )
-                    except Exception:
-                        pass
-                threading.Thread(
-                    target=_delayed_delete_email_worker,
-                    args=(cid, ev_id),
-                    name=f"cleanup-email-worker-{ev_id}",
-                    daemon=True,
-                ).start()
+                _schedule_silent_conversation_delete(
+                    target_cid=cid,
+                    stop_ev=stop_ev,
+                    logger=logger,
+                    label=f"email_worker-{ev_id}",
+                    delay_sec=4.0,
+                    retry_delay_sec=4.0,
+                    on_deleted=lambda _eid=ev_id: store.update_event_payload(_eid, {"ai_conv_id": ""}),
+                )
 
         if ev_ai_dismissed:
             _sync_badge()
@@ -5015,7 +5004,7 @@ def cmd_run(
             f"python tools/watcher/backoffice_watcher.py apply-triage --state-db \"{db_path}\" --promote <id1,id2> --discard <id3,id4> [--spam <id_spam1,id_spam2>] [--group <idA>+<idB>] [--match-rule <id5>:<rule_id>] --json\n"
             "Usa --spam SOLO per proposte commerciali non richieste / cold-outreach / spam (verranno bloccate in blacklist e spostate in Spam); usa --discard per tutte le altre email normali non pertinenti (restano in Posta in Arrivo).\n"
             "SILENZIO NOTIFICA (OBBLIGATORIO): appena `apply-triage` risponde `\"ok\": true`, NON scrivere alcuna risposta testuale finale "
-            "(che farebbe suonare una notifica desktop da Antigravity). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` e termina senza altro testo.\n\n"
+            "(che farebbe suonare una notifica desktop da Antigravity). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni).\n\n"
             "EMAIL DA VALUTARE:\n" + "\n".join(items_txt)
         )
         w_cfg = cfg_triage.get("wakeup") or {}
@@ -5149,19 +5138,14 @@ def cmd_run(
                 wakeup_adapter.cleanup_silent_worker_conversations(keep_id=cid)
             except Exception:
                 pass
-            def _delayed_delete_triage(target_cid: str) -> None:
-                try:
-                    if stop_ev.wait(12.0):
-                        return
-                    wakeup_adapter.delete_antigravity_conversation(target_cid)
-                except Exception:
-                    pass
-            threading.Thread(
-                target=_delayed_delete_triage,
-                args=(cid,),
-                name="cleanup-triage-worker",
-                daemon=True,
-            ).start()
+            _schedule_silent_conversation_delete(
+                target_cid=cid,
+                stop_ev=stop_ev,
+                logger=logger,
+                label="triage_worker",
+                delay_sec=4.0,
+                retry_delay_sec=4.0,
+            )
 
         _sync_badge()
         logger.info("Cernita coda dubbi completata: checked=%s promoted=%s discarded=%s", len(pending_ids), promoted_now, discarded_now)
@@ -6104,6 +6088,38 @@ def cmd_run(
                 logger.info("Registrazione protocollo Toast Windows: %s", proto_res)
             else:
                 logger.warning("Registrazione protocollo Toast Windows fallita: %s", proto_res)
+
+        if use_sidecar and not dry_run:
+            def _startup_cleanup_orphan_workers() -> None:
+                try:
+                    if stop_ev.wait(5.0):
+                        return
+                    total_del = 0
+                    for fn_call in (
+                        lambda: wakeup_adapter.cleanup_memory_digest_conversations(keep_id="", idle_only=True),
+                        lambda: wakeup_adapter.cleanup_silent_worker_conversations(keep_id="", idle_only=True),
+                        lambda: wakeup_adapter.cleanup_memory_digest_conversations(
+                            keep_id="",
+                            title_prefix="Ottimizzazione automatica sistema",
+                            tag="auto_optimizer",
+                            idle_only=True,
+                        ),
+                    ):
+                        try:
+                            c_res = fn_call()
+                            total_del += int(c_res.get("deleted_count") or 0)
+                        except Exception:
+                            pass
+                    if total_del > 0:
+                        logger.info("Pulizia startup: rimosse %s chat di servizio orfane in stato IDLE.", total_del)
+                except Exception:
+                    pass
+
+            threading.Thread(
+                target=_startup_cleanup_orphan_workers,
+                name="startup-cleanup-orphan-workers",
+                daemon=True,
+            ).start()
 
         if use_sidecar or (use_tray and sys.platform == "win32"):
             has_forced_port = bool(

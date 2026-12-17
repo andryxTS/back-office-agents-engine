@@ -441,21 +441,37 @@ class TestMailingListManager(unittest.TestCase):
                 "fetch_raw_email",
                 return_value=("4242", raw_eml, {}),
             ) as mock_fetch:
-                # 3. GET valido -> 302 verso :3016/?file=... + cache locale + mark_seen=False
-                try:
-                    opener.open(f"{base_url}/api/mailing-lists/email-open?id={lid}", timeout=5)
-                    self.fail("Atteso redirect 302")
-                except urllib.error.HTTPError as exc:
-                    self.assertEqual(exc.code, 302)
-                    loc = exc.headers.get("Location") or ""
-                    self.assertIn("http://127.0.0.1:3016/?file=", loc)
-                    self.assertIn(f"ml_{lid}_uid_4242.eml", loc)
+                # 3a. GET valido con :3016 raggiungibile -> 302 verso :3016/?file=... + cache locale + mark_seen=False
+                with mock.patch.object(server, "_is_archive_server_reachable", return_value=True):
+                    try:
+                        opener.open(f"{base_url}/api/mailing-lists/email-open?id={lid}", timeout=5)
+                        self.fail("Atteso redirect 302")
+                    except urllib.error.HTTPError as exc:
+                        self.assertEqual(exc.code, 302)
+                        loc = exc.headers.get("Location") or ""
+                        self.assertIn("http://127.0.0.1:3016/?file=", loc)
+                        self.assertIn(f"ml_{lid}_uid_4242.eml", loc)
                 mock_fetch.assert_called_once()
                 _, kwargs = mock_fetch.call_args
                 self.assertFalse(kwargs.get("mark_seen", True))
                 cached = self.ur / "runtime" / "email_cache" / f"ml_{lid}_uid_4242.eml"
                 self.assertTrue(cached.is_file())
                 self.assertEqual(cached.read_bytes(), raw_eml)
+
+                # 3b. GET valido con :3016 offline -> 200 HTML anteprima autonoma (zero ERR_CONNECTION_REFUSED)
+                with mock.patch.object(server, "_is_archive_server_reachable", return_value=False):
+                    with opener.open(f"{base_url}/api/mailing-lists/email-open?id={lid}", timeout=5) as resp_html:
+                        self.assertEqual(resp_html.status, 200)
+                        self.assertIn("text/html", resp_html.headers.get("Content-Type", ""))
+                        body_txt = resp_html.read().decode("utf-8")
+                        self.assertIn("Novita di primavera", body_txt)
+                        self.assertIn("Contenuto newsletter", body_txt)
+
+                # 3c. GET ?inline=1 -> sempre 200 HTML anche se :3016 è raggiungibile
+                with mock.patch.object(server, "_is_archive_server_reachable", return_value=True):
+                    with opener.open(f"{base_url}/api/mailing-lists/email-open?id={lid}&inline=1", timeout=5) as resp_inl:
+                        self.assertEqual(resp_inl.status, 200)
+                        self.assertIn("text/html", resp_inl.headers.get("Content-Type", ""))
 
             # 4. GET senza id -> 400
             with self.assertRaises(urllib.error.HTTPError) as ctx_400:
@@ -478,6 +494,139 @@ class TestMailingListManager(unittest.TestCase):
             self.assertIn("text/html", ctx_404_html.exception.headers.get("Content-Type", ""))
         finally:
             server.stop()
+
+    def test_iliad_amazonses_upstream_dmarc_fail_not_suspicious(self) -> None:
+        sig = _build_eml_signal(
+            sender="noreply@email.iliad.it",
+            subject="Programmi per le feste?",
+            headers={
+                "Authentication-Results": (
+                    "amazonses.com; spf=none client-ip=83.158.10.21; "
+                    "envelope-from=noreply@email.iliad.it; dmarc=fail header.from=email.iliad.it;"
+                ),
+                "Received-SPF": "none (spfCheck: 83.158.10.21 is neither permitted nor denied)",
+                "DKIM-Signature": "v=1; a=rsa-sha256; d=email.iliad.it; s=sel1 ; v=1; a=rsa-sha256; d=amazonses.com; s=sel2",
+            },
+        )
+        level, reasons = mlm.evaluate_list_safety(
+            sig,
+            "https://www.iliad.it/account/unsubscribe?login=67071618&type=2&hash=abc",
+            skip_online=True,
+        )
+        self.assertEqual(level, "safe")
+        self.assertEqual(reasons, [])
+
+    def test_forwarding_spf_fail_with_dkim_pass_not_suspicious(self) -> None:
+        sig = _build_eml_signal(
+            sender="news@negozio-esempio.it",
+            subject="Offerta settimanale",
+            headers={
+                "Authentication-Results": "mx.netsons.net; spf=fail smtp.mailfrom=negozio-esempio.it; dkim=pass header.d=negozio-esempio.it",
+            },
+        )
+        level, reasons = mlm.evaluate_list_safety(
+            sig,
+            "https://negozio-esempio.it/unsubscribe",
+            skip_online=True,
+        )
+        self.assertEqual(level, "safe")
+        self.assertEqual(reasons, [])
+
+    def test_receiving_mta_dmarc_fail_unaligned_remains_suspicious(self) -> None:
+        sig = _build_eml_signal(
+            sender="promo@banca-finta.it",
+            subject="Verifica subito",
+            headers={
+                "Authentication-Results": "mx.netsons.net; spf=fail; dmarc=fail header.from=banca-finta.it",
+            },
+        )
+        level, reasons = mlm.evaluate_list_safety(
+            sig,
+            "https://evil-tracker.xyz/unsub",
+            skip_online=True,
+        )
+        self.assertEqual(level, "suspicious")
+        self.assertIn("auth_fail", reasons)
+
+    def test_google_account_security_alert_protected_even_with_one_click(self) -> None:
+        sig = _build_eml_signal(
+            sender="noreply-accounts@google.com",
+            subject="Hai condiviso alcuni dati dell'Account Google con Nuance Labs",
+            headers={
+                "List-ID": "<98b5bb09ff6ac9c617e21f7ba54977101832eb6f2a63fd56caa2f008f240e7f6@google.com>",
+                "List-Unsubscribe": "<https://myaccount.google.com/communication-preferences/auto/unsubscribe/gt/abc>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+            },
+        )
+        cfg = mlm.load_config(self.ur)
+        self.assertIsNotNone(mlm.is_protected_transactional(sig, cfg))
+        self.assertIsNone(mlm.ingest_signal(self.ur, sig, skip_online=True))
+
+    def test_pre_dkim_auth_results_from_any_relay_ignored_by_header_order(self) -> None:
+        import email.policy
+        from sensors import email_sensor
+
+        raw_eml = (
+            "Received: from relay.azienda-esempio.it by mx.ricevente.it\r\n"
+            "DKIM-Signature: v=1; a=rsa-sha256; d=azienda-esempio.it; s=sel1; b=abc\r\n"
+            "Authentication-Results: custom-internal-relay.local; spf=none; dmarc=fail header.from=azienda-esempio.it\r\n"
+            "From: Azienda Esempio <news@mail.azienda-esempio.it>\r\n"
+            "To: info@esempio.it\r\n"
+            "Subject: Novita di stagione\r\n"
+            "List-Unsubscribe: <https://www.azienda-esempio.it/unsubscribe?id=1>\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n"
+            "\r\n"
+            "Contenuto newsletter\r\n"
+        ).encode("utf-8")
+        msg = email.message_from_bytes(raw_eml, policy=email.policy.default)
+        sig = email_sensor._parse_message_to_signal(
+            msg=msg,
+            account="test_acc",
+            external_id="uid:999",
+            uid="999",
+            uidvalidity="1",
+            source_path="",
+            rubrica=[],
+            replied_ids=set(),
+        )
+        self.assertNotIn("Authentication-Results", sig.headers)
+        level, reasons = mlm.evaluate_list_safety(
+            sig,
+            "https://www.azienda-esempio.it/unsubscribe?id=1",
+            skip_online=True,
+        )
+        self.assertEqual(level, "safe")
+        self.assertEqual(reasons, [])
+
+    def test_receiving_mta_dmarc_fail_on_aligned_https_downgraded_to_caution(self) -> None:
+        sig = _build_eml_signal(
+            sender="news@mail.azienda-esempio.it",
+            subject="Catalogo primavera",
+            headers={
+                "Authentication-Results": "mx.ricevente.it; spf=fail; dmarc=fail header.from=mail.azienda-esempio.it",
+            },
+        )
+        level, reasons = mlm.evaluate_list_safety(
+            sig,
+            "https://www.azienda-esempio.it/unsubscribe",
+            skip_online=True,
+        )
+        self.assertEqual(level, "caution")
+        self.assertIn("auth_fail_aligned", reasons)
+
+    def test_generic_saas_account_security_notification_protected(self) -> None:
+        sig = _build_eml_signal(
+            sender="no-reply@accounts.servizio-esempio.com",
+            subject="Nuovo accesso dal tuo dispositivo",
+            headers={
+                "List-ID": "<alerts.servizio-esempio.com>",
+                "List-Unsubscribe": "<https://servizio-esempio.com/settings/notifications>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+            },
+        )
+        cfg = mlm.load_config(self.ur)
+        self.assertIsNotNone(mlm.is_protected_transactional(sig, cfg))
+        self.assertIsNone(mlm.ingest_signal(self.ur, sig, skip_online=True))
 
     def test_resolve_node_exe_fnm_and_env_override(self) -> None:
         from unittest import mock

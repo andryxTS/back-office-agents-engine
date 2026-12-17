@@ -346,17 +346,24 @@ class TestMemoryUI(unittest.TestCase):
             "fetch_raw_email",
             return_value=("21929", raw_eml, {"uid": "21929"}),
         ) as m_fetch:
-            # 1. GET /api/event-email-open -> 302 redirect verso :3016/?file=...eml
-            try:
-                opener.open(f"{self.base_url}/api/event-email-open?id={ev_id}", timeout=5)
-                self.fail("Atteso redirect 302")
-            except urllib.error.HTTPError as exc:
-                self.assertEqual(exc.code, 302)
-                loc = exc.headers.get("Location") or ""
-                self.assertIn("http://127.0.0.1:3016/?file=", loc)
-                self.assertIn(f"ev_{ev_id}_uid_21929.eml", loc)
+            # 1a. GET /api/event-email-open con :3016 raggiungibile -> 302 redirect verso :3016/?file=...eml
+            with mock.patch.object(self.server, "_is_archive_server_reachable", return_value=True):
+                try:
+                    opener.open(f"{self.base_url}/api/event-email-open?id={ev_id}", timeout=5)
+                    self.fail("Atteso redirect 302")
+                except urllib.error.HTTPError as exc:
+                    self.assertEqual(exc.code, 302)
+                    loc = exc.headers.get("Location") or ""
+                    self.assertIn("http://127.0.0.1:3016/?file=", loc)
+                    self.assertIn(f"ev_{ev_id}_uid_21929.eml", loc)
             m_fetch.assert_called_once()
             self.assertFalse(m_fetch.call_args.kwargs.get("mark_seen", True))
+
+            # 1b. GET /api/event-email-open con :3016 offline -> 200 HTML anteprima autonoma
+            with mock.patch.object(self.server, "_is_archive_server_reachable", return_value=False):
+                with opener.open(f"{self.base_url}/api/event-email-open?id={ev_id}", timeout=5) as resp_eml:
+                    self.assertEqual(resp_eml.status, 200)
+                    self.assertIn("text/html", resp_eml.headers.get("Content-Type", ""))
 
             # 2. GET /api/event-attachment -> 200 inline PDF servito dalla cache (nessun secondo fetch IMAP!)
             with urllib.request.urlopen(f"{self.base_url}/api/event-attachment?id={ev_id}&idx=0", timeout=5) as resp:

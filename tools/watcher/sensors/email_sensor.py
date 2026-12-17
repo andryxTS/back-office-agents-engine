@@ -275,9 +275,26 @@ def _parse_message_to_signal(
         "X-Lemlist-Id",
         "X-SES-Outgoing",
     )
-    _multi_headers = {"Authentication-Results", "Received-SPF", "Delivered-To", "Received"}
+    _multi_headers = {"Authentication-Results", "Received-SPF", "Delivered-To", "Received", "DKIM-Signature"}
+    raw_items = list(msg.items())
+    first_dkim_idx: Optional[int] = None
+    for idx_h, (k_h, _) in enumerate(raw_items):
+        if str(k_h).lower() == "dkim-signature":
+            first_dkim_idx = idx_h
+            break
+
     for hk in _tracked_headers:
-        if hk in _multi_headers:
+        if hk in ("Authentication-Results", "Received-SPF") and first_dkim_idx is not None:
+            hk_low = hk.lower()
+            vals = [
+                str(v_h).strip()
+                for idx_h, (k_h, v_h) in enumerate(raw_items)
+                if str(k_h).lower() == hk_low and idx_h < first_dkim_idx and str(v_h).strip()
+            ]
+            joined = " ; ".join(vals)
+            if joined:
+                headers_dict[hk] = joined[:1000]
+        elif hk in _multi_headers:
             vals = msg.get_all(hk) or []
             joined = " ; ".join(str(v).strip() for v in vals if str(v).strip())
             if joined:

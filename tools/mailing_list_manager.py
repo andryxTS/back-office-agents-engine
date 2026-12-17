@@ -106,18 +106,52 @@ _PEC_DOMAINS = frozenset({
     "cert.legalmail.it", "infocert.it", "namirial.it",
 })
 
-_PROTECTED_TRANSACTIONAL_RE = re.compile(
+_PROTECTED_ACCOUNT_SECURITY_SENDER_RE = re.compile(
+    r"^(?:"
+    r"no[-_.]?reply[-_.]?(?:accounts?|security|auth|billing)@"
+    r"|account[-_.]?security(?:[-_.]?no[-_.]?reply)?@"
+    r"|security[-_.]?(?:alerts?|noreply|no[-_.]?reply)@"
+    r"|accounts?[-_.]?(?:noreply|no[-_.]?reply|alert|alerts|update|notify)@"
+    r"|(?:billing|invoices?|fatturazione|amministrazione|auth|verify)(?:[-_.]?no[-_.]?reply)?@"
+    r"|no[-_.]?reply@(?:accounts?|accountprotection|security|auth|id|login|billing)\."
+    r")",
+    re.IGNORECASE,
+)
+
+_HARD_SECURITY_TRANSACTIONAL_RE = re.compile(
     r"(?:"
     r"\b(?:otp|one[- ]time\s+pass(?:word|code)?|codice\s+di\s+(?:verifica|sicurezza|accesso)|"
     r"verification\s+code|security\s+code|2fa|autenticazione\s+a\s+due\s+fattori)\b|"
     r"\b(?:fattura\s+elettronica|fatturapa|sistema\s+di\s+interscambio|notifica\s+sdi|"
     r"estratto\s+conto|disposizione\s+di\s+bonifico|bonifico\s+eseguito|carta\s+di\s+credito|"
-    r"reset\s+(?:della\s+)?password|reimposta\s+password|recupero\s+password|"
-    r"conferma\s+(?:d['’]?ordine|prenotazione)|ricevuta\s+di\s+pagamento|ordine\s+n\.?|"
+    r"reset\s+(?:della\s+)?password|reimposta\s+password|recupero\s+password)\b|"
+    r"\b(?:dati\s+dell['’]?account|condiviso\s+.*?\bdati\b|shared\s+.*?\baccount\s+data\b|"
+    r"accesso\s+al\s+tuo\s+account|nuovo\s+accesso|nuovo\s+dispositivo|new\s+device|"
+    r"avviso\s+di\s+sicurezza|allerta\s+di\s+sicurezza|security\s+alert|critical\s+security|"
+    r"new\s+sign[- ]?in|new\s+login|unusual\s+(?:activity|sign[- ]?in)|"
+    r"third[- ]?party\s+access|access\s+to\s+your\s+account|autorizzazione\s+(?:app|accesso)|"
+    r"conferma\s+(?:il\s+tuo\s+)?indirizzo\s+email|verify\s+your\s+(?:email|account)|"
+    r"confirm\s+your\s+(?:email|account)|sospensione\s+(?:dell['’]?)?account|account\s+suspended)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_SOFT_TRANSACTIONAL_RE = re.compile(
+    r"(?:"
+    r"\b(?:conferma\s+(?:d['’]?ordine|prenotazione)|ricevuta\s+di\s+pagamento|ordine\s+n\.?|"
     r"spedizione\s+in\s+consegna|tracking\s+spedizione|documento\s+di\s+trasporto|\bddt\b)"
     r")",
     re.IGNORECASE,
 )
+
+_PROTECTED_TRANSACTIONAL_RE = _HARD_SECURITY_TRANSACTIONAL_RE
+
+_DKIM_DOMAIN_RE = re.compile(r"\bd=([a-z0-9.-]+)", re.IGNORECASE)
+_SPF_FAIL_ONLY_RE = re.compile(r"\bspf\s*=\s*fail\b", re.IGNORECASE)
+_DKIM_PASS_RE = re.compile(r"\bdkim\s*=\s*pass\b", re.IGNORECASE)
+_DMARC_FAIL_RE = re.compile(r"\bdmarc\s*=\s*fail\b", re.IGNORECASE)
+_DKIM_FAIL_RE = re.compile(r"\bdkim\s*=\s*fail\b", re.IGNORECASE)
+_RECEIVED_SPF_FAIL_RE = re.compile(r"^\s*fail\b|\bspf\s*=\s*fail\b", re.IGNORECASE)
 
 _MARKETING_OVERRIDE_RE = re.compile(
     r"\b(newsletter|promozion[ei]|offerta\s+speciale|sconto|coupon|black\s+friday|"
@@ -378,7 +412,15 @@ def is_protected_transactional(signal: Any, config: Dict[str, Any]) -> Optional[
     subj = str(getattr(signal, "subject", "") or "")
     body = str(getattr(signal, "body_snippet", "") or "")
     combined = f"{subj}\n{body}"
-    if _PROTECTED_TRANSACTIONAL_RE.search(combined) and not _MARKETING_OVERRIDE_RE.search(subj):
+    has_mkt_override = bool(_MARKETING_OVERRIDE_RE.search(subj))
+
+    if sender and _PROTECTED_ACCOUNT_SECURITY_SENDER_RE.search(sender) and not has_mkt_override:
+        return "account_security_sender"
+
+    if _HARD_SECURITY_TRANSACTIONAL_RE.search(combined) and not has_mkt_override:
+        return "transactional_critical"
+
+    if _SOFT_TRANSACTIONAL_RE.search(combined) and not has_mkt_override:
         headers_low = {str(k).lower(): str(v).lower() for k, v in (getattr(signal, "headers", None) or {}).items()}
         prec = headers_low.get("precedence", "")
         if prec not in ("bulk", "list") and not probe.get("one_click_post"):
@@ -446,6 +488,62 @@ def _is_safe_public_url(url: str, *, allow_loopback_for_tests: bool = False) -> 
     return True, "ok"
 
 
+def _evaluate_auth_headers(
+    headers_low: Dict[str, str],
+    sender_domain: str,
+    unsubscribe_url: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Valuta Authentication-Results / Received-SPF per-hop evitando falsi positivi ESP/forwarding."""
+    sender_reg = spam_filters.to_registrable_domain(sender_domain) if sender_domain else ""
+
+    dkim_raw = headers_low.get("dkim-signature", "")
+    dkim_domains = [m.group(1).strip().lower().rstrip(".") for m in _DKIM_DOMAIN_RE.finditer(dkim_raw)]
+    has_aligned_dkim = bool(
+        sender_reg and any(spam_filters.to_registrable_domain(d) == sender_reg for d in dkim_domains)
+    )
+    has_esp_dkim = any(spam_filters.to_registrable_domain(d) in _REPUTABLE_ESP_DOMAINS for d in dkim_domains)
+
+    raw_ar = headers_low.get("authentication-results", "").strip()
+    hops = [h.strip() for h in raw_ar.split(" ; ") if h.strip()] if raw_ar else []
+
+    authoritative_hop = ""
+    for hop in hops:
+        authserv_id = hop.split(";", 1)[0].strip().lower()
+        authserv_token = authserv_id.split()[0] if authserv_id else ""
+        authserv_reg = spam_filters.to_registrable_domain(authserv_token) if "." in authserv_token else ""
+        if authserv_reg in _REPUTABLE_ESP_DOMAINS and (has_aligned_dkim or has_esp_dkim):
+            # Hop interno dell'ESP (es. amazonses.com) valutato prima della firma DKIM in uscita
+            continue
+        authoritative_hop = hop
+        break
+
+    raw_rspf = headers_low.get("received-spf", "").strip()
+    rspf_hops = [h.strip() for h in raw_rspf.split(" ; ") if h.strip()] if raw_rspf else []
+    rspf_fail = bool(rspf_hops and _RECEIVED_SPF_FAIL_RE.search(rspf_hops[0]))
+
+    ar_has_fail = bool(authoritative_hop and _AUTH_FAIL_RE.search(authoritative_hop))
+    if not ar_has_fail and not rspf_fail:
+        return None, None
+
+    # Forwarding classico (es. Gmail -> server locale): SPF fallisce ma DKIM passa
+    if authoritative_hop and _DKIM_PASS_RE.search(authoritative_hop):
+        if not _DMARC_FAIL_RE.search(authoritative_hop) and not _DKIM_FAIL_RE.search(authoritative_hop):
+            return None, None
+
+    # Se il link di disiscrizione è HTTPS sullo stesso dominio registrabile del mittente o su un ESP affidabile,
+    # declassa da 'suspicious' a 'caution' invece di bloccare come phishing (evita falsi positivi da SPF/DMARC mal configurati).
+    if unsubscribe_url and unsubscribe_url.lower().startswith("https://"):
+        try:
+            u_host = (urllib.parse.urlsplit(unsubscribe_url).hostname or "").strip().lower()
+            u_reg = spam_filters.to_registrable_domain(u_host) if u_host else ""
+            if u_reg and ((sender_reg and u_reg == sender_reg) or u_reg in _REPUTABLE_ESP_DOMAINS):
+                return "caution", "auth_fail_aligned"
+        except Exception:
+            pass
+
+    return "suspicious", "auth_fail"
+
+
 def evaluate_list_safety(
     signal: Any,
     unsubscribe_url: str,
@@ -461,11 +559,14 @@ def evaluate_list_safety(
     sender = _normalize_email(getattr(signal, "sender", ""))
     sender_dom = spam_filters.extract_sender_domain(sender)
 
-    # 1. Auth headers
-    auth_val = f"{headers_low.get('authentication-results', '')} {headers_low.get('received-spf', '')}"
-    if auth_val.strip() and _AUTH_FAIL_RE.search(auth_val):
+    # 1. Auth headers (per-hop, consapevole di ESP pre-signing e forwarding)
+    auth_level, auth_reason = _evaluate_auth_headers(headers_low, sender_dom, unsubscribe_url)
+    if auth_level == "suspicious":
         suspicious = True
-        reasons.append("auth_fail")
+    elif auth_level == "caution":
+        caution = True
+    if auth_reason:
+        reasons.append(auth_reason)
 
     # 2. Server spam headers
     if headers_low.get("x-spam-flag", "").lower() in ("yes", "true", "1"):

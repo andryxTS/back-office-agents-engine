@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import email
 import email.policy
+import html as _html_mod
 import json
 import logging
 import mimetypes
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -2847,6 +2849,39 @@ function isMailingListDigestEvent(ev) {
   return String((ev && ev.source) || '').toLowerCase() === 'mailing_list_digest';
 }
 
+function closeMailingListEmailPreview() {
+  const ov = document.getElementById('mlEmailPreviewOverlay');
+  if (ov) ov.remove();
+}
+
+function openMailingListEmailPreview(evt, listId, title) {
+  if (evt && (evt.metaKey || evt.ctrlKey || evt.shiftKey || evt.button === 1)) {
+    return true;
+  }
+  if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+  closeMailingListEmailPreview();
+  const inlineUrl = apiUrl(`api/mailing-lists/email-open?id=${Number(listId)}&inline=1`);
+  const fullUrl = apiUrl(`api/mailing-lists/email-open?id=${Number(listId)}`);
+  const ov = document.createElement('div');
+  ov.id = 'mlEmailPreviewOverlay';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.52);display:flex;align-items:center;justify-content:center;padding:16px;';
+  ov.onclick = (e) => { if (e.target === ov) closeMailingListEmailPreview(); };
+  ov.innerHTML = `
+    <div style="width:min(920px,96vw);height:min(84vh,760px);background:var(--surface,#fff);color:var(--text,#1d1d1f);border-radius:14px;border:1px solid var(--border,rgba(0,0,0,0.14));display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,0.35);">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border,rgba(0,0,0,0.12));">
+        <div style="font-weight:600;font-size:0.95rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(title || 'Anteprima email')}</div>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          <a href="${esc(fullUrl)}" target="_blank" rel="noopener" class="btn-secondary" style="text-decoration:none;padding:5px 10px;font-size:0.82rem;">Apri in nuova scheda</a>
+          <button type="button" class="btn-secondary" style="padding:5px 10px;font-size:0.82rem;" onclick="closeMailingListEmailPreview()">Chiudi</button>
+        </div>
+      </div>
+      <iframe src="${esc(inlineUrl)}" style="flex:1;width:100%;border:0;background:#fff;" title="Anteprima email"></iframe>
+    </div>
+  `;
+  document.body.appendChild(ov);
+  return false;
+}
+
 function renderMailingListDigestDetail(ev) {
   const evId = Number(ev.id);
   const sig = (ev.payload && ev.payload.signal) || {};
@@ -2871,7 +2906,9 @@ function renderMailingListDigestDetail(ev) {
   const rowsHtml = items.length
     ? items.map((it) => {
         const lid = Number(it.id);
-        const isSusp = String(it.safety_level || '') === 'suspicious';
+        const safetyLvl = String(it.safety_level || 'safe');
+        const isSusp = safetyLvl === 'suspicious';
+        const isCaution = safetyLvl === 'caution';
         const isOneClick = Boolean(it.one_click_post);
         const alts = Array.isArray(it.associated_alt_emails) ? it.associated_alt_emails : [];
         const savedChoice = decisionsMap[String(lid)] || '';
@@ -2880,9 +2917,11 @@ function renderMailingListDigestDetail(ev) {
 
         let badgeHtml = isSusp
           ? '<span class="pill" style="background:rgba(220,38,38,0.12);color:#dc2626;">⚠️ Sospetta — non cliccare</span>'
-          : (isOneClick
-              ? '<span class="pill" style="background:rgba(22,163,74,0.12);color:#16a34a;">Disiscrizione rapida</span>'
-              : '<span class="pill">Pagina web</span>');
+          : (isCaution
+              ? '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">⚠️ Verifica mittente</span>'
+              : (isOneClick
+                  ? '<span class="pill" style="background:rgba(22,163,74,0.12);color:#16a34a;">Disiscrizione rapida</span>'
+                  : '<span class="pill">Pagina web</span>'));
         let rowOutcomeNote = '';
         if (isLocked && savedChoice) {
           if (savedChoice === 'whitelist') {
@@ -2920,11 +2959,13 @@ function renderMailingListDigestDetail(ev) {
           ? `<div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">Inoltrata da: <strong>${esc(alts.join(', '))}</strong></div>`
           : '';
         const openMailHref = lid > 0 ? apiUrl(`api/mailing-lists/email-open?id=${lid}`) : '';
+        const previewTitle = String(it.sender_name || it.sender_email || 'Anteprima email');
+        const safePreviewTitle = previewTitle.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
         const senderTitleHtml = openMailHref
-          ? `<a class="ml-email-link" href="${esc(openMailHref)}" target="_blank" rel="noopener" title="Apri l'ultima email ricevuta per valutarla"><span>${esc(it.sender_name || it.sender_email)}</span>${svgIcon('external')}</a>`
+          ? `<a class="ml-email-link" href="${esc(openMailHref)}" target="_blank" rel="noopener" onclick="return openMailingListEmailPreview(event, ${lid}, '${esc(safePreviewTitle)}')" title="Apri l'ultima email ricevuta per valutarla"><span>${esc(it.sender_name || it.sender_email)}</span>${svgIcon('external')}</a>`
           : `${esc(it.sender_name || it.sender_email)}`;
         const subjectTitleHtml = openMailHref
-          ? `<a class="ml-email-link" href="${esc(openMailHref)}" target="_blank" rel="noopener" title="Apri l'ultima email ricevuta per valutarla">${esc(it.last_subject || '(Senza oggetto)')}</a>`
+          ? `<a class="ml-email-link" href="${esc(openMailHref)}" target="_blank" rel="noopener" onclick="return openMailingListEmailPreview(event, ${lid}, '${esc(safePreviewTitle)}')" title="Apri l'ultima email ricevuta per valutarla">${esc(it.last_subject || '(Senza oggetto)')}</a>`
           : `${esc(it.last_subject || '(Senza oggetto)')}`;
         const disAttr = isLocked ? 'disabled' : '';
         return `
@@ -5784,6 +5825,136 @@ class NotificationsUIServer:
         except Exception:
             return None
 
+    def _is_archive_server_reachable(self, timeout: float = 0.25) -> bool:
+        """Verifica rapidamente se il server anteprima documenti (es. :3016) è raggiungibile."""
+        raw = str(self.archive_base_url or "").strip()
+        if not raw:
+            return False
+        try:
+            parsed = urllib.parse.urlsplit(raw)
+            host = parsed.hostname or "127.0.0.1"
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            with socket.create_connection((host, int(port)), timeout=timeout):
+                return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _render_eml_preview_html(
+        eml_path: Path,
+        *,
+        native_open_api: str = "",
+        native_open_id: Optional[int] = None,
+        archive_url: str = "",
+    ) -> bytes:
+        """Renderizza un file .eml come pagina HTML autonoma e sicura (iframe sandboxed)."""
+        try:
+            msg = email.message_from_bytes(eml_path.read_bytes(), policy=email.policy.default)
+        except Exception:
+            msg = None
+
+        subj = str(msg.get("Subject") or "(Senza oggetto)") if msg is not None else "(Senza oggetto)"
+        frm = str(msg.get("From") or "") if msg is not None else ""
+        to_v = str(msg.get("To") or "") if msg is not None else ""
+        date_v = str(msg.get("Date") or "") if msg is not None else ""
+
+        html_body = ""
+        plain_body = ""
+        attachments: List[str] = []
+        if msg is not None:
+            if msg.is_multipart():
+                for part in msg.walk():
+                    if part.is_multipart():
+                        continue
+                    disp = str(part.get_content_disposition() or "").lower()
+                    ctype = str(part.get_content_type() or "").lower()
+                    fname = part.get_filename()
+                    if disp == "attachment" or fname:
+                        attachments.append(str(fname or "allegato"))
+                        continue
+                    if ctype == "text/html" and not html_body:
+                        try:
+                            html_body = str(part.get_content())
+                        except Exception:
+                            raw_p = part.get_payload(decode=True) or b""
+                            html_body = raw_p.decode("utf-8", errors="replace")
+                    elif ctype == "text/plain" and not plain_body:
+                        try:
+                            plain_body = str(part.get_content())
+                        except Exception:
+                            raw_p = part.get_payload(decode=True) or b""
+                            plain_body = raw_p.decode("utf-8", errors="replace")
+            else:
+                ctype = str(msg.get_content_type() or "").lower()
+                try:
+                    content = str(msg.get_content())
+                except Exception:
+                    raw_p = msg.get_payload(decode=True) or b""
+                    content = raw_p.decode("utf-8", errors="replace")
+                if ctype == "text/html":
+                    html_body = content
+                else:
+                    plain_body = content
+
+        e_subj = _html_mod.escape(subj)
+        e_frm = _html_mod.escape(frm)
+        e_to = _html_mod.escape(to_v)
+        e_date = _html_mod.escape(date_v)
+        att_html = ""
+        if attachments:
+            att_list = ", ".join(_html_mod.escape(a) for a in attachments[:10])
+            att_html = f"<div class='meta-row'><strong>Allegati:</strong> {att_list}</div>"
+
+        native_btn = ""
+        if native_open_api and native_open_id:
+            rel_api = native_open_api.lstrip("/")
+            native_btn = (
+                f"<button type='button' class='btn' onclick='openNative({int(native_open_id)})'>"
+                f"Apri nel client di posta</button>"
+                f"<script>async function openNative(id){{"
+                f"try{{const r=await fetch('/{rel_api}',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{id}})}});"
+                f"const j=await r.json();if(!j.ok)alert(j.message||'Impossibile aprire il client di posta.');}}"
+                f"catch(e){{alert('Connessione non disponibile.');}}}}</script>"
+            )
+
+        if html_body:
+            e_srcdoc = _html_mod.escape(html_body, quote=True)
+            body_html = (
+                f"<iframe class='mail-frame' sandbox='' referrerpolicy='no-referrer' "
+                f"srcdoc=\"{e_srcdoc}\" title='Contenuto email'></iframe>"
+            )
+        else:
+            body_html = f"<pre class='mail-plain'>{_html_mod.escape(plain_body or '(Nessun contenuto testuale)')}</pre>"
+
+        page = (
+            "<!doctype html><html lang='it'><head><meta charset='utf-8'>"
+            f"<title>{e_subj}</title>"
+            "<style>"
+            ":root{color-scheme:light dark;}"
+            "body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f5f5f7;color:#1d1d1f;display:flex;flex-direction:column;height:100vh;}"
+            ".hdr{padding:14px 18px;background:#ffffff;border-bottom:1px solid rgba(0,0,0,0.12);}"
+            ".hdr-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;}"
+            "h1{margin:0 0 8px 0;font-size:1.08rem;line-height:1.35;}"
+            ".meta-row{font-size:0.84rem;color:#48484a;margin:2px 0;word-break:break-word;}"
+            ".btn{padding:6px 12px;border-radius:8px;border:1px solid rgba(0,0,0,0.18);background:#f5f5f7;color:#1d1d1f;cursor:pointer;font-size:0.82rem;font-weight:500;}"
+            ".btn:hover{background:#e8e8ed;}"
+            ".mail-frame{flex:1;width:100%;border:0;background:#ffffff;}"
+            ".mail-plain{flex:1;margin:0;padding:18px;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:0.92rem;line-height:1.5;overflow:auto;background:#ffffff;}"
+            "@media (prefers-color-scheme: dark){body{background:#1c1c1e;color:#f5f5f7;}.hdr{background:#2c2c2e;border-color:rgba(255,255,255,0.14);}.meta-row{color:#c7c7cc;}.btn{background:#3a3a3c;color:#f5f5f7;border-color:rgba(255,255,255,0.2);}.mail-plain{background:#1c1c1e;color:#f5f5f7;}}"
+            "</style></head><body>"
+            "<div class='hdr'><div class='hdr-top'>"
+            f"<div><h1>{e_subj}</h1>"
+            f"<div class='meta-row'><strong>Da:</strong> {e_frm}</div>"
+            f"<div class='meta-row'><strong>A:</strong> {e_to}</div>"
+            f"<div class='meta-row'><strong>Data:</strong> {e_date}</div>"
+            f"{att_html}</div>"
+            f"<div>{native_btn}</div>"
+            "</div></div>"
+            f"{body_html}"
+            "</body></html>"
+        )
+        return page.encode("utf-8")
+
     def _ensure_mailing_list_eml_cached(self, list_id: int) -> Optional[Path]:
         """Recupera e mette in cache l'ultima email .eml di una mailing list senza marcare \\Seen."""
         if not list_id or int(list_id) <= 0:
@@ -6000,16 +6171,29 @@ class NotificationsUIServer:
                             },
                         )
                         return
+                    inline_mode = (qs.get("inline") or ["0"])[0] == "1"
                     target_url = live_bridge._build_archive_file_url(str(eml_path), parent.archive_base_url)
-                    if not target_url:
-                        self._send_json(404, {"ok": False, "error": "viewer_url_non_disponibile"})
+                    if not inline_mode and target_url and parent._is_archive_server_reachable():
+                        self.send_response(302)
+                        self._send_cors()
+                        self.send_header("Location", target_url)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
                         return
-                    self.send_response(302)
+                    preview_bytes = parent._render_eml_preview_html(
+                        eml_path,
+                        native_open_api="/api/mailing-lists/email-open-native",
+                        native_open_id=list_id,
+                        archive_url=target_url or "",
+                    )
+                    self.send_response(200)
                     self._send_cors()
-                    self.send_header("Location", target_url)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", "0")
+                    self.send_header("Content-Length", str(len(preview_bytes)))
                     self.end_headers()
+                    self.wfile.write(preview_bytes)
                     return
                 if path == "/api/toast-snooze":
                     qs = urllib.parse.parse_qs(parsed.query)
@@ -6035,16 +6219,29 @@ class NotificationsUIServer:
                     if eml_path is None:
                         self._send_json(404, {"ok": False, "error": "email_non_disponibile", "message": "Impossibile recuperare l'email originale."})
                         return
+                    inline_mode = (qs.get("inline") or ["0"])[0] == "1"
                     target_url = live_bridge._build_archive_file_url(str(eml_path), parent.archive_base_url)
-                    if not target_url:
-                        self._send_json(404, {"ok": False, "error": "viewer_url_non_disponibile"})
+                    if not inline_mode and target_url and parent._is_archive_server_reachable():
+                        self.send_response(302)
+                        self._send_cors()
+                        self.send_header("Location", target_url)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
                         return
-                    self.send_response(302)
+                    preview_bytes = parent._render_eml_preview_html(
+                        eml_path,
+                        native_open_api="/api/event-email-open-native",
+                        native_open_id=ev_id,
+                        archive_url=target_url or "",
+                    )
+                    self.send_response(200)
                     self._send_cors()
-                    self.send_header("Location", target_url)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", "0")
+                    self.send_header("Content-Length", str(len(preview_bytes)))
                     self.end_headers()
+                    self.wfile.write(preview_bytes)
                     return
                 if path == "/api/event-attachment":
                     qs = urllib.parse.parse_qs(parsed.query)
@@ -6251,6 +6448,25 @@ class NotificationsUIServer:
                         except Exception as exc:
                             logger.warning("Errore /api/scheduled/create: %s", exc)
                             self._send_json(500, {"ok": False, "error": str(exc), "message": "Impossibile aggiungere l'attività in programma."})
+                        return
+                    if path == "/api/mailing-lists/email-open-native":
+                        list_id = int(data.get("id") or 0)
+                        eml_path = parent._ensure_mailing_list_eml_cached(list_id) if list_id > 0 else None
+                        if eml_path is None:
+                            self._send_json(404, {"ok": False, "error": "email_non_disponibile", "message": "Impossibile recuperare l'email da aprire."})
+                            return
+                        if not parent.dry_run:
+                            try:
+                                if sys.platform == "win32":
+                                    os.startfile(str(eml_path))
+                                elif sys.platform == "darwin":
+                                    subprocess.Popen(["open", str(eml_path)], close_fds=True)
+                                else:
+                                    subprocess.Popen(["xdg-open", str(eml_path)], close_fds=True)
+                            except Exception as exc:
+                                self._send_json(500, {"ok": False, "error": str(exc), "message": "Impossibile aprire il programma di posta predefinito."})
+                                return
+                        self._send_json(200, {"ok": True, "path": str(eml_path), "message": "Email aperta nel tuo programma di posta."})
                         return
                     if path == "/api/event-email-open-native":
                         ev_id = int(data.get("id") or 0)
