@@ -554,7 +554,7 @@ async function runTests() {
   const { text: obsText, data: obs } = await mcp.callToolRaw('cu_observe', {
     include_suite: false
   });
-  assertCompactPayload(obsText, obs, 'cu_observe', new Set(['ok', 'focus_stolen', 'is_primary', 'is_active', 'truncated', 'is_diff']));
+  assertCompactPayload(obsText, obs, 'cu_observe', new Set(['ok', 'focus_stolen', 'is_primary', 'is_active', 'truncated', 'is_diff', 'chrome_backoffice_has_tab']));
   assert.strictEqual(obs.ok, true, `cu_observe must succeed: ${JSON.stringify(obs)}`);
   assert.ok(Array.isArray(obs.monitors) && obs.monitors.length >= 1, 'cu_observe must return at least 1 monitor');
   obs.monitors.forEach(parseCompactMonitor);
@@ -5614,8 +5614,8 @@ Write-Output ([CuKeyCheck]::Check())
     const exactToolsBytes = Buffer.byteLength(JSON.stringify({ tools: TOOLS }), 'utf8');
     assert.strictEqual(
       exactToolsBytes,
-      7235,
-      `v2.7.0 tools/list payload MUST remain exactly 7235 bytes (+0 B), got ${exactToolsBytes} B`
+      7275,
+      `v2.7.0 tools/list payload MUST remain exactly 7275 bytes (+40 B for background/focus), got ${exactToolsBytes} B`
     );
     assert.ok(exactToolsBytes <= 7680, `v2.7.0 tools/list payload (${exactToolsBytes} B) exceeds 7680 B budget`);
 
@@ -6989,6 +6989,117 @@ Write-Output ([CuKeyCheck]::Check())
       }
       try { fs.unlinkSync(parentVbs); } catch {}
       try { fs.unlinkSync(childVbs); } catch {}
+    }
+  }
+
+  // ==========================================================================
+  // Section 17: v2.8.0 CUA-Inspired Enhancements (Doctor, CacheRequest, Anti-Stale, SyntheticPointer L1.5, GhostCursor)
+  // ==========================================================================
+  {
+    console.log('=== [17] Testing v2.8.0 CUA-Inspired Enhancements ===');
+
+    // 17a: Self-service doctor diagnostics inside cu_observe({ include_status: true })
+    const docObs = await mcp.callTool('cu_observe', { include_status: true, include_suite: false });
+    assert.strictEqual(docObs.ok, true, `S17a cu_observe(include_status) failed: ${JSON.stringify(docObs)}`);
+    assert.ok(docObs.doctor && typeof docObs.doctor === 'object', `S17a must include doctor object: ${JSON.stringify(docObs)}`);
+    assert.ok(docObs.doctor.health === 'ok' || docObs.doctor.health === 'warn', `S17a doctor.health invalid: ${docObs.doctor.health}`);
+    assert.strictEqual(docObs.doctor.uia_cache_request, 'ok', `S17a uia_cache_request must be 'ok': ${JSON.stringify(docObs.doctor)}`);
+    assert.strictEqual(docObs.doctor.synthetic_pointer, 'ok', `S17a synthetic_pointer must be 'ok': ${JSON.stringify(docObs.doctor)}`);
+    assert.ok(docObs.doctor.stop_overlay === 'running' || docObs.doctor.stop_overlay === 'ready', `S17a stop_overlay must be running/ready: ${JSON.stringify(docObs.doctor)}`);
+    assert.ok(docObs.doctor.uipi_elevated_windows === undefined || Array.isArray(docObs.doctor.uipi_elevated_windows), `S17a doctor.uipi_elevated_windows must be omitted or array: ${JSON.stringify(docObs.doctor)}`);
+    assert.strictEqual(typeof docObs.doctor.stale_cache_binaries, 'number', `S17a doctor.stale_cache_binaries must be number: ${JSON.stringify(docObs.doctor)}`);
+    assert.strictEqual(docObs.status && docObs.status.doctor, undefined, `S17a status.doctor must not duplicate top-level doctor: ${JSON.stringify(docObs.status)}`);
+    assert.ok(!docObs.diagnostics || docObs.diagnostics.length === 0, `S17a diagnostics must be empty on per_monitor_v2: ${JSON.stringify(docObs.diagnostics)}`);
+    console.log(`[OK] S17a Doctor diagnostics verified: health=${docObs.doctor.health}, uia_cache=${docObs.doctor.uia_cache_request}, synth_ptr=${docObs.doctor.synthetic_pointer}, overlay=${docObs.doctor.stop_overlay}, priv=${docObs.doctor.privilege_level}, uipi=${(docObs.doctor.uipi_elevated_windows || []).length}, stale=${docObs.doctor.stale_cache_binaries}`);
+
+    // 17b: StopOverlay.exe --self-test with GhostCursorForm compiled in
+    const ovPath17 = path.resolve(__dirname, '..', 'bin', 'prebuilt', 'StopOverlay.exe');
+    const ovRes17 = spawnSync(ovPath17, ['--self-test'], { windowsHide: true, timeout: 10000, encoding: 'utf8' });
+    assert.strictEqual(ovRes17.status, 0, `S17b StopOverlay.exe --self-test failed: status=${ovRes17.status}`);
+    console.log('[OK] S17b StopOverlay.exe --self-test (with GhostCursorForm) exited 0');
+
+    // 17d: Silent Panic Stop Inter-Call Persistence & Anti-Retry Latch regression
+    {
+      const workerExe17 = path.resolve(__dirname, '..', 'bin', 'prebuilt', 'ComputerUseWorker.exe');
+      const dw17 = new WorkerDirectHarness(workerExe17, { COMPUTER_USE_OVERLAY: '0' });
+      try {
+        const stopRes = await dw17.call('cu_panic_stop', { source: 'OVERLAY_BUTTON_CLICK' });
+        assert.strictEqual(stopRes.ok, true, `S17d cu_panic_stop failed: ${JSON.stringify(stopRes)}`);
+
+        const blocked1 = await dw17.call('cu_run', { action: 'invoke', name: 'DummyTarget' });
+        assert.strictEqual(blocked1.ok, false, `S17d first cu_run after stop must abort: ${JSON.stringify(blocked1)}`);
+        assert.strictEqual(blocked1.error_code, 'PANIC_STOP_ABORTED', `S17d must return PANIC_STOP_ABORTED: ${JSON.stringify(blocked1)}`);
+        assert.strictEqual(blocked1.stopped_by_user, true, `S17d must set stopped_by_user=true: ${JSON.stringify(blocked1)}`);
+        assert.strictEqual(blocked1.panic_latched, true, `S17d must set panic_latched=true: ${JSON.stringify(blocked1)}`);
+
+        const blocked2 = await dw17.call('cu_run', { action: 'close_window', hwnd: '0x1' });
+        assert.strictEqual(blocked2.ok, false, `S17d second retry cu_run during cooldown must also abort: ${JSON.stringify(blocked2)}`);
+        assert.strictEqual(blocked2.error_code, 'PANIC_STOP_ABORTED', `S17d retry must return PANIC_STOP_ABORTED: ${JSON.stringify(blocked2)}`);
+
+        const resetRes = await dw17.call('cu_panic_reset', {});
+        assert.strictEqual(resetRes.ok, true, `S17d cu_panic_reset failed: ${JSON.stringify(resetRes)}`);
+        console.log('[OK] S17d Panic Stop inter-call persistence & anti-retry sliding latch verified');
+      } finally {
+        await dw17.close();
+      }
+    }
+
+    // 17c: Live GUI test for capture_id + STALE_COORDINATES guard + resize + ignore_stale_bounds
+    if (RUN_GUI) {
+      let npHwnd = null;
+      try {
+        const launchNp = await mcp.callTool('cu_run', {
+          action: 'launch_app',
+          command: 'notepad.exe',
+          reuse_existing: false,
+          snapshot_after: false
+        });
+        assert.strictEqual(launchNp.ok, true, `S17c launch notepad failed: ${JSON.stringify(launchNp)}`);
+        npHwnd = launchNp.hwnd;
+        assert.ok(npHwnd, 'S17c launch notepad must return hwnd');
+
+        const shot1 = await mcp.callTool('cu_screenshot', { hwnd: npHwnd, draw_grid: false });
+        assert.strictEqual(shot1.ok, true, `S17c screenshot failed: ${JSON.stringify(shot1)}`);
+        assert.ok(/^cap_\d+$/.test(shot1.capture_id || ''), `S17c screenshot must return capture_id: ${JSON.stringify(shot1)}`);
+
+        const origW = shot1.window_bounds ? shot1.window_bounds.width : shot1.width;
+        const newW = origW > 700 ? 520 : 820;
+        const resz = await mcp.callTool('cu_run', {
+          hwnd: npHwnd,
+          action: 'resize_window',
+          width: newW,
+          height: 460,
+          snapshot_after: false
+        });
+        assert.strictEqual(resz.ok, true, `S17c resize_window failed: ${JSON.stringify(resz)}`);
+
+        const staleClick = await mcp.callTool('cu_run', {
+          hwnd: npHwnd,
+          action: 'click_at',
+          x: 120,
+          y: 120,
+          snapshot_after: false
+        });
+        assert.strictEqual(staleClick.ok, false, `S17c click_at after resize must be blocked: ${JSON.stringify(staleClick)}`);
+        assert.strictEqual(staleClick.error_code, 'STALE_COORDINATES', `S17c must return STALE_COORDINATES: ${JSON.stringify(staleClick)}`);
+
+        const bypassClick = await mcp.callTool('cu_run', {
+          hwnd: npHwnd,
+          action: 'click_at',
+          x: 120,
+          y: 120,
+          ignore_stale_bounds: true,
+          snapshot_after: false
+        });
+        assert.strictEqual(bypassClick.ok, true, `S17c click_at with ignore_stale_bounds:true must succeed: ${JSON.stringify(bypassClick)}`);
+        console.log(`[OK] S17c Anti-stale coordinates guard verified (${shot1.capture_id} -> resize -> STALE_COORDINATES -> bypass ok, method=${bypassClick.method_used})`);
+      } finally {
+        if (npHwnd) {
+          await mcp.callTool('cu_run', { hwnd: npHwnd, action: 'close_window', snapshot_after: false }).catch(() => {});
+        }
+      }
+    } else {
+      console.log('[SKIP GUI] Skipping S17c live Notepad anti-stale & SyntheticPointer GUI test');
     }
   }
 

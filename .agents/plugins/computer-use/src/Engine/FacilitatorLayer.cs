@@ -524,14 +524,15 @@ namespace Antigravity.ComputerUse
                     }
                 }
 
-                focusActivated = NativeMethods.RestoreForegroundWindowSafe(targetWindowHwnd);
+                focusActivated = NativeMethods.RestoreForegroundWindowSafe(targetWindowHwnd, true);
                 if (!focusActivated)
                 {
                     Thread.Sleep(25);
-                    focusActivated = NativeMethods.RestoreForegroundWindowSafe(targetWindowHwnd);
+                    focusActivated = NativeMethods.RestoreForegroundWindowSafe(targetWindowHwnd, true);
                 }
                 fgAfterFocus = NativeMethods.GetForegroundWindow();
-                okShow = focusActivated || (fgAfterFocus == targetWindowHwnd);
+                bool isFgMatched = (fgAfterFocus == targetWindowHwnd) || NativeMethods.IsForegroundMatchingWindow(fgAfterFocus, targetWindowHwnd);
+                okShow = focusActivated || isFgMatched;
             }
             else
             {
@@ -590,7 +591,7 @@ namespace Antigravity.ComputerUse
             {
                 stateRes["activated"] = focusActivated;
                 stateRes["foreground_after"] = FormatHwnd(fgAfterFocus);
-                stateRes["is_foreground"] = (fgAfterFocus == targetWindowHwnd);
+                stateRes["is_foreground"] = (fgAfterFocus == targetWindowHwnd) || NativeMethods.IsForegroundMatchingWindow(fgAfterFocus, targetWindowHwnd);
             }
             stateRes["rect_after"] = BuildRectDict(finalRect.Left, finalRect.Top, finalRect.Right, finalRect.Bottom);
             if (inBatch)

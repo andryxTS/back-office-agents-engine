@@ -1121,7 +1121,20 @@ namespace Antigravity.ComputerUse
             }
         }
 
-        public static bool RestoreForegroundWindowSafe(IntPtr targetHwnd)
+        public static bool IsForegroundMatchingWindow(IntPtr fg, IntPtr targetHwnd)
+        {
+            if (fg == IntPtr.Zero || targetHwnd == IntPtr.Zero) return false;
+            if (fg == targetHwnd) return true;
+            try
+            {
+                IntPtr root = GetAncestor(fg, GA_ROOT);
+                if (root == targetHwnd) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        public static bool RestoreForegroundWindowSafe(IntPtr targetHwnd, bool allowAltUnlock = false)
         {
             if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd))
             {
@@ -1129,9 +1142,11 @@ namespace Antigravity.ComputerUse
             }
             try
             {
+                const uint SWP_SHOWWINDOW_FLAG = 0x0040;
                 IntPtr currentFg = GetForegroundWindow();
-                if (currentFg == targetHwnd)
+                if (IsForegroundMatchingWindow(currentFg, targetHwnd))
                 {
+                    SetWindowPos(targetHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW_FLAG);
                     return true;
                 }
                 uint dummyPid = 0;
@@ -1151,15 +1166,16 @@ namespace Antigravity.ComputerUse
                     {
                         attachedTarget = AttachThreadInput(curTid, targetTid, true);
                     }
+                    SetWindowPos(targetHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW_FLAG);
                     SetForegroundWindow(targetHwnd);
-                    if (GetForegroundWindow() == targetHwnd)
+                    if (IsForegroundMatchingWindow(GetForegroundWindow(), targetHwnd))
                     {
                         return true;
                     }
                     AllowSetForegroundWindow(targetPid != 0 ? targetPid : ASFW_ANY);
                     BringWindowToTop(targetHwnd);
                     SetForegroundWindow(targetHwnd);
-                    if (GetForegroundWindow() == targetHwnd)
+                    if (IsForegroundMatchingWindow(GetForegroundWindow(), targetHwnd))
                     {
                         return true;
                     }
@@ -1176,11 +1192,49 @@ namespace Antigravity.ComputerUse
                     }
                 }
 
-                if (GetForegroundWindow() != targetHwnd)
+                if (!IsForegroundMatchingWindow(GetForegroundWindow(), targetHwnd))
                 {
                     SwitchToThisWindow(targetHwnd, true);
                 }
-                return GetForegroundWindow() == targetHwnd;
+                if (IsForegroundMatchingWindow(GetForegroundWindow(), targetHwnd))
+                {
+                    return true;
+                }
+
+                if (allowAltUnlock)
+                {
+                    bool altHeld =
+                        (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 ||
+                        (GetAsyncKeyState(VK_LMENU) & 0x8000) != 0 ||
+                        (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0;
+                    if (!altHeld)
+                    {
+                        INPUT[] altTap = new INPUT[2];
+                        altTap[0].type = INPUT_KEYBOARD;
+                        altTap[0].U.ki.wVk = VK_MENU;
+                        altTap[0].U.ki.dwExtraInfo = InputLockGuard.AiMagicTagIntPtr;
+                        altTap[1].type = INPUT_KEYBOARD;
+                        altTap[1].U.ki.wVk = VK_MENU;
+                        altTap[1].U.ki.dwFlags = KEYEVENTF_KEYUP;
+                        altTap[1].U.ki.dwExtraInfo = InputLockGuard.AiMagicTagIntPtr;
+                        SendInput(2, altTap, Marshal.SizeOf(typeof(INPUT)));
+
+                        SetWindowPos(targetHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW_FLAG);
+                        BringWindowToTop(targetHwnd);
+                        SetForegroundWindow(targetHwnd);
+
+                        Stopwatch pollSw = Stopwatch.StartNew();
+                        while (pollSw.ElapsedMilliseconds < 120)
+                        {
+                            if (IsForegroundMatchingWindow(GetForegroundWindow(), targetHwnd))
+                            {
+                                return true;
+                            }
+                            Thread.Sleep(20);
+                        }
+                    }
+                }
+                return IsForegroundMatchingWindow(GetForegroundWindow(), targetHwnd);
             }
             catch
             {
@@ -1497,6 +1551,164 @@ namespace Antigravity.ComputerUse
             probe.AllTreeIdle = probe.IsAlive && allIdle;
             probe.AllPureNonGui = probe.IsAlive && allPureNonGui;
             return probe;
+        }
+
+        // ====================================================================
+        // Windows 10 1809+ Synthetic Pointer Injection (PT_TOUCH / PT_PEN)
+        // ====================================================================
+        public const uint PT_TOUCH = 2u;
+        public const uint PT_PEN = 3u;
+        public const uint POINTER_FEEDBACK_DEFAULT = 1u;
+        public const uint POINTER_FEEDBACK_INDIRECT = 2u;
+        public const uint POINTER_FEEDBACK_NONE = 3u;
+
+        public const uint POINTER_FLAG_NONE = 0x00000000u;
+        public const uint POINTER_FLAG_NEW = 0x00000001u;
+        public const uint POINTER_FLAG_INRANGE = 0x00000002u;
+        public const uint POINTER_FLAG_INCONTACT = 0x00000004u;
+        public const uint POINTER_FLAG_FIRSTBUTTON = 0x00000010u;
+        public const uint POINTER_FLAG_SECONDBUTTON = 0x00000020u;
+        public const uint POINTER_FLAG_PRIMARY = 0x00002000u;
+        public const uint POINTER_FLAG_CONFIDENCE = 0x00004000u;
+        public const uint POINTER_FLAG_DOWN = 0x00010000u;
+        public const uint POINTER_FLAG_UPDATE = 0x00020000u;
+        public const uint POINTER_FLAG_UP = 0x00040000u;
+
+        public const uint TOUCH_MASK_CONTACTAREA = 0x00000004u;
+        public const uint TOUCH_MASK_PRESSURE = 0x00000002u;
+        public const uint PEN_MASK_PRESSURE = 0x00000001u;
+        public const uint PEN_FLAG_BARREL = 0x00000001u;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINTER_INFO
+        {
+            public uint pointerType;
+            public uint pointerId;
+            public uint frameId;
+            public uint pointerFlags;
+            public IntPtr sourceDevice;
+            public IntPtr hwndTarget;
+            public POINT ptPixelLocation;
+            public POINT ptHimetricLocation;
+            public POINT ptPixelLocationRaw;
+            public POINT ptHimetricLocationRaw;
+            public uint dwTime;
+            public uint historyCount;
+            public int InputData;
+            public uint dwKeyStates;
+            public ulong PerformanceCount;
+            public int ButtonChangeType;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINTER_TOUCH_INFO
+        {
+            public POINTER_INFO pointerInfo;
+            public uint touchFlags;
+            public uint touchMask;
+            public RECT rcContact;
+            public RECT rcContactRaw;
+            public uint orientation;
+            public uint pressure;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINTER_PEN_INFO
+        {
+            public POINTER_INFO pointerInfo;
+            public uint penFlags;
+            public uint penMask;
+            public uint pressure;
+            public uint rotation;
+            public int tiltX;
+            public int tiltY;
+        }
+
+        [StructLayout(LayoutKind.Explicit, Size = 152)]
+        public struct POINTER_TYPE_INFO
+        {
+            [FieldOffset(0)]
+            public uint type;
+            [FieldOffset(8)]
+            public POINTER_TOUCH_INFO touchInfo;
+            [FieldOffset(8)]
+            public POINTER_PEN_INFO penInfo;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr CreateSyntheticPointerDevice(uint pointerType, uint maxCount, uint mode);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool InjectSyntheticPointerInput(IntPtr device, POINTER_TYPE_INFO[] pointerInfo, uint count);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern void DestroySyntheticPointerDevice(IntPtr device);
+
+        // ====================================================================
+        // Process Elevation / UIPI Diagnostics (Doctor)
+        // ====================================================================
+        public const uint TOKEN_QUERY = 0x0008u;
+        public const int TokenElevation = 20;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct TOKEN_ELEVATION
+        {
+            public uint TokenIsElevated;
+        }
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetTokenInformation(
+            IntPtr TokenHandle,
+            int TokenInformationClass,
+            out TOKEN_ELEVATION TokenInformation,
+            int TokenInformationLength,
+            out int ReturnLength);
+
+        public static bool IsProcessElevated(uint pid, out bool accessDenied)
+        {
+            accessDenied = false;
+            if (pid == 0) return false;
+            IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hProc == IntPtr.Zero)
+            {
+                int err = Marshal.GetLastWin32Error();
+                if (err == 5) accessDenied = true; // ERROR_ACCESS_DENIED
+                return false;
+            }
+            try
+            {
+                IntPtr hToken = IntPtr.Zero;
+                if (!OpenProcessToken(hProc, TOKEN_QUERY, out hToken) || hToken == IntPtr.Zero)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    if (err == 5) accessDenied = true;
+                    return false;
+                }
+                try
+                {
+                    TOKEN_ELEVATION elev;
+                    int retLen = 0;
+                    if (GetTokenInformation(hToken, TokenElevation, out elev, Marshal.SizeOf(typeof(TOKEN_ELEVATION)), out retLen))
+                    {
+                        return elev.TokenIsElevated != 0;
+                    }
+                    return false;
+                }
+                finally
+                {
+                    CloseHandle(hToken);
+                }
+            }
+            finally
+            {
+                CloseHandle(hProc);
+            }
         }
     }
 

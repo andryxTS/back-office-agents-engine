@@ -152,6 +152,7 @@ namespace Antigravity.ComputerUse
                     NativeMethods.PostMessage(postHwnd, NativeMethods.WM_KEYUP, new IntPtr(NativeMethods.VK_RETURN), new IntPtr(unchecked((long)0xC01C0001L)));
                 }
 
+                EmitGhostCursorForElement(IntPtr.Zero, postHwnd, 4);
                 methodUsed = "Win32_PostMessage_WM_CHAR";
                 return true;
             }
@@ -219,6 +220,7 @@ namespace Antigravity.ComputerUse
                 {
                     if (NativeMethods.PostMessage(elHwnd, NativeMethods.BM_CLICK, IntPtr.Zero, IntPtr.Zero))
                     {
+                        EmitGhostCursorForElement(el, windowHwnd != IntPtr.Zero ? windowHwnd : elHwnd, 1);
                         methodUsed = "Win32_PostMessage_BM_CLICK";
                         return true;
                     }
@@ -243,6 +245,7 @@ namespace Antigravity.ComputerUse
                             bool uCtrl = NativeMethods.PostMessage(elHwnd, NativeMethods.WM_LBUTTONUP, IntPtr.Zero, lParamCtrl);
                             if (dCtrl && uCtrl)
                             {
+                                EmitGhostCursorPulse(windowHwnd != IntPtr.Zero ? windowHwnd : elHwnd, (elRcCtrl.Left + elRcCtrl.Right) / 2, (elRcCtrl.Top + elRcCtrl.Bottom) / 2, 1);
                                 methodUsed = "Win32_PostMessage_WM_LBUTTON";
                                 return true;
                             }
@@ -277,6 +280,7 @@ namespace Antigravity.ComputerUse
                         bool u = NativeMethods.PostMessage(hitChild, NativeMethods.WM_LBUTTONUP, IntPtr.Zero, lParam);
                         if (d && u)
                         {
+                            EmitGhostCursorPulse(windowHwnd, sx, sy, 1);
                             methodUsed = "Win32_PostMessage_WM_LBUTTON";
                             return true;
                         }
@@ -304,6 +308,7 @@ namespace Antigravity.ComputerUse
                 out res);
             if (ok != IntPtr.Zero)
             {
+                EmitGhostCursorForElement(el, elHwnd, 4);
                 methodUsed = "Win32_SendMessage_WM_SETTEXT";
                 return true;
             }
@@ -427,6 +432,7 @@ namespace Antigravity.ComputerUse
                 if (TrySmartUiaClickAtPoint(targetHwnd, hitChildHwnd, outScreenX, outScreenY, winArea, out uiaMethod, out hitUiaInfo))
                 {
                     NativeMethods.PostMessage(hitChildHwnd, NativeMethods.WM_MOUSEMOVE, IntPtr.Zero, lParam);
+                    EmitGhostCursorPulse(targetHwnd, outScreenX, outScreenY, 1);
                     methodUsed = uiaMethod + "+Win32_PostMessage_ClickAt";
                     return true;
                 }
@@ -443,6 +449,7 @@ namespace Antigravity.ComputerUse
                 IntPtr screenLParam = NativeMethods.MakeLParam(outScreenX, outScreenY);
                 NativeMethods.PostMessage(hitChildHwnd, NativeMethods.WM_CONTEXTMENU, hitChildHwnd, screenLParam);
                 methodUsed = "Win32_PostMessage_RightClickAt_WM_CONTEXTMENU";
+                if (rDown && rUp) EmitGhostCursorPulse(targetHwnd, outScreenX, outScreenY, 3);
                 return rDown && rUp;
             }
             else if (clickMode == "middle_click_at" || clickMode == "middle_click")
@@ -451,6 +458,7 @@ namespace Antigravity.ComputerUse
                 Thread.Sleep(15);
                 bool mUp = NativeMethods.PostMessage(hitChildHwnd, NativeMethods.WM_MBUTTONUP, IntPtr.Zero, lParam);
                 methodUsed = "Win32_PostMessage_MiddleClickAt";
+                if (mDown && mUp) EmitGhostCursorPulse(targetHwnd, outScreenX, outScreenY, 1);
                 return mDown && mUp;
             }
             else if (clickMode == "double_click_at" || clickMode == "double_click")
@@ -461,6 +469,7 @@ namespace Antigravity.ComputerUse
                 bool d2 = NativeMethods.PostMessage(hitChildHwnd, NativeMethods.WM_LBUTTONDBLCLK, new IntPtr(NativeMethods.MK_LBUTTON), lParam);
                 bool u2 = NativeMethods.PostMessage(hitChildHwnd, NativeMethods.WM_LBUTTONUP, IntPtr.Zero, lParam);
                 methodUsed = "Win32_PostMessage_DoubleClickAt";
+                if (d1 && u1 && d2 && u2) EmitGhostCursorPulse(targetHwnd, outScreenX, outScreenY, 2);
                 return d1 && u1 && d2 && u2;
             }
             else
@@ -469,7 +478,181 @@ namespace Antigravity.ComputerUse
                 Thread.Sleep(15);
                 bool lUp = NativeMethods.PostMessage(hitChildHwnd, NativeMethods.WM_LBUTTONUP, IntPtr.Zero, lParam);
                 methodUsed = "Win32_PostMessage_ClickAt";
+                if (lDown && lUp) EmitGhostCursorPulse(targetHwnd, outScreenX, outScreenY, 1);
                 return lDown && lUp;
+            }
+        }
+
+        private static bool IsWindowPointUnoccludedForSyntheticPointer(IntPtr targetWindowHwnd, int screenX, int screenY)
+        {
+            if (targetWindowHwnd == IntPtr.Zero || !NativeMethods.IsWindow(targetWindowHwnd)) return false;
+            if (!NativeMethods.IsWindowVisible(targetWindowHwnd) || NativeMethods.IsIconic(targetWindowHwnd) || NativeMethods.IsWindowCloaked(targetWindowHwnd))
+            {
+                return false;
+            }
+
+            NativeMethods.RECT rc;
+            if (!NativeMethods.GetWindowRect(targetWindowHwnd, out rc)) return false;
+            if (screenX < rc.Left || screenX >= rc.Right || screenY < rc.Top || screenY >= rc.Bottom)
+            {
+                return false;
+            }
+
+            NativeMethods.POINT pt = new NativeMethods.POINT();
+            pt.X = screenX;
+            pt.Y = screenY;
+            IntPtr hit = NativeMethods.WindowFromPoint(pt);
+            if (hit == IntPtr.Zero) return false;
+            if (hit == targetWindowHwnd) return true;
+
+            IntPtr hitRoot = NativeMethods.GetAncestor(hit, NativeMethods.GA_ROOT);
+            if (hitRoot == targetWindowHwnd) return true;
+
+            uint targetPid = 0;
+            uint hitPid = 0;
+            NativeMethods.GetWindowThreadProcessId(targetWindowHwnd, out targetPid);
+            NativeMethods.GetWindowThreadProcessId(hit, out hitPid);
+            if (targetPid != 0 && hitPid == targetPid) return true;
+
+            return false;
+        }
+
+        private bool TrySyntheticPointerClick(
+            IntPtr targetWindowHwnd,
+            int screenX,
+            int screenY,
+            string clickMode,
+            out string methodUsed,
+            out bool focusChanged)
+        {
+            methodUsed = "None";
+            focusChanged = false;
+            if (!IsWindowPointUnoccludedForSyntheticPointer(targetWindowHwnd, screenX, screenY))
+            {
+                return false;
+            }
+
+            string mode = (clickMode ?? "click_at").Trim().ToLowerInvariant();
+            bool isRight = (mode == "right_click_at" || mode == "right_click");
+            bool isDouble = (mode == "double_click_at" || mode == "double_click");
+            bool isMiddle = (mode == "middle_click_at" || mode == "middle_click");
+            if (isMiddle)
+            {
+                return false;
+            }
+
+            IntPtr dev = EnsureSyntheticPointerDevice(isRight);
+            if (dev == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            IntPtr fgBefore = NativeMethods.GetForegroundWindow();
+            try
+            {
+                if (isRight)
+                {
+                    NativeMethods.POINTER_TYPE_INFO[] down = new NativeMethods.POINTER_TYPE_INFO[1];
+                    down[0].type = NativeMethods.PT_PEN;
+                    down[0].penInfo.pointerInfo.pointerType = NativeMethods.PT_PEN;
+                    down[0].penInfo.pointerInfo.pointerId = 1u;
+                    down[0].penInfo.pointerInfo.pointerFlags =
+                        NativeMethods.POINTER_FLAG_DOWN |
+                        NativeMethods.POINTER_FLAG_INRANGE |
+                        NativeMethods.POINTER_FLAG_INCONTACT |
+                        NativeMethods.POINTER_FLAG_SECONDBUTTON;
+                    down[0].penInfo.pointerInfo.ptPixelLocation.X = screenX;
+                    down[0].penInfo.pointerInfo.ptPixelLocation.Y = screenY;
+                    down[0].penInfo.penFlags = NativeMethods.PEN_FLAG_BARREL;
+                    down[0].penInfo.penMask = NativeMethods.PEN_MASK_PRESSURE;
+                    down[0].penInfo.pressure = 512u;
+
+                    if (!NativeMethods.InjectSyntheticPointerInput(dev, down, 1u))
+                    {
+                        return false;
+                    }
+                    Thread.Sleep(20);
+
+                    NativeMethods.POINTER_TYPE_INFO[] up = new NativeMethods.POINTER_TYPE_INFO[1];
+                    up[0].type = NativeMethods.PT_PEN;
+                    up[0].penInfo.pointerInfo.pointerType = NativeMethods.PT_PEN;
+                    up[0].penInfo.pointerInfo.pointerId = 1u;
+                    up[0].penInfo.pointerInfo.pointerFlags = NativeMethods.POINTER_FLAG_UP;
+                    up[0].penInfo.pointerInfo.ptPixelLocation.X = screenX;
+                    up[0].penInfo.pointerInfo.ptPixelLocation.Y = screenY;
+                    up[0].penInfo.penFlags = NativeMethods.PEN_FLAG_BARREL;
+
+                    if (!NativeMethods.InjectSyntheticPointerInput(dev, up, 1u))
+                    {
+                        return false;
+                    }
+
+                    Thread.Sleep(25);
+                    IntPtr fgAfterPen = NativeMethods.GetForegroundWindow();
+                    focusChanged = (fgBefore != IntPtr.Zero && fgAfterPen != fgBefore);
+                    EmitGhostCursorPulse(targetWindowHwnd, screenX, screenY, 5);
+                    methodUsed = "SyntheticPointer_Pen";
+                    return true;
+                }
+                else
+                {
+                    int taps = isDouble ? 2 : 1;
+                    for (int t = 0; t < taps; t++)
+                    {
+                        NativeMethods.POINTER_TYPE_INFO[] down = new NativeMethods.POINTER_TYPE_INFO[1];
+                        down[0].type = NativeMethods.PT_TOUCH;
+                        down[0].touchInfo.pointerInfo.pointerType = NativeMethods.PT_TOUCH;
+                        down[0].touchInfo.pointerInfo.pointerId = 1u;
+                        down[0].touchInfo.pointerInfo.pointerFlags =
+                            NativeMethods.POINTER_FLAG_DOWN |
+                            NativeMethods.POINTER_FLAG_INRANGE |
+                            NativeMethods.POINTER_FLAG_INCONTACT |
+                            NativeMethods.POINTER_FLAG_PRIMARY |
+                            NativeMethods.POINTER_FLAG_CONFIDENCE;
+                        down[0].touchInfo.pointerInfo.ptPixelLocation.X = screenX;
+                        down[0].touchInfo.pointerInfo.ptPixelLocation.Y = screenY;
+                        down[0].touchInfo.touchMask = NativeMethods.TOUCH_MASK_CONTACTAREA | NativeMethods.TOUCH_MASK_PRESSURE;
+                        down[0].touchInfo.rcContact.Left = screenX - 2;
+                        down[0].touchInfo.rcContact.Top = screenY - 2;
+                        down[0].touchInfo.rcContact.Right = screenX + 2;
+                        down[0].touchInfo.rcContact.Bottom = screenY + 2;
+                        down[0].touchInfo.pressure = 512u;
+
+                        if (!NativeMethods.InjectSyntheticPointerInput(dev, down, 1u))
+                        {
+                            return false;
+                        }
+                        Thread.Sleep(20);
+
+                        NativeMethods.POINTER_TYPE_INFO[] up = new NativeMethods.POINTER_TYPE_INFO[1];
+                        up[0].type = NativeMethods.PT_TOUCH;
+                        up[0].touchInfo.pointerInfo.pointerType = NativeMethods.PT_TOUCH;
+                        up[0].touchInfo.pointerInfo.pointerId = 1u;
+                        up[0].touchInfo.pointerInfo.pointerFlags = NativeMethods.POINTER_FLAG_UP;
+                        up[0].touchInfo.pointerInfo.ptPixelLocation.X = screenX;
+                        up[0].touchInfo.pointerInfo.ptPixelLocation.Y = screenY;
+
+                        if (!NativeMethods.InjectSyntheticPointerInput(dev, up, 1u))
+                        {
+                            return false;
+                        }
+                        if (t + 1 < taps)
+                        {
+                            Thread.Sleep(45);
+                        }
+                    }
+
+                    Thread.Sleep(25);
+                    IntPtr fgAfterTouch = NativeMethods.GetForegroundWindow();
+                    focusChanged = (fgBefore != IntPtr.Zero && fgAfterTouch != fgBefore);
+                    EmitGhostCursorPulse(targetWindowHwnd, screenX, screenY, 5);
+                    methodUsed = isDouble ? "SyntheticPointer_Touch_Double" : "SyntheticPointer_Touch";
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -3786,6 +3969,19 @@ namespace Antigravity.ComputerUse
 
                 if (hasWinXY || hasScrXY || (hasSpatialAnchor && !hasSelectors))
                 {
+                    if (!hasSelectors && hwnd != IntPtr.Zero)
+                    {
+                        bool checkScreenSpace = GetBoolParam(p, "is_screen_coords", false) || (!hasWinXY && hasScrXY);
+                        Dictionary<string, object> stalePhysErr;
+                        if (CheckVisualCoordinateStaleness(hwnd, p, checkScreenSpace, out stalePhysErr))
+                        {
+                            sw.Stop();
+                            stalePhysErr["action"] = "physical_click";
+                            stalePhysErr["duration_ms"] = sw.ElapsedMilliseconds;
+                            return stalePhysErr;
+                        }
+                    }
+
                     int resScreenX, resScreenY, resWinX, resWinY;
                     bool resIsScreen;
                     if (TryResolveSpatialPoint(

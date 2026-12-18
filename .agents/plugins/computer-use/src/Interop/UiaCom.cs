@@ -62,12 +62,21 @@ namespace Antigravity.ComputerUse
         public const int UIA_LegacyIAccessiblePatternId = 10018;
 
         // Property IDs
+        public const int UIA_BoundingRectanglePropertyId = 30001;
+        public const int UIA_ProcessIdPropertyId = 30002;
         public const int UIA_ControlTypePropertyId = 30003;
         public const int UIA_NamePropertyId = 30005;
+        public const int UIA_IsKeyboardFocusablePropertyId = 30009;
+        public const int UIA_IsEnabledPropertyId = 30010;
         public const int UIA_AutomationIdPropertyId = 30011;
         public const int UIA_ClassNamePropertyId = 30012;
         public const int UIA_HelpTextPropertyId = 30013;
         public const int UIA_LabeledByPropertyId = 30018;
+        public const int UIA_NativeWindowHandlePropertyId = 30020;
+        public const int UIA_IsOffscreenPropertyId = 30022;
+
+        // AutomationElementMode enum
+        public const int AutomationElementMode_Full = 1;
 
         // ControlType IDs
         public const int UIA_EditControlTypeId = 50004;
@@ -102,6 +111,12 @@ namespace Antigravity.ComputerUse
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         public delegate int PtrInPtrOutDelegate(IntPtr self, IntPtr arg1, out IntPtr result);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        public delegate int PtrPtrInPtrOutDelegate(IntPtr self, IntPtr arg1, IntPtr arg2, out IntPtr result);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        public delegate int AddIdDelegate(IntPtr self, int id);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         public delegate int GetCurrentPropertyValueDelegate(
@@ -233,6 +248,75 @@ namespace Antigravity.ComputerUse
             return hr == 0 ? el : IntPtr.Zero;
         }
 
+        // Slot 10: ElementFromHandleBuildCache
+        public static IntPtr ElementFromHandleBuildCache(IntPtr uia, IntPtr hwnd, IntPtr cacheReq)
+        {
+            if (cacheReq == IntPtr.Zero) return ElementFromHandle(uia, hwnd);
+            IntPtr el = IntPtr.Zero;
+            int hr = GetVtableDelegate<PtrPtrInPtrOutDelegate>(uia, 10)(uia, hwnd, cacheReq, out el);
+            return hr == 0 ? el : IntPtr.Zero;
+        }
+
+        // Slot 20: CreateCacheRequest
+        public static IntPtr CreateCacheRequest(IntPtr uia)
+        {
+            IntPtr req = IntPtr.Zero;
+            int hr = GetVtableDelegate<GetPtrDelegate>(uia, 20)(uia, out req);
+            return hr == 0 ? req : IntPtr.Zero;
+        }
+
+        // IUIAutomationCacheRequest Slot 3: AddProperty
+        public static bool CacheRequestAddProperty(IntPtr cacheReq, int propId)
+        {
+            if (cacheReq == IntPtr.Zero) return false;
+            int hr = GetVtableDelegate<AddIdDelegate>(cacheReq, 3)(cacheReq, propId);
+            return hr == 0;
+        }
+
+        // IUIAutomationCacheRequest Slot 7: put_TreeScope
+        public static bool CacheRequestPutTreeScope(IntPtr cacheReq, int scope)
+        {
+            if (cacheReq == IntPtr.Zero) return false;
+            int hr = GetVtableDelegate<PutIntDelegate>(cacheReq, 7)(cacheReq, scope);
+            return hr == 0;
+        }
+
+        // IUIAutomationCacheRequest Slot 11: put_AutomationElementMode
+        public static bool CacheRequestPutAutomationElementMode(IntPtr cacheReq, int mode)
+        {
+            if (cacheReq == IntPtr.Zero) return false;
+            int hr = GetVtableDelegate<PutIntDelegate>(cacheReq, 11)(cacheReq, mode);
+            return hr == 0;
+        }
+
+        public static IntPtr CreateSnapshotCacheRequest(IntPtr uia)
+        {
+            if (uia == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr req = CreateCacheRequest(uia);
+            if (req == IntPtr.Zero) return IntPtr.Zero;
+            try
+            {
+                CacheRequestPutTreeScope(req, TreeScope_Element);
+                CacheRequestPutAutomationElementMode(req, AutomationElementMode_Full);
+                CacheRequestAddProperty(req, UIA_BoundingRectanglePropertyId);
+                CacheRequestAddProperty(req, UIA_ProcessIdPropertyId);
+                CacheRequestAddProperty(req, UIA_ControlTypePropertyId);
+                CacheRequestAddProperty(req, UIA_NamePropertyId);
+                CacheRequestAddProperty(req, UIA_IsKeyboardFocusablePropertyId);
+                CacheRequestAddProperty(req, UIA_IsEnabledPropertyId);
+                CacheRequestAddProperty(req, UIA_AutomationIdPropertyId);
+                CacheRequestAddProperty(req, UIA_ClassNamePropertyId);
+                CacheRequestAddProperty(req, UIA_NativeWindowHandlePropertyId);
+                CacheRequestAddProperty(req, UIA_IsOffscreenPropertyId);
+                return req;
+            }
+            catch
+            {
+                SafeRelease(ref req);
+                return IntPtr.Zero;
+            }
+        }
+
         // Slot 7: ElementFromPoint
         public static IntPtr ElementFromPoint(IntPtr uia, int screenX, int screenY)
         {
@@ -321,6 +405,24 @@ namespace Antigravity.ComputerUse
         {
             IntPtr sibling = IntPtr.Zero;
             int hr = GetVtableDelegate<PtrInPtrOutDelegate>(walker, 6)(walker, element, out sibling);
+            return hr == 0 ? sibling : IntPtr.Zero;
+        }
+
+        // Slot 10: GetFirstChildElementBuildCache
+        public static IntPtr WalkerGetFirstChildBuildCache(IntPtr walker, IntPtr element, IntPtr cacheReq)
+        {
+            if (cacheReq == IntPtr.Zero) return WalkerGetFirstChild(walker, element);
+            IntPtr child = IntPtr.Zero;
+            int hr = GetVtableDelegate<PtrPtrInPtrOutDelegate>(walker, 10)(walker, element, cacheReq, out child);
+            return hr == 0 ? child : IntPtr.Zero;
+        }
+
+        // Slot 12: GetNextSiblingElementBuildCache
+        public static IntPtr WalkerGetNextSiblingBuildCache(IntPtr walker, IntPtr element, IntPtr cacheReq)
+        {
+            if (cacheReq == IntPtr.Zero) return WalkerGetNextSibling(walker, element);
+            IntPtr sibling = IntPtr.Zero;
+            int hr = GetVtableDelegate<PtrPtrInPtrOutDelegate>(walker, 12)(walker, element, cacheReq, out sibling);
             return hr == 0 ? sibling : IntPtr.Zero;
         }
 
@@ -472,6 +574,79 @@ namespace Antigravity.ComputerUse
             NativeMethods.RECT rc = new NativeMethods.RECT();
             GetVtableDelegate<GetBoundingRectDelegate>(element, 43)(element, out rc);
             return rc;
+        }
+
+        // --- IUIAutomationElement Cached Property Helpers (with live fallback) ---
+        // Slot 53: get_CachedControlType
+        public static int GetCachedControlType(IntPtr element)
+        {
+            int ct = 0;
+            int hr = GetVtableDelegate<GetIntDelegate>(element, 53)(element, out ct);
+            return hr == 0 ? ct : GetElementControlType(element);
+        }
+
+        // Slot 55: get_CachedName
+        public static string GetCachedName(IntPtr element)
+        {
+            IntPtr bstr = IntPtr.Zero;
+            int hr = GetVtableDelegate<GetPtrDelegate>(element, 55)(element, out bstr);
+            return hr == 0 ? ReadBstrAndFree(bstr) : GetElementName(element);
+        }
+
+        // Slot 59: get_CachedIsKeyboardFocusable
+        public static bool GetCachedIsKeyboardFocusable(IntPtr element)
+        {
+            int v = 0;
+            int hr = GetVtableDelegate<GetIntDelegate>(element, 59)(element, out v);
+            return hr == 0 ? (v != 0) : GetElementIsKeyboardFocusable(element);
+        }
+
+        // Slot 60: get_CachedIsEnabled
+        public static bool GetCachedIsEnabled(IntPtr element)
+        {
+            int v = 0;
+            int hr = GetVtableDelegate<GetIntDelegate>(element, 60)(element, out v);
+            return hr == 0 ? (v != 0) : GetElementIsEnabled(element);
+        }
+
+        // Slot 61: get_CachedAutomationId
+        public static string GetCachedAutomationId(IntPtr element)
+        {
+            IntPtr bstr = IntPtr.Zero;
+            int hr = GetVtableDelegate<GetPtrDelegate>(element, 61)(element, out bstr);
+            return hr == 0 ? ReadBstrAndFree(bstr) : GetElementAutomationId(element);
+        }
+
+        // Slot 62: get_CachedClassName
+        public static string GetCachedClassName(IntPtr element)
+        {
+            IntPtr bstr = IntPtr.Zero;
+            int hr = GetVtableDelegate<GetPtrDelegate>(element, 62)(element, out bstr);
+            return hr == 0 ? ReadBstrAndFree(bstr) : GetElementClassName(element);
+        }
+
+        // Slot 68: get_CachedNativeWindowHandle
+        public static IntPtr GetCachedNativeHwnd(IntPtr element)
+        {
+            IntPtr hwnd = IntPtr.Zero;
+            int hr = GetVtableDelegate<GetPtrDelegate>(element, 68)(element, out hwnd);
+            return hr == 0 ? hwnd : GetElementNativeHwnd(element);
+        }
+
+        // Slot 70: get_CachedIsOffscreen
+        public static bool GetCachedIsOffscreen(IntPtr element)
+        {
+            int v = 0;
+            int hr = GetVtableDelegate<GetIntDelegate>(element, 70)(element, out v);
+            return hr == 0 ? (v != 0) : GetElementIsOffscreen(element);
+        }
+
+        // Slot 75: get_CachedBoundingRectangle
+        public static NativeMethods.RECT GetCachedBounds(IntPtr element)
+        {
+            NativeMethods.RECT rc = new NativeMethods.RECT();
+            int hr = GetVtableDelegate<GetBoundingRectDelegate>(element, 75)(element, out rc);
+            return hr == 0 ? rc : GetElementBounds(element);
         }
 
         // Slot 44: get_CurrentLabeledBy
@@ -732,6 +907,15 @@ namespace Antigravity.ComputerUse
         {
             if (_initialized)
             {
+                diagnostics = new List<Dictionary<string, object>>(_dpiDiagnostics);
+                return _dpiModeLabel;
+            }
+
+            if (string.Equals(Program.DpiAwarenessLevel, "per_monitor_v2", StringComparison.OrdinalIgnoreCase))
+            {
+                _dpiModeLabel = "per_monitor_v2";
+                _dpiDiagnostics = new List<Dictionary<string, object>>();
+                _initialized = true;
                 diagnostics = new List<Dictionary<string, object>>(_dpiDiagnostics);
                 return _dpiModeLabel;
             }

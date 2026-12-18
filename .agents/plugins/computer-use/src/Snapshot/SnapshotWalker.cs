@@ -106,6 +106,117 @@ namespace Antigravity.ComputerUse
         private const int ITEM_TEXT_AGG_MAX_CHARS = 140;
 
         private readonly List<SnapshotBaseline> _snapshotBaselines = new List<SnapshotBaseline>();
+        private const int MAX_VISUAL_STAMPS_LRU = 16;
+        private int _nextCaptureId = 1;
+        private readonly List<WindowVisualStamp> _visualStamps = new List<WindowVisualStamp>();
+
+        private sealed class WindowVisualStamp
+        {
+            public string CaptureId;
+            public IntPtr Hwnd;
+            public NativeMethods.RECT Bounds;
+            public int Width;
+            public int Height;
+            public DateTime CapturedUtc;
+        }
+
+        internal string RecordVisualStamp(IntPtr hwnd, NativeMethods.RECT bounds)
+        {
+            string capId = "cap_" + (_nextCaptureId++).ToString(CultureInfo.InvariantCulture);
+            if (hwnd == IntPtr.Zero) return capId;
+
+            for (int i = _visualStamps.Count - 1; i >= 0; i--)
+            {
+                if (_visualStamps[i].Hwnd == hwnd)
+                {
+                    _visualStamps.RemoveAt(i);
+                }
+            }
+
+            WindowVisualStamp st = new WindowVisualStamp();
+            st.CaptureId = capId;
+            st.Hwnd = hwnd;
+            st.Bounds = bounds;
+            st.Width = Math.Max(0, bounds.Right - bounds.Left);
+            st.Height = Math.Max(0, bounds.Bottom - bounds.Top);
+            st.CapturedUtc = DateTime.UtcNow;
+
+            while (_visualStamps.Count >= MAX_VISUAL_STAMPS_LRU)
+            {
+                _visualStamps.RemoveAt(0);
+            }
+            _visualStamps.Add(st);
+            return capId;
+        }
+
+        private bool TryGetVisualStamp(IntPtr hwnd, out WindowVisualStamp stamp)
+        {
+            stamp = null;
+            if (hwnd == IntPtr.Zero || _visualStamps.Count == 0) return false;
+            for (int i = _visualStamps.Count - 1; i >= 0; i--)
+            {
+                if (_visualStamps[i].Hwnd == hwnd)
+                {
+                    stamp = _visualStamps[i];
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal bool CheckVisualCoordinateStaleness(
+            IntPtr targetHwnd,
+            Dictionary<string, object> p,
+            bool isScreenCoords,
+            out Dictionary<string, object> staleError)
+        {
+            staleError = null;
+            if (targetHwnd == IntPtr.Zero || !NativeMethods.IsWindow(targetHwnd)) return false;
+            if (GetBoolParam(p, "ignore_stale_bounds", false)) return false;
+
+            WindowVisualStamp stamp;
+            if (!TryGetVisualStamp(targetHwnd, out stamp) || stamp == null) return false;
+            if ((DateTime.UtcNow - stamp.CapturedUtc).TotalMinutes > 5.0) return false;
+
+            string reqCapId = GetStringParam(p, "capture_id", "").Trim();
+            bool capIdMismatch = reqCapId.Length > 0 && !string.Equals(reqCapId, stamp.CaptureId, StringComparison.OrdinalIgnoreCase);
+
+            NativeMethods.RECT curRc;
+            if (!NativeMethods.GetWindowRect(targetHwnd, out curRc)) return false;
+            int curW = Math.Max(0, curRc.Right - curRc.Left);
+            int curH = Math.Max(0, curRc.Bottom - curRc.Top);
+
+            bool resized = Math.Abs(curW - stamp.Width) > 20 || Math.Abs(curH - stamp.Height) > 20;
+            bool movedForScreen = isScreenCoords &&
+                (Math.Abs(curRc.Left - stamp.Bounds.Left) > 20 || Math.Abs(curRc.Top - stamp.Bounds.Top) > 20);
+
+            if (!capIdMismatch && !resized && !movedForScreen)
+            {
+                return false;
+            }
+
+            string reasonDetail = capIdMismatch
+                ? ("capture_id '" + reqCapId + "' is stale (latest is '" + stamp.CaptureId + "')")
+                : string.Format(
+                    CultureInfo.InvariantCulture,
+                    "window bounds changed since {0} ({1}x{2}@{3},{4} -> {5}x{6}@{7},{8})",
+                    stamp.CaptureId,
+                    stamp.Width, stamp.Height, stamp.Bounds.Left, stamp.Bounds.Top,
+                    curW, curH, curRc.Left, curRc.Top);
+
+            staleError = new Dictionary<string, object>();
+            staleError["ok"] = false;
+            staleError["error_code"] = "STALE_COORDINATES";
+            staleError["error"] = "Coordinate click aborted: " + reasonDetail + ".";
+            staleError["recovery_hint"] = "Richiama cu_screenshot per aggiornare le coordinate, oppure passa ignore_stale_bounds:true se intenzionale.";
+            staleError["expected_capture_id"] = stamp.CaptureId;
+            staleError["previous_bounds"] = BuildBoundsDict(stamp.Bounds);
+            staleError["current_bounds"] = BuildBoundsDict(curRc);
+            staleError["hwnd"] = FormatHwnd(targetHwnd);
+            staleError["method_used"] = "AntiStale_CoordinateGuard";
+            staleError["focus_stolen"] = false;
+            return true;
+        }
 
         private static readonly HashSet<string> InteractiveRoleNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -1193,8 +1304,133 @@ namespace Antigravity.ComputerUse
             return joined.Substring(0, ITEM_TEXT_AGG_MAX_CHARS - 3).TrimEnd() + "...";
         }
 
+        private IntPtr TryResolveUiaRootViaDesktopPidFallback(IntPtr targetHwnd, IntPtr cacheReq)
+        {
+            if (_uia2 == IntPtr.Zero || targetHwnd == IntPtr.Zero || !NativeMethods.IsWindow(targetHwnd))
+            {
+                return IntPtr.Zero;
+            }
+
+            // 1. For UWP ApplicationFrameWindow, check for hosted Windows.UI.Core.CoreWindow child HWND first
+            IntPtr coreChildHwnd = IntPtr.Zero;
+            uint corePid = 0;
+            NativeMethods.EnumChildWindows(targetHwnd, delegate(IntPtr child, IntPtr lp)
+            {
+                string cls = NativeMethods.GetWindowClass(child);
+                if (string.Equals(cls, "Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase))
+                {
+                    coreChildHwnd = child;
+                    NativeMethods.GetWindowThreadProcessId(child, out corePid);
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (coreChildHwnd != IntPtr.Zero)
+            {
+                IntPtr coreEl = cacheReq != IntPtr.Zero
+                    ? UiaCom.ElementFromHandleBuildCache(_uia2, coreChildHwnd, cacheReq)
+                    : UiaCom.ElementFromHandle(_uia2, coreChildHwnd);
+                if (coreEl != IntPtr.Zero)
+                {
+                    return coreEl;
+                }
+            }
+
+            // 2. Walk direct children of Desktop Root filtering by HWND or PID (like inspect.exe)
+            uint targetPid = 0;
+            NativeMethods.GetWindowThreadProcessId(targetHwnd, out targetPid);
+            string targetTitle = NativeMethods.GetWindowTitle(targetHwnd);
+            NativeMethods.RECT targetRc;
+            bool hasTargetRc = NativeMethods.GetWindowRect(targetHwnd, out targetRc);
+
+            IntPtr desktopRoot = UiaCom.GetRootElement(_uia2);
+            if (desktopRoot == IntPtr.Zero) return IntPtr.Zero;
+
+            IntPtr walker = UiaCom.GetControlViewWalker(_uia2);
+            IntPtr bestMatch = IntPtr.Zero;
+            try
+            {
+                if (walker != IntPtr.Zero)
+                {
+                    IntPtr child = cacheReq != IntPtr.Zero
+                        ? UiaCom.WalkerGetFirstChildBuildCache(walker, desktopRoot, cacheReq)
+                        : UiaCom.WalkerGetFirstChild(walker, desktopRoot);
+                    while (child != IntPtr.Zero)
+                    {
+                        IntPtr next = cacheReq != IntPtr.Zero
+                            ? UiaCom.WalkerGetNextSiblingBuildCache(walker, child, cacheReq)
+                            : UiaCom.WalkerGetNextSibling(walker, child);
+                        bool keep = false;
+                        try
+                        {
+                            IntPtr childHwnd = cacheReq != IntPtr.Zero
+                                ? UiaCom.GetCachedNativeHwnd(child)
+                                : UiaCom.GetElementNativeHwnd(child);
+                            if (childHwnd == targetHwnd || (coreChildHwnd != IntPtr.Zero && childHwnd == coreChildHwnd))
+                            {
+                                UiaCom.SafeRelease(ref bestMatch);
+                                bestMatch = child;
+                                keep = true;
+                                UiaCom.SafeRelease(ref next);
+                                break;
+                            }
+
+                            int childPid = UiaCom.GetElementProcessId(child);
+                            if ((targetPid != 0 && childPid == (int)targetPid) ||
+                                (corePid != 0 && childPid == (int)corePid))
+                            {
+                                string childName = cacheReq != IntPtr.Zero
+                                    ? UiaCom.GetCachedName(child)
+                                    : UiaCom.GetElementName(child);
+                                bool titleMatches = !string.IsNullOrEmpty(targetTitle) &&
+                                    !string.IsNullOrEmpty(childName) &&
+                                    string.Equals(childName.Trim(), targetTitle.Trim(), StringComparison.OrdinalIgnoreCase);
+                                bool boundsOverlap = false;
+                                if (hasTargetRc)
+                                {
+                                    NativeMethods.RECT cRc = cacheReq != IntPtr.Zero
+                                        ? UiaCom.GetCachedBounds(child)
+                                        : UiaCom.GetElementBounds(child);
+                                    boundsOverlap = (cRc.Right > targetRc.Left && cRc.Left < targetRc.Right &&
+                                                     cRc.Bottom > targetRc.Top && cRc.Top < targetRc.Bottom);
+                                }
+                                if (titleMatches || (bestMatch == IntPtr.Zero && boundsOverlap))
+                                {
+                                    UiaCom.SafeRelease(ref bestMatch);
+                                    bestMatch = child;
+                                    keep = true;
+                                    if (titleMatches)
+                                    {
+                                        UiaCom.SafeRelease(ref next);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            if (!keep)
+                            {
+                                UiaCom.SafeRelease(ref child);
+                            }
+                        }
+                        child = next;
+                    }
+                }
+            }
+            finally
+            {
+                UiaCom.SafeRelease(ref walker);
+                UiaCom.SafeRelease(ref desktopRoot);
+            }
+
+            return bestMatch;
+        }
+
         private void CollectUiaTreeForSnapshot(
             IntPtr walker,
+            IntPtr cacheReq,
             IntPtr currentEl,
             int depth,
             int maxDepth,
@@ -1222,15 +1458,16 @@ namespace Antigravity.ComputerUse
                 return;
             }
 
-            int ct = UiaCom.GetElementControlType(currentEl);
+            bool useCache = (cacheReq != IntPtr.Zero);
+            int ct = useCache ? UiaCom.GetCachedControlType(currentEl) : UiaCom.GetElementControlType(currentEl);
             string role = UiaCom.ControlTypeIdToRole(ct);
-            string name = UiaCom.GetElementName(currentEl);
-            string autoId = UiaCom.GetElementAutomationId(currentEl);
-            string className = UiaCom.GetElementClassName(currentEl);
-            IntPtr nativeHwnd = UiaCom.GetElementNativeHwnd(currentEl);
-            bool isEnabled = UiaCom.GetElementIsEnabled(currentEl);
-            bool isOffscreen = UiaCom.GetElementIsOffscreen(currentEl);
-            NativeMethods.RECT bounds = UiaCom.GetElementBounds(currentEl);
+            string name = useCache ? UiaCom.GetCachedName(currentEl) : UiaCom.GetElementName(currentEl);
+            string autoId = useCache ? UiaCom.GetCachedAutomationId(currentEl) : UiaCom.GetElementAutomationId(currentEl);
+            string className = useCache ? UiaCom.GetCachedClassName(currentEl) : UiaCom.GetElementClassName(currentEl);
+            IntPtr nativeHwnd = useCache ? UiaCom.GetCachedNativeHwnd(currentEl) : UiaCom.GetElementNativeHwnd(currentEl);
+            bool isEnabled = useCache ? UiaCom.GetCachedIsEnabled(currentEl) : UiaCom.GetElementIsEnabled(currentEl);
+            bool isOffscreen = useCache ? UiaCom.GetCachedIsOffscreen(currentEl) : UiaCom.GetElementIsOffscreen(currentEl);
+            NativeMethods.RECT bounds = useCache ? UiaCom.GetCachedBounds(currentEl) : UiaCom.GetElementBounds(currentEl);
             int w = bounds.Right - bounds.Left;
             int h = bounds.Bottom - bounds.Top;
 
@@ -1299,7 +1536,7 @@ namespace Antigravity.ComputerUse
                 }
             }
             bool isInteractiveRole = InteractiveRoleNames.Contains(role);
-            bool isKeyboardFocusable = UiaCom.GetElementIsKeyboardFocusable(currentEl);
+            bool isKeyboardFocusable = useCache ? UiaCom.GetCachedIsKeyboardFocusable(currentEl) : UiaCom.GetElementIsKeyboardFocusable(currentEl);
             bool isSmartDisplayNode =
                 (role == "Text" || role == "Edit" || role == "Document" || role == "StatusBar") &&
                 ((autoId != null && autoId.Length > 0) || (currentValue != null && currentValue.Length > 0));
@@ -1461,7 +1698,9 @@ namespace Antigravity.ComputerUse
             }
 
             Dictionary<string, int> childLocalCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-            IntPtr child = UiaCom.WalkerGetFirstChild(walker, currentEl);
+            IntPtr child = useCache
+                ? UiaCom.WalkerGetFirstChildBuildCache(walker, currentEl, cacheReq)
+                : UiaCom.WalkerGetFirstChild(walker, currentEl);
             if (child == IntPtr.Zero && isOpaqueCanvasCandidate)
             {
                 hasOpaqueCanvas = true;
@@ -1479,11 +1718,14 @@ namespace Antigravity.ComputerUse
                     UiaCom.SafeRelease(ref child);
                     break;
                 }
-                IntPtr nextSibling = UiaCom.WalkerGetNextSibling(walker, child);
+                IntPtr nextSibling = useCache
+                    ? UiaCom.WalkerGetNextSiblingBuildCache(walker, child, cacheReq)
+                    : UiaCom.WalkerGetNextSibling(walker, child);
                 try
                 {
                     CollectUiaTreeForSnapshot(
                         walker,
+                        cacheReq,
                         child,
                         nextDepth,
                         maxDepth,
@@ -1583,9 +1825,17 @@ namespace Antigravity.ComputerUse
             bool hasFilterTypes = (opts.FilterTypes != null && opts.FilterTypes.Count > 0);
             bool anyFilterActive = opts.HasActiveFilter;
 
-            IntPtr rootEl = UiaCom.ElementFromHandle(_uia2, targetHwnd);
+            IntPtr cacheReq = UiaCom.CreateSnapshotCacheRequest(_uia2);
+            IntPtr rootEl = cacheReq != IntPtr.Zero
+                ? UiaCom.ElementFromHandleBuildCache(_uia2, targetHwnd, cacheReq)
+                : UiaCom.ElementFromHandle(_uia2, targetHwnd);
             if (rootEl == IntPtr.Zero)
             {
+                rootEl = TryResolveUiaRootViaDesktopPidFallback(targetHwnd, cacheReq);
+            }
+            if (rootEl == IntPtr.Zero)
+            {
+                UiaCom.SafeRelease(ref cacheReq);
                 throw new InvalidOperationException("UIAutomation ElementFromHandle failed for HWND " + FormatHwnd(targetHwnd));
             }
 
@@ -1617,6 +1867,7 @@ namespace Antigravity.ComputerUse
             {
                 CollectUiaTreeForSnapshot(
                     walker,
+                    cacheReq,
                     rootEl,
                     0,
                     opts.MaxDepth,
@@ -1643,7 +1894,13 @@ namespace Antigravity.ComputerUse
                         winRc = refreshedRc;
                     }
                     UiaCom.SafeRelease(ref rootEl);
-                    rootEl = UiaCom.ElementFromHandle(_uia2, targetHwnd);
+                    rootEl = cacheReq != IntPtr.Zero
+                        ? UiaCom.ElementFromHandleBuildCache(_uia2, targetHwnd, cacheReq)
+                        : UiaCom.ElementFromHandle(_uia2, targetHwnd);
+                    if (rootEl == IntPtr.Zero)
+                    {
+                        rootEl = TryResolveUiaRootViaDesktopPidFallback(targetHwnd, cacheReq);
+                    }
                     if (rootEl != IntPtr.Zero)
                     {
                         ReleaseCollectedNodes(allNodes);
@@ -1652,6 +1909,7 @@ namespace Antigravity.ComputerUse
                         maxOpaqueCanvasArea = 0;
                         CollectUiaTreeForSnapshot(
                             walker,
+                            cacheReq,
                             rootEl,
                             0,
                             opts.MaxDepth,
@@ -1668,6 +1926,53 @@ namespace Antigravity.ComputerUse
                             winRc.Top,
                             6,
                             opts);
+                    }
+                }
+
+                // Desktop-Root PID / CoreWindow fallback if ElementFromHandle yielded an empty UWP shell wrapper
+                if (allNodes.Count <= 1 && NativeMethods.IsWindowVisible(targetHwnd) && !NativeMethods.IsIconic(targetHwnd))
+                {
+                    IntPtr fallbackRoot = TryResolveUiaRootViaDesktopPidFallback(targetHwnd, cacheReq);
+                    if (fallbackRoot != IntPtr.Zero)
+                    {
+                        List<CollectedSnapshotNode> fallbackNodes = new List<CollectedSnapshotNode>();
+                        bool fbTrunc = false;
+                        bool fbOpaque = false;
+                        long fbOpaqueArea = 0;
+                        CollectUiaTreeForSnapshot(
+                            walker,
+                            cacheReq,
+                            fallbackRoot,
+                            0,
+                            opts.MaxDepth,
+                            walkNodeCap,
+                            hasFilterTypes,
+                            "",
+                            "",
+                            null,
+                            ref fbTrunc,
+                            ref fbOpaque,
+                            ref fbOpaqueArea,
+                            fallbackNodes,
+                            winRc.Left,
+                            winRc.Top,
+                            6,
+                            opts);
+                        if (fallbackNodes.Count > allNodes.Count)
+                        {
+                            ReleaseCollectedNodes(allNodes);
+                            allNodes = fallbackNodes;
+                            walkTruncated = fbTrunc;
+                            hasOpaqueCanvas = fbOpaque;
+                            maxOpaqueCanvasArea = fbOpaqueArea;
+                            UiaCom.SafeRelease(ref rootEl);
+                            rootEl = fallbackRoot;
+                        }
+                        else
+                        {
+                            ReleaseCollectedNodes(fallbackNodes);
+                            UiaCom.SafeRelease(ref fallbackRoot);
+                        }
                     }
                 }
 
@@ -1693,6 +1998,8 @@ namespace Antigravity.ComputerUse
                     + Encoding.UTF8.GetByteCount(winClass ?? "")
                     + 256;
                 int nodesBudget = Math.Max(512, opts.MaxBytes - envelopeReserve);
+
+                DeduplicateRedundantItemWrappers(allNodes);
 
                 SnapshotBaseline baseline = FindSnapshotBaseline(targetHwnd, opts.ShellTarget, false);
                 bool canAttemptDiff = opts.Diff && !anyFilterActive && baseline != null;
@@ -1997,6 +2304,7 @@ namespace Antigravity.ComputerUse
                 ReleaseCollectedNodes(allNodes);
                 UiaCom.SafeRelease(ref walker);
                 UiaCom.SafeRelease(ref rootEl);
+                UiaCom.SafeRelease(ref cacheReq);
             }
 
             string warning = null;
@@ -2971,6 +3279,10 @@ namespace Antigravity.ComputerUse
             else
             {
                 IntPtr rootEl = UiaCom.ElementFromHandle(_uia2, targetHwnd);
+                if (rootEl == IntPtr.Zero)
+                {
+                    rootEl = TryResolveUiaRootViaDesktopPidFallback(targetHwnd, IntPtr.Zero);
+                }
                 if (rootEl == IntPtr.Zero)
                 {
                     throw new InvalidOperationException("ElementFromHandle failed for HWND " + FormatHwnd(targetHwnd));
@@ -4348,6 +4660,7 @@ namespace Antigravity.ComputerUse
                 res["verify_summary"] = verifySummary;
             }
             res["window_bounds"] = BuildBoundsDict(winRc);
+            res["capture_id"] = RecordVisualStamp(targetHwnd, winRc);
             res["capture_method_used"] = actualCaptureMethod;
             if (isBlank) res["is_blank_frame"] = true;
             if (drawGrid)
@@ -8583,6 +8896,83 @@ namespace Antigravity.ComputerUse
             return bestHwnd;
         }
 
+        private static void DeduplicateRedundantItemWrappers(List<CollectedSnapshotNode> nodes)
+        {
+            if (nodes == null || nodes.Count < 2)
+            {
+                return;
+            }
+
+            List<CollectedSnapshotNode> kept = new List<CollectedSnapshotNode>(nodes.Count);
+            int i = 0;
+            while (i < nodes.Count)
+            {
+                CollectedSnapshotNode p = nodes[i];
+                bool suppress = false;
+
+                if (i + 1 < nodes.Count &&
+                    (string.Equals(p.Role, "ListItem", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(p.Role, "DataItem", StringComparison.OrdinalIgnoreCase)) &&
+                    !string.IsNullOrWhiteSpace(p.Name) &&
+                    p.Width > 0 && p.Height > 0 &&
+                    (string.IsNullOrEmpty(p.ActString) ||
+                     string.Equals(p.ActString, "MSAA", StringComparison.OrdinalIgnoreCase)))
+                {
+                    CollectedSnapshotNode c = nodes[i + 1];
+                    if (c.IsInteractiveStrict &&
+                        !string.IsNullOrWhiteSpace(c.Name) &&
+                        string.Equals(p.Name.Trim(), c.Name.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool cInsideP =
+                            c.Bounds.Left >= p.Bounds.Left - 6 &&
+                            c.Bounds.Top >= p.Bounds.Top - 6 &&
+                            c.Bounds.Right <= p.Bounds.Right + 6 &&
+                            c.Bounds.Bottom <= p.Bounds.Bottom + 6;
+                        long pArea = (long)p.Width * (long)p.Height;
+                        long cArea = (long)Math.Max(0, c.Width) * (long)Math.Max(0, c.Height);
+                        bool areaOverlapOk = pArea > 0 && (cArea * 100L >= pArea * 45L);
+
+                        bool nextAlsoInsideP = false;
+                        if (i + 2 < nodes.Count)
+                        {
+                            CollectedSnapshotNode n2 = nodes[i + 2];
+                            if (n2.Width > 0 && n2.Height > 0 &&
+                                n2.Bounds.Left >= p.Bounds.Left - 2 &&
+                                n2.Bounds.Top >= p.Bounds.Top - 2 &&
+                                n2.Bounds.Right <= p.Bounds.Right + 2 &&
+                                n2.Bounds.Bottom <= p.Bounds.Bottom + 2)
+                            {
+                                nextAlsoInsideP = true;
+                            }
+                        }
+
+                        if (cInsideP && areaOverlapOk && !nextAlsoInsideP)
+                        {
+                            suppress = true;
+                        }
+                    }
+                }
+
+                if (suppress)
+                {
+                    IntPtr ptr = p.ElementPtr;
+                    UiaCom.SafeRelease(ref ptr);
+                    p.ElementPtr = IntPtr.Zero;
+                }
+                else
+                {
+                    kept.Add(p);
+                }
+                i++;
+            }
+
+            if (kept.Count != nodes.Count)
+            {
+                nodes.Clear();
+                nodes.AddRange(kept);
+            }
+        }
+
         private Dictionary<string, object> BuildSnapshotAfterResult(Dictionary<string, object> p, IntPtr fallbackHwnd, string sourceRefId = null)
         {
             Dictionary<string, object> snapOpts = new Dictionary<string, object>();
@@ -8638,6 +9028,10 @@ namespace Antigravity.ComputerUse
             if (!snapOpts.ContainsKey("compact"))
             {
                 snapOpts["compact"] = true;
+            }
+            if (!snapOpts.ContainsKey("max_bytes"))
+            {
+                snapOpts["max_bytes"] = 8192;
             }
             if (!snapOpts.ContainsKey("diff") && !hasExplicitFilter)
             {

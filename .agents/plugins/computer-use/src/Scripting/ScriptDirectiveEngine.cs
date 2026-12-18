@@ -83,9 +83,9 @@ namespace Antigravity.ComputerUse
         internal const int ScriptMaxIncludeDepth = 3;
         internal const int ScriptMaxMergedBytes = 262144; // 256 KB
         private const int MaxVisualFingerprintKeys = 32;
-        private const int VisualThumbDim = 32;
-        private const int VisualThumbPixels = VisualThumbDim * VisualThumbDim; // 1024
-        private const int VisualThumbBytes = VisualThumbPixels * 3; // 3072
+        private const int VisualThumbDim = 64;
+        private const int VisualThumbPixels = VisualThumbDim * VisualThumbDim; // 4096
+        private const int VisualThumbBytes = VisualThumbPixels * 3; // 12288
 
         private static readonly Regex JsxIncludeDirectiveRegex = new Regex(
             @"^\s*//\s*@cu-include\s+(.+?)\s*$",
@@ -1012,7 +1012,7 @@ namespace Antigravity.ComputerUse
                             int db = fp[i] - prevFp[i]; if (db < 0) db = -db;
                             int dg = fp[i + 1] - prevFp[i + 1]; if (dg < 0) dg = -dg;
                             int dr = fp[i + 2] - prevFp[i + 2]; if (dr < 0) dr = -dr;
-                            if (db > 8 || dg > 8 || dr > 8)
+                            if (db > 6 || dg > 6 || dr > 6)
                             {
                                 diffPixels++;
                                 int pixIdx = i / 3;
@@ -1024,8 +1024,8 @@ namespace Antigravity.ComputerUse
                                 if (ty > maxTy) maxTy = ty;
                             }
                         }
-                        diffPct = Math.Round((diffPixels * 100.0) / (double)VisualThumbPixels, 1);
-                        changed = (diffPct > 0.0);
+                        changed = (diffPixels > 0);
+                        diffPct = changed ? Math.Max(0.1, Math.Round((diffPixels * 100.0) / (double)VisualThumbPixels, 1)) : 0.0;
                         hasPrev = true;
 
                         if (changed && maxTx >= minTx && maxTy >= minTy)
@@ -1100,7 +1100,7 @@ namespace Antigravity.ComputerUse
                 {
                     g.CompositingMode = CompositingMode.SourceCopy;
                     g.CompositingQuality = CompositingQuality.HighSpeed;
-                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    g.InterpolationMode = InterpolationMode.Bilinear;
                     g.PixelOffsetMode = PixelOffsetMode.Half;
                     g.DrawImage(src, new Rectangle(0, 0, VisualThumbDim, VisualThumbDim));
                 }

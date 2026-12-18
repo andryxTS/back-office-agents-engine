@@ -1116,6 +1116,7 @@ class ToolValidationError extends Error {
 const sessionHwndMap = new Map();
 const refHwndMap = new Map();
 const consecutiveActionsByHwnd = new Map();
+const consecutiveScreenshotBatchesByHwnd = new Map();
 const lastOcrWithoutMutationByHwnd = new Map();
 let lastSnapshotHwnd = null;
 let lastSnapshotId = null;
@@ -1124,6 +1125,7 @@ let lastActionForegroundAfter = null;
 
 function resetToolTrackers() {
   consecutiveActionsByHwnd.clear();
+  consecutiveScreenshotBatchesByHwnd.clear();
   lastOcrWithoutMutationByHwnd.clear();
   lastActionHwnd = null;
   lastActionForegroundAfter = null;
@@ -1691,9 +1693,16 @@ function parseExactQuotedString(str) {
 }
 
 function parseCoordPairToken(token) {
-  const m = String(token || '').match(/^(-?\d+),(-?\d+)$/);
+  let s = String(token || '').trim();
+  if (s.startsWith('(') && s.endsWith(')')) {
+    s = s.slice(1, -1).trim();
+  }
+  const m = s.match(/^(-?\d+(?:\.\d+)?%?),(-?\d+(?:\.\d+)?%?)$/);
   if (!m) return null;
-  return { x: Number(m[1]), y: Number(m[2]) };
+  const x = parseFlexibleCoordValue(m[1]);
+  const y = parseFlexibleCoordValue(m[2]);
+  if (x === null || y === null) return null;
+  return { x, y };
 }
 
 function parseDragPairToken(token) {
@@ -1717,12 +1726,33 @@ function readTargetAndTail(str, { allowBareRole = false } = {}) {
     return { target: { ref_id: normalizeRefIdValue(m[1]) }, tail: (m[2] || '').trim() };
   }
 
+  if (s[0] === '"' || s[0] === "'") {
+    const qt = readQuotedAndTail(s, 0);
+    if (qt && qt.value.trim().startsWith('@') && qt.value.trim().length >= 2) {
+      return { target: { ref_id: normalizeRefIdValue(qt.value.trim()) }, tail: qt.tail };
+    }
+  }
+
   const prefixMatch = s.match(/^([A-Za-z][A-Za-z0-9_]*):/);
   if (prefixMatch) {
-    const qt = readQuotedAndTail(s, prefixMatch[0].length);
-    if (!qt) return null;
     const prefix = prefixMatch[1];
     const low = prefix.toLowerCase();
+    if (low === 'ref') {
+      const afterRef = s.slice(prefixMatch[0].length).trim();
+      if (afterRef.startsWith('@')) {
+        const rm = afterRef.match(/^(@\S+)(?:\s+(.*))?$/);
+        if (rm && rm[1].length >= 2) {
+          return { target: { ref_id: normalizeRefIdValue(rm[1]) }, tail: (rm[2] || '').trim() };
+        }
+      }
+      const rqt = readQuotedAndTail(s, prefixMatch[0].length);
+      if (rqt && rqt.value.trim()) {
+        return { target: { ref_id: normalizeRefIdValue(rqt.value.trim()) }, tail: rqt.tail };
+      }
+      return null;
+    }
+    const qt = readQuotedAndTail(s, prefixMatch[0].length);
+    if (!qt) return null;
     if (low === 'aid') {
       return { target: { automation_id: qt.value }, tail: qt.tail };
     }
@@ -1963,7 +1993,7 @@ function parseCompactOps(opsText) {
     const cmd = normalizeCompactOpVerb(rawCmd);
 
     if (cmd === 'launch_app') {
-      const expected = `launch_app "<cmd>" ["<args>"] [reuse] (or '...')`;
+      const expected = `launch_app "<cmd>" ["<args>"] [reuse] [foreground] (or '...')`;
       const example = "launch_app 'notepad.exe' reuse";
       if (!rest) {
         throw compactOpsError(lineNum, line, expected, example);
@@ -1987,6 +2017,7 @@ function parseCompactOps(opsText) {
       }
       let argsVal;
       let reuse = false;
+      let background;
       if (rem && (rem[0] === '"' || rem[0] === "'")) {
         const argsQt = readQuotedAndTail(rem, 0);
         if (!argsQt) {
@@ -1996,18 +2027,26 @@ function parseCompactOps(opsText) {
         rem = argsQt.tail;
       }
       if (rem) {
-        const lowRem = rem.toLowerCase();
-        if (lowRem === 'reuse' || lowRem === 'reuse_existing') {
-          reuse = true;
-        } else {
-          throw compactOpsError(lineNum, line, expected, example);
+        const flags = rem.split(/\s+/).filter(Boolean);
+        for (const f of flags) {
+          const low = f.toLowerCase();
+          if (low === 'reuse' || low === 'reuse_existing') {
+            reuse = true;
+          } else if (low === 'foreground' || low === 'fg' || low === 'background=false' || low === 'bg=false') {
+            background = false;
+          } else if (low === 'background' || low === 'bg' || low === 'background=true' || low === 'bg=true') {
+            background = true;
+          } else {
+            throw compactOpsError(lineNum, line, expected, example);
+          }
         }
       }
       steps.push({
         action: 'launch_app',
         command,
         ...(argsVal ? { args: argsVal } : {}),
-        ...(reuse ? { reuse_existing: true } : {})
+        ...(reuse ? { reuse_existing: true } : {}),
+        ...(background === false ? { background: false } : {})
       });
       continue;
     }
@@ -2019,7 +2058,7 @@ function parseCompactOps(opsText) {
           lineNum,
           line,
           'invoke <@ref_id> | invoke <Role>:"<name>" | invoke <Role>',
-          'invoke Button:"Salva"'
+          'invoke @s1:btn_ok | invoke Button:"Salva"'
         );
       }
       steps.push({ action: 'invoke', ...target });
@@ -2033,7 +2072,7 @@ function parseCompactOps(opsText) {
           lineNum,
           line,
           'toggle <@ref_id> | toggle <Role>:"<name>"',
-          'toggle CheckBox:"Conferma"'
+          'toggle @s1:chk_ok | toggle CheckBox:"Conferma"'
         );
       }
       steps.push({ action: 'toggle', ...target });
@@ -2041,26 +2080,51 @@ function parseCompactOps(opsText) {
     }
 
     if (cmd === 'click') {
+      const normRest = rest.replace(/\(\s*([^)]+?)\s*\)/g, (_, inner) => inner.replace(/\s*,\s*/g, ','));
       const coordMatch =
-        rest.match(/^(-?\d+),(-?\d+)(?:\s+([A-Za-z]+))?$/) ||
-        rest.match(/^(-?\d+)\s+(-?\d+)(?:\s+([A-Za-z]+))?$/);
+        normRest.match(/^(-?\d+(?:\.\d+)?%?),(-?\d+(?:\.\d+)?%?)(?:\s+([A-Za-z]+))?$/) ||
+        normRest.match(/^(-?\d+(?:\.\d+)?%?)\s+(-?\d+(?:\.\d+)?%?)(?:\s+([A-Za-z]+))?$/);
       if (coordMatch) {
-        const step = {
-          action: 'physical_click',
-          x: Number(coordMatch[1]),
-          y: Number(coordMatch[2])
-        };
-        if (coordMatch[3]) {
-          const btn = coordMatch[3].toLowerCase();
-          if (!COMPACT_OPS_VALID_BUTTONS.has(btn)) {
+        const px = parseFlexibleCoordValue(coordMatch[1]);
+        const py = parseFlexibleCoordValue(coordMatch[2]);
+        if (px !== null && py !== null) {
+          const step = {
+            action: 'physical_click',
+            x: px,
+            y: py
+          };
+          if (coordMatch[3]) {
+            const btn = coordMatch[3].toLowerCase();
+            if (!COMPACT_OPS_VALID_BUTTONS.has(btn)) {
+              throw compactOpsError(
+                lineNum,
+                line,
+                'click <x>,<y> [right|double|middle]',
+                'click 120,240 right'
+              );
+            }
+            step.button = btn;
+          }
+          steps.push(step);
+          continue;
+        }
+      }
+      const anchorParts = normRest.split(/\s+/).filter(Boolean);
+      const anchor = anchorParts.length >= 1 ? normalizeSemanticAnchor(anchorParts[0]) : null;
+      if (anchor && anchorParts.length <= 2) {
+        const step = { action: 'physical_click', anchor };
+        if (anchorParts[1]) {
+          const btn = anchorParts[1].toLowerCase();
+          if (COMPACT_OPS_VALID_BUTTONS.has(btn)) {
+            step.button = btn;
+          } else {
             throw compactOpsError(
               lineNum,
               line,
-              'click <x>,<y> [right|double|middle]',
-              'click 120,240 right'
+              'click <x>,<y> [right|double|middle] | click <anchor> [right|double|middle]',
+              'click center'
             );
           }
-          step.button = btn;
         }
         steps.push(step);
         continue;
@@ -2071,7 +2135,7 @@ function parseCompactOps(opsText) {
           lineNum,
           line,
           'click <x>,<y> [right|double|middle] | click <@ref_id> | click <Role>:"<name>"',
-          'click 120,240'
+          'click 120,240 | click @s1:btn_ok'
         );
       }
       steps.push({ action: 'click', ...target });
@@ -2159,7 +2223,10 @@ function parseCompactOps(opsText) {
     }
 
     if (cmd === 'drag' || cmd === 'drag_and_drop') {
-      const tokens = rest ? rest.split(/\s+/) : [];
+      const normDragRest = rest
+        .replace(/\(\s*([^)]+?)\s*\)/g, (_, inner) => `(${inner.replace(/\s*,\s*/g, ',')})`)
+        .replace(/\s*->\s*/g, '->');
+      const tokens = normDragRest ? normDragRest.split(/\s+/) : [];
       const modifiers = [];
       while (tokens.length > 0 && COMPACT_OPS_VALID_MODIFIERS.has(tokens[tokens.length - 1].toLowerCase())) {
         modifiers.unshift(tokens.pop().toLowerCase());
@@ -2178,9 +2245,9 @@ function parseCompactOps(opsText) {
           }
           pts.push(pt);
         }
-      } else if (tokens.length === 4 && tokens.every((t) => /^-?\d+$/.test(t))) {
-        pts.push({ x: Number(tokens[0]), y: Number(tokens[1]) });
-        pts.push({ x: Number(tokens[2]), y: Number(tokens[3]) });
+      } else if (tokens.length === 4 && tokens.every((t) => /^-?\d+(?:\.\d+)?%?$/.test(t))) {
+        pts.push({ x: parseFlexibleCoordValue(tokens[0]), y: parseFlexibleCoordValue(tokens[1]) });
+        pts.push({ x: parseFlexibleCoordValue(tokens[2]), y: parseFlexibleCoordValue(tokens[3]) });
       } else {
         for (const tok of tokens) {
           const pt = parseCoordPairToken(tok);
@@ -2586,11 +2653,17 @@ function parseCompactOps(opsText) {
       continue;
     }
 
-    if (cmd === 'maximize' || cmd === 'minimize' || cmd === 'restore') {
+    if (
+      cmd === 'maximize' ||
+      cmd === 'minimize' ||
+      cmd === 'restore' ||
+      ((cmd === 'focus' || cmd === 'bring_to_front' || cmd === 'activate') && !rest)
+    ) {
       if (rest) {
         throw compactOpsError(lineNum, line, cmd, cmd);
       }
-      steps.push({ action: 'window_state', state: cmd });
+      const st = cmd === 'bring_to_front' || cmd === 'activate' ? 'focus' : cmd;
+      steps.push({ action: 'window_state', state: st });
       continue;
     }
 
@@ -2615,7 +2688,7 @@ function parseCompactOps(opsText) {
     throw compactOpsError(
       lineNum,
       line,
-      "supported commands: launch_app, invoke, toggle, click, clicks, drag, scroll, set, type, keys, sleep, wait, wait_closed, close, move_window, resize_window, maximize, minimize, restore, expect, wait_el",
+      "supported commands: launch_app, invoke, toggle, click, clicks, drag, scroll, set, type, keys, sleep, wait, wait_closed, close, move_window, resize_window, maximize, minimize, restore, focus, expect, wait_el",
       'invoke @s1:btn_ok'
     );
   }
@@ -4050,6 +4123,7 @@ const TOOLS = [
         command: { type: 'string' },
         args: { type: 'string' },
         reuse_existing: { type: 'boolean' },
+        background: { type: 'boolean' },
         target_role: { type: 'string' },
         target_name_contains: { type: 'string' },
         automation_id: { type: 'string' },
@@ -4058,7 +4132,7 @@ const TOOLS = [
         exists: { type: 'boolean' },
         value_contains: { type: 'string' },
         enabled: { type: 'boolean' },
-        state: { type: 'string', enum: ['present', 'enabled', 'gone', 'maximize', 'minimize', 'restore'] },
+        state: { type: 'string', enum: ['present', 'enabled', 'gone', 'maximize', 'minimize', 'restore', 'focus'] },
         timeout_ms: { type: 'integer' },
         delta: { type: 'integer' },
         steps: STEP_LIST_PROP,
@@ -4372,16 +4446,115 @@ function buildScreenshotToolContent(workerResult) {
   return content;
 }
 
+const SUBOBJECT_REDUNDANT_TELEMETRY_KEYS = [
+  'foreground_before',
+  'foreground_after',
+  'target_z_order_before',
+  'target_z_order_after',
+  'focus_stolen',
+  'auto_set_focus',
+  'method_used'
+];
+
+const SCREENSHOT_AFTER_DEBUG_KEYS = [
+  ...SUBOBJECT_REDUNDANT_TELEMETRY_KEYS,
+  'capture_method_used',
+  'compressed_mime_type',
+  'compressed_size_bytes',
+  'compressed_quality',
+  'compressed_resized_max_side',
+  'draw_grid',
+  'grid_step',
+  'grid_labels',
+  'scope',
+  'window_title'
+];
+
+const RESULT_STEP_PAYLOAD_KEYS = [
+  'val',
+  'value',
+  'text',
+  'name',
+  'window_closed',
+  'spawned_windows',
+  'blocking_dialog',
+  'reality_snapshot',
+  'error',
+  'error_code',
+  'hint',
+  'recovery_hint',
+  'hwnd'
+];
+
+function compactRunResponseMeta(rawMeta) {
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+    return rawMeta;
+  }
+  const meta = { ...rawMeta };
+
+  if (meta.screenshot_after && typeof meta.screenshot_after === 'object') {
+    const shot = { ...meta.screenshot_after };
+    for (const k of SCREENSHOT_AFTER_DEBUG_KEYS) {
+      delete shot[k];
+    }
+    if (shot.compressed_file_path && shot.compressed_file_path === shot.file_path) {
+      delete shot.compressed_file_path;
+    }
+    meta.screenshot_after = shot;
+  }
+
+  if (meta.snapshot_after && typeof meta.snapshot_after === 'object') {
+    const snap = { ...meta.snapshot_after };
+    for (const k of SUBOBJECT_REDUNDANT_TELEMETRY_KEYS) {
+      delete snap[k];
+    }
+    meta.snapshot_after = snap;
+  }
+
+  if (Array.isArray(meta.results) && meta.results.length > 0) {
+    const cleanedResults = meta.results.map((r) => {
+      if (!r || typeof r !== 'object') return r;
+      if (r.ok === true && r.reason === 'UIA_PATTERN_UNAVAILABLE') {
+        const copy = { ...r };
+        delete copy.reason;
+        return copy;
+      }
+      return r;
+    });
+
+    const canCollapse =
+      cleanedResults.length > 10 &&
+      cleanedResults.every(
+        (r) =>
+          r &&
+          typeof r === 'object' &&
+          r.ok === true &&
+          !RESULT_STEP_PAYLOAD_KEYS.some((k) => r[k] !== undefined && r[k] !== null && r[k] !== '')
+      );
+
+    if (canCollapse) {
+      delete meta.results;
+      meta.results_summary = { count: cleanedResults.length, all_ok: true };
+    } else {
+      meta.results = cleanedResults;
+    }
+  }
+
+  return meta;
+}
+
 function buildRunToolContent(workerResult) {
   if (!workerResult || typeof workerResult !== 'object') {
     return [{ type: 'text', text: formatToolResponse(workerResult) }];
   }
 
   if (!workerResult.screenshot_after || typeof workerResult.screenshot_after !== 'object') {
-    const responseMeta = stripInlineBase64Deep({
-      ...workerResult,
-      latest_shot: workerResult.latest_shot || getLatestShotPath()
-    });
+    const responseMeta = compactRunResponseMeta(
+      stripInlineBase64Deep({
+        ...workerResult,
+        latest_shot: workerResult.latest_shot || getLatestShotPath()
+      })
+    );
     return [{ type: 'text', text: formatToolResponse(responseMeta) }];
   }
 
@@ -4396,11 +4569,13 @@ function buildRunToolContent(workerResult) {
   if (inlineIncluded) {
     delete shotMeta.compressed_file_path;
   }
-  const responseMeta = stripInlineBase64Deep({
-    ...workerResult,
-    latest_shot: latestShot,
-    screenshot_after: shotMeta
-  });
+  const responseMeta = compactRunResponseMeta(
+    stripInlineBase64Deep({
+      ...workerResult,
+      latest_shot: latestShot,
+      screenshot_after: shotMeta
+    })
+  );
   const content = [{ type: 'text', text: formatToolResponse(responseMeta) }];
   if (imageBlock) {
     content.push(imageBlock);
@@ -4410,6 +4585,8 @@ function buildRunToolContent(workerResult) {
 
 const BATCHING_HINT_TEXT =
   'BATCHING: hai fatto 2 cu_run singole consecutive su questo hwnd senza popup. Accorpa le prossime >=2 azioni in 1 solo cu_run(ops:"...").';
+const SCREENSHOT_BATCHING_HINT_TEXT =
+  'BATCHING: >=2 batch consecutivi con screenshot_after su questo hwnd. Accorpa gli step con coordinate/ref noti in 1 solo cu_run(ops) e usa screenshot_after:true solo sullo step finale.';
 const OCR_SCREENSHOT_NOTE_TEXT =
   'Hai chiamato cu_screenshot subito dopo cu_inspect(mode:"ocr") senza mutazioni intermedie: usa 1 sola verifica finale (cu_inspect per testo/UIA, cu_screenshot solo per grafica).';
 
@@ -4518,6 +4695,35 @@ function applyToolTrackers(toolName, preparedArgs, workerResult) {
     for (const h of allHwnds) {
       consecutiveActionsByHwnd.delete(h);
     }
+    if (isBatchRun) {
+      const hasSpawnedWindows =
+        Array.isArray(workerResult.spawned_windows) && workerResult.spawned_windows.length > 0;
+      const hasPopupSnapshot =
+        Boolean(workerResult.popup_snapshot && typeof workerResult.popup_snapshot === 'object');
+      const fgBefore = typeof workerResult.foreground_before === 'string' ? workerResult.foreground_before : '';
+      const fgAfter = typeof workerResult.foreground_after === 'string' ? workerResult.foreground_after : '';
+      const fgChanged = Boolean(fgBefore && fgAfter && fgAfter !== fgBefore);
+      if (
+        primaryHwnd &&
+        workerResult.ok !== false &&
+        preparedArgs?.screenshot_after === true &&
+        !hasSpawnedWindows &&
+        !hasPopupSnapshot &&
+        !fgChanged
+      ) {
+        const nextShotCount = (consecutiveScreenshotBatchesByHwnd.get(primaryHwnd) || 0) + 1;
+        consecutiveScreenshotBatchesByHwnd.set(primaryHwnd, nextShotCount);
+        if (nextShotCount >= 2 && !workerResult.hint) {
+          workerResult.hint = SCREENSHOT_BATCHING_HINT_TEXT;
+        }
+      } else {
+        for (const h of allHwnds) consecutiveScreenshotBatchesByHwnd.delete(h);
+        if (primaryHwnd) consecutiveScreenshotBatchesByHwnd.delete(primaryHwnd);
+      }
+    }
+  } else if (toolName === 'cu_screenshot') {
+    for (const h of allHwnds) consecutiveScreenshotBatchesByHwnd.delete(h);
+    if (primaryHwnd) consecutiveScreenshotBatchesByHwnd.delete(primaryHwnd);
   }
 
   // 2. Anti-double-verification tracker: cu_inspect(mode:"ocr") -> cu_screenshot without intermediate mutation

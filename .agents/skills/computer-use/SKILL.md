@@ -10,7 +10,7 @@ Usa **solo** `call_mcp_tool` (`computer-use_computer-use`). **Vietati** `agent-d
 
 ## 1. Decision Ladder (scegli il livello più basso)
 - **L0A — File/Python/`:3016`/Mail**: file chiusi (`.xlsx`, `.docx`, PDF, CSV, `.eml`) ed email → **MAI** `computer-use`.
-- **L0B — `ChromeBackOffice :9223` CDP**: web ERP/portali/Keep/WA (`start --hidden`, `Target.createTarget({background:true})`, no `bringToFront()`; `show`/`hide`). **Browser personale**: se `cu_observe` emette `web_app_background_advice`=`recommend_background_login`, **STOP prima di `cu_run`**, lancia `python tools/web_apps_registry.py onboard-login --url "<url>" --json` e invita (Zero-Tech) al login una tantum; usa `computer-use` sul browser personale solo per `strict_2fa` (banca/SPID) o insistenza esplicita.
+- **L0B — `ChromeBackOffice :9223` CDP**: web ERP/portali/Keep/WA (`start --hidden`, `Target.createTarget({background:true})`, no `bringToFront()`; `show`/`hide`). **Browser personale**: su `web_app_background_advice`=`recommend_background_login`, **STOP prima di `cu_run`**, lancia `python tools/web_apps_registry.py onboard-login --url "<url>" --json` e invita al login una tantum; usa `computer-use` sul browser personale solo per `strict_2fa` o insistenza esplicita.
 - **L0C — `cu_script`**: Office/Adobe JSX (`wrap_history:true` = 1 `Ctrl+Z`), COM (`com_discover`) e bozze `whatsapp://`, `tg://`, `mailto:`. Zero focus.
 - **L1 — `cu_inspect`+`cu_run` (UIA)**: app desktop, `#32770`, WhatsApp/Telegram UI, Explorer, window mgmt (`move_window`, `resize_window`, `window_state`, `close_window`).
 - **L2 — Fisico/`cu_screenshot`**: **ultima risorsa**, canvas non-UIA, drag/combo (`atomic_physical: true`).
@@ -25,7 +25,7 @@ Usa **solo** `call_mcp_tool` (`computer-use_computer-use`). **Vietati** `agent-d
 | `cu_script` | Bridge L0C: `com_discover`, `office_live`, `adobe_jsx`, `deeplink`, `recipe_help`, `com_inspect`, `com_eval` | `mode`, `app`, `op`, `range`/`cell`/`sheet`, `code`/`wrap_history`, `phone`/`to`/`body`, `name`, `prog_id` |
 | `cu_watch` | Sensore reattivo zero-focus su elemento/finestra con trigger locale | `hwnd`/`ref`, `condition`, `expected`, `settle_ms`, `timeout_ms`, `then_ops`, `then_batch` |
 
-> **Verifica visiva (1 turno)**: usa `screenshot_after: true` su `cu_run` (mai `cu_run`+`cu_screenshot` insieme). Accoda `read_file(latest_shot)` nello stesso turno solo quando serve vedere l'immagine; altrimenti usa `verify_summary` (`visual_diff_pct`/`changed_bbox`).
+> **Verifica visiva (1 turno)**: usa `screenshot_after: true` solo sullo step finale (omettilo su `launch_app`/batch intermedi; mai `cu_run`+`cu_screenshot`). Usa `read_file(latest_shot)` solo se serve vedere l'immagine; altrimenti `verify_summary` (`visual_diff_pct`/`changed_bbox`/`viewport_rect`).
 
 ## 3. Percezione Efficiente (`cu_inspect`)
 - **Diff-first**: `snapshot_after: true` su `cu_run` usa già `diff: true`. Per `diff: true` manuale ometti `filter_text`/`region`. Con `filter_text: "a|b"` a 0 match fa fallback full snapshot (cap `12 KB`).
@@ -34,12 +34,12 @@ Usa **solo** `call_mcp_tool` (`computer-use_computer-use`). **Vietati** `agent-d
 
 ## 4. Ricette App Lazy & `cu_script`
 - **Prima di scrivere COM/JSX da zero**, chiama `cu_script({ mode: "recipe_help", name })` anche ad app chiusa (**mai** `read_file` su `recipes/`) e riusa le librerie `// @cu-include <path>` / `# @cu-include <path>` elencate (`cu_observe` → `matched_recipes`; `com_discover` → istanze COM).
-- **Avvio app COM/pesanti** (no shell/`run_command`): `cu_run({ action: "launch_app", command: "<app>", reuse_existing: true, snapshot_after: false })`.
+- **Avvio app COM/pesanti** (no shell): `cu_run({ action: "launch_app", command: "<app>", reuse_existing: true, snapshot_after: false })` (default `background: true`; passa `background: false` o `foreground` in `ops` per aprire in primo piano).
 - **`recipe_status: "BOZZA"`** (Sez. 9 guida): `CHAT_ID` assente → `recipe_tracker.py mark-used`; chat precedente → `start-upgrade` (se `should_upgrade: true`, eccezione `invoke_subagent` `self` + avviso utente).
 - **`com_eval` & direttive**: `prog_id` pre-istanzia `$app`/`$com`; `< 2 KB` inline o `file_path`; `# @cu-step`/`// @cu-step`.
 
 ## 5. `cu_run` & `ops` v2 (Esempi Operativi)
-Per `>= 2` azioni usa `cu_run` con `ops` multi-riga (o `steps` JSON). Sinonimi (`close`, `scroll`, `move_window`, `resize_window`, `maximize`/`minimize`/`restore`, `press`, `fill`), path verbatim (`"..."`/`'...'`), `keys` chord `"Ctrl+s"`, e `window_content_state`/`did_you_mean`/`post_action_alert`. Con `hwnd`, `click`/`drag` sono **window-relative**. Cartelle/file: `launch_app` (`explorer.exe`).
+Per `>= 2` azioni accorpa coordinate/ref noti in **1 solo `cu_run(ops)`** (`invoke @s1:btn_ok` senza virgolette, `clicks`/`drags`, sinonimi `close`/`scroll`/`move_window`/`resize_window`/`maximize`/`press`/`fill`, path `"..."`/`'...'`, `keys "Ctrl+s"`). Con `hwnd`, `click`/`drag` sono **window-relative**. Cartelle/file: `launch_app` (`explorer.exe`).
 
 **1) Avvio app + salvataggio cross-window (`#32770`) + chiusura in 1 turno** (`wait_closed` ripristina automaticamente l'`hwnd` padre):
 ```json
@@ -50,7 +50,7 @@ Per `>= 2` azioni usa `cu_run` con `ops` multi-riga (o `steps` JSON). Sinonimi (
 ```json
 {"hwnd":"0x3607D0","action":"move_window","monitor":2,"x":40,"y":40}
 ```
-*(In `ops`: `move_window monitor 2`, `resize_window 1280 800`, `maximize`/`minimize`/`restore`; su canvas L2 o toolbar/ribbon compresse usa `maximize` prima di operare: attiva la finestra).*
+*(In `ops`: `move_window monitor 2`, `resize_window 1280 800`, `maximize`/`minimize`/`restore`/`focus`; su canvas L2 usa `maximize` prima di operare).*
 
 **3) Chiusura sicura + gestione popup *"Salvare?"***:
 ```json

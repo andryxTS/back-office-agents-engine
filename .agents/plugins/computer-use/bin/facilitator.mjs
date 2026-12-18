@@ -247,7 +247,8 @@ const COMPACT_OP_VERB_ALIASES = {
   drag_to: 'drag_and_drop',
   wait_for_selector: 'wait_el',
   wait_for_element: 'wait_el',
-  wait_element: 'wait_el'
+  wait_element: 'wait_el',
+  select: 'invoke'
 };
 
 const SCRIPT_MODE_ALIASES = {

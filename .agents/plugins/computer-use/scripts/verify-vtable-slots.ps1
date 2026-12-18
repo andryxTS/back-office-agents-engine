@@ -113,11 +113,19 @@ public static class ComputerUseSlotVerifier
         AssertSlot(tlbMap, "IUIAutomation", 5, "GetRootElement");
         AssertSlot(tlbMap, "IUIAutomation", 6, "ElementFromHandle");
         AssertSlot(tlbMap, "IUIAutomation", 7, "ElementFromPoint");
+        AssertSlot(tlbMap, "IUIAutomation", 10, "ElementFromHandleBuildCache");
         AssertSlot(tlbMap, "IUIAutomation", 14, "ControlViewWalker");
         AssertSlot(tlbMap, "IUIAutomation", 16, "RawViewWalker");
+        AssertSlot(tlbMap, "IUIAutomation", 20, "CreateCacheRequest");
         AssertSlot(tlbMap, "IUIAutomation", 21, "CreateTrueCondition");
         AssertSlot(tlbMap, "IUIAutomation", 23, "CreatePropertyCondition");
         AssertSlot(tlbMap, "IUIAutomation", 25, "CreateAndCondition");
+
+        // IUIAutomationCacheRequest
+        AssertSlot(tlbMap, "IUIAutomationCacheRequest", 3, "AddProperty");
+        AssertSlot(tlbMap, "IUIAutomationCacheRequest", 4, "AddPattern");
+        AssertSlot(tlbMap, "IUIAutomationCacheRequest", 7, "TreeScope");
+        AssertSlot(tlbMap, "IUIAutomationCacheRequest", 11, "AutomationElementMode");
 
         // IUIAutomation2
         AssertSlot(tlbMap, "IUIAutomation2", 58, "AutoSetFocus");
@@ -126,6 +134,8 @@ public static class ComputerUseSlotVerifier
         // IUIAutomationTreeWalker
         AssertSlot(tlbMap, "IUIAutomationTreeWalker", 4, "GetFirstChildElement");
         AssertSlot(tlbMap, "IUIAutomationTreeWalker", 6, "GetNextSiblingElement");
+        AssertSlot(tlbMap, "IUIAutomationTreeWalker", 10, "GetFirstChildElementBuildCache");
+        AssertSlot(tlbMap, "IUIAutomationTreeWalker", 12, "GetNextSiblingElementBuildCache");
 
         // IUIAutomationElement
         AssertSlot(tlbMap, "IUIAutomationElement", 6, "FindAll");
@@ -141,6 +151,16 @@ public static class ComputerUseSlotVerifier
         AssertSlot(tlbMap, "IUIAutomationElement", 38, "CurrentIsOffscreen");
         AssertSlot(tlbMap, "IUIAutomationElement", 40, "CurrentFrameworkId");
         AssertSlot(tlbMap, "IUIAutomationElement", 43, "CurrentBoundingRectangle");
+        AssertSlot(tlbMap, "IUIAutomationElement", 52, "CachedProcessId");
+        AssertSlot(tlbMap, "IUIAutomationElement", 53, "CachedControlType");
+        AssertSlot(tlbMap, "IUIAutomationElement", 55, "CachedName");
+        AssertSlot(tlbMap, "IUIAutomationElement", 59, "CachedIsKeyboardFocusable");
+        AssertSlot(tlbMap, "IUIAutomationElement", 60, "CachedIsEnabled");
+        AssertSlot(tlbMap, "IUIAutomationElement", 61, "CachedAutomationId");
+        AssertSlot(tlbMap, "IUIAutomationElement", 62, "CachedClassName");
+        AssertSlot(tlbMap, "IUIAutomationElement", 68, "CachedNativeWindowHandle");
+        AssertSlot(tlbMap, "IUIAutomationElement", 70, "CachedIsOffscreen");
+        AssertSlot(tlbMap, "IUIAutomationElement", 75, "CachedBoundingRectangle");
 
         // IUIAutomationElementArray
         AssertSlot(tlbMap, "IUIAutomationElementArray", 3, "Length");

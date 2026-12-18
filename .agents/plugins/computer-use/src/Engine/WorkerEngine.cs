@@ -317,12 +317,38 @@ namespace Antigravity.ComputerUse
         public const string SHARED_MMF_NAME = "Local\\AntigravityComputerUseSharedState";
         public const string SHARED_STOP_EVENT_NAME = "Local\\AntigravityComputerUseStopEvent";
         public const string SHARED_STATE_EVENT_NAME = "Local\\AntigravityComputerUseStateEvent";
-        public const int SHARED_MMF_SIZE = 160;
+        public const int SHARED_MMF_SIZE = 256;
         public const int MMF_OFFSET_VISUAL_LEVEL = 28;
         public const int MMF_OFFSET_APP_LABEL_LEN = 32;
         public const int MMF_OFFSET_APP_LABEL_BYTES = 36;
         public const int MMF_APP_LABEL_MAX_BYTES = 96;
+        // Free tail bytes 132..255 inside 256-byte MMF for Ghost Cursor & monotonic StopSeq IPC
+        public const int MMF_OFFSET_GHOST_SEQ = 132;
+        public const int MMF_OFFSET_GHOST_X = 136;
+        public const int MMF_OFFSET_GHOST_Y = 140;
+        public const int MMF_OFFSET_GHOST_KIND = 144;
+        public const int MMF_OFFSET_GHOST_TICKS = 148;
+        public const int MMF_OFFSET_STOP_SEQ = 156;
+        public const int MMF_OFFSET_GHOST_HWND = 160;
         public const string DEFAULT_ACTIVE_APP_LABEL = "Programmi in uso AI";
+
+        private int _ghostPulseSeq = 0;
+        private int _lastGhostPulseX = int.MinValue;
+        private int _lastGhostPulseY = int.MinValue;
+        private long _lastGhostPulseTicks = 0;
+        private readonly object _panicLatchLock = new object();
+        private int _lastAcknowledgedStopSeq = 0;
+        private volatile bool _panicLatchActive = false;
+        private int _panicLatchReportedCount = 0;
+        private DateTime _panicLatchLastActivityUtc = DateTime.MinValue;
+        private const double PANIC_LATCH_COOLDOWN_SEC = 8.0;
+        private const double PANIC_LATCH_OBSERVE_CLEAR_SEC = 3.0;
+        private const double PANIC_LATCH_STALE_SEC = 60.0;
+        private readonly object _syntheticPointerLock = new object();
+        private IntPtr _syntheticTouchDevice = IntPtr.Zero;
+        private IntPtr _syntheticPenDevice = IntPtr.Zero;
+        private bool _syntheticTouchProbeFailed = false;
+        private bool _syntheticPenProbeFailed = false;
 
         private static readonly Dictionary<string, string> KnownFriendlyAppNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -394,6 +420,13 @@ namespace Antigravity.ComputerUse
                 _sharedView.Write(24, 0); // KillWorkerRequested = 0
                 _sharedView.Write(MMF_OFFSET_VISUAL_LEVEL, 0); // VisualLevel = 0 (Hidden)
                 _sharedView.Write(MMF_OFFSET_APP_LABEL_LEN, 0); // ActiveAppLabelLen = 0 (Default)
+                _sharedView.Write(MMF_OFFSET_GHOST_SEQ, 0);
+                _sharedView.Write(MMF_OFFSET_GHOST_X, 0);
+                _sharedView.Write(MMF_OFFSET_GHOST_Y, 0);
+                _sharedView.Write(MMF_OFFSET_GHOST_KIND, 0);
+                _sharedView.Write(MMF_OFFSET_GHOST_TICKS, 0L);
+                _sharedView.Write(MMF_OFFSET_STOP_SEQ, 0);
+                _sharedView.Write(MMF_OFFSET_GHOST_HWND, 0L);
             }
             catch
             {
@@ -465,6 +498,195 @@ namespace Antigravity.ComputerUse
             }
             catch
             {
+            }
+        }
+
+        internal static IntPtr ResolveGhostRootHwnd(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return IntPtr.Zero;
+            IntPtr root = NativeMethods.GetAncestor(hwnd, NativeMethods.GA_ROOT);
+            return root != IntPtr.Zero ? root : hwnd;
+        }
+
+        internal static bool IsGhostTargetPointVisible(IntPtr targetHwnd, int screenX, int screenY, out IntPtr resolvedRootHwnd)
+        {
+            resolvedRootHwnd = ResolveGhostRootHwnd(targetHwnd);
+            if (resolvedRootHwnd == IntPtr.Zero) return false;
+            if (!NativeMethods.IsWindowVisible(resolvedRootHwnd) ||
+                NativeMethods.IsIconic(resolvedRootHwnd) ||
+                NativeMethods.IsWindowCloaked(resolvedRootHwnd))
+            {
+                return false;
+            }
+
+            NativeMethods.RECT rc;
+            if (!NativeMethods.GetWindowRect(resolvedRootHwnd, out rc)) return false;
+            if (screenX < rc.Left || screenX >= rc.Right || screenY < rc.Top || screenY >= rc.Bottom)
+            {
+                return false;
+            }
+
+            NativeMethods.POINT pt = new NativeMethods.POINT();
+            pt.X = screenX;
+            pt.Y = screenY;
+            IntPtr hit = NativeMethods.WindowFromPoint(pt);
+            if (hit == IntPtr.Zero) return false;
+
+            IntPtr hitRoot = ResolveGhostRootHwnd(hit);
+            if (hit == resolvedRootHwnd || hitRoot == resolvedRootHwnd)
+            {
+                return true;
+            }
+            if (hitRoot != IntPtr.Zero && NativeMethods.GetWindow(hitRoot, NativeMethods.GW_OWNER) == resolvedRootHwnd)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        internal void EmitGhostCursorPulse(IntPtr targetHwnd, int screenX, int screenY, int kind)
+        {
+            if (_sharedView == null) return;
+            try
+            {
+                string envGhost = Environment.GetEnvironmentVariable("COMPUTER_USE_GHOST_CURSOR");
+                string envOverlay = Environment.GetEnvironmentVariable("COMPUTER_USE_OVERLAY");
+                if (string.Equals(envGhost, "0", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(envOverlay, "0", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                IntPtr rootHwnd;
+                if (!IsGhostTargetPointVisible(targetHwnd, screenX, screenY, out rootHwnd))
+                {
+                    return;
+                }
+                long nowTicks = DateTime.UtcNow.Ticks;
+                if (Math.Abs(screenX - _lastGhostPulseX) <= 2 &&
+                    Math.Abs(screenY - _lastGhostPulseY) <= 2 &&
+                    (nowTicks - _lastGhostPulseTicks) < 25L * TimeSpan.TicksPerMillisecond)
+                {
+                    return;
+                }
+                _lastGhostPulseX = screenX;
+                _lastGhostPulseY = screenY;
+                _lastGhostPulseTicks = nowTicks;
+
+                int seq = Interlocked.Increment(ref _ghostPulseSeq);
+                _sharedView.Write(MMF_OFFSET_GHOST_X, screenX);
+                _sharedView.Write(MMF_OFFSET_GHOST_Y, screenY);
+                _sharedView.Write(MMF_OFFSET_GHOST_KIND, kind);
+                _sharedView.Write(MMF_OFFSET_GHOST_TICKS, nowTicks);
+                _sharedView.Write(MMF_OFFSET_GHOST_HWND, rootHwnd.ToInt64());
+                _sharedView.Write(MMF_OFFSET_GHOST_SEQ, seq);
+                if (_stateEvent != null)
+                {
+                    _stateEvent.Set();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        internal bool TryGetElementScreenCenter(IntPtr el, IntPtr fallbackHwnd, out int cx, out int cy)
+        {
+            cx = 0;
+            cy = 0;
+            try
+            {
+                if (el != IntPtr.Zero)
+                {
+                    NativeMethods.RECT rc = UiaCom.GetElementBounds(el);
+                    if (rc.Right > rc.Left && rc.Bottom > rc.Top)
+                    {
+                        cx = (rc.Left + rc.Right) / 2;
+                        cy = (rc.Top + rc.Bottom) / 2;
+                        return true;
+                    }
+                }
+                if (fallbackHwnd != IntPtr.Zero && NativeMethods.IsWindow(fallbackHwnd))
+                {
+                    NativeMethods.RECT wrc;
+                    if (NativeMethods.GetWindowRect(fallbackHwnd, out wrc) && wrc.Right > wrc.Left && wrc.Bottom > wrc.Top)
+                    {
+                        cx = (wrc.Left + wrc.Right) / 2;
+                        cy = (wrc.Top + wrc.Bottom) / 2;
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        internal void EmitGhostCursorForElement(IntPtr el, IntPtr fallbackHwnd, int kind)
+        {
+            int cx, cy;
+            if (TryGetElementScreenCenter(el, fallbackHwnd, out cx, out cy))
+            {
+                IntPtr targetHwnd = fallbackHwnd != IntPtr.Zero ? fallbackHwnd : ResolveTopLevelHwndForModalCheck(el);
+                EmitGhostCursorPulse(targetHwnd, cx, cy, kind);
+            }
+        }
+
+        internal IntPtr EnsureSyntheticPointerDevice(bool preferPen)
+        {
+            lock (_syntheticPointerLock)
+            {
+                if (preferPen)
+                {
+                    if (_syntheticPenDevice != IntPtr.Zero) return _syntheticPenDevice;
+                    if (_syntheticPenProbeFailed) return IntPtr.Zero;
+                    try
+                    {
+                        _syntheticPenDevice = NativeMethods.CreateSyntheticPointerDevice(
+                            NativeMethods.PT_PEN, 1u, NativeMethods.POINTER_FEEDBACK_NONE);
+                        if (_syntheticPenDevice == IntPtr.Zero) _syntheticPenProbeFailed = true;
+                        return _syntheticPenDevice;
+                    }
+                    catch
+                    {
+                        _syntheticPenProbeFailed = true;
+                        return IntPtr.Zero;
+                    }
+                }
+                else
+                {
+                    if (_syntheticTouchDevice != IntPtr.Zero) return _syntheticTouchDevice;
+                    if (_syntheticTouchProbeFailed) return IntPtr.Zero;
+                    try
+                    {
+                        _syntheticTouchDevice = NativeMethods.CreateSyntheticPointerDevice(
+                            NativeMethods.PT_TOUCH, 1u, NativeMethods.POINTER_FEEDBACK_NONE);
+                        if (_syntheticTouchDevice == IntPtr.Zero) _syntheticTouchProbeFailed = true;
+                        return _syntheticTouchDevice;
+                    }
+                    catch
+                    {
+                        _syntheticTouchProbeFailed = true;
+                        return IntPtr.Zero;
+                    }
+                }
+            }
+        }
+
+        private void DisposeSyntheticPointerDevices()
+        {
+            lock (_syntheticPointerLock)
+            {
+                if (_syntheticTouchDevice != IntPtr.Zero)
+                {
+                    try { NativeMethods.DestroySyntheticPointerDevice(_syntheticTouchDevice); } catch { }
+                    _syntheticTouchDevice = IntPtr.Zero;
+                }
+                if (_syntheticPenDevice != IntPtr.Zero)
+                {
+                    try { NativeMethods.DestroySyntheticPointerDevice(_syntheticPenDevice); } catch { }
+                    _syntheticPenDevice = IntPtr.Zero;
+                }
             }
         }
 
@@ -926,6 +1148,13 @@ namespace Antigravity.ComputerUse
 
             if (isOuter)
             {
+                PollExternalStopIntoLatch();
+                if (_panicLatchActive)
+                {
+                    _panicStopRequested = true;
+                    return;
+                }
+
                 _panicStopRequested = false;
                 _panicStopSource = "";
                 if (_panicCts == null || _panicCts.IsCancellationRequested)
@@ -1033,18 +1262,206 @@ namespace Antigravity.ComputerUse
             }
         }
 
+        private static bool IsSyntheticPanicSource(string source)
+        {
+            return string.Equals(source, "SIMULATED_PANIC_STOP", StringComparison.Ordinal) ||
+                   string.Equals(source, "STEP_LIMIT_PANIC_TEST", StringComparison.Ordinal);
+        }
+
+        private void ClearPanicLatch()
+        {
+            lock (_panicLatchLock)
+            {
+                _panicLatchActive = false;
+                _panicLatchReportedCount = 0;
+                _panicLatchLastActivityUtc = DateTime.MinValue;
+            }
+            _panicStopRequested = false;
+            _panicStopSource = "";
+        }
+
+        private bool PollExternalStopIntoLatch()
+        {
+            try
+            {
+                int stopReq = 0;
+                int stopSeq = 0;
+                if (_sharedView != null)
+                {
+                    if (_sharedView.ReadInt32(24) != 0)
+                    {
+                        Environment.Exit(1);
+                    }
+                    stopReq = _sharedView.ReadInt32(8);
+                    stopSeq = _sharedView.ReadInt32(MMF_OFFSET_STOP_SEQ);
+                }
+                bool evtSet = (_stopEvent != null && _stopEvent.WaitOne(0));
+                if (stopReq != 0 || evtSet || stopSeq > _lastAcknowledgedStopSeq)
+                {
+                    lock (_panicLatchLock)
+                    {
+                        if (stopSeq > _lastAcknowledgedStopSeq)
+                        {
+                            _lastAcknowledgedStopSeq = stopSeq;
+                        }
+                        _panicStopRequested = true;
+                        _panicLatchActive = true;
+                        _panicLatchReportedCount = 0;
+                        _panicLatchLastActivityUtc = DateTime.UtcNow;
+                        if (string.IsNullOrEmpty(_panicStopSource))
+                        {
+                            _panicStopSource = (stopReq != 0 || stopSeq > 0) ? "STOP_OVERLAY_IPC" : "STOP_EVENT_SIGNAL";
+                        }
+                    }
+                    InputLockGuard.ForceReleaseOnPanicStop();
+                    try
+                    {
+                        if (_panicCts != null && !_panicCts.IsCancellationRequested)
+                        {
+                            _panicCts.Cancel();
+                        }
+                    }
+                    catch
+                    {
+                    }
+                    try
+                    {
+                        if (_sharedView != null)
+                        {
+                            _sharedView.Write(8, 0);
+                            _sharedView.Write(0, 2);
+                            _sharedView.Write(MMF_OFFSET_VISUAL_LEVEL, 0);
+                        }
+                        if (_stopEvent != null) _stopEvent.Reset();
+                    }
+                    catch
+                    {
+                    }
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        private Dictionary<string, object> CheckPanicGateBeforeCommand(string command, Dictionary<string, object> p)
+        {
+            PollExternalStopIntoLatch();
+
+            bool isReadOnlyObserve = (command == "cu_observe" || command == "observe" ||
+                                      command == "cu_list_windows" || command == "bg_list_windows" ||
+                                      command == "cu_status" || command == "bg_status");
+
+            bool shouldBlock = false;
+            lock (_panicLatchLock)
+            {
+                if (!_panicLatchActive)
+                {
+                    return null;
+                }
+
+                double elapsedSec = (DateTime.UtcNow - _panicLatchLastActivityUtc).TotalSeconds;
+                if (_panicLatchReportedCount == 0)
+                {
+                    if (elapsedSec > PANIC_LATCH_STALE_SEC)
+                    {
+                        _panicLatchActive = false;
+                        _panicLatchReportedCount = 0;
+                        _panicLatchLastActivityUtc = DateTime.MinValue;
+                        _panicStopRequested = false;
+                        _panicStopSource = "";
+                        return null;
+                    }
+                    if (isReadOnlyObserve)
+                    {
+                        return null;
+                    }
+                    _panicLatchReportedCount++;
+                    _panicLatchLastActivityUtc = DateTime.UtcNow;
+                    shouldBlock = true;
+                }
+                else
+                {
+                    if (elapsedSec >= PANIC_LATCH_COOLDOWN_SEC)
+                    {
+                        _panicLatchActive = false;
+                        _panicLatchReportedCount = 0;
+                        _panicLatchLastActivityUtc = DateTime.MinValue;
+                        _panicStopRequested = false;
+                        _panicStopSource = "";
+                        return null;
+                    }
+                    if (isReadOnlyObserve)
+                    {
+                        if (elapsedSec >= PANIC_LATCH_OBSERVE_CLEAR_SEC)
+                        {
+                            _panicLatchActive = false;
+                            _panicLatchReportedCount = 0;
+                            _panicLatchLastActivityUtc = DateTime.MinValue;
+                            _panicStopRequested = false;
+                            _panicStopSource = "";
+                        }
+                        return null;
+                    }
+                    _panicLatchReportedCount++;
+                    _panicLatchLastActivityUtc = DateTime.UtcNow;
+                    shouldBlock = true;
+                }
+            }
+
+            if (shouldBlock)
+            {
+                return BuildAbortedResponse(command, ResolveWindowHwnd(p), null, 0);
+            }
+            return null;
+        }
+
         public void TriggerPanicStop(string source)
         {
+            string effectiveSource = !string.IsNullOrEmpty(source) ? source : "PANIC_STOP";
             _panicStopRequested = true;
-            _panicStopSource = !string.IsNullOrEmpty(source) ? source : "PANIC_STOP";
+            _panicStopSource = effectiveSource;
+            bool isSynthetic = IsSyntheticPanicSource(effectiveSource);
             InputLockGuard.ForceReleaseOnPanicStop();
             try
             {
                 if (_sharedView != null)
                 {
+                    if (!isSynthetic)
+                    {
+                        int nextSeq = _sharedView.ReadInt32(MMF_OFFSET_STOP_SEQ) + 1;
+                        _sharedView.Write(MMF_OFFSET_STOP_SEQ, nextSeq);
+                        lock (_panicLatchLock)
+                        {
+                            if (nextSeq > _lastAcknowledgedStopSeq)
+                            {
+                                _lastAcknowledgedStopSeq = nextSeq;
+                            }
+                            _panicLatchActive = true;
+                            _panicLatchLastActivityUtc = DateTime.UtcNow;
+                            if (_panicLatchReportedCount < 1)
+                            {
+                                _panicLatchReportedCount = 1;
+                            }
+                        }
+                    }
                     _sharedView.Write(8, 1);
                     _sharedView.Write(0, 2);
                     _sharedView.Write(MMF_OFFSET_VISUAL_LEVEL, 0);
+                }
+                else if (!isSynthetic)
+                {
+                    lock (_panicLatchLock)
+                    {
+                        _panicLatchActive = true;
+                        _panicLatchLastActivityUtc = DateTime.UtcNow;
+                        if (_panicLatchReportedCount < 1)
+                        {
+                            _panicLatchReportedCount = 1;
+                        }
+                    }
                 }
                 if (_stopEvent != null) _stopEvent.Set();
                 if (_stateEvent != null) _stateEvent.Set();
@@ -1090,34 +1507,9 @@ namespace Antigravity.ComputerUse
                     }
                 }
             }
-            try
+            if (PollExternalStopIntoLatch())
             {
-                if (_sharedView != null)
-                {
-                    if (_sharedView.ReadInt32(24) != 0)
-                    {
-                        Environment.Exit(1);
-                    }
-                    if (_sharedView.ReadInt32(8) != 0)
-                    {
-                        _panicStopRequested = true;
-                        InputLockGuard.ForceReleaseOnPanicStop();
-                        if (string.IsNullOrEmpty(_panicStopSource)) _panicStopSource = "STOP_OVERLAY_IPC";
-                        if (_panicCts != null && !_panicCts.IsCancellationRequested) _panicCts.Cancel();
-                        return true;
-                    }
-                }
-                if (_stopEvent != null && _stopEvent.WaitOne(0))
-                {
-                    _panicStopRequested = true;
-                    InputLockGuard.ForceReleaseOnPanicStop();
-                    if (string.IsNullOrEmpty(_panicStopSource)) _panicStopSource = "STOP_EVENT_SIGNAL";
-                    if (_panicCts != null && !_panicCts.IsCancellationRequested) _panicCts.Cancel();
-                    return true;
-                }
-            }
-            catch
-            {
+                return true;
             }
             return false;
         }
@@ -1144,7 +1536,11 @@ namespace Antigravity.ComputerUse
                 res["action"] = actionOrCommand;
             }
             res["error"] = "Automation aborted immediately by Panic/Stop safety system (" + (_panicStopSource ?? "PANIC_STOP") + ").";
-            res["recovery_hint"] = "Operazione interrotta dall'utente (Panic Stop): attendi nuove istruzioni prima di riprendere.";
+            res["recovery_hint"] = "STOP IMMEDIATO: l'utente ha premuto ARRESTA / ESC. NON eseguire altre chiamate computer-use, NON chiudere finestre e NON riprovare. Rispondi subito all'utente confermando l'arresto e attendi nuove istruzioni.";
+            if (_panicLatchActive)
+            {
+                res["panic_latched"] = true;
+            }
             if (targetWindowHwnd != IntPtr.Zero)
             {
                 res["hwnd"] = FormatHwnd(targetWindowHwnd);
@@ -2069,6 +2465,10 @@ namespace Antigravity.ComputerUse
             statusSummary["policy_loaded"] = policyLoaded;
             statusSummary["policy_source"] = policySource;
             statusSummary["focus_hook_active"] = focusHookActive;
+            if (rawStatus != null && rawStatus.ContainsKey("doctor") && rawStatus["doctor"] != null)
+            {
+                obsRes["doctor"] = rawStatus["doctor"];
+            }
 
             obsRes["status"] = statusSummary;
             obsRes["worker_alive"] = workerAlive;
@@ -2216,9 +2616,39 @@ namespace Antigravity.ComputerUse
                 return pRes;
             }
 
+            if (command == "cu_panic_reset" || command == "panic_reset")
+            {
+                ClearPanicLatch();
+                try
+                {
+                    if (_sharedView != null)
+                    {
+                        _sharedView.Write(8, 0);
+                        _sharedView.Write(0, 0);
+                        _sharedView.Write(MMF_OFFSET_VISUAL_LEVEL, 0);
+                    }
+                    if (_stopEvent != null) _stopEvent.Reset();
+                    if (_stateEvent != null) _stateEvent.Set();
+                }
+                catch
+                {
+                }
+                Dictionary<string, object> rRes = new Dictionary<string, object>();
+                rRes["ok"] = true;
+                rRes["reset"] = true;
+                return rRes;
+            }
+
             if (!IsSupportedOperationalCommand(command))
             {
                 throw new ArgumentException("Unsupported worker command: " + command);
+            }
+
+            // 0. Session-Level Panic Stop Gate (before policy, mutex, and BeginActiveOperation)
+            Dictionary<string, object> panicGatedRes = CheckPanicGateBeforeCommand(command, p);
+            if (panicGatedRes != null)
+            {
+                return panicGatedRes;
             }
 
             // 1. 3-Tier Security Policy Evaluation (before mutex & focus watch)
@@ -2460,6 +2890,14 @@ namespace Antigravity.ComputerUse
             try
             {
                 ReleaseAllHeldPhysicalInputs();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                DisposeSyntheticPointerDevices();
             }
             catch
             {

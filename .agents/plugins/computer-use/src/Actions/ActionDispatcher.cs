@@ -2078,10 +2078,20 @@ namespace Antigravity.ComputerUse
                 IntPtr existingHwnd = FindVisibleWindowForLaunch(waitTitleContains, procBaseName, 0, null, excludeHarness);
                 if (existingHwnd != IntPtr.Zero)
                 {
+                    if (!background)
+                    {
+                        if (NativeMethods.IsIconic(existingHwnd))
+                        {
+                            NativeMethods.ShowWindowAsync(existingHwnd, NativeMethods.SW_RESTORE);
+                            Thread.Sleep(60);
+                        }
+                        NativeMethods.RestoreForegroundWindowSafe(existingHwnd, true);
+                    }
                     Dictionary<string, object> reuseRes = new Dictionary<string, object>();
                     reuseRes["ok"] = true;
                     reuseRes["action"] = "launch_app";
                     reuseRes["reused"] = true;
+                    reuseRes["background"] = background;
                     reuseRes["hwnd"] = FormatHwnd(existingHwnd);
                     reuseRes["window"] = BuildWindowBriefDict(existingHwnd);
                     Dictionary<string, object> existingContentState = InspectWindowPreexistingContent(existingHwnd);
@@ -2151,9 +2161,9 @@ namespace Antigravity.ComputerUse
                     if (background &&
                         userFgBefore != IntPtr.Zero &&
                         NativeMethods.IsWindow(userFgBefore) &&
-                        NativeMethods.GetForegroundWindow() != userFgBefore)
+                        !NativeMethods.IsForegroundMatchingWindow(NativeMethods.GetForegroundWindow(), userFgBefore))
                     {
-                        NativeMethods.RestoreForegroundWindowSafe(userFgBefore);
+                        NativeMethods.RestoreForegroundWindowSafe(userFgBefore, true);
                     }
                 }
             }
@@ -2418,12 +2428,40 @@ namespace Antigravity.ComputerUse
                     }
                     if (userFgBefore != IntPtr.Zero &&
                         NativeMethods.IsWindow(userFgBefore) &&
-                        NativeMethods.GetForegroundWindow() != userFgBefore)
+                        !NativeMethods.IsForegroundMatchingWindow(NativeMethods.GetForegroundWindow(), userFgBefore))
                     {
-                        NativeMethods.RestoreForegroundWindowSafe(userFgBefore);
+                        NativeMethods.RestoreForegroundWindowSafe(userFgBefore, true);
+                    }
+                }
+                else if (NativeMethods.IsWindow(foundHwnd))
+                {
+                    uint fgFoundPid = 0;
+                    NativeMethods.GetWindowThreadProcessId(foundHwnd, out fgFoundPid);
+                    if (fgFoundPid != 0)
+                    {
+                        string fgExePath = NativeMethods.QueryProcessExePath(fgFoundPid);
+                        if (!string.IsNullOrEmpty(fgExePath))
+                        {
+                            try
+                            {
+                                string fgProcBase = Path.GetFileNameWithoutExtension(fgExePath) ?? "";
+                                if (!string.IsNullOrEmpty(fgProcBase)) UpdateActiveAppLabel(fgProcBase);
+                            }
+                            catch { }
+                        }
+                    }
+                    if (NativeMethods.IsIconic(foundHwnd))
+                    {
+                        NativeMethods.ShowWindowAsync(foundHwnd, NativeMethods.SW_RESTORE);
+                        Thread.Sleep(60);
+                    }
+                    if (!NativeMethods.IsForegroundMatchingWindow(NativeMethods.GetForegroundWindow(), foundHwnd))
+                    {
+                        NativeMethods.RestoreForegroundWindowSafe(foundHwnd, true);
                     }
                 }
                 res["ok"] = true;
+                res["background"] = background;
                 res["launch_method"] = launchMethod;
                 if (startedPid > 0)
                 {
@@ -4013,6 +4051,15 @@ namespace Antigravity.ComputerUse
                             extraData["auto_detected_screen_coords"] = true;
                         }
 
+                        Dictionary<string, object> staleCoordErr;
+                        if (CheckVisualCoordinateStaleness(targetWindowHwnd, p, useScreenCoords, out staleCoordErr))
+                        {
+                            sw.Stop();
+                            staleCoordErr["action"] = action;
+                            staleCoordErr["duration_ms"] = sw.ElapsedMilliseconds;
+                            return staleCoordErr;
+                        }
+
                         IntPtr hitChildHwnd = IntPtr.Zero;
                         int winX = 0;
                         int winY = 0;
@@ -4061,8 +4108,29 @@ namespace Antigravity.ComputerUse
 
                             if (allowPhysicalFallback && (!ok || (hitUiaInfo == null && IsLikelyNonPostMessageWindow(hitChildHwnd)) || (IsShellTrayOrOverflowWindow(targetWindowHwnd) && (action == "right_click_at" || action == "middle_click_at" || IsLikelyNonPostMessageWindow(hitChildHwnd)))))
                             {
-                                ok = InvokePhysicalClickFallbackFromAction(targetWindowHwnd, IntPtr.Zero, action, p, before, extraData, inBatch, out methodUsed, out telemetryReason, out preDetectedSpawned);
-                                usedPhysicalClickFallback = ok;
+                                bool strictBg = GetBoolParam(p, "strict_background", false);
+                                string synthMethod;
+                                bool synthFocusChanged;
+                                if (!IsShellTrayOrOverflowWindow(targetWindowHwnd) &&
+                                    TrySyntheticPointerClick(targetWindowHwnd, screenX, screenY, action, out synthMethod, out synthFocusChanged))
+                                {
+                                    ok = true;
+                                    methodUsed = synthMethod;
+                                    extraData["synthetic_pointer_used"] = true;
+                                }
+                                else if (strictBg)
+                                {
+                                    ok = false;
+                                    methodUsed = "StrictBackground_Unavailable";
+                                    extraData["error_code"] = "BACKGROUND_UNAVAILABLE";
+                                    extraData["error"] = "Background click unavailable (window occluded or requires foreground) and strict_background=true was set.";
+                                    extraData["recovery_hint"] = "Rimuovi strict_background:true per consentire l'escalation controllata L2, oppure porta la finestra in una zona non occlusa.";
+                                }
+                                else
+                                {
+                                    ok = InvokePhysicalClickFallbackFromAction(targetWindowHwnd, IntPtr.Zero, action, p, before, extraData, inBatch, out methodUsed, out telemetryReason, out preDetectedSpawned);
+                                    usedPhysicalClickFallback = ok;
+                                }
                             }
                         }
 
@@ -4246,8 +4314,28 @@ namespace Antigravity.ComputerUse
 
                                     if (allowPhysicalFallback && (!ok || IsLikelyNonPostMessageWindow(hitChildHwnd)))
                                     {
-                                        ok = InvokePhysicalClickFallbackFromAction(targetWindowHwnd, el, coordMode, p, before, extraData, inBatch, out methodUsed, out telemetryReason, out preDetectedSpawned);
-                                        usedPhysicalClickFallback = ok;
+                                        bool strictBg = GetBoolParam(p, "strict_background", false);
+                                        string synthMethod;
+                                        bool synthFocusChanged;
+                                        if (TrySyntheticPointerClick(targetWindowHwnd, screenX, screenY, coordMode, out synthMethod, out synthFocusChanged))
+                                        {
+                                            ok = true;
+                                            methodUsed = synthMethod;
+                                            extraData["synthetic_pointer_used"] = true;
+                                        }
+                                        else if (strictBg)
+                                        {
+                                            ok = false;
+                                            methodUsed = "StrictBackground_Unavailable";
+                                            extraData["error_code"] = "BACKGROUND_UNAVAILABLE";
+                                            extraData["error"] = "Background click unavailable (window occluded or requires foreground) and strict_background=true was set.";
+                                            extraData["recovery_hint"] = "Rimuovi strict_background:true per consentire l'escalation controllata L2.";
+                                        }
+                                        else
+                                        {
+                                            ok = InvokePhysicalClickFallbackFromAction(targetWindowHwnd, el, coordMode, p, before, extraData, inBatch, out methodUsed, out telemetryReason, out preDetectedSpawned);
+                                            usedPhysicalClickFallback = ok;
+                                        }
                                     }
                                 }
                                 else if (allowPhysicalFallback)
@@ -4340,8 +4428,42 @@ namespace Antigravity.ComputerUse
                                     }
                                     if (!ok && allowPhysicalFallback)
                                     {
-                                        ok = InvokePhysicalClickFallbackFromAction(targetWindowHwnd, el, action, p, before, extraData, inBatch, out methodUsed, out telemetryReason, out preDetectedSpawned);
-                                        usedPhysicalClickFallback = ok;
+                                        bool strictBg = GetBoolParam(p, "strict_background", false);
+                                        bool synthOk = false;
+                                        if (el != IntPtr.Zero && !IsWin32TrackingMenuWindow(targetWindowHwnd))
+                                        {
+                                            NativeMethods.RECT elRcSynth = UiaCom.GetElementBounds(el);
+                                            if (elRcSynth.Right > elRcSynth.Left && elRcSynth.Bottom > elRcSynth.Top)
+                                            {
+                                                int scx = (elRcSynth.Left + elRcSynth.Right) / 2;
+                                                int scy = (elRcSynth.Top + elRcSynth.Bottom) / 2;
+                                                string synthMethod;
+                                                bool synthFocusChanged;
+                                                if (TrySyntheticPointerClick(targetWindowHwnd, scx, scy, "click_at", out synthMethod, out synthFocusChanged))
+                                                {
+                                                    ok = true;
+                                                    synthOk = true;
+                                                    methodUsed = synthMethod;
+                                                    extraData["synthetic_pointer_used"] = true;
+                                                }
+                                            }
+                                        }
+                                        if (!synthOk)
+                                        {
+                                            if (strictBg)
+                                            {
+                                                ok = false;
+                                                methodUsed = "StrictBackground_Unavailable";
+                                                extraData["error_code"] = "BACKGROUND_UNAVAILABLE";
+                                                extraData["error"] = "Background invoke unavailable and strict_background=true was set.";
+                                                extraData["recovery_hint"] = "Rimuovi strict_background:true per consentire l'escalation controllata L2.";
+                                            }
+                                            else
+                                            {
+                                                ok = InvokePhysicalClickFallbackFromAction(targetWindowHwnd, el, action, p, before, extraData, inBatch, out methodUsed, out telemetryReason, out preDetectedSpawned);
+                                                usedPhysicalClickFallback = ok;
+                                            }
+                                        }
                                     }
                                     if (!ok && blockedBlindMsaaInvoke)
                                     {
@@ -5070,11 +5192,14 @@ namespace Antigravity.ComputerUse
             try
             {
                 EnsureZeroFocusMode();
+                int gx, gy;
+                bool hasGhost = TryGetElementScreenCenter(el, IntPtr.Zero, out gx, out gy);
                 IntPtr targetHwnd = ResolveTopLevelHwndForModalCheck(el);
                 bool timedOutAsModal;
                 int hr = InvokePatternWithModalTimeout(ref pat, 3, 1500, targetHwnd, out timedOutAsModal);
                 if (hr == 0)
                 {
+                    if (hasGhost) EmitGhostCursorPulse(targetHwnd, gx, gy, 1);
                     methodUsed = timedOutAsModal ? "UIA_InvokePattern_AsyncModal" : "UIA_InvokePattern";
                     return true;
                 }
@@ -5099,10 +5224,14 @@ namespace Antigravity.ComputerUse
                 if (isReadOnly != 0) return false;
 
                 EnsureZeroFocusMode();
+                int gx, gy;
+                bool hasGhost = TryGetElementScreenCenter(el, IntPtr.Zero, out gx, out gy);
+                IntPtr targetHwnd = hasGhost ? ResolveTopLevelHwndForModalCheck(el) : IntPtr.Zero;
                 bstr = Marshal.StringToBSTR(val ?? "");
                 int hr = UiaCom.GetVtableDelegate<UiaCom.SetBstrValueDelegate>(pat, 3)(pat, bstr);
                 if (hr == 0)
                 {
+                    if (hasGhost) EmitGhostCursorPulse(targetHwnd, gx, gy, 4);
                     methodUsed = "UIA_ValuePattern";
                     return true;
                 }
@@ -5123,9 +5252,13 @@ namespace Antigravity.ComputerUse
             try
             {
                 EnsureZeroFocusMode();
+                int gx, gy;
+                bool hasGhost = TryGetElementScreenCenter(el, IntPtr.Zero, out gx, out gy);
+                IntPtr targetHwnd = hasGhost ? ResolveTopLevelHwndForModalCheck(el) : IntPtr.Zero;
                 int hr = UiaCom.GetVtableDelegate<UiaCom.ActionOnlyDelegate>(pat, 3)(pat);
                 if (hr == 0)
                 {
+                    if (hasGhost) EmitGhostCursorPulse(targetHwnd, gx, gy, 1);
                     methodUsed = "UIA_TogglePattern";
                     return true;
                 }
@@ -5145,10 +5278,14 @@ namespace Antigravity.ComputerUse
             try
             {
                 EnsureZeroFocusMode();
+                int gx, gy;
+                bool hasGhost = TryGetElementScreenCenter(el, IntPtr.Zero, out gx, out gy);
+                IntPtr targetHwnd = hasGhost ? ResolveTopLevelHwndForModalCheck(el) : IntPtr.Zero;
                 int slot = mode == "add_to_selection" ? 4 : (mode == "remove_from_selection" ? 5 : 3);
                 int hr = UiaCom.GetVtableDelegate<UiaCom.ActionOnlyDelegate>(pat, slot)(pat);
                 if (hr == 0)
                 {
+                    if (hasGhost) EmitGhostCursorPulse(targetHwnd, gx, gy, 1);
                     methodUsed = "UIA_SelectionItemPattern";
                     return true;
                 }
@@ -5168,10 +5305,14 @@ namespace Antigravity.ComputerUse
             try
             {
                 EnsureZeroFocusMode();
+                int gx, gy;
+                bool hasGhost = TryGetElementScreenCenter(el, IntPtr.Zero, out gx, out gy);
+                IntPtr targetHwnd = hasGhost ? ResolveTopLevelHwndForModalCheck(el) : IntPtr.Zero;
                 int slot = expand ? 3 : 4;
                 int hr = UiaCom.GetVtableDelegate<UiaCom.ActionOnlyDelegate>(pat, slot)(pat);
                 if (hr == 0)
                 {
+                    if (hasGhost) EmitGhostCursorPulse(targetHwnd, gx, gy, 1);
                     methodUsed = expand ? "UIA_ExpandPattern" : "UIA_CollapsePattern";
                     return true;
                 }
@@ -5603,11 +5744,14 @@ namespace Antigravity.ComputerUse
             try
             {
                 EnsureZeroFocusMode();
+                int gx, gy;
+                bool hasGhost = TryGetElementScreenCenter(el, IntPtr.Zero, out gx, out gy);
                 IntPtr targetHwnd = ResolveTopLevelHwndForModalCheck(el);
                 bool timedOutAsModal;
                 int hr = InvokePatternWithModalTimeout(ref pat, 4, 1500, targetHwnd, out timedOutAsModal);
                 if (hr == 0)
                 {
+                    if (hasGhost) EmitGhostCursorPulse(targetHwnd, gx, gy, 1);
                     methodUsed = timedOutAsModal ? "MSAA_LegacyIAccessible_DoDefaultAction_AsyncModal" : "MSAA_LegacyIAccessible_DoDefaultAction";
                     return true;
                 }
@@ -5627,9 +5771,13 @@ namespace Antigravity.ComputerUse
             try
             {
                 EnsureZeroFocusMode();
+                int gx, gy;
+                bool hasGhost = TryGetElementScreenCenter(el, IntPtr.Zero, out gx, out gy);
+                IntPtr targetHwnd = hasGhost ? ResolveTopLevelHwndForModalCheck(el) : IntPtr.Zero;
                 int hr = UiaCom.GetVtableDelegate<UiaCom.SetLpwstrValueDelegate>(pat, 5)(pat, val ?? "");
                 if (hr == 0)
                 {
+                    if (hasGhost) EmitGhostCursorPulse(targetHwnd, gx, gy, 4);
                     methodUsed = "MSAA_LegacyIAccessible_SetValue";
                     return true;
                 }
@@ -5649,9 +5797,13 @@ namespace Antigravity.ComputerUse
             try
             {
                 EnsureZeroFocusMode();
+                int gx, gy;
+                bool hasGhost = TryGetElementScreenCenter(el, IntPtr.Zero, out gx, out gy);
+                IntPtr targetHwnd = hasGhost ? ResolveTopLevelHwndForModalCheck(el) : IntPtr.Zero;
                 int hr = UiaCom.GetVtableDelegate<UiaCom.PutIntDelegate>(pat, 3)(pat, 2);
                 if (hr == 0)
                 {
+                    if (hasGhost) EmitGhostCursorPulse(targetHwnd, gx, gy, 1);
                     methodUsed = "MSAA_LegacyIAccessible_Select";
                     return true;
                 }

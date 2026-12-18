@@ -26,7 +26,7 @@ namespace Antigravity.ComputerUse
         private const string SHARED_STOP_EVENT_NAME = "Local\\AntigravityComputerUseStopEvent";
         private const string SHARED_STATE_EVENT_NAME = "Local\\AntigravityComputerUseStateEvent";
 
-        private const int SHARED_MMF_SIZE = 160;
+        private const int SHARED_MMF_SIZE = 256;
         private const int MMF_OFFSET_STATE = 0;
         private const int MMF_OFFSET_SUPPRESS_ESC = 4;
         private const int MMF_OFFSET_STOP_REQUESTED = 8;
@@ -34,6 +34,7 @@ namespace Antigravity.ComputerUse
         private const int MMF_OFFSET_VISUAL_LEVEL = 28;
         private const int MMF_OFFSET_APP_LABEL_LEN = 32;
         private const int MMF_OFFSET_APP_LABEL_BYTES = 36;
+        private const int MMF_OFFSET_STOP_SEQ = 156;
 
         private const int DEFAULT_WATCHDOG_MS = 4500;
         private const int MAX_WATCHDOG_MS = 5000;
@@ -722,6 +723,8 @@ namespace Antigravity.ComputerUse
                 {
                     if (_sharedView != null)
                     {
+                        int nextSeq = _sharedView.ReadInt32(MMF_OFFSET_STOP_SEQ) + 1;
+                        _sharedView.Write(MMF_OFFSET_STOP_SEQ, nextSeq);
                         _sharedView.Write(MMF_OFFSET_STOP_REQUESTED, 1);
                         _sharedView.Write(MMF_OFFSET_STATE, 2);
                         _sharedView.Write(MMF_OFFSET_VISUAL_LEVEL, 0);
@@ -935,7 +938,7 @@ namespace Antigravity.ComputerUse
             Func<bool> fn = _isActiveMutationFn;
             if (fn != null)
             {
-                try { return fn(); } catch { }
+                try { if (fn()) return true; } catch { }
             }
             MemoryMappedViewAccessor view = _sharedView;
             if (view != null && !_shuttingDown)

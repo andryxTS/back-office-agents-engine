@@ -18,6 +18,7 @@ using Microsoft.Win32;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.IO.MemoryMappedFiles;
@@ -46,6 +47,163 @@ namespace Antigravity.ComputerUse.Overlay
         public const uint SWP_NOACTIVATE = 0x0010;
 
         public const uint LWA_ALPHA = 0x00000002;
+        public const byte AC_SRC_OVER = 0x00;
+        public const byte AC_SRC_ALPHA = 0x01;
+        public const uint ULW_ALPHA = 0x00000002;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WIN_POINT
+        {
+            public int X;
+            public int Y;
+            public WIN_POINT(int x, int y) { X = x; Y = y; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WIN_SIZE
+        {
+            public int Width;
+            public int Height;
+            public WIN_SIZE(int w, int h) { Width = w; Height = h; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WIN_RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        public const uint GA_ROOT = 2;
+        public const uint GW_OWNER = 4;
+        public const int DWMWA_CLOAKED = 14;
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetWindowRect(IntPtr hWnd, out WIN_RECT lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr WindowFromPoint(WIN_POINT Point);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+        public static bool IsWindowCloaked(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            try
+            {
+                int cloaked = 0;
+                int hr = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out cloaked, sizeof(int));
+                return hr == 0 && cloaked != 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static IntPtr ResolveRootHwnd(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return IntPtr.Zero;
+            IntPtr root = GetAncestor(hwnd, GA_ROOT);
+            return root != IntPtr.Zero ? root : hwnd;
+        }
+
+        public static bool IsTargetPointVisibleOnScreen(IntPtr targetHwnd, int screenX, int screenY, IntPtr ignoreSelfHwnd)
+        {
+            IntPtr root = ResolveRootHwnd(targetHwnd);
+            if (root == IntPtr.Zero) return false;
+            if (!IsWindowVisible(root) || IsIconic(root) || IsWindowCloaked(root))
+            {
+                return false;
+            }
+
+            WIN_RECT rc;
+            if (!GetWindowRect(root, out rc)) return false;
+            if (screenX < rc.Left || screenX >= rc.Right || screenY < rc.Top || screenY >= rc.Bottom)
+            {
+                return false;
+            }
+
+            WIN_POINT pt = new WIN_POINT(screenX, screenY);
+            IntPtr hit = WindowFromPoint(pt);
+            if (hit == IntPtr.Zero) return false;
+            if (ignoreSelfHwnd != IntPtr.Zero && hit == ignoreSelfHwnd) return true;
+
+            IntPtr hitRoot = ResolveRootHwnd(hit);
+            if (hit == root || hitRoot == root)
+            {
+                return true;
+            }
+            if (hitRoot != IntPtr.Zero && GetWindow(hitRoot, GW_OWNER) == root)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        public struct BLENDFUNCTION
+        {
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        public static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        public static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool UpdateLayeredWindow(
+            IntPtr hwnd,
+            IntPtr hdcDst,
+            ref WIN_POINT pptDst,
+            ref WIN_SIZE psize,
+            IntPtr hdcSrc,
+            ref WIN_POINT pptSrc,
+            uint crKey,
+            ref BLENDFUNCTION pblend,
+            uint dwFlags);
 
         public const int WM_MOUSEACTIVATE = 0x0021;
         public const int MA_NOACTIVATE = 3;
@@ -855,6 +1013,543 @@ namespace Antigravity.ComputerUse.Overlay
         }
     }
 
+    internal sealed class GhostCursorForm : Form
+    {
+        private const int FORM_SIZE = 88;
+        private const int HOTSPOT_X = 44;
+        private const int HOTSPOT_Y = 44;
+
+        private const double FADE_IN_MS = 110.0;
+        private const double CLICK_PRESS_MS = 140.0;
+        private const double RIPPLE_DURATION_MS = 320.0;
+        private const double IDLE_HOLD_MS = 1200.0;
+        private const double FADE_OUT_MS = 300.0;
+
+        private static readonly PointF[] ArrowBasePolygon = new PointF[]
+        {
+            new PointF(0f, 0f),
+            new PointF(0f, 23f),
+            new PointF(5.5f, 18.0f),
+            new PointF(9.8f, 26.5f),
+            new PointF(13.2f, 24.9f),
+            new PointF(9.0f, 16.5f),
+            new PointF(16.5f, 16.5f)
+        };
+
+        private readonly System.Windows.Forms.Timer _animTimer;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private Bitmap _frameBmp;
+
+        private bool _currentlyShown = false;
+        private bool _temporarilyOccluded = false;
+        private bool _hasRenderedStaticFrame = false;
+
+        private IntPtr _targetHwnd = IntPtr.Zero;
+        private int _clickKind = 1;
+
+        private double _fromX = 0.0;
+        private double _fromY = 0.0;
+        private double _ctrlX = 0.0;
+        private double _ctrlY = 0.0;
+        private double _toX = 0.0;
+        private double _toY = 0.0;
+        private double _curX = 0.0;
+        private double _curY = 0.0;
+
+        private double _glideStartMs = 0.0;
+        private double _glideDurationMs = 0.0;
+        private bool _isGliding = false;
+
+        private double _fadeInStartMs = -10000.0;
+        private double _clickStartMs = -10000.0;
+        private double _arrivedAtMs = 0.0;
+        private bool _hasArrived = false;
+
+        private int _left = 0;
+        private int _top = 0;
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= OverlayNative.WS_EX_LAYERED |
+                              OverlayNative.WS_EX_TRANSPARENT |
+                              OverlayNative.WS_EX_TOPMOST |
+                              OverlayNative.WS_EX_NOACTIVATE |
+                              OverlayNative.WS_EX_TOOLWINDOW;
+                return cp;
+            }
+        }
+
+        public GhostCursorForm()
+        {
+            this.Text = "AI Ghost Cursor";
+            this.FormBorderStyle = FormBorderStyle.None;
+            this.ShowInTaskbar = false;
+            this.StartPosition = FormStartPosition.Manual;
+            this.AutoScaleMode = AutoScaleMode.None;
+            this.Size = new Size(FORM_SIZE, FORM_SIZE);
+
+            _frameBmp = new Bitmap(FORM_SIZE, FORM_SIZE, PixelFormat.Format32bppPArgb);
+
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 16;
+            _animTimer.Tick += OnAnimTick;
+        }
+
+        public void MoveToAndClick(int screenX, int screenY, int kind, IntPtr targetHwnd)
+        {
+            if (!this.IsHandleCreated)
+            {
+                this.CreateHandle();
+            }
+
+            if (!OverlayNative.IsTargetPointVisibleOnScreen(targetHwnd, screenX, screenY, this.Handle))
+            {
+                HideCursor();
+                return;
+            }
+
+            double nowMs = _clock.Elapsed.TotalMilliseconds;
+            IntPtr resolvedRoot = OverlayNative.ResolveRootHwnd(targetHwnd);
+            bool freshSpawn = (!_currentlyShown || _temporarilyOccluded || resolvedRoot != _targetHwnd);
+
+            _targetHwnd = resolvedRoot;
+            _clickKind = kind;
+            _temporarilyOccluded = false;
+
+            OverlayNative.WIN_RECT winRc;
+            bool hasWinRc = OverlayNative.GetWindowRect(_targetHwnd, out winRc);
+
+            if (freshSpawn)
+            {
+                int startX = screenX + 28;
+                int startY = screenY + 22;
+                if (hasWinRc && winRc.Right - winRc.Left > 20 && winRc.Bottom - winRc.Top > 20)
+                {
+                    if (startX > winRc.Right - 8) startX = Math.Max(winRc.Left + 8, screenX - 28);
+                    if (startY > winRc.Bottom - 8) startY = Math.Max(winRc.Top + 8, screenY - 22);
+                    startX = Math.Max(winRc.Left + 6, Math.Min(winRc.Right - 6, startX));
+                    startY = Math.Max(winRc.Top + 6, Math.Min(winRc.Bottom - 6, startY));
+                }
+                _fromX = startX;
+                _fromY = startY;
+                _curX = startX;
+                _curY = startY;
+                _fadeInStartMs = nowMs;
+            }
+            else
+            {
+                _fromX = _curX;
+                _fromY = _curY;
+            }
+
+            _toX = screenX;
+            _toY = screenY;
+
+            double dx = _toX - _fromX;
+            double dy = _toY - _fromY;
+            double dist = Math.Sqrt(dx * dx + dy * dy);
+
+            if (dist <= 3.0)
+            {
+                _curX = _toX;
+                _curY = _toY;
+                _ctrlX = _toX;
+                _ctrlY = _toY;
+                _glideDurationMs = 0.0;
+                _isGliding = false;
+                _hasArrived = true;
+                _arrivedAtMs = nowMs;
+                _clickStartMs = nowMs;
+            }
+            else
+            {
+                double dur = freshSpawn ? 125.0 : (95.0 + Math.Sqrt(dist) * 6.5);
+                if (dur < 95.0) dur = 95.0;
+                if (dur > 230.0) dur = 230.0;
+
+                double midX = (_fromX + _toX) * 0.5;
+                double midY = (_fromY + _toY) * 0.5;
+                if (dist > 40.0)
+                {
+                    double arc = dist * 0.08;
+                    if (arc < 4.0) arc = 4.0;
+                    if (arc > 18.0) arc = 18.0;
+                    double nx = -dy / dist;
+                    double ny = dx / dist;
+                    midX += nx * arc;
+                    midY += ny * arc;
+                    if (hasWinRc && winRc.Right - winRc.Left > 20 && winRc.Bottom - winRc.Top > 20)
+                    {
+                        midX = Math.Max(winRc.Left + 6, Math.Min(winRc.Right - 6, midX));
+                        midY = Math.Max(winRc.Top + 6, Math.Min(winRc.Bottom - 6, midY));
+                    }
+                }
+
+                _ctrlX = midX;
+                _ctrlY = midY;
+                _glideStartMs = nowMs;
+                _glideDurationMs = dur;
+                _isGliding = true;
+                _hasArrived = false;
+            }
+
+            _left = (int)Math.Round(_curX) - HOTSPOT_X;
+            _top = (int)Math.Round(_curY) - HOTSPOT_Y;
+            _hasRenderedStaticFrame = false;
+
+            byte initAlpha = freshSpawn ? (byte)45 : (byte)255;
+            float initRipple = _hasArrived ? 0.01f : -1f;
+            RenderLayeredFrame(initAlpha, 1.0f, initRipple, _clickKind);
+
+            OverlayNative.SetWindowPos(
+                this.Handle,
+                OverlayNative.HWND_TOPMOST,
+                _left,
+                _top,
+                FORM_SIZE,
+                FORM_SIZE,
+                OverlayNative.SWP_NOSIZE | OverlayNative.SWP_NOACTIVATE);
+
+            if (!_currentlyShown)
+            {
+                OverlayNative.ShowWindow(this.Handle, OverlayNative.SW_SHOWNOACTIVATE);
+                _currentlyShown = true;
+            }
+            _animTimer.Start();
+        }
+
+        public void HideCursor()
+        {
+            _animTimer.Stop();
+            _isGliding = false;
+            _hasArrived = false;
+            _temporarilyOccluded = false;
+            _hasRenderedStaticFrame = false;
+            if (!_currentlyShown) return;
+            _currentlyShown = false;
+            if (this.IsHandleCreated)
+            {
+                OverlayNative.ShowWindow(this.Handle, OverlayNative.SW_HIDE);
+            }
+        }
+
+        public void HidePulse()
+        {
+            HideCursor();
+        }
+
+        private void OnAnimTick(object sender, EventArgs e)
+        {
+            if (!_currentlyShown && !_temporarilyOccluded)
+            {
+                _animTimer.Stop();
+                return;
+            }
+
+            int destX = (int)Math.Round(_toX);
+            int destY = (int)Math.Round(_toY);
+            if (!OverlayNative.IsTargetPointVisibleOnScreen(_targetHwnd, destX, destY, this.Handle))
+            {
+                HideCursor();
+                return;
+            }
+
+            double nowMs = _clock.Elapsed.TotalMilliseconds;
+
+            if (_isGliding)
+            {
+                double t = _glideDurationMs > 0.0 ? (nowMs - _glideStartMs) / _glideDurationMs : 1.0;
+                if (t >= 1.0)
+                {
+                    t = 1.0;
+                    _curX = _toX;
+                    _curY = _toY;
+                    _isGliding = false;
+                    _hasArrived = true;
+                    _arrivedAtMs = nowMs;
+                    _clickStartMs = nowMs;
+                }
+                else
+                {
+                    if (t < 0.0) t = 0.0;
+                    // Quintic smootherstep: smooth acceleration from 0, peak at 0.5, smooth deceleration to 0
+                    double u = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+                    double oneMinusU = 1.0 - u;
+                    _curX = (oneMinusU * oneMinusU * _fromX) + (2.0 * oneMinusU * u * _ctrlX) + (u * u * _toX);
+                    _curY = (oneMinusU * oneMinusU * _fromY) + (2.0 * oneMinusU * u * _ctrlY) + (u * u * _toY);
+                }
+            }
+
+            int tipX = (int)Math.Round(_curX);
+            int tipY = (int)Math.Round(_curY);
+            if (!OverlayNative.IsTargetPointVisibleOnScreen(_targetHwnd, tipX, tipY, this.Handle))
+            {
+                if (_currentlyShown)
+                {
+                    OverlayNative.ShowWindow(this.Handle, OverlayNative.SW_HIDE);
+                    _currentlyShown = false;
+                    _temporarilyOccluded = true;
+                }
+                return;
+            }
+
+            if (_temporarilyOccluded)
+            {
+                _temporarilyOccluded = false;
+                OverlayNative.ShowWindow(this.Handle, OverlayNative.SW_SHOWNOACTIVATE);
+                _currentlyShown = true;
+                _hasRenderedStaticFrame = false;
+            }
+
+            // Compute fade-in and fade-out alpha
+            double alphaF = 1.0;
+            double fadeInElapsed = nowMs - _fadeInStartMs;
+            if (fadeInElapsed >= 0.0 && fadeInElapsed < FADE_IN_MS)
+            {
+                alphaF = Math.Min(alphaF, fadeInElapsed / FADE_IN_MS);
+            }
+
+            if (_hasArrived)
+            {
+                double idleElapsed = nowMs - _arrivedAtMs;
+                if (idleElapsed >= IDLE_HOLD_MS + FADE_OUT_MS)
+                {
+                    HideCursor();
+                    return;
+                }
+                if (idleElapsed > IDLE_HOLD_MS)
+                {
+                    double fadeOutProgress = (idleElapsed - IDLE_HOLD_MS) / FADE_OUT_MS;
+                    alphaF = Math.Min(alphaF, Math.Max(0.0, 1.0 - fadeOutProgress));
+                }
+            }
+
+            byte alpha = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(alphaF * 255.0)));
+
+            // Compute click micro-press scale and ripple progress
+            float scale = 1.0f;
+            float rippleProgress = -1f;
+            if (_hasArrived)
+            {
+                double clickElapsed = nowMs - _clickStartMs;
+                if (clickElapsed >= 0.0 && clickElapsed < CLICK_PRESS_MS)
+                {
+                    double half = CLICK_PRESS_MS * 0.4;
+                    if (clickElapsed < half)
+                    {
+                        scale = 1.0f - (float)(0.14 * (clickElapsed / half));
+                    }
+                    else
+                    {
+                        scale = 0.86f + (float)(0.14 * ((clickElapsed - half) / (CLICK_PRESS_MS - half)));
+                    }
+                }
+                if (clickElapsed >= 0.0 && clickElapsed < RIPPLE_DURATION_MS)
+                {
+                    rippleProgress = (float)(clickElapsed / RIPPLE_DURATION_MS);
+                }
+            }
+
+            _left = tipX - HOTSPOT_X;
+            _top = tipY - HOTSPOT_Y;
+
+            bool isPureStaticFrame = (alpha == 255 && rippleProgress < 0f && Math.Abs(scale - 1.0f) < 0.001f);
+            if (isPureStaticFrame && _hasRenderedStaticFrame)
+            {
+                // Fast path during pure glide / idle hold: zero GDI+ redraw, move layered window only
+                OverlayNative.SetWindowPos(
+                    this.Handle,
+                    OverlayNative.HWND_TOPMOST,
+                    _left,
+                    _top,
+                    FORM_SIZE,
+                    FORM_SIZE,
+                    OverlayNative.SWP_NOSIZE | OverlayNative.SWP_NOACTIVATE);
+                return;
+            }
+
+            RenderLayeredFrame(alpha, scale, rippleProgress, _clickKind);
+            _hasRenderedStaticFrame = isPureStaticFrame;
+        }
+
+        private void RenderLayeredFrame(byte alpha, float scale, float rippleProgress, int rippleKind)
+        {
+            if (!this.IsHandleCreated || this.IsDisposed || _frameBmp == null) return;
+
+            IntPtr screenDc = IntPtr.Zero;
+            IntPtr memDc = IntPtr.Zero;
+            IntPtr hBitmap = IntPtr.Zero;
+            IntPtr oldBitmap = IntPtr.Zero;
+
+            try
+            {
+                using (Graphics g = Graphics.FromImage(_frameBmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+
+                    // 1. Subtle click ripple under the arrow tip on arrival
+                    if (rippleProgress >= 0f && rippleProgress < 1f)
+                    {
+                        Color baseColor = (rippleKind == 5)
+                            ? Color.FromArgb(13, 148, 136)   // Teal: Synthetic Pointer L1.5
+                            : ((rippleKind == 3 || rippleKind == 4)
+                                ? Color.FromArgb(217, 119, 6) // Amber: Right-click / Type
+                                : Color.FromArgb(37, 99, 235)); // Blue: UIA / Left click
+
+                        float inv = Math.Max(0f, 1.0f - rippleProgress);
+                        int ringAlpha = Math.Max(10, Math.Min(210, (int)(inv * 210f)));
+                        int haloAlpha = Math.Max(6, Math.Min(70, (int)(inv * 70f)));
+                        float radius = 6f + (rippleProgress * 20f);
+
+                        using (Pen haloPen = new Pen(Color.FromArgb(haloAlpha, baseColor.R, baseColor.G, baseColor.B), 5.5f))
+                        {
+                            g.DrawEllipse(haloPen, HOTSPOT_X - radius, HOTSPOT_Y - radius, radius * 2f, radius * 2f);
+                        }
+                        using (Pen ringPen = new Pen(Color.FromArgb(ringAlpha, baseColor.R, baseColor.G, baseColor.B), 2.4f))
+                        {
+                            g.DrawEllipse(ringPen, HOTSPOT_X - radius, HOTSPOT_Y - radius, radius * 2f, radius * 2f);
+                        }
+                        if (rippleKind == 2 || rippleKind == 5)
+                        {
+                            float innerR = Math.Max(3.5f, radius * 0.55f);
+                            using (Pen innerPen = new Pen(Color.FromArgb(ringAlpha, baseColor.R, baseColor.G, baseColor.B), 1.6f))
+                            {
+                                g.DrawEllipse(innerPen, HOTSPOT_X - innerR, HOTSPOT_Y - innerR, innerR * 2f, innerR * 2f);
+                            }
+                        }
+                    }
+
+                    // 2. Crisp black artificial arrow pointer with white border & soft drop shadow
+                    PointF[] pts = new PointF[ArrowBasePolygon.Length];
+                    PointF[] shadowPts = new PointF[ArrowBasePolygon.Length];
+                    for (int i = 0; i < ArrowBasePolygon.Length; i++)
+                    {
+                        float px = HOTSPOT_X + (ArrowBasePolygon[i].X * scale);
+                        float py = HOTSPOT_Y + (ArrowBasePolygon[i].Y * scale);
+                        pts[i] = new PointF(px, py);
+                        shadowPts[i] = new PointF(px + 1.5f, py + 2.0f);
+                    }
+
+                    using (SolidBrush shadowBrush = new SolidBrush(Color.FromArgb(85, 0, 0, 0)))
+                    {
+                        g.FillPolygon(shadowBrush, shadowPts);
+                    }
+                    using (Pen whiteBorder = new Pen(Color.White, 2.8f))
+                    {
+                        whiteBorder.LineJoin = LineJoin.Round;
+                        whiteBorder.StartCap = LineCap.Round;
+                        whiteBorder.EndCap = LineCap.Round;
+                        g.DrawPolygon(whiteBorder, pts);
+                    }
+                    using (SolidBrush arrowFill = new SolidBrush(Color.FromArgb(245, 15, 15, 20)))
+                    {
+                        g.FillPolygon(arrowFill, pts);
+                    }
+                }
+
+                screenDc = OverlayNative.GetDC(IntPtr.Zero);
+                memDc = OverlayNative.CreateCompatibleDC(screenDc);
+                hBitmap = _frameBmp.GetHbitmap(Color.FromArgb(0));
+                oldBitmap = OverlayNative.SelectObject(memDc, hBitmap);
+
+                OverlayNative.WIN_SIZE size = new OverlayNative.WIN_SIZE(FORM_SIZE, FORM_SIZE);
+                OverlayNative.WIN_POINT pointSource = new OverlayNative.WIN_POINT(0, 0);
+                OverlayNative.WIN_POINT topPos = new OverlayNative.WIN_POINT(_left, _top);
+                OverlayNative.BLENDFUNCTION blend = new OverlayNative.BLENDFUNCTION();
+                blend.BlendOp = OverlayNative.AC_SRC_OVER;
+                blend.BlendFlags = 0;
+                blend.SourceConstantAlpha = alpha;
+                blend.AlphaFormat = OverlayNative.AC_SRC_ALPHA;
+
+                OverlayNative.UpdateLayeredWindow(
+                    this.Handle,
+                    screenDc,
+                    ref topPos,
+                    ref size,
+                    memDc,
+                    ref pointSource,
+                    0,
+                    ref blend,
+                    OverlayNative.ULW_ALPHA);
+            }
+            catch
+            {
+            }
+            finally
+            {
+                if (memDc != IntPtr.Zero && oldBitmap != IntPtr.Zero)
+                {
+                    try { OverlayNative.SelectObject(memDc, oldBitmap); } catch { }
+                }
+                if (hBitmap != IntPtr.Zero)
+                {
+                    try { OverlayNative.DeleteObject(hBitmap); } catch { }
+                }
+                if (memDc != IntPtr.Zero)
+                {
+                    try { OverlayNative.DeleteDC(memDc); } catch { }
+                }
+                if (screenDc != IntPtr.Zero)
+                {
+                    try { OverlayNative.ReleaseDC(IntPtr.Zero, screenDc); } catch { }
+                }
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == OverlayNative.WM_NCHITTEST)
+            {
+                m.Result = (IntPtr)OverlayNative.HTTRANSPARENT;
+                return;
+            }
+            if (m.Msg == OverlayNative.WM_MOUSEACTIVATE)
+            {
+                m.Result = (IntPtr)OverlayNative.MA_NOACTIVATE;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            if (!this.IsHandleCreated)
+            {
+                CreateHandle();
+                base.SetVisibleCore(false);
+                return;
+            }
+            base.SetVisibleCore(value);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_animTimer != null)
+                {
+                    _animTimer.Stop();
+                    _animTimer.Dispose();
+                }
+                if (_frameBmp != null)
+                {
+                    _frameBmp.Dispose();
+                    _frameBmp = null;
+                }
+            }
+            base.Dispose(disposing);
+        }
+    }
+
     internal sealed class StopOverlayForm : Form
     {
         public const string SHARED_MMF_NAME = "Local\\AntigravityComputerUseSharedState";
@@ -862,7 +1557,7 @@ namespace Antigravity.ComputerUse.Overlay
         public const string SHARED_STOP_EVENT_NAME = "Local\\AntigravityComputerUseStopEvent";
         public const string SHARED_STATE_EVENT_NAME = "Local\\AntigravityComputerUseStateEvent";
 
-        private const int SHARED_MMF_SIZE = 160;
+        private const int SHARED_MMF_SIZE = 256;
         private const int MMF_OFFSET_STATE = 0;
         private const int MMF_OFFSET_SUPPRESS_ESC = 4;
         private const int MMF_OFFSET_STOP_REQUESTED = 8;
@@ -873,6 +1568,13 @@ namespace Antigravity.ComputerUse.Overlay
         private const int MMF_OFFSET_APP_LABEL_LEN = 32;
         private const int MMF_OFFSET_APP_LABEL_BYTES = 36;
         private const int MMF_APP_LABEL_MAX_BYTES = 96;
+        private const int MMF_OFFSET_GHOST_SEQ = 132;
+        private const int MMF_OFFSET_GHOST_X = 136;
+        private const int MMF_OFFSET_GHOST_Y = 140;
+        private const int MMF_OFFSET_GHOST_KIND = 144;
+        private const int MMF_OFFSET_GHOST_TICKS = 148;
+        private const int MMF_OFFSET_STOP_SEQ = 156;
+        private const int MMF_OFFSET_GHOST_HWND = 160;
         private const string DEFAULT_APP_LABEL = "Programmi in uso AI";
 
         private const int CORNER_WIDTH = 280;
@@ -916,6 +1618,9 @@ namespace Antigravity.ComputerUse.Overlay
         private CornerButtonConfig[] _cornerConfigs;
         private PanicCornerForm[] _cornerForms;
         private CentralOverlayForm _centralForm;
+        private GhostCursorForm _ghostCursor = null;
+        private bool _ghostCursorEnabled = true;
+        private int _lastGhostSeq = 0;
         private NotifyIcon _trayIcon;
         private ContextMenuStrip _trayMenu;
         private ToolStripMenuItem[] _trayCornerItems;
@@ -1724,6 +2429,8 @@ namespace Antigravity.ComputerUse.Overlay
                             {
                                 // Immediately set IPC stop flags synchronously inside LL hook,
                                 // schedule UI update asynchronously, and consume the key event.
+                                int nextStopSeq = _view.ReadInt32(MMF_OFFSET_STOP_SEQ) + 1;
+                                _view.Write(MMF_OFFSET_STOP_SEQ, nextStopSeq);
                                 _view.Write(MMF_OFFSET_STOP_REQUESTED, 1);
                                 _view.Write(MMF_OFFSET_STATE, 2);
                                 _view.Write(MMF_OFFSET_VISUAL_LEVEL, 0);
@@ -1792,6 +2499,8 @@ namespace Antigravity.ComputerUse.Overlay
             {
                 if (_view != null)
                 {
+                    int nextStopSeq = _view.ReadInt32(MMF_OFFSET_STOP_SEQ) + 1;
+                    _view.Write(MMF_OFFSET_STOP_SEQ, nextStopSeq);
                     _view.Write(MMF_OFFSET_STOP_REQUESTED, 1); // StopRequested = 1
                     _view.Write(MMF_OFFSET_STATE, 2);          // State = 2 (Stopped)
                     _view.Write(MMF_OFFSET_VISUAL_LEVEL, 0);   // VisualLevel = 0
@@ -1803,12 +2512,9 @@ namespace Antigravity.ComputerUse.Overlay
             {
             }
 
-            if (_lastState != 2)
-            {
-                DateTime nowUtc = DateTime.UtcNow;
-                _stoppedFeedbackUntilUtc = nowUtc.AddMilliseconds(STOPPED_FEEDBACK_MS);
-                _stoppedTrayResetAtUtc = nowUtc.AddMilliseconds(STOPPED_TRAY_AUTORESET_MS);
-            }
+            DateTime nowUtc = DateTime.UtcNow;
+            _stoppedFeedbackUntilUtc = nowUtc.AddMilliseconds(STOPPED_FEEDBACK_MS);
+            _stoppedTrayResetAtUtc = nowUtc.AddMilliseconds(STOPPED_TRAY_AUTORESET_MS);
             MaybeReloadOverlayConfigFromDisk();
             SyncOverlayFromIpc();
         }
@@ -2055,6 +2761,14 @@ namespace Antigravity.ComputerUse.Overlay
             }
         }
 
+        private void HideAllGhostCursors()
+        {
+            if (_ghostCursor != null)
+            {
+                try { _ghostCursor.HideCursor(); } catch { }
+            }
+        }
+
         private void SyncOverlayFromIpc()
         {
             if (_exiting) return;
@@ -2087,6 +2801,7 @@ namespace Antigravity.ComputerUse.Overlay
             if (state == 3)
             {
                 ShowCentralOverlay(false);
+                HideAllGhostCursors();
                 HideCorners();
                 CleanExit();
                 return;
@@ -2095,6 +2810,7 @@ namespace Antigravity.ComputerUse.Overlay
             // State 2: Stopped (brief 1.5s dark-red feedback, then auto-reset tray to Idle after 4s)
             if (state == 2)
             {
+                HideAllGhostCursors();
                 DateTime nowUtc = DateTime.UtcNow;
                 if (_lastState != 2)
                 {
@@ -2150,6 +2866,7 @@ namespace Antigravity.ComputerUse.Overlay
             // State 2 VisualLevel: Physical / Foreground control (4 corners + semi-transparent click-through central overlay)
             if (visualLevel >= 2)
             {
+                HideAllGhostCursors();
                 ShowCorners(false);
                 ShowCentralOverlay(true);
                 UpdateTrayVisualState(1, visualLevel);
@@ -2158,6 +2875,38 @@ namespace Antigravity.ComputerUse.Overlay
 
             // VisualLevel < 2 -> hide central overlay immediately
             ShowCentralOverlay(false);
+
+            // Poll Ghost Cursor in State 1 / background (only shown when target window pixel is visible)
+            if (_ghostCursorEnabled && !_selfTestMode && _view != null && (state == 1 || visualLevel == 1))
+            {
+                try
+                {
+                    int gSeq = _view.ReadInt32(MMF_OFFSET_GHOST_SEQ);
+                    if (gSeq != 0 && gSeq != _lastGhostSeq)
+                    {
+                        _lastGhostSeq = gSeq;
+                        long gTicks = _view.ReadInt64(MMF_OFFSET_GHOST_TICKS);
+                        if (gTicks > 0 && (DateTime.UtcNow - new DateTime(gTicks, DateTimeKind.Utc)).TotalMilliseconds < 1500.0)
+                        {
+                            int gx = _view.ReadInt32(MMF_OFFSET_GHOST_X);
+                            int gy = _view.ReadInt32(MMF_OFFSET_GHOST_Y);
+                            int gKind = _view.ReadInt32(MMF_OFFSET_GHOST_KIND);
+                            long gHwndRaw = _view.ReadInt64(MMF_OFFSET_GHOST_HWND);
+                            if (gHwndRaw != 0L)
+                            {
+                                if (_ghostCursor == null || _ghostCursor.IsDisposed)
+                                {
+                                    _ghostCursor = new GhostCursorForm();
+                                }
+                                _ghostCursor.MoveToAndClick(gx, gy, gKind, new IntPtr(gHwndRaw));
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
 
             // State 1 VisualLevel: Background UIA / PostMessage persistence with 7s inactivity auto-hide
             if (state == 1 || visualLevel == 1)
@@ -2287,6 +3036,11 @@ namespace Antigravity.ComputerUse.Overlay
                 {
                     _centralForm.Dispose();
                     _centralForm = null;
+                }
+                if (_ghostCursor != null)
+                {
+                    _ghostCursor.Dispose();
+                    _ghostCursor = null;
                 }
             }
             catch

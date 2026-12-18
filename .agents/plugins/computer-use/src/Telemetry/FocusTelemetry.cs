@@ -1803,8 +1803,186 @@ namespace Antigravity.ComputerUse
 
 
         // ====================================================================
-        // 9. cu_status / bg_status
+        // 9. cu_status / bg_status & Self-Service Doctor Diagnostics
         // ====================================================================
+        private Dictionary<string, object> BuildDoctorReport(string overlayExe)
+        {
+            Dictionary<string, object> doc = new Dictionary<string, object>();
+            List<string> warnings = new List<string>();
+
+            // 1. Privilege level (standard vs admin)
+            bool isAdmin = false;
+            try
+            {
+                using (System.Security.Principal.WindowsIdentity id = System.Security.Principal.WindowsIdentity.GetCurrent())
+                {
+                    System.Security.Principal.WindowsPrincipal wp = new System.Security.Principal.WindowsPrincipal(id);
+                    isAdmin = wp.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch
+            {
+                isAdmin = false;
+            }
+            doc["privilege_level"] = isAdmin ? "admin" : "standard";
+
+            // 2. DPI awareness
+            string dpiLevel = !string.IsNullOrEmpty(Program.DpiAwarenessLevel) ? Program.DpiAwarenessLevel : "unknown";
+            doc["dpi_awareness"] = dpiLevel;
+            if (!string.Equals(dpiLevel, "per_monitor_v2", StringComparison.OrdinalIgnoreCase))
+            {
+                warnings.Add("DPI awareness non ottimale (" + dpiLevel + "); atteso per_monitor_v2.");
+            }
+
+            // 3. UIA2 AutoSetFocus
+            int autoFocus = _hasUia2 ? UiaCom.GetAutoSetFocus(_uia2) : -1;
+            doc["uia2_autosetfocus"] = autoFocus;
+            if (autoFocus != 0)
+            {
+                warnings.Add("IUIAutomation2 AutoSetFocus != 0 (" + autoFocus.ToString(CultureInfo.InvariantCulture) + ").");
+            }
+
+            // 4. UIA CacheRequest probe
+            string cacheReqStatus = "unavailable";
+            try
+            {
+                IntPtr testCache = UiaCom.CreateSnapshotCacheRequest(_uia2);
+                if (testCache != IntPtr.Zero)
+                {
+                    cacheReqStatus = "ok";
+                    UiaCom.SafeRelease(ref testCache);
+                }
+            }
+            catch
+            {
+                cacheReqStatus = "unavailable";
+            }
+            doc["uia_cache_request"] = cacheReqStatus;
+            if (cacheReqStatus != "ok")
+            {
+                warnings.Add("UIA CacheRequest non disponibile; snapshot in modalita live fallback.");
+            }
+
+            // 5. Windows Synthetic Pointer L1.5 probe
+            string synthStatus = (EnsureSyntheticPointerDevice(false) != IntPtr.Zero) ? "ok" : "unavailable";
+            doc["synthetic_pointer"] = synthStatus;
+
+            // 6. StopOverlay status
+            string overlayStatus = "missing";
+            Process[] ovProcs = null;
+            try
+            {
+                ovProcs = Process.GetProcessesByName("StopOverlay");
+                if (ovProcs != null && ovProcs.Length > 0)
+                {
+                    overlayStatus = "running";
+                }
+                else if (!string.IsNullOrEmpty(overlayExe) && File.Exists(overlayExe))
+                {
+                    overlayStatus = "ready";
+                }
+            }
+            catch
+            {
+                overlayStatus = (!string.IsNullOrEmpty(overlayExe) && File.Exists(overlayExe)) ? "ready" : "missing";
+            }
+            finally
+            {
+                if (ovProcs != null)
+                {
+                    for (int i = 0; i < ovProcs.Length; i++)
+                    {
+                        try { if (ovProcs[i] != null) ovProcs[i].Dispose(); } catch { }
+                    }
+                }
+            }
+            doc["stop_overlay"] = overlayStatus;
+            if (overlayStatus == "missing")
+            {
+                warnings.Add("StopOverlay.exe non trovato; eseguire build.ps1.");
+            }
+
+            // 7. UIPI elevated visible windows check (only relevant when worker is standard user)
+            List<string> elevatedApps = new List<string>();
+            if (!isAdmin)
+            {
+                HashSet<string> seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    EnumInteractiveWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                    {
+                        if (elevatedApps.Count >= 5) return false;
+                        if (!NativeMethods.IsWindowVisible(hWnd) || NativeMethods.IsIconic(hWnd) || NativeMethods.IsWindowCloaked(hWnd))
+                        {
+                            return true;
+                        }
+                        uint pid = 0;
+                        NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
+                        if (pid == 0) return true;
+                        bool accessDenied;
+                        bool procElev = NativeMethods.IsProcessElevated(pid, out accessDenied);
+                        if (procElev || accessDenied)
+                        {
+                            string pName = GetProcessNameSafe((int)pid);
+                            if (string.IsNullOrEmpty(pName)) pName = "pid:" + pid.ToString(CultureInfo.InvariantCulture);
+                            if (!string.Equals(pName, "Antigravity", StringComparison.OrdinalIgnoreCase) &&
+                                !string.Equals(pName, "TextInputHost", StringComparison.OrdinalIgnoreCase) &&
+                                seenApps.Add(pName))
+                            {
+                                elevatedApps.Add(pName);
+                            }
+                        }
+                        return true;
+                    });
+                }
+                catch
+                {
+                }
+            }
+            doc["uipi_elevated_windows"] = elevatedApps;
+            if (elevatedApps.Count > 0)
+            {
+                warnings.Add("Finestre elevate (UIPI) non pilotabili da worker standard: " + string.Join(", ", elevatedApps.ToArray()));
+            }
+
+            // 8. Stale cache binaries check
+            int staleCacheCount = 0;
+            try
+            {
+                string selfExe = Process.GetCurrentProcess().MainModule != null
+                    ? Process.GetCurrentProcess().MainModule.FileName
+                    : "";
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                if (!string.IsNullOrEmpty(baseDir) && Directory.Exists(baseDir))
+                {
+                    string[] cachedFiles = Directory.GetFiles(baseDir, "ComputerUseWorker_*.exe");
+                    for (int i = 0; i < cachedFiles.Length; i++)
+                    {
+                        if (string.IsNullOrEmpty(selfExe) ||
+                            !string.Equals(Path.GetFullPath(cachedFiles[i]), Path.GetFullPath(selfExe), StringComparison.OrdinalIgnoreCase))
+                        {
+                            staleCacheCount++;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            doc["stale_cache_binaries"] = staleCacheCount;
+            if (staleCacheCount > 0)
+            {
+                warnings.Add("Trovati " + staleCacheCount.ToString(CultureInfo.InvariantCulture) + " binari obsoleti in bin/cache/.");
+            }
+
+            doc["health"] = warnings.Count == 0 ? "ok" : "warn";
+            if (warnings.Count > 0)
+            {
+                doc["warnings"] = warnings;
+            }
+            return doc;
+        }
+
         private Dictionary<string, object> HandleStatus()
         {
             EnsureZeroFocusMode();
@@ -1812,6 +1990,7 @@ namespace Antigravity.ComputerUse
             List<Dictionary<string, object>> monitors = EnumerateMonitors(monErrors);
 
             string overlayExe = FindStopOverlayExecutable();
+            Dictionary<string, object> doctor = BuildDoctorReport(overlayExe);
             Dictionary<string, object> res = new Dictionary<string, object>();
             res["ok"] = true;
             res["worker_alive"] = true;
@@ -1828,6 +2007,8 @@ namespace Antigravity.ComputerUse
             res["policy_loaded"] = (_policyGuard != null && _policyGuard.PolicyLoaded);
             res["policy_source"] = _policyGuard != null ? _policyGuard.PolicySource : "unavailable";
             res["stop_overlay_available"] = !string.IsNullOrEmpty(overlayExe) && File.Exists(overlayExe);
+            res["synthetic_pointer"] = doctor["synthetic_pointer"];
+            res["doctor"] = doctor;
             res["cached_snapshots"] = _snapshots.Count;
             res["cached_element_refs"] = _refLookup.Count;
             res["clr_version"] = Environment.Version.ToString();
