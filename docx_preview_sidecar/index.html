@@ -3133,12 +3133,14 @@
       const htmlContent = container.innerHTML;
 
       try {
+        const myClientId = (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || window.__AGY_CLIENT_ID || '';
         const res = await fetch(getApiUrl('api/save'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             file: currentDocxFilename,
-            html: htmlContent
+            html: htmlContent,
+            clientId: myClientId
           })
         });
 
@@ -3328,6 +3330,10 @@
           isSameDocFile(data.file, currentDocxFilename) ||
           (data.fullPath && isSameDocFile(data.fullPath, currentDocxFilename));
         if (evType === "file_changed" && matchedLocal) {
+          const myClientId = (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || window.__AGY_CLIENT_ID || '';
+          if (data.originClientId && myClientId && data.originClientId === myClientId) {
+            return;
+          }
           if (!isDirty) {
             showToast("Modifica esterna rilevata: aggiorno...");
             fetchAndRenderDocx(currentDocxFilename);

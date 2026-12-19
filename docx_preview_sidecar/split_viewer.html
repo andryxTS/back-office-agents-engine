@@ -636,21 +636,31 @@
           ];
         }
 
+        // Preserva sempre file espliciti da URL/INITIAL_* anche se fuori da /api/list-docs
+        const normPrefLeft = preferredLeft ? String(preferredLeft).replace(/\\/g, '/') : '';
+        const normPrefRight = preferredRight ? String(preferredRight).replace(/\\/g, '/') : '';
+        if (normPrefLeft && !fileExistsOrSimilar(normPrefLeft)) {
+          state.allFiles.unshift(normPrefLeft);
+        }
+        if (normPrefRight && !fileExistsOrSimilar(normPrefRight)) {
+          state.allFiles.unshift(normPrefRight);
+        }
+
         // Popola i dropdown
         populateSelect(dom.selectLeft, state.allFiles);
         populateSelect(dom.selectRight, state.allFiles);
 
         // Seleziona il file sinistro
-        if (preferredLeft && fileExistsOrSimilar(preferredLeft)) {
-          state.leftFile = resolveFileName(preferredLeft);
+        if (normPrefLeft) {
+          state.leftFile = resolveFileName(normPrefLeft);
         } else {
           state.leftFile = state.allFiles[0] || '';
         }
         dom.selectLeft.value = state.leftFile;
 
         // Seleziona il file destro (preferibilmente diverso dal sinistro)
-        if (preferredRight && fileExistsOrSimilar(preferredRight)) {
-          state.rightFile = resolveFileName(preferredRight);
+        if (normPrefRight) {
+          state.rightFile = resolveFileName(normPrefRight);
         } else {
           const diffFile = state.allFiles.find(f => f !== state.leftFile);
           state.rightFile = diffFile || state.allFiles[1] || state.allFiles[0] || '';
@@ -663,12 +673,31 @@
       }
 
       function fileExistsOrSimilar(name) {
-        return state.allFiles.some(f => f.toLowerCase() === name.toLowerCase() || f.endsWith(name) || name.endsWith(f));
+        const norm = String(name || '').replace(/\\/g, '/').toLowerCase();
+        return state.allFiles.some(f => {
+          const fl = String(f || '').replace(/\\/g, '/').toLowerCase();
+          return fl === norm || fl.endsWith('/' + norm) || norm.endsWith('/' + fl);
+        });
       }
 
       function resolveFileName(name) {
-        const found = state.allFiles.find(f => f.toLowerCase() === name.toLowerCase() || f.endsWith(name) || name.endsWith(f));
-        return found || name;
+        const norm = String(name || '').replace(/\\/g, '/').toLowerCase();
+        const found = state.allFiles.find(f => {
+          const fl = String(f || '').replace(/\\/g, '/').toLowerCase();
+          return fl === norm || fl.endsWith('/' + norm) || norm.endsWith('/' + fl);
+        });
+        return found || String(name || '').replace(/\\/g, '/');
+      }
+
+      function formatSelectLabel(filePath) {
+        const norm = String(filePath || '').replace(/\\/g, '/');
+        if (norm.length <= 56) return norm;
+        const parts = norm.split('/').filter(Boolean);
+        if (parts.length >= 2) {
+          const tail = parts.slice(-2).join('/');
+          return tail.length <= 56 ? '…/' + tail : '…/' + parts[parts.length - 1];
+        }
+        return '…' + norm.slice(-54);
       }
 
       function populateSelect(selectEl, files) {
@@ -692,7 +721,8 @@
             list.forEach(f => {
               const opt = document.createElement('option');
               opt.value = f;
-              opt.textContent = f;
+              opt.title = f;
+              opt.textContent = formatSelectLabel(f);
               optGroup.appendChild(opt);
             });
             selectEl.appendChild(optGroup);

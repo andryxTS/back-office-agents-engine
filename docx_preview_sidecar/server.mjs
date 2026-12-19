@@ -553,15 +553,38 @@ function _isSubPath(candidate, rootDir) {
 }
 
 function getAllowedAccessRoots() {
-    const roots = [WORKSPACE_DIR, USER_DIR];
+    const homeDir = os.homedir();
+    const rawRoots = [WORKSPACE_DIR, USER_DIR];
     for (const r of getConfiguredRoots()) {
-        if (r && r.dir) roots.push(r.dir);
+        if (r && r.dir) rawRoots.push(r.dir);
     }
-    const agBrainDir = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
-    if (isExistingDir(agBrainDir)) roots.push(agBrainDir);
-    const tmpDir = os.tmpdir();
-    if (tmpDir && isExistingDir(tmpDir)) roots.push(tmpDir);
-    return roots.map(r => path.resolve(r));
+    const personalDirs = [
+        path.join(homeDir, 'Downloads'),
+        path.join(homeDir, 'Desktop'),
+        path.join(homeDir, 'Documents'),
+        path.join(homeDir, '.gemini', 'antigravity', 'brain'),
+        os.tmpdir()
+    ];
+    for (const envKey of ['OneDrive', 'OneDriveCommercial', 'OneDriveConsumer']) {
+        const od = process.env[envKey];
+        if (od && od.trim()) {
+            personalDirs.push(path.join(od.trim(), 'Desktop'));
+            personalDirs.push(path.join(od.trim(), 'Documents'));
+        }
+    }
+    for (const d of personalDirs) {
+        if (d && isExistingDir(d)) rawRoots.push(d);
+    }
+    const seen = new Set();
+    const deduped = [];
+    for (const r of rawRoots) {
+        const resolved = path.resolve(r);
+        const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        deduped.push(resolved);
+    }
+    return deduped;
 }
 
 function isPathWithinAllowedRoots(resolvedAbs) {
@@ -3431,11 +3454,25 @@ const server = http.createServer(async (req, res) => {
             const defaultFile = availableDocs[0] || 'documento.docx';
             const targetFilename = payload.file || defaultFile;
             const targetDocxPath = resolveWorkspaceFile(targetFilename);
+            if (!targetDocxPath || !isPathWithinAllowedRoots(targetDocxPath)) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: false, error: 'Percorso file non autorizzato o non valido' }));
+                return;
+            }
             const htmlContent = payload.html || '';
 
             console.log(`[WORD SAVE] Richiesta per: ${targetDocxPath} (${htmlContent.length} bytes HTML)`);
 
-            const tempHtmlPath = path.join(os.tmpdir(), `_temp_save_${Date.now()}.html`);
+            if (fs.existsSync(targetDocxPath)) {
+                try {
+                    fs.copyFileSync(targetDocxPath, `${targetDocxPath}.bak`);
+                } catch (bakErr) {
+                    console.warn(`[WORD SAVE] Impossibile creare backup .bak per ${targetDocxPath}:`, bakErr.message);
+                }
+            }
+
+            const nonce = Math.random().toString(36).slice(2, 8);
+            const tempHtmlPath = path.join(os.tmpdir(), `_temp_save_${Date.now()}_${nonce}.html`);
             fs.writeFileSync(tempHtmlPath, htmlContent, 'utf-8');
 
             const result = await runPythonAsync(DOCX_ENGINE_SCRIPT, [
@@ -3450,7 +3487,14 @@ const server = http.createServer(async (req, res) => {
                 markSelfSaved(targetDocxPath);
                 const displayFile = toDisplayPath(targetDocxPath);
                 console.log(`[WORD SAVE] Salvato con successo: ${targetDocxPath}`);
-                notifySSEClients({ event: 'file_changed', file: displayFile, fullPath: targetDocxPath.replace(/\\/g, '/'), ext: '.docx', timestamp: Date.now() });
+                notifySSEClients({
+                    event: 'file_changed',
+                    file: displayFile,
+                    fullPath: targetDocxPath.replace(/\\/g, '/'),
+                    ext: '.docx',
+                    timestamp: Date.now(),
+                    originClientId: payload.clientId || null
+                });
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ success: true, file: displayFile, timestamp: Date.now() }));
             } else {
@@ -3502,10 +3546,16 @@ const server = http.createServer(async (req, res) => {
             const payload = JSON.parse(body);
             const targetFilename = payload.filename || payload.file || 'Preventivo_e_Budget_2026.xlsx';
             const targetPath = resolveWorkspaceFile(targetFilename);
+            if (!targetPath || !isPathWithinAllowedRoots(targetPath)) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: false, error: 'Percorso file non autorizzato o non valido' }));
+                return;
+            }
 
             console.log(`[EXCEL SAVE] Richiesta salvataggio per: ${targetPath}`);
 
-            const tempPayloadPath = path.join(os.tmpdir(), `_temp_xlsx_payload_${Date.now()}.json`);
+            const xlsxNonce = Math.random().toString(36).slice(2, 8);
+            const tempPayloadPath = path.join(os.tmpdir(), `_temp_xlsx_payload_${Date.now()}_${xlsxNonce}.json`);
             fs.writeFileSync(tempPayloadPath, JSON.stringify(payload), 'utf-8');
 
             const result = await runPythonAsync(XLSX_ENGINE_SCRIPT, ['save', targetPath, '--payload', tempPayloadPath]);
@@ -3586,10 +3636,16 @@ const server = http.createServer(async (req, res) => {
             const payload = JSON.parse(body);
             const targetFilename = payload.file || 'Contratto_Consulenza_2026.pdf';
             const targetPath = resolveWorkspaceFile(targetFilename);
+            if (!targetPath || !isPathWithinAllowedRoots(targetPath)) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: false, error: 'Percorso file non autorizzato o non valido' }));
+                return;
+            }
 
             console.log(`[PDF SAVE] Richiesta mutazioni per: ${targetPath}`);
 
-            const tempPayloadPath = path.join(os.tmpdir(), `_temp_pdf_payload_${Date.now()}.json`);
+            const pdfNonce = Math.random().toString(36).slice(2, 8);
+            const tempPayloadPath = path.join(os.tmpdir(), `_temp_pdf_payload_${Date.now()}_${pdfNonce}.json`);
             fs.writeFileSync(tempPayloadPath, JSON.stringify(payload), 'utf-8');
 
             const result = await runPythonAsync(PDF_ENGINE_SCRIPT, ['mutate', targetPath, tempPayloadPath]);
