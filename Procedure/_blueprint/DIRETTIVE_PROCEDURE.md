@@ -128,6 +128,12 @@ from tools.workspace_paths import get_user_root, get_user_config_dir, get_user_d
 - Non alterare file live durante i test (usare `tempfile.mkdtemp()` o fixture dedicate).
 - Verificare: exit code `0`, flag `--json`, coerenza delle 2 sezioni, risoluzione Dual-Repo/fallback e principali casi limite del dominio.
 
+### ✅ Checklist Obbligatoria di Chiusura (Nuova Procedura / Modifica Strutturale)
+Prima di dichiarare conclusa la creazione o la modifica strutturale di una `PROC-xxx`, l'agente DEVE completare tutti e 3 i punti:
+1. **Doppia registrazione obbligatoria**: censire la procedura sia in `<USER_ROOT>/AGENTS.md` sia in `<USER_ROOT>/procedure/INDICE_UTENTE.md`.
+2. **Cartella `sotto-procedure/` tracciata in Git**: includere almeno una guida `.md` oppure un file vuoto `.gitkeep` (Git non traccia cartelle vuote).
+3. **Gate finale deterministico (`SYS-005 audit`)**: eseguire `python "Procedure/_sistema/SYS-005-aggiornamento-suite/suite_updater.py" audit --json` e verificare `total_auto_fixable == 0` (e, per nuove procedure standard, `compliant == true` sulla procedura creata) prima di chiudere il task.
+
 ---
 
 ## 3. 🛡️ Regole di Audit & Allineamento Automatico (`SYS-005`)

@@ -2000,11 +2000,14 @@ def align_user_procedures(
         slug = proc_info["slug"]
         changes: List[str] = []
 
-        # 1. Crea cartella sotto-procedure/ se mancante
+        # 1. Crea cartella sotto-procedure/ se mancante (con .gitkeep così Git la traccia)
         sub_dir = proc_dir / "sotto-procedure"
         if not sub_dir.is_dir():
             sub_dir.mkdir(parents=True, exist_ok=True)
-            changes.append("Creata cartella sotto-procedure/")
+            gitkeep = sub_dir / ".gitkeep"
+            if not any(sub_dir.iterdir()):
+                gitkeep.write_text("", encoding="utf-8")
+            changes.append("Creata cartella sotto-procedure/ (con .gitkeep)")
 
         # 2. Allinea PROCEDURA.md (badge Blueprint + path procedure/ o utente/procedure/)
         proc_md = proc_dir / "PROCEDURA.md"

@@ -94,6 +94,7 @@ class TestAggiornamentoSuiteSYS005(unittest.TestCase):
         self.assertIn("Blueprint Standard**: v2.0", aligned_md)
         self.assertIn("utente/procedure/PROC-999-test-fittizia/run.py", aligned_md)
         self.assertTrue((self.tmp / "utente" / "procedure" / "PROC-999-test-fittizia" / "sotto-procedure").is_dir())
+        self.assertTrue((self.tmp / "utente" / "procedure" / "PROC-999-test-fittizia" / "sotto-procedure" / ".gitkeep").is_file())
         self.assertTrue((self.tmp / "utente" / "procedure" / "INDICE_UTENTE.md").is_file())
 
     def test_03_rollback_restores_original_state(self):
@@ -323,6 +324,7 @@ class TestDualRepoFratelliSYS005(unittest.TestCase):
         self.assertIn("procedure/PROC-999-test-fittizia/run.py", aligned_md)
         self.assertNotIn("utente/procedure/PROC-999-test-fittizia", aligned_md)
         self.assertTrue((self.user_root / "procedure" / "PROC-999-test-fittizia" / "sotto-procedure").is_dir())
+        self.assertTrue((self.user_root / "procedure" / "PROC-999-test-fittizia" / "sotto-procedure" / ".gitkeep").is_file())
 
         user_agents_txt = (self.user_root / "AGENTS.md").read_text(encoding="utf-8")
         user_index_txt = (self.user_root / "procedure" / "INDICE_UTENTE.md").read_text(encoding="utf-8")
