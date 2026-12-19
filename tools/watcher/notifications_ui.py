@@ -1861,6 +1861,8 @@ const scadAnomalyFeedback = {};
 const scadPresetPrompts = {};
 const scadSummaryFeedback = {};
 const emailAgyInputs = {};
+const mlDraftDecisions = {};
+const mlDraftCleanup = {};
 let agGuideCountdownTimer = null;
 function getPreferredChatModel() {
   const fromState = lastState && lastState.interactive_model;
@@ -2423,6 +2425,24 @@ async function ackEventSilent(evId, source) {
       updateTopbarStatusPills(lastState.unread_count, activeWorking);
     }
     document.querySelectorAll('.list-item.active.unread').forEach(el => el.classList.remove('unread'));
+    const unreadTab = Array.from(document.querySelectorAll('.seg-tab')).find(el => (el.getAttribute('onclick') || '').includes('unread'));
+    if (unreadTab && lastState) {
+      unreadTab.textContent = lastState.unread_count > 0 ? `Nuove (${lastState.unread_count})` : 'Nuove';
+    }
+    if (lastState && Array.isArray(lastState.events)) {
+      const match = lastState.events.find(item => Number(item.id) === numId);
+      if (match) {
+        const st = humanStatus(match);
+        document.querySelectorAll('.list-item.active .pill').forEach(el => {
+          el.className = `pill ${st.cls}`;
+          el.textContent = st.text;
+        });
+        if (isMailingListDigestEvent(match) && lastFingerprint) {
+          const view = computeRenderViewState(lastState);
+          lastFingerprint = buildRenderFingerprint(lastState, view.visible, view.activeEv, view.singleMode);
+        }
+      }
+    }
   } else {
     autoAckedIds.delete(numId);
   }
@@ -2905,6 +2925,18 @@ function openMailingListEmailPreview(evt, listId, title) {
   return false;
 }
 
+function setMlDraftDecision(evId, lid, val) {
+  const key = String(evId);
+  if (!mlDraftDecisions[key] || typeof mlDraftDecisions[key] !== 'object') {
+    mlDraftDecisions[key] = {};
+  }
+  mlDraftDecisions[key][String(lid)] = String(val || '');
+}
+
+function setMlDraftCleanup(evId, checked) {
+  mlDraftCleanup[String(evId)] = Boolean(checked);
+}
+
 function renderMailingListDigestDetail(ev) {
   const evId = Number(ev.id);
   const sig = (ev.payload && ev.payload.signal) || {};
@@ -2924,7 +2956,10 @@ function renderMailingListDigestDetail(ev) {
       if (r && r.id != null) resultsById[String(r.id)] = r;
     });
   }
-  const cleanupChecked = mlExec ? Boolean(mlExec.cleanup_old_emails) : cleanupDefault;
+  const hasDraftCleanup = Object.prototype.hasOwnProperty.call(mlDraftCleanup, String(evId));
+  const cleanupChecked = isLocked
+    ? Boolean(mlExec && mlExec.cleanup_old_emails)
+    : (hasDraftCleanup ? Boolean(mlDraftCleanup[String(evId)]) : (mlExec ? Boolean(mlExec.cleanup_old_emails) : cleanupDefault));
 
   const rowsHtml = items.length
     ? items.map((it) => {
@@ -2935,7 +2970,10 @@ function renderMailingListDigestDetail(ev) {
         const isOneClick = Boolean(it.one_click_post);
         const alts = Array.isArray(it.associated_alt_emails) ? it.associated_alt_emails : [];
         const savedChoice = decisionsMap[String(lid)] || '';
-        const defChoice = savedChoice || (isSusp ? 'ignore_spam' : 'unsubscribe');
+        const draftChoice = (mlDraftDecisions[String(evId)] && mlDraftDecisions[String(evId)][String(lid)]) || '';
+        const defChoice = isLocked
+          ? (savedChoice || (isSusp ? 'ignore_spam' : 'unsubscribe'))
+          : (draftChoice || savedChoice || (isSusp ? 'ignore_spam' : 'unsubscribe'));
         const rowRes = resultsById[String(lid)] || null;
 
         let badgeHtml = isSusp
@@ -3003,9 +3041,9 @@ function renderMailingListDigestDetail(ev) {
               <div>${badgeHtml}</div>
             </div>
             <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:0.84rem;">
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="unsubscribe" ${defChoice === 'unsubscribe' ? 'checked' : ''} ${disAttr} /> Disiscrivimi</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="whitelist" ${defChoice === 'whitelist' ? 'checked' : ''} ${disAttr} /> Mantieni (Approvata)</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="ignore_spam" ${defChoice === 'ignore_spam' ? 'checked' : ''} ${disAttr} /> Ignora / Spam</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="unsubscribe" ${defChoice === 'unsubscribe' ? 'checked' : ''} ${disAttr} onchange="setMlDraftDecision(${evId}, ${lid}, this.value)" /> Disiscrivimi</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="whitelist" ${defChoice === 'whitelist' ? 'checked' : ''} ${disAttr} onchange="setMlDraftDecision(${evId}, ${lid}, this.value)" /> Mantieni (Approvata)</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="ignore_spam" ${defChoice === 'ignore_spam' ? 'checked' : ''} ${disAttr} onchange="setMlDraftDecision(${evId}, ${lid}, this.value)" /> Ignora / Spam</label>
             </div>
           </div>
         `;
@@ -3062,7 +3100,7 @@ function renderMailingListDigestDetail(ev) {
       </div>
       <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;cursor:${isLocked ? 'default' : 'pointer'};">
-          <input type="checkbox" id="ml-cleanup-old-${evId}" ${cleanupChecked ? 'checked' : ''} ${isLocked ? 'disabled' : ''} />
+          <input type="checkbox" id="ml-cleanup-old-${evId}" ${cleanupChecked ? 'checked' : ''} ${isLocked ? 'disabled' : ''} onchange="setMlDraftCleanup(${evId}, this.checked)" />
           Sposta nel Cestino anche le vecchie email delle liste disiscritte
         </label>
         ${statusBannerHtml}
@@ -3100,6 +3138,8 @@ async function submitMailingListDigest(evId, btn) {
       cleanup_old_emails: cleanupOld,
     });
     if (res && res.ok) {
+      delete mlDraftDecisions[String(evId)];
+      delete mlDraftCleanup[String(evId)];
       showMsg(res.message || 'Operazione avviata.');
       await fetchState();
       scheduleNextPoll();
@@ -3650,42 +3690,9 @@ function buildRenderFingerprint(data, visible, activeEv, singleMode) {
   });
 }
 
-function render(data) {
-  lastState = data;
-  const allEventsRaw = data.events || [];
-  allEventsRaw.forEach(ev => {
-    const eid = Number(ev.id);
-    const pm = pendingMessages[eid];
-    if (!pm) return;
-    const live = ev.live || {};
-    const turns = live.turns || [];
-    const reply = live.last_reply || '';
-    if (turns.length > pm.baseTurnsLen || reply !== pm.baseReply || (Date.now() - pm.sentAt) > 45000) {
-      delete pendingMessages[eid];
-    }
-  });
-
+function computeRenderViewState(data) {
+  const allEventsRaw = (data && data.events) || [];
   const allEvents = allEventsRaw.filter(e => e.action !== 'discard' && e.action !== 'triage_queue' && e.action !== 'merged');
-  const activeWorking = allEvents.some(e => humanStatus(e).working || Boolean(pendingMessages[Number(e.id)]));
-  const unreadCount = Number(data.unread_count || 0);
-  updateTopbarStatusPills(unreadCount, activeWorking);
-  updateMemoryNavBadge(data.memory_summary || {});
-  updateScheduledNavBadge(data.scheduled_count || 0);
-  renderRemoteBridge(data.remote_bridge || {});
-  renderPresence(data.presence || {});
-  if (typeof data.open_settings_seq === 'number') {
-    if (lastOpenSettingsSeq === null) {
-      lastOpenSettingsSeq = data.open_settings_seq;
-      if (urlOpenSettings) {
-        openSettingsModal();
-        try { window.history.replaceState({}, '', window.location.pathname); } catch (e) {}
-      }
-    } else if (data.open_settings_seq > lastOpenSettingsSeq) {
-      lastOpenSettingsSeq = data.open_settings_seq;
-      openSettingsModal();
-    }
-  }
-
   if (urlEventId && currentFilter === 'unread') {
     const sel = allEvents.find(e => Number(e.id) === urlEventId);
     if (sel && sel.status !== 'unread') currentFilter = 'all';
@@ -3713,6 +3720,46 @@ function render(data) {
     selectedId = Number(activeEv.id);
   }
   const singleMode = Boolean(activeEv && !forceListView && (visible.length === 1 || (urlEventId !== null && Number(activeEv.id) === urlEventId)));
+  return { allEvents, visible, activeEv, singleMode };
+}
+
+function render(data) {
+  lastState = data;
+  const allEventsRaw = data.events || [];
+  allEventsRaw.forEach(ev => {
+    const eid = Number(ev.id);
+    const pm = pendingMessages[eid];
+    if (!pm) return;
+    const live = ev.live || {};
+    const turns = live.turns || [];
+    const reply = live.last_reply || '';
+    if (turns.length > pm.baseTurnsLen || reply !== pm.baseReply || (Date.now() - pm.sentAt) > 45000) {
+      delete pendingMessages[eid];
+    }
+  });
+
+  const allEventsForStatus = allEventsRaw.filter(e => e.action !== 'discard' && e.action !== 'triage_queue' && e.action !== 'merged');
+  const activeWorking = allEventsForStatus.some(e => humanStatus(e).working || Boolean(pendingMessages[Number(e.id)]));
+  const unreadCount = Number(data.unread_count || 0);
+  updateTopbarStatusPills(unreadCount, activeWorking);
+  updateMemoryNavBadge(data.memory_summary || {});
+  updateScheduledNavBadge(data.scheduled_count || 0);
+  renderRemoteBridge(data.remote_bridge || {});
+  renderPresence(data.presence || {});
+  if (typeof data.open_settings_seq === 'number') {
+    if (lastOpenSettingsSeq === null) {
+      lastOpenSettingsSeq = data.open_settings_seq;
+      if (urlOpenSettings) {
+        openSettingsModal();
+        try { window.history.replaceState({}, '', window.location.pathname); } catch (e) {}
+      }
+    } else if (data.open_settings_seq > lastOpenSettingsSeq) {
+      lastOpenSettingsSeq = data.open_settings_seq;
+      openSettingsModal();
+    }
+  }
+
+  const { allEvents, visible, activeEv, singleMode } = computeRenderViewState(data);
 
   const fp = buildRenderFingerprint(data, visible, activeEv, singleMode);
   if (fp !== lastFingerprint) {
@@ -3986,6 +4033,8 @@ async function dismissEvent(id) {
   const isNonEmail = isScadenziarioEvent(ev) || isAutoOptimizerEvent(ev) || isMailingListDigestEvent(ev) || isProactiveEvent(ev);
   showMsg(isNonEmail ? 'Archiviazione avviso in corso...' : 'Scarto email in corso...');
   const res = await postJson('api/event-action', { id: Number(id), action: 'dismiss' });
+  delete mlDraftDecisions[String(id)];
+  delete mlDraftCleanup[String(id)];
   if (Number(selectedId) === Number(id)) selectedId = null;
   lastFingerprint = '';
   showMsg((res && (res.message || res.error)) || (isNonEmail ? 'Avviso archiviato.' : 'Email scartata.'));

@@ -716,6 +716,101 @@ class TestMailingListManager(unittest.TestCase):
         self.assertEqual(rec["attempt_count"], 0)
         self.assertEqual(rec["status"], "pending_review")
 
+    def test_notifications_ui_mailing_list_draft_state_preserved_on_rerender(self) -> None:
+        import re
+        import shutil
+        import subprocess
+        import notifications_ui
+
+        html = notifications_ui._HTML_PAGE
+        for snippet in (
+            "const mlDraftDecisions = {};",
+            "const mlDraftCleanup = {};",
+            "function setMlDraftDecision(",
+            "function setMlDraftCleanup(",
+            'onchange="setMlDraftDecision(${evId}, ${lid}, this.value)"',
+            'onchange="setMlDraftCleanup(${evId}, this.checked)"',
+            "function computeRenderViewState(data)",
+        ):
+            self.assertIn(snippet, html)
+
+        node_exe = shutil.which("node") or workspace_paths.resolve_node_exe("node")
+        if not node_exe:
+            self.skipTest("node non disponibile per verifica JS")
+
+        m_script = re.search(r"<script[^>]*>(.*)</script>", html, re.S)
+        self.assertIsNotNone(m_script)
+        js_src = m_script.group(1)
+
+        with tempfile.TemporaryDirectory() as td:
+            js_file = Path(td) / "check_ui.js"
+            js_file.write_text(js_src, encoding="utf-8")
+            chk = subprocess.run(
+                [str(node_exe), "--check", str(js_file)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(chk.returncode, 0, f"Errore sintassi JS in notifications_ui.py:\n{chk.stderr}")
+
+            m_fn = re.search(
+                r"(function setMlDraftDecision\(.*?\nfunction renderMailingListDigestDetail\(ev\)\s*\{.*?\n\})",
+                js_src,
+                re.S,
+            )
+            self.assertIsNotNone(m_fn, "Impossibile estrarre renderMailingListDigestDetail da _HTML_PAGE")
+
+            # Estrai e testa funzionalmente mlDraftDecisions + mlDraftCleanup + renderMailingListDigestDetail
+            harness = (
+                "const assert = require('assert');\n"
+                "function esc(s) { return String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c])); }\n"
+                "function svgIcon() { return ''; }\n"
+                "function apiUrl(p) { return '/' + p; }\n"
+                "const mlDraftDecisions = {};\n"
+                "const mlDraftCleanup = {};\n"
+                + m_fn.group(1)
+                + """
+const baseEv = {
+  id: 42,
+  title: 'Newsletter',
+  payload: {
+    signal: {
+      metadata: {
+        cleanup_old_emails_default: false,
+        items: [{ id: 7, sender_name: 'Shop', sender_email: 'news@shop.it', last_subject: 'Promo', seen_count: 1, safety_level: 'safe' }]
+      }
+    },
+    ml_execution: null
+  }
+};
+
+setMlDraftDecision(42, 7, 'whitelist');
+setMlDraftCleanup(42, true);
+const draftHtml = renderMailingListDigestDetail(baseEv);
+assert.ok(/value="whitelist"\\s+checked/.test(draftHtml), 'whitelist deve restare checked dopo re-render');
+assert.ok(!/value="unsubscribe"\\s+checked/.test(draftHtml), 'unsubscribe non deve essere checked');
+assert.ok(/id="ml-cleanup-old-42"\\s+checked/.test(draftHtml), 'checkbox cleanup deve restare checked');
+
+const lockedEv = JSON.parse(JSON.stringify(baseEv));
+lockedEv.payload.ml_execution = { status: 'completed', decisions: { '7': 'unsubscribe' }, cleanup_old_emails: false, results: [] };
+const lockedHtml = renderMailingListDigestDetail(lockedEv);
+assert.ok(/value="unsubscribe"\\s+checked/.test(lockedHtml), 'con isLocked deve prevalere savedChoice');
+assert.ok(!/value="whitelist"\\s+checked/.test(lockedHtml), 'con isLocked il draft non deve prevalere');
+assert.ok(!/id="ml-cleanup-old-42"\\s+checked/.test(lockedHtml), 'con isLocked deve prevalere cleanup_old_emails server');
+console.log('OK');
+"""
+            )
+            harness_file = Path(td) / "test_ml_draft.js"
+            harness_file.write_text(harness, encoding="utf-8")
+            run_res = subprocess.run(
+                [str(node_exe), str(harness_file)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(run_res.returncode, 0, f"Test JS fallito:\n{run_res.stderr}\n{run_res.stdout}")
+            self.assertIn("OK", run_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
