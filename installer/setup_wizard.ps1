@@ -168,6 +168,44 @@ function Resolve-PythonExe {
     return $null
 }
 
+function Resolve-PythonwExe {
+    param([string]$PythonExeHint = '')
+    if (-not [string]::IsNullOrWhiteSpace($PythonExeHint)) {
+        try {
+            $hintDir = Split-Path -Parent $PythonExeHint
+            $sib = Join-Path $hintDir 'pythonw.exe'
+            if ((Test-Path -LiteralPath $sib -PathType Leaf) -and ($sib -notmatch 'WindowsApps')) {
+                return $sib
+            }
+        } catch {
+        }
+    }
+    $cands = New-Object System.Collections.Generic.List[string]
+    foreach ($ver in @('Python312', 'Python313', 'Python311', 'Python310')) {
+        if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $cands.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\$ver\pythonw.exe"))
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $cands.Add((Join-Path $env:ProgramFiles "$ver\pythonw.exe"))
+        }
+    }
+    foreach ($c in $cands) {
+        if ((Test-Path -LiteralPath $c -PathType Leaf) -and ($c -notmatch 'WindowsApps')) {
+            return $c
+        }
+    }
+    $cmds = @(Get-Command -Name 'pythonw.exe' -All -ErrorAction SilentlyContinue)
+    foreach ($cmd in $cmds) {
+        if ($null -ne $cmd -and $null -ne $cmd.PSObject.Properties['Source']) {
+            $src = [string]$cmd.Source
+            if ((Test-Path -LiteralPath $src -PathType Leaf) -and ($src -notmatch 'WindowsApps')) {
+                return $src
+            }
+        }
+    }
+    return $null
+}
+
 function Resolve-NodeAndNpm {
     $nodeCands = New-Object System.Collections.Generic.List[string]
     if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
@@ -1263,7 +1301,9 @@ function Invoke-WizardStep {
                 $mcpArgs += '--dry-run'
             }
 
-            $vbsPath   = Join-Path $effEngine 'docx_preview_sidecar\launch_hidden.vbs'
+            $pywPath   = Join-Path $effEngine 'docx_preview_sidecar\launch_hidden.pyw'
+            $pythonwExe = Resolve-PythonwExe -PythonExeHint $pyExe
+            $wordRunnerExe = if ($pythonwExe) { $pythonwExe } else { $pyExe }
             $ahkScript = Join-Path $effEngine 'ahk_suite\install_startup.ps1'
             $agyScript = Join-Path $effEngine 'tools\watcher\install_antigravity_autostart.ps1'
             $w11Script = Join-Path $effEngine 'docx_preview_sidecar\win11_context_menu\install_win11_context_menu.ps1'
@@ -1283,19 +1323,21 @@ function Invoke-WizardStep {
                 Set-JobProgress -JobRef $JobRef -BumpState
             }
 
-            [void]$logs.Add("> Register-ScheduledTask AntigravityWordServer -> wscript.exe //B //NoLogo `"$vbsPath`"")
+            [void]$logs.Add("> Register-ScheduledTask AntigravityWordServer -> `"$wordRunnerExe`" `"$pywPath`"")
             if ($IsDryRun) {
                 [void]$logs.Add('[DRY-RUN] Skip registrazione Scheduled Task AntigravityWordServer, Startup AHK, Autostart Tray e Menu Contestuale.')
             } else {
-                $wscriptExe = Join-Path $env:WINDIR 'System32\wscript.exe'
                 try {
-                    $action = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //NoLogo `"$vbsPath`"" -WorkingDirectory (Split-Path -Parent $vbsPath)
+                    if (-not $wordRunnerExe) {
+                        throw 'pythonw.exe / python.exe non trovato per registrare AntigravityWordServer.'
+                    }
+                    $action = New-ScheduledTaskAction -Execute $wordRunnerExe -Argument "`"$pywPath`"" -WorkingDirectory (Split-Path -Parent $pywPath)
                     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
                     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
                     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
                     Register-ScheduledTask -TaskName 'AntigravityWordServer' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
                     Start-ScheduledTask -TaskName 'AntigravityWordServer' -ErrorAction SilentlyContinue
-                    [void]$logs.Add('OK: Scheduled Task AntigravityWordServer registrato e avviato.')
+                    [void]$logs.Add('OK: Scheduled Task AntigravityWordServer registrato e avviato (zero-VBS).')
                 } catch {
                     [void]$logs.Add("AVVISO AntigravityWordServer: $($_.Exception.Message)")
                 }
@@ -1309,10 +1351,16 @@ function Invoke-WizardStep {
                     } catch {
                     }
                 }
-                if (-not $online3016 -and (Test-Path -LiteralPath $vbsPath -PathType Leaf)) {
-                    [void]$logs.Add('AVVISO: :3016 non ancora raggiungibile via Scheduled Task, tento avvio diretto launch_hidden.vbs...')
+                if (-not $online3016 -and $wordRunnerExe -and (Test-Path -LiteralPath $pywPath -PathType Leaf)) {
+                    [void]$logs.Add('AVVISO: :3016 non ancora raggiungibile via Scheduled Task, tento avvio diretto launch_hidden.pyw...')
                     try {
-                        Start-Process -FilePath $wscriptExe -ArgumentList @('//B', '//NoLogo', "`"$vbsPath`"") -WorkingDirectory (Split-Path -Parent $vbsPath)
+                        $psiWord = New-Object System.Diagnostics.ProcessStartInfo
+                        $psiWord.FileName = $wordRunnerExe
+                        $psiWord.Arguments = "`"$pywPath`""
+                        $psiWord.WorkingDirectory = (Split-Path -Parent $pywPath)
+                        $psiWord.UseShellExecute = $false
+                        $psiWord.CreateNoWindow = $true
+                        [void][System.Diagnostics.Process]::Start($psiWord)
                         Start-Sleep -Seconds 3
                         $resp2 = Invoke-WebRequest -Uri 'http://127.0.0.1:3016/api/list-docs' -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
                         if ($resp2.StatusCode -eq 200) { $online3016 = $true }

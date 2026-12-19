@@ -5,7 +5,7 @@
     Registra o elimina in HKCU:\Software\Classes\SystemFileAssociations\<ext>\shell\ApriloInAntigravity
     la voce di menu contestuale per le 11 estensioni supportate dal Sidecar Back-Office (:3016),
     senza richiedere privilegi di amministratore ne Modalita Sviluppatore.
-    L'esecuzione passa tramite wscript.exe //B e invoke_win10_silent.vbs per azzerare i lampeggi di console.
+    L'esecuzione passa tramite pythonw.exe e invoke_win10_silent.pyw (zero-VBS) per azzerare i lampeggi di console.
 .PARAMETER Uninstall
     Rimuove tutte le chiavi ApriloInAntigravity create sotto HKCU:\Software\Classes\SystemFileAssociations.
 #>
@@ -25,8 +25,9 @@ try {
 $ScriptDir    = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $SidecarDir   = Split-Path -Parent $ScriptDir
 $RepoRoot     = Split-Path -Parent $SidecarDir
-$VbsPath      = Join-Path $ScriptDir 'invoke_win10_silent.vbs'
-$ChatVbsPath  = Join-Path $RepoRoot 'ahk_suite\send_to_chat.vbs'
+$PywPath      = Join-Path $ScriptDir 'invoke_win10_silent.pyw'
+$ChatPywPath  = Join-Path $RepoRoot 'ahk_suite\send_to_chat.pyw'
+$ChatPyPath   = Join-Path $RepoRoot 'tools\inject_chat_path.py'
 $SidecarPs1   = Join-Path $SidecarDir 'send_to_sidecar.ps1'
 $VerbKeyName  = 'ApriloInAntigravity'
 $VerbLabel    = 'Aprilo in Antigravity'
@@ -73,14 +74,41 @@ function Resolve-AntigravityExe {
     return $null
 }
 
-function Resolve-WscriptExe {
+function Resolve-PythonwExe {
+    $cands = New-Object System.Collections.Generic.List[string]
+    foreach ($ver in @('Python312', 'Python313', 'Python311', 'Python310')) {
+        if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $cands.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\$ver\pythonw.exe"))
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $cands.Add((Join-Path $env:ProgramFiles "$ver\pythonw.exe"))
+        }
+    }
+    foreach ($c in $cands) {
+        if ((Test-Path -LiteralPath $c -PathType Leaf) -and ($c -notmatch 'WindowsApps')) {
+            return $c
+        }
+    }
+    $cmds = @(Get-Command -Name 'pythonw.exe' -All -ErrorAction SilentlyContinue)
+    foreach ($cmd in $cmds) {
+        if ($null -ne $cmd -and $null -ne $cmd.PSObject.Properties['Source']) {
+            $src = [string]$cmd.Source
+            if ((Test-Path -LiteralPath $src -PathType Leaf) -and ($src -notmatch 'WindowsApps')) {
+                return $src
+            }
+        }
+    }
+    return $null
+}
+
+function Resolve-PowerShellExe {
     if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
-        $candidate = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        $candidate = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             return $candidate
         }
     }
-    return 'wscript.exe'
+    return 'powershell.exe'
 }
 
 if ($Uninstall) {
@@ -113,17 +141,22 @@ if ($Uninstall) {
     exit 0
 }
 
-if (-not (Test-Path -LiteralPath $VbsPath -PathType Leaf)) {
-    throw "Launcher VBScript non trovato: $VbsPath"
+if (-not (Test-Path -LiteralPath $PywPath -PathType Leaf)) {
+    throw "Launcher zero-VBS non trovato: $PywPath"
 }
 if (-not (Test-Path -LiteralPath $SidecarPs1 -PathType Leaf)) {
     throw "Script target non trovato: $SidecarPs1"
 }
 
-$wscriptExe     = Resolve-WscriptExe
+$pythonwExe     = Resolve-PythonwExe
+$psExe          = Resolve-PowerShellExe
 $antigravityExe = Resolve-AntigravityExe
 $iconValue      = if ($antigravityExe) { "$antigravityExe,0" } else { $null }
-$commandValue   = "`"$wscriptExe`" //B `"$VbsPath`" `"%1`""
+$commandValue   = if ($pythonwExe) {
+    "`"$pythonwExe`" `"$PywPath`" `"%1`""
+} else {
+    "`"$psExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$SidecarPs1`" -FilePath `"%1`""
+}
 
 $installed = foreach ($ext in $SupportedExtensions) {
     $verbKey    = "$BaseAssocKey\$ext\shell\$VerbKeyName"
@@ -152,8 +185,8 @@ $installed = foreach ($ext in $SupportedExtensions) {
 
 $installed | Format-Table -AutoSize
 
-if (Test-Path -LiteralPath $ChatVbsPath -PathType Leaf) {
-    $chatCmd = "`"$wscriptExe`" //B `"$ChatVbsPath`" `"%1`""
+if ((Test-Path -LiteralPath $ChatPywPath -PathType Leaf) -and $pythonwExe) {
+    $chatCmd = "`"$pythonwExe`" `"$ChatPywPath`" `"%1`""
     foreach ($chatBase in @('HKCU:\Software\Classes\*\shell', 'HKCU:\Software\Classes\Directory\shell')) {
         $ck = "$chatBase\$ChatVerbKey"
         New-Item -Path "$ck\command" -Force | Out-Null
@@ -164,4 +197,16 @@ if (Test-Path -LiteralPath $ChatVbsPath -PathType Leaf) {
         Set-ItemProperty -LiteralPath "$ck\command" -Name '(Default)' -Value $chatCmd -Type String
     }
     Write-Output "Registrato anche '$ChatVerbLbl' su tutti i file (*) e cartelle (Directory)."
+} elseif (Test-Path -LiteralPath $ChatPyPath -PathType Leaf) {
+    $chatCmd = "`"$psExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"& python `'$ChatPyPath`' --autostart `'%1`'`""
+    foreach ($chatBase in @('HKCU:\Software\Classes\*\shell', 'HKCU:\Software\Classes\Directory\shell')) {
+        $ck = "$chatBase\$ChatVerbKey"
+        New-Item -Path "$ck\command" -Force | Out-Null
+        Set-ItemProperty -LiteralPath $ck -Name '(Default)' -Value $ChatVerbLbl -Type String
+        if ($iconValue) {
+            Set-ItemProperty -LiteralPath $ck -Name 'Icon' -Value $iconValue -Type String
+        }
+        Set-ItemProperty -LiteralPath "$ck\command" -Name '(Default)' -Value $chatCmd -Type String
+    }
+    Write-Output "Registrato anche '$ChatVerbLbl' (fallback PowerShell) su tutti i file (*) e cartelle (Directory)."
 }

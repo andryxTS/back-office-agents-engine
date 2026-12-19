@@ -99,7 +99,7 @@ Quando è richiesto il login:
 In Antigravity 2.0 l'utente dispone della griglia Google Sheets integrata direttamente nella **Unified Back-Office Suite (`http://127.0.0.1:3016`)** con l'editor interattivo **Google Sheets Cloud (`sheets_editor.html`)**, utilizzabile direttamente nel pannello laterale (Auxiliary Pane) o nel browser e collegato in tempo reale ai veri fogli Google Sheets nel Cloud senza richiedere un secondo demone:
 
 1. **Architettura Google Sheets Cloud integrata in `:3016`**:
-   - **Demone Unificato HTTP + SSE (`docx_preview_sidecar/server.mjs`)**: Attivo in background a zero finestre (`MainWindowHandle == 0`) sulla porta **`3016`** tramite il task pianificato `AntigravityWordServer` (`launch_hidden.vbs`).
+   - **Demone Unificato HTTP + SSE (`docx_preview_sidecar/server.mjs`)**: Attivo in background a zero finestre (`MainWindowHandle == 0`) sulla porta **`3016`** tramite il task pianificato `AntigravityWordServer` (`launch_hidden.pyw`).
    - **Motore Python Cloud Sync (`gcloud_sync_engine.py`)**:
      * `pull_gsheet(sheet_id)`: Legge via Google Sheets API v4 (`includeGridData=True`) tutti i tab del foglio, i valori formattati, le formule sottostanti (`=SUM(...)`, `=C4*D4`, `=IF(...)`), i colori, gli allineamenti e le larghezze colonne.
      * `push_gsheet(sheet_id, payload)`: Al salvataggio con **`Ctrl+S`** (o pulsante *☁️ Salva su Google Sheets*), applica il **Blocco Salvavita Anti-Svuotamento** (rifiuta se `0` celle valorizzate), crea eventuali nuovi tab e aggiorna il Google Sheet reale con `spreadsheets.values.batchUpdate` (`valueInputOption="USER_ENTERED"`), facendo valutare e salvare nativamente tutte le formule da Google Sheets.

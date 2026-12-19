@@ -12,7 +12,7 @@ trigger: always_on
 - **PRECEDENZA TASSATIVA (Override Esplicito)**:
   Questa regola **prevale tassativamente** sull'istruzione generica di chiedere chiarimenti quando l'intento non è specificato. **DIVIETO ASSOLUTO** di rispondere solo chiedendo *"quale operazione vuoi eseguire?"* senza aver prima risolto il file e restituito il link di anteprima. Presumi sempre che l'utente voglia aprire subito il documento nella Finestra di anteprima in Antigravity.
 - **Step Obbligatori (in 1-2 comandi rapidi)**:
-  1. **Pre-Flight Check `:3016`**: verifica se il sidecar è attivo (`try { (curl.exe -s --max-time 3 http://127.0.0.1:3016/api/list-docs).Trim().Length -gt 0 } catch { $false }`); se offline, avvia `Start-ScheduledTask -TaskName "AntigravityWordServer"` (fallback diretto: `wscript.exe //B //NoLogo "docx_preview_sidecar\launch_hidden.vbs"`) e attendi 1-2s.
+  1. **Pre-Flight Check `:3016`**: verifica se il sidecar è attivo (`try { (curl.exe -s --max-time 3 http://127.0.0.1:3016/api/list-docs).Trim().Length -gt 0 } catch { $false }`); se offline, avvia `Start-ScheduledTask -TaskName "AntigravityWordServer"` (fallback diretto: `pythonw.exe "docx_preview_sidecar\launch_hidden.pyw"`) e attendi 1-2s.
   2. **Risoluzione del `<path>` reale** (necessaria perché il drag-and-drop espone spesso solo `.user_uploaded/media_*.ext` e testo estratto, non il nome originale):
      - Se il nome/path originale è già esplicito nel messaggio, usalo direttamente.
      - Altrimenti cerca subito il file reale tramite le API di `:3016`:

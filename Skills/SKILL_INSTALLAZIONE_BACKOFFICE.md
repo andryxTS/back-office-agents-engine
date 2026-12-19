@@ -740,14 +740,15 @@ Nell'ambiente **Antigravity 2.0 Standalone**, l'apertura, la visualizzazione e l
 > **Suite Unificata `:3016` (Locale + Cloud On-Demand)**:
 > L'unico demone documentale da avviare sui PC dei clienti è **`AntigravityWordServer` (`:3016`)**, che gestisce nativamente sia tutti i file locali della suite sia Google Docs (A4 WYSIWYG) e Google Sheets (Grid), attivando il poller Cloud solo on-demand quando è aperto un documento cloud (`?gdoc=` o `?gsheet=`).
 
-1. **Registrazione Task Scheduler Zero-Window (`wscript.exe` + `launch_hidden.vbs`)**:
+1. **Registrazione Task Scheduler Zero-Window (`pythonw.exe` + `launch_hidden.pyw`, zero-VBS)**:
    Eseguire una tantum da PowerShell (sostituendo `<REPO>` con il percorso assoluto del repository, es. `C:\Antigravity\back-office-agents-suite`):
    ```powershell
    # Unified Back-Office Suite (:3016 - file locali + Google Docs/Sheets cloud integrati)
-   schtasks /create /tn "AntigravityWordServer" /tr "wscript.exe //B //NoLogo \"<REPO>\docx_preview_sidecar\launch_hidden.vbs\"" /sc onlogon /ru "%USERNAME%" /f
+   $action = New-ScheduledTaskAction -Execute "pythonw.exe" -Argument "`"<REPO>\docx_preview_sidecar\launch_hidden.pyw`"" -WorkingDirectory "<REPO>\docx_preview_sidecar"
+   Register-ScheduledTask -TaskName "AntigravityWordServer" -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) -Force
 
    # Avvio immediato del demone unificato
-   schtasks /run /tn "AntigravityWordServer"
+   Start-ScheduledTask -TaskName "AntigravityWordServer"
    ```
    *(Pulizia legacy: se su vecchie postazioni fosse presente il vecchio task `AntigravityDocViewer`, rimuoverlo con `schtasks /delete /tn "AntigravityDocViewer" /f`).*
 
@@ -969,13 +970,13 @@ Su **Windows 10** **non serve** eseguire `docx_preview_sidecar\win11_context_men
      ```powershell
      powershell -ExecutionPolicy Bypass -File docx_preview_sidecar\win10_context_menu\install_win10_context_menu.ps1
      ```
-     Registra la voce `"Aprilo in Antigravity"` in `HKCU:\Software\Classes\SystemFileAssociations\<ext>\shell\ApriloInAntigravity` per tutte le **11 estensioni compatibili** (`.docx`, `.xlsx`, `.csv`, `.pdf`, `.xml`, `.p7m`, `.eml`, `.ics`, `.vcf`, `.sqlite`, `.db`), invocando in modo silenzioso (`wscript.exe //B`) `docx_preview_sidecar\win10_context_menu\invoke_win10_silent.vbs` ➔ `docx_preview_sidecar\send_to_sidecar.ps1`. Per rimuovere le chiavi dal registro utente eseguire:
+     Registra la voce `"Aprilo in Antigravity"` in `HKCU:\Software\Classes\SystemFileAssociations\<ext>\shell\ApriloInAntigravity` per tutte le **11 estensioni compatibili** (`.docx`, `.xlsx`, `.csv`, `.pdf`, `.xml`, `.p7m`, `.eml`, `.ics`, `.vcf`, `.sqlite`, `.db`), invocando in modo silenzioso (`pythonw.exe`, zero-VBS) `docx_preview_sidecar\win10_context_menu\invoke_win10_silent.pyw` ➔ `docx_preview_sidecar\send_to_sidecar.ps1`. Per rimuovere le chiavi dal registro utente eseguire:
      ```powershell
      powershell -ExecutionPolicy Bypass -File docx_preview_sidecar\win10_context_menu\install_win10_context_menu.ps1 -Uninstall
      ```
 
 > [!NOTE]
-> Lo script dedicato `docx_preview_sidecar\win10_context_menu\install_win10_context_menu.ps1` (insieme a `invoke_win10_silent.vbs`) è **predisposto su base architetturale ma non ancora testato dal vivo su una macchina Windows 10 fisica**.
+> Lo script dedicato `docx_preview_sidecar\win10_context_menu\install_win10_context_menu.ps1` (insieme a `invoke_win10_silent.pyw`) è **predisposto su base architetturale ma non ancora testato dal vivo su una macchina Windows 10 fisica**.
 
 ---
 
@@ -1375,7 +1376,7 @@ python tools/engine_auto_update.py run --dry-run --force --json
 | Discrepanza di orario eventi (+1h / +2h su Calendar) | Orario di creazione inviato senza timezone offset locale (`+01:00` o `+02:00`). | Specificare sempre l'offset orario ISO 8601 / RFC 3339 esplicito per l'Italia (`Europe/Rome`) in `--start` ed `--end` (es. `2026-11-04T15:00:00+01:00`). |
 | `Nessun file token trovato per Google Calendar` | Il plugin `gcalendar` non ha ancora completato l'autenticazione offline. | Eseguire una tantum `gcalendar auth login` da PowerShell per generare `token.json` in `plugin_data/gcalendar/`. |
 | Link `sidecar://` non apre il documento in chat | ID sidecar errato, plugin `backoffice-suite` non attivo/sincronizzato o versione Antigravity `< v2.38.0`. | Su Antigravity ≥ v2.38.0 usare `sidecar://backoffice-suite/docx_preview/?file=<path>` per singolo documento (o `sidecar://backoffice-suite/docx_preview/` per il launcher) verificando il plugin attivo; per liste multi-file, link esterni o client legacy usare `http://127.0.0.1:3016/?file=<path>`. |
-| Porta 3016 rifiuta la connessione (`Connection Refused`) | Demone `:3016` non attivo in background o task `AntigravityWordServer` non avviato. | Avviare il demone in modalità Zero-Window con `schtasks /run /tn "AntigravityWordServer"` (o `wscript.exe //B //NoLogo "docx_preview_sidecar\launch_hidden.vbs"`). |
+| Porta 3016 rifiuta la connessione (`Connection Refused`) | Demone `:3016` non attivo in background o task `AntigravityWordServer` non avviato. | Avviare il demone in modalità Zero-Window con `Start-ScheduledTask -TaskName "AntigravityWordServer"` (o `pythonw.exe "docx_preview_sidecar\launch_hidden.pyw"`). |
 | Auxiliary Pane Word risponde con 404 sotto Gateway | Chiamate API eseguite con percorsi assoluti (`/api/...`) invece che relativi o bridge non attivo. | Usare `antigravity_sidecar_bridge.mjs` in `sidecar.json` (normalizza `/gateway/v*/sidecars/*`) e la funzione `getApiUrl()` nel frontend. |
 | Salvataggio Word A4 bloccato (`BLOCCO DI SICUREZZA`) | Scattato il blocco salva-vita di `universal_docx_engine.py` (0 elementi estratti). | Verificare che la pagina contenga elementi validi prima di salvare; previene la corruzione o lo svuotamento accidentale del file `.docx`. |
 
@@ -2125,7 +2126,7 @@ Per mantenere il monitoraggio email attivo in background a zero token (con avvio
 2. **Avvio Automatico di Antigravity in Tray Icon al Login di Windows**:
    - > [!IMPORTANT]
      > **PREREQUISITO OBBLIGATORIO IN ANTIGRAVITY 2.0**: prima (o subito dopo) l'installazione, apri **Antigravity ➔ Settings ➔ Preferences ➔ General** e **abilita `Run in background`** (su Windows è disattivato di default). Con `Run in background` attivo, chiudendo la finestra principale Antigravity resta in esecuzione nella **Tray Icon nativa** mantenendo accesi `language_server`, il Sidecar `backoffice_watcher` e il Presence Lease verso Cloudflare KV.
-   - Installa il collegamento silenzioso in Esecuzione Automatica (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AntigravityTrayAutostart.lnk`, zero flash console tramite `launch_antigravity_tray_hidden.vbs` + `start_antigravity_tray.ps1`):
+   - Installa il collegamento silenzioso in Esecuzione Automatica (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AntigravityTrayAutostart.lnk`, zero flash console e zero-VBS tramite `launch_antigravity_tray_hidden.pyw` + `start_antigravity_tray.ps1`):
      ```powershell
      powershell -ExecutionPolicy Bypass -File tools/watcher/install_antigravity_autostart.ps1
      ```

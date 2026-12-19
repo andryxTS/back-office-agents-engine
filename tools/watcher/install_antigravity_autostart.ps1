@@ -3,9 +3,10 @@
     Installa, verifica o rimuove l'avvio automatico in Tray Icon di Antigravity 2.0 al login Windows.
 .DESCRIPTION
     Crea "AntigravityTrayAutostart.lnk" nella cartella Startup dell'utente corrente, puntando a:
-      wscript.exe //B //NoLogo "<repo>\tools\watcher\launch_antigravity_tray_hidden.vbs"
+      pythonw.exe "<repo>\tools\watcher\launch_antigravity_tray_hidden.pyw"
+    (fallback powershell.exe -WindowStyle Hidden se pythonw.exe non e' disponibile),
     così all'accensione/login di Windows Antigravity parte in background nella Tray Icon
-    senza console flash, avviando subito il sidecar backoffice_watcher e il Presence Lease.
+    senza console flash né dipendenze VBS/WSH.
 .PARAMETER Uninstall
     Rimuove il collegamento AntigravityTrayAutostart.lnk dalla cartella Startup.
 .PARAMETER Status
@@ -34,8 +35,35 @@ if ([string]::IsNullOrWhiteSpace($StartupDir)) {
 }
 
 $ShortcutPath = Join-Path $StartupDir 'AntigravityTrayAutostart.lnk'
-$VbsScript = Join-Path $ScriptDir 'launch_antigravity_tray_hidden.vbs'
+$LauncherScript = Join-Path $ScriptDir 'launch_antigravity_tray_hidden.pyw'
 $PsScript = Join-Path $ScriptDir 'start_antigravity_tray.ps1'
+
+function Resolve-PythonwExe {
+    $cands = New-Object System.Collections.Generic.List[string]
+    foreach ($ver in @('Python312', 'Python313', 'Python311', 'Python310')) {
+        if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $cands.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\$ver\pythonw.exe"))
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $cands.Add((Join-Path $env:ProgramFiles "$ver\pythonw.exe"))
+        }
+    }
+    foreach ($c in $cands) {
+        if ((Test-Path -LiteralPath $c -PathType Leaf) -and ($c -notmatch 'WindowsApps')) {
+            return $c
+        }
+    }
+    $cmds = @(Get-Command -Name 'pythonw.exe' -All -ErrorAction SilentlyContinue)
+    foreach ($cmd in $cmds) {
+        if ($null -ne $cmd -and $null -ne $cmd.PSObject.Properties['Source']) {
+            $src = [string]$cmd.Source
+            if ((Test-Path -LiteralPath $src -PathType Leaf) -and ($src -notmatch 'WindowsApps')) {
+                return $src
+            }
+        }
+    }
+    return $null
+}
 
 function Resolve-AntigravityExe {
     $candidates = New-Object System.Collections.Generic.List[string]
@@ -80,15 +108,31 @@ $runInBg = Test-AntigravityRunInBackground
 
 if ($Status) {
     $installed = Test-Path -LiteralPath $ShortcutPath -PathType Leaf
+    $usesVbs = $false
+    if ($installed) {
+        $wshChk = $null
+        $scChk = $null
+        try {
+            $wshChk = New-Object -ComObject WScript.Shell
+            $scChk = $wshChk.CreateShortcut($ShortcutPath)
+            $cmdChk = (([string]$scChk.TargetPath) + ' ' + ([string]$scChk.Arguments)).ToLowerInvariant()
+            if ($cmdChk -match 'wscript|\.vbs') { $usesVbs = $true }
+        } catch {
+        } finally {
+            try { if ($null -ne $scChk -and [System.Runtime.InteropServices.Marshal]::IsComObject($scChk)) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($scChk) } } catch {}
+            try { if ($null -ne $wshChk -and [System.Runtime.InteropServices.Marshal]::IsComObject($wshChk)) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wshChk) } } catch {}
+        }
+    }
     [PSCustomObject]@{
         ok                = $true
         installed         = $installed
+        uses_vbs          = $usesVbs
         shortcut_path     = $ShortcutPath
-        vbs_script        = $VbsScript
+        launcher_script   = $LauncherScript
         ps_script         = $PsScript
         antigravity_exe   = $antigravityExe
         run_in_background = $runInBg
-        ready_for_tray    = ($installed -and $runInBg -and -not [string]::IsNullOrWhiteSpace($antigravityExe))
+        ready_for_tray    = ($installed -and (-not $usesVbs) -and $runInBg -and -not [string]::IsNullOrWhiteSpace($antigravityExe))
     } | ConvertTo-Json -Depth 4
     exit 0
 }
@@ -103,9 +147,6 @@ if ($Uninstall) {
     exit 0
 }
 
-if (-not (Test-Path -LiteralPath $VbsScript -PathType Leaf)) {
-    throw "Wrapper VBS non trovato: $VbsScript"
-}
 if (-not (Test-Path -LiteralPath $PsScript -PathType Leaf)) {
     throw "Script PowerShell non trovato: $PsScript"
 }
@@ -117,9 +158,15 @@ if (-not (Test-Path -LiteralPath $StartupDir -PathType Container)) {
     New-Item -ItemType Directory -Path $StartupDir -Force | Out-Null
 }
 
-$wscriptExe = Join-Path $env:WINDIR 'System32\wscript.exe'
-if (-not (Test-Path -LiteralPath $wscriptExe -PathType Leaf)) {
-    $wscriptExe = 'wscript.exe'
+$pythonwExe = Resolve-PythonwExe
+if ($pythonwExe -and (Test-Path -LiteralPath $LauncherScript -PathType Leaf)) {
+    $targetPath = $pythonwExe
+    $targetArgs = "`"$LauncherScript`""
+} else {
+    $psExe = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $psExe -PathType Leaf)) { $psExe = 'powershell.exe' }
+    $targetPath = $psExe
+    $targetArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PsScript`""
 }
 
 $wshShell = $null
@@ -127,11 +174,11 @@ $shortcut = $null
 try {
     $wshShell = New-Object -ComObject WScript.Shell
     $shortcut = $wshShell.CreateShortcut($ShortcutPath)
-    $shortcut.TargetPath = $wscriptExe
-    $shortcut.Arguments = "//B //NoLogo `"$VbsScript`""
+    $shortcut.TargetPath = $targetPath
+    $shortcut.Arguments = $targetArgs
     $shortcut.WorkingDirectory = $ScriptDir
     $shortcut.Description = 'Antigravity 2.0 — Avvio automatico in Tray Icon (Back-Office Sidecar)'
-    $shortcut.WindowStyle = 1
+    $shortcut.WindowStyle = 7
     if (-not [string]::IsNullOrWhiteSpace($antigravityExe)) {
         $shortcut.IconLocation = "$antigravityExe,0"
     }
@@ -151,7 +198,7 @@ try {
     }
 }
 
-Write-Host "Collegamento Startup installato: $ShortcutPath -> $wscriptExe //B //NoLogo `"$VbsScript`""
+Write-Host "Collegamento Startup installato: $ShortcutPath -> $targetPath $targetArgs"
 if ($runInBg) {
     Write-Host "OK: 'Run in background' risulta attivo in Antigravity (app_storage.json)." -ForegroundColor Green
 } else {

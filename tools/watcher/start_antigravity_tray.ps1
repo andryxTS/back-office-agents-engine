@@ -2,7 +2,7 @@
 .SYNOPSIS
     Avvia Antigravity 2.0 al login Windows nascondendolo automaticamente nella Tray Icon nativa.
 .DESCRIPTION
-    Idempotente e senza finestre console (lanciato via launch_antigravity_tray_hidden.vbs):
+    Idempotente e senza finestre console (lanciato via launch_antigravity_tray_hidden.pyw):
     1. Se Antigravity è già attivo, esce senza interferire.
     2. Attende un breve delay di stabilizzazione al login ($StartupDelaySec).
     3. Avvia Antigravity.exe minimizzato.

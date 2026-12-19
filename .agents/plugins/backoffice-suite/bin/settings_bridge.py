@@ -2524,16 +2524,35 @@ def action_remote_support(payload: Dict[str, Any]) -> Dict[str, Any]:
     if op == "open_window":
         if sys.platform != "win32":
             return {"ok": False, "error": "Finestra desktop disponibile solo su Windows."}
-        vbs_path = ENGINE_ROOT / "tools" / "remote_support" / "Avvia_Assistenza_Remota.vbs"
-        if not vbs_path.is_file():
-            return {"ok": False, "error": "Launcher finestra Assistenza Remota non trovato."}
+        gui_script = ENGINE_ROOT / "tools" / "remote_support" / "gui_server.mjs"
+        if not gui_script.is_file():
+            return {"ok": False, "error": "Script finestra Assistenza Remota non trovato."}
+        node_candidates = [
+            Path(os.environ.get("ProgramFiles", "")) / "nodejs" / "node.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",
+        ]
+        nvm_dir = os.environ.get("NVM_SYMLINK", "").strip()
+        if nvm_dir:
+            node_candidates.append(Path(nvm_dir) / "node.exe")
+        node_exe = next((str(c) for c in node_candidates if str(c) and c.is_file()), None)
+        if not node_exe:
+            node_exe = shutil.which("node.exe") or shutil.which("node")
+        if not node_exe:
+            return {"ok": False, "error": "Node.js non trovato. Verifica che Node.js sia installato."}
         try:
+            cflags = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
             subprocess.Popen(
-                ["wscript.exe", "//B", "//NoLogo", str(vbs_path)],
-                cwd=str(vbs_path.parent),
+                [node_exe, str(gui_script)],
+                cwd=str(gui_script.parent),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=cflags,
             )
             return {
                 "ok": True,

@@ -301,8 +301,17 @@ export function analyzeBrowserContext(browserAndViewerContext, options = {}) {
     if (!item || item.category !== 'browser') continue;
     const rawUrl = item.real_url || '';
     const title = item.window_title || '';
+    const inferredLow = String(item.inferred_service || '').toLowerCase();
+    if (
+      inferredLow.includes('unified back-office suite') ||
+      inferredLow.includes(':3016') ||
+      inferredLow.includes('antigravity')
+    ) {
+      continue;
+    }
     const parts = parseUrlParts(rawUrl);
     if (!parts.raw && !title) continue;
+    if (!parts.raw && /\bantigravity\b/i.test(title)) continue;
     if (isIgnored(parts, title, engineData)) continue;
 
     let matched = matchByDomain(userOverrides, parts.host, parts.hostNoWww, parts.path)

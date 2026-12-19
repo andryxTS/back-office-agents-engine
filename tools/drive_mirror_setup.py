@@ -11,7 +11,7 @@ Wizard CLI deterministico, sicuro (safe-by-default) e 100% Python stdlib per:
    `PROFILO_AZIENDA.md`) e mapping locale (`local_machine.json -> drive_mirror.sources[<id>]`).
 3. `remove-source`: rimozione pulita di una sorgente da profilo portabile e config locale.
 4. `scheduler status|install|run-now|remove`: gestione Task Scheduler Windows silente
-   (`pythonw.exe` diretto o fallback `.vbs` nascosto) senza finestre console nere.
+   (`pythonw.exe` diretto o fallback PowerShell nascosto zero-VBS) senza finestre console nere.
 
 Sicurezza & Invarianti:
 - Zero dipendenze esterne (solo Python stdlib), UTF-8 e Windows-safe.
@@ -862,7 +862,7 @@ def resolve_silent_launcher(
     """
     Risolve il launcher silente zero finestre console per Task Scheduler Windows:
     - Priorità 1: `pythonw.exe` nella stessa directory di `sys.executable` (`launcher_type="pythonw"`).
-    - Fallback: wrapper `<USER_ROOT>/runtime/run_drive_mirror_hidden.vbs` via `wscript.exe` (`launcher_type="vbs"`).
+    - Fallback: wrapper `<USER_ROOT>/runtime/run_drive_mirror_hidden.ps1` via `powershell.exe -WindowStyle Hidden` (`launcher_type="powershell_hidden"`, zero-VBS).
     """
     eng = Path(engine_root).expanduser().resolve()
     usr = Path(user_root).expanduser().resolve()
@@ -880,6 +880,8 @@ def resolve_silent_launcher(
             "task_run_command": cmd,
             "vbs_path": None,
             "vbs_content": None,
+            "ps1_path": None,
+            "ps1_content": None,
         }
 
     if py_exe.name.lower() == "pythonw.exe" and py_exe.is_file():
@@ -897,29 +899,39 @@ def resolve_silent_launcher(
             "task_run_command": task_cmd,
             "vbs_path": None,
             "vbs_content": None,
+            "ps1_path": None,
+            "ps1_content": None,
         }
 
-    # Fallback VBS nascosto (window style 0, async False)
-    vbs_path = runtime_dir / "run_drive_mirror_hidden.vbs"
-    wscript_exe = shutil.which("wscript.exe") or "wscript.exe"
-    raw_cmd = f'"{py_exe}" "{sync_script}" sync --apply --quiet --user-root "{usr}"'
-    vbs_escaped_cmd = raw_cmd.replace('"', '""')
-    vbs_content = (
-        "' Auto-generated silent launcher for Antigravity Drive Mirror (0 = hidden window)\r\n"
-        "Dim shell, cmd\r\n"
-        'Set shell = CreateObject("WScript.Shell")\r\n'
-        f'cmd = "{vbs_escaped_cmd}"\r\n'
-        "shell.Run cmd, 0, False\r\n"
+    # Fallback PowerShell nascosto zero-VBS (ProcessStartInfo.CreateNoWindow = $true)
+    ps1_path = runtime_dir / "run_drive_mirror_hidden.ps1"
+    ps_exe = shutil.which("powershell.exe") or "powershell.exe"
+    py_esc = str(py_exe).replace("'", "''")
+    sync_esc = str(sync_script).replace("'", "''")
+    usr_esc = str(usr).replace("'", "''")
+    ps1_content = (
+        "# Auto-generated zero-VBS silent launcher for Antigravity Drive Mirror\r\n"
+        "$psi = New-Object System.Diagnostics.ProcessStartInfo\r\n"
+        f"$psi.FileName = '{py_esc}'\r\n"
+        f"$psi.Arguments = '\"{sync_esc}\" sync --apply --quiet --user-root \"{usr_esc}\"'\r\n"
+        "$psi.UseShellExecute = $false\r\n"
+        "$psi.CreateNoWindow = $true\r\n"
+        "[void][System.Diagnostics.Process]::Start($psi)\r\n"
     )
-    task_cmd = f'"{wscript_exe}" "{vbs_path}"'
+    task_cmd = (
+        f'"{ps_exe}" -NoProfile -NonInteractive -ExecutionPolicy Bypass '
+        f'-WindowStyle Hidden -File "{ps1_path}"'
+    )
     return {
         "supported": True,
-        "launcher_type": "vbs",
-        "executable": str(wscript_exe),
+        "launcher_type": "powershell_hidden",
+        "executable": str(ps_exe),
         "sync_script": str(sync_script),
         "task_run_command": task_cmd,
-        "vbs_path": str(vbs_path),
-        "vbs_content": vbs_content,
+        "vbs_path": None,
+        "vbs_content": None,
+        "ps1_path": str(ps1_path),
+        "ps1_content": ps1_content,
     }
 
 
@@ -1067,13 +1079,13 @@ def cmd_scheduler_install(
             "error": "Windows Task Scheduler è supportato solo su Windows.",
         }
 
-    # Scrivi eventuale wrapper .vbs se pythonw.exe non disponibile
-    if launcher.get("launcher_type") == "vbs" and launcher.get("vbs_path") and launcher.get("vbs_content"):
-        vbs_target = Path(str(launcher["vbs_path"]))
-        vbs_target.parent.mkdir(parents=True, exist_ok=True)
-        vbs_tmp = vbs_target.with_name(f".{vbs_target.name}.{os.getpid()}.tmp")
-        vbs_tmp.write_text(str(launcher["vbs_content"]), encoding="utf-8")
-        os.replace(vbs_tmp, vbs_target)
+    # Scrivi eventuale wrapper PowerShell nascosto (zero-VBS) se pythonw.exe non disponibile
+    if launcher.get("launcher_type") == "powershell_hidden" and launcher.get("ps1_path") and launcher.get("ps1_content"):
+        ps1_target = Path(str(launcher["ps1_path"]))
+        ps1_target.parent.mkdir(parents=True, exist_ok=True)
+        ps1_tmp = ps1_target.with_name(f".{ps1_target.name}.{os.getpid()}.tmp")
+        ps1_tmp.write_text(str(launcher["ps1_content"]), encoding="utf-8")
+        os.replace(ps1_tmp, ps1_target)
 
     proc = subprocess.run(
         schtasks_args,

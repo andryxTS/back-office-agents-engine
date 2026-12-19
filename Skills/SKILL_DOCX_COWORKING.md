@@ -133,14 +133,14 @@ Nell'harness **Antigravity 2.0** (`>= v2.38.0`, Standalone / Non-IDE), la visual
 >   ```
 > - **Gotcha Visibilità Console (`node.exe` Subsystem)**:
 >   `node.exe` appartiene al subsystem CONSOLE di Windows. Se invocato direttamente da Task Scheduler nella sessione interattiva dell'utente, Windows alloca una finestra di terminale/prompt comandi sul desktop.
-> - **Soluzione Architetturale Zero-Window (`wscript.exe` + `launch_hidden.vbs`)**:
->   Per garantire un'esecuzione **100% invisibile in background (zero finestre, zero flash e zero icone sulla barra delle applicazioni)**, il Task Scheduler esegue l'interprete GUI di sistema `wscript.exe` (subsystem WINDOWS_GUI) invocando il runner VBS [`launch_hidden.vbs`](../docx_preview_sidecar/launch_hidden.vbs), che lancia Node.js con flag `SW_HIDE` (`0`):
+> - **Soluzione Architetturale Zero-Window (`pythonw.exe` + `launch_hidden.pyw`, zero-VBS)**:
+>   Per garantire un'esecuzione **100% invisibile in background (zero finestre, zero flash e zero icone sulla barra delle applicazioni, senza dipendere da VBScript/WSH)**, il Task Scheduler esegue l'interprete GUI `pythonw.exe` (subsystem WINDOWS_GUI) invocando [`launch_hidden.pyw`](../docx_preview_sidecar/launch_hidden.pyw), che lancia Node.js con `CREATE_NO_WINDOW`:
 >   ```powershell
 >   # Avvio istantaneo e 100% invisibile via Windows Task Scheduler
->   schtasks /run /tn "AntigravityWordServer"
+>   Start-ScheduledTask -TaskName "AntigravityWordServer"
 >   ```
->   *Task registrato con:* `Action: wscript.exe //B //NoLogo "<REPO>\docx_preview_sidecar\launch_hidden.vbs"`, `Settings: -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 365)`.
->   *Fallback alternativo (dalla radice repo):* `Start-Process "wscript.exe" -ArgumentList "//B //NoLogo `"$PWD\docx_preview_sidecar\launch_hidden.vbs`""`.
+>   *Task registrato con:* `Action: pythonw.exe "<REPO>\docx_preview_sidecar\launch_hidden.pyw"`, `Settings: -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 365)`.
+>   *Fallback alternativo (dalla radice repo):* `Start-Process "pythonw.exe" -ArgumentList "`"$PWD\docx_preview_sidecar\launch_hidden.pyw`""`.
 >   Il server integra la blindatura EPIPE su stdout/stderr, il disaccoppiamento da stdin e il logging continuo su `docx_preview_sidecar/server.log`.
 
 > [!NOTE]

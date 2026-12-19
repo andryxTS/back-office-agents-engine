@@ -150,6 +150,51 @@ def _check_scheduled_task(task_name: str) -> bool:
     return rc == 0 and "YES" in out
 
 
+def _resolve_real_pythonw() -> Optional[str]:
+    py = _resolve_real_python()
+    if py:
+        sib = Path(py).with_name("pythonw.exe")
+        if sib.is_file() and "microsoft\\windowsapps" not in str(sib).lower():
+            return str(sib)
+    local_app = Path(os.environ.get("LOCALAPPDATA", ""))
+    prog_files = Path(os.environ.get("ProgramFiles", ""))
+    cands: List[Path] = []
+    for ver in ("Python312", "Python313", "Python311", "Python310"):
+        cands.append(local_app / "Programs" / "Python" / ver / "pythonw.exe")
+        cands.append(prog_files / ver / "pythonw.exe")
+    return _first_existing(cands)
+
+
+def _check_word_server_task() -> bool:
+    if sys.platform != "win32":
+        return False
+    rc, out, _ = _run_ps(
+        "$t = Get-ScheduledTask -TaskName 'AntigravityWordServer' -ErrorAction SilentlyContinue; "
+        "if ($null -eq $t -or $t.Actions.Count -eq 0) { Write-Output 'NO' } else { "
+        "$cmd = ([string]$t.Actions[0].Execute + ' ' + [string]$t.Actions[0].Arguments).ToLowerInvariant(); "
+        "if ($cmd -match 'wscript|\\.vbs') { Write-Output 'LEGACY_VBS' } else { Write-Output 'YES' } }",
+        timeout=12,
+    )
+    return rc == 0 and out.strip() == "YES"
+
+
+def _check_antigravity_tray_shortcut(shortcut_path: Path) -> bool:
+    if not _safe_is_file(shortcut_path):
+        return False
+    if sys.platform != "win32":
+        return True
+    p_esc = str(shortcut_path).replace("'", "''")
+    rc, out, _ = _run_ps(
+        f"$p = '{p_esc}'; "
+        "if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Write-Output 'NO' } else { "
+        "$w = New-Object -ComObject WScript.Shell; $sc = $w.CreateShortcut($p); "
+        "$cmd = ([string]$sc.TargetPath + ' ' + [string]$sc.Arguments).ToLowerInvariant(); "
+        "if ($cmd -match 'wscript|\\.vbs') { Write-Output 'LEGACY_VBS' } else { Write-Output 'YES' } }",
+        timeout=12,
+    )
+    return rc == 0 and out.strip() == "YES"
+
+
 def _check_win11_context_menu() -> bool:
     if sys.platform != "win32":
         return False
@@ -363,7 +408,7 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
 
     startup_dir = appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
     ahk_startup_ok = _safe_is_file(startup_dir / "BackOfficeSuiteAHK.lnk")
-    agy_tray_ok = _safe_is_file(startup_dir / "AntigravityTrayAutostart.lnk")
+    agy_tray_ok = _check_antigravity_tray_shortcut(startup_dir / "AntigravityTrayAutostart.lnk")
     agy_run_bg = _check_antigravity_run_in_bg()
     win11_ctx_ok = _check_win11_context_menu()
     sendto_ok = _safe_is_file(appdata / "Microsoft" / "Windows" / "SendTo" / "Aprilo in Antigravity.lnk")
@@ -379,7 +424,7 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
     else:
         suite_plugins_synced = True
 
-    word_task_ok = _check_scheduled_task("AntigravityWordServer")
+    word_task_ok = _check_word_server_task()
     autoupdate_task_ok = _check_scheduled_task("AntigravityEngineAutoUpdate")
     sidecar_online = _check_sidecar_3016()
 
@@ -587,11 +632,14 @@ def run_repair(base_dir: Path, slug: Optional[str], dry_run: bool) -> Dict[str, 
 
     if sys.platform == "win32":
         if "word_server_task" in missing or "sidecar_3016_offline" in missing:
-            vbs_path = ENGINE_ROOT / "docx_preview_sidecar" / "launch_hidden.vbs"
+            pyw_path = ENGINE_ROOT / "docx_preview_sidecar" / "launch_hidden.pyw"
+            runner_exe = _resolve_real_pythonw() or _resolve_real_python() or sys.executable
+            pyw_esc = str(pyw_path).replace("'", "''")
+            runner_esc = str(runner_exe).replace("'", "''")
             ps_word = (
-                f"$vbs = '{str(vbs_path)}'; "
-                "$w = Join-Path $env:WINDIR 'System32\\wscript.exe'; "
-                "$a = New-ScheduledTaskAction -Execute $w -Argument \"//B //NoLogo `\"$vbs`\"\" -WorkingDirectory (Split-Path -Parent $vbs); "
+                f"$pyw = '{pyw_esc}'; "
+                f"$runner = '{runner_esc}'; "
+                "$a = New-ScheduledTaskAction -Execute $runner -Argument \"`\"$pyw`\"\" -WorkingDirectory (Split-Path -Parent $pyw); "
                 "$t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; "
                 "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew; "
                 "$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited; "

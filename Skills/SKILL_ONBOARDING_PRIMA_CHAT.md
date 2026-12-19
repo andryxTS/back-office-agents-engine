@@ -20,7 +20,7 @@ Accompagnare l'utente in modo conversazionale (tono chiaro, zero gergo tecnico) 
 >    - **Priorità 2 (Fallback se l'MCP non è ancora carico nella sessione) — Playwright CDP**: script Node rapido in `scratch/` con `chromium.connectOverCDP("http://127.0.0.1:9223")`.
 > 3. **VIETATO `computer-use` (`cu_*`)** per interagire con `ChromeBackOffice` (lento, invasivo, ruba focus) e **VIETATO** il browser harness `TypeName: "browser"`.
 > 4. **Checklist di Avanzamento Obbligatoria**: mantieni sempre visibile in 3-4 righe lo stato dei blocchi (`[x]`/`[ ]`: Ambiente, Profilo Aziendale, Cartelle/Drive, Google/Email, Extra, Verifica Finale) così da **non dimenticare mai** uno step iniziato a metà (es. `G:\` Google Drive Mirror).
-> 5. **Avvio Anteprima Documenti (`:3016`)**: se `:3016` risulta offline, usa **sempre** `Start-ScheduledTask -TaskName "AntigravityWordServer"` (fallback `wscript.exe //B //NoLogo "docx_preview_sidecar\launch_hidden.vbs"`), **MAI** `schtasks /run` (fallisce su alcuni Windows 10/11).
+> 5. **Avvio Anteprima Documenti (`:3016`)**: se `:3016` risulta offline, usa **sempre** `Start-ScheduledTask -TaskName "AntigravityWordServer"` (fallback `pythonw.exe "docx_preview_sidecar\launch_hidden.pyw"`), **MAI** `schtasks /run` (fallisce su alcuni Windows 10/11).
 
 ---
 

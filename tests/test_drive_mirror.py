@@ -10,7 +10,7 @@ zero modifiche al Task Scheduler di Windows, zero stampa di segreti OAuth) per:
   `GDriveCliClient`, conflitti non distruttivi, lockfile + stale-lock recovery,
   health JSON & rotazione log).
 - `tools/drive_mirror_setup.py` (`discover`, `add-source`, `remove-source`,
-  `scheduler install --dry-run` e risoluzione launcher silente `pythonw`/`.vbs`).
+  `scheduler install --dry-run` e risoluzione launcher silente `pythonw`/`powershell_hidden`).
 """
 
 from __future__ import annotations
@@ -1006,11 +1006,12 @@ class TestDriveMirrorSetupWizard(unittest.TestCase):
             self.assertIn("AntigravityDriveMirrorTest", res["schtasks_command"])
             self.assertIn("launcher", res)
             if os.name == "nt":
-                self.assertIn(res["launcher"]["launcher_type"], ("pythonw", "vbs"))
-            # Nessun .vbs creato in dry-run
+                self.assertIn(res["launcher"]["launcher_type"], ("pythonw", "powershell_hidden"))
+            # Nessun .vbs o .ps1 creato in dry-run
             self.assertFalse((user_root / "runtime" / "run_drive_mirror_hidden.vbs").exists())
+            self.assertFalse((user_root / "runtime" / "run_drive_mirror_hidden.ps1").exists())
 
-            # Test esplicito risoluzione launcher: 1) pythonw.exe presente, 2) fallback .vbs assente pythonw.exe
+            # Test esplicito risoluzione launcher: 1) pythonw.exe presente, 2) fallback powershell_hidden zero-VBS
             py_dir_with_w = root / "py_with_w"
             py_dir_with_w.mkdir()
             (py_dir_with_w / "python.exe").write_bytes(b"")
@@ -1028,15 +1029,19 @@ class TestDriveMirrorSetupWizard(unittest.TestCase):
                 self.assertEqual(l_pyw["launcher_type"], "pythonw")
                 self.assertTrue(l_pyw["executable"].lower().endswith("pythonw.exe"))
                 self.assertIsNone(l_pyw["vbs_path"])
+                self.assertIsNone(l_pyw["ps1_path"])
 
-                l_vbs = dms.resolve_silent_launcher(
+                l_ps = dms.resolve_silent_launcher(
                     _ENGINE_ROOT, user_root, python_executable=str(py_dir_no_w / "python.exe")
                 )
-                self.assertTrue(l_vbs["supported"])
-                self.assertEqual(l_vbs["launcher_type"], "vbs")
-                self.assertTrue(str(l_vbs["vbs_path"]).endswith("run_drive_mirror_hidden.vbs"))
-                self.assertIn("shell.Run cmd, 0, False", str(l_vbs["vbs_content"]))
-                self.assertIn("wscript", l_vbs["task_run_command"].lower())
+                self.assertTrue(l_ps["supported"])
+                self.assertEqual(l_ps["launcher_type"], "powershell_hidden")
+                self.assertIsNone(l_ps["vbs_path"])
+                self.assertTrue(str(l_ps["ps1_path"]).endswith("run_drive_mirror_hidden.ps1"))
+                self.assertIn("CreateNoWindow = $true", str(l_ps["ps1_content"]))
+                self.assertIn("powershell", l_ps["task_run_command"].lower())
+                self.assertNotIn("wscript", l_ps["task_run_command"].lower())
+                self.assertNotIn(".vbs", l_ps["task_run_command"].lower())
 
 
 if __name__ == "__main__":

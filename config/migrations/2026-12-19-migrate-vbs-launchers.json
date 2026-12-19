@@ -1,0 +1,8 @@
+{
+  "id": "2026-12-19-migrate-vbs-launchers",
+  "kind": "deterministic_script",
+  "script": "tools/migrate_vbs_launchers.py",
+  "args": ["--json"],
+  "max_attempts": 2,
+  "description": "Migra automaticamente Scheduled Task, shortcut Startup/Desktop e voci HKCU legacy da .vbs/wscript.exe a pythonw.exe (.pyw)."
+}

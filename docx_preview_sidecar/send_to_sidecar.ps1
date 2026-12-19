@@ -84,16 +84,58 @@ function Start-SidecarSilently {
     }
 
     if (-not $taskStarted) {
-        $vbsPath = Join-Path $ScriptDir 'launch_hidden.vbs'
+        $pywPath = Join-Path $ScriptDir 'launch_hidden.pyw'
         $cmdPath = Join-Path $ScriptDir 'launch_server.cmd'
-        if (Test-Path -LiteralPath $vbsPath -PathType Leaf) {
-            Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$vbsPath`"" -WindowStyle Hidden | Out-Null
-            Write-SidecarLog -Level 'INFO' -Message "Avvio fallback background via launch_hidden.vbs."
+        $pyRunner = $null
+        foreach ($name in @('pythonw.exe', 'python.exe')) {
+            $cmds = @(Get-Command -Name $name -All -ErrorAction SilentlyContinue)
+            foreach ($c in $cmds) {
+                if ($null -ne $c -and $null -ne $c.PSObject.Properties['Source']) {
+                    $src = [string]$c.Source
+                    if ((Test-Path -LiteralPath $src -PathType Leaf) -and ($src -notmatch 'WindowsApps')) {
+                        $pyRunner = $src
+                        break
+                    }
+                }
+            }
+            if ($pyRunner) { break }
+        }
+        if (-not $pyRunner) {
+            foreach ($ver in @('Python312', 'Python313', 'Python311', 'Python310')) {
+                foreach ($cand in @(
+                    (Join-Path $env:LOCALAPPDATA "Programs\Python\$ver\pythonw.exe"),
+                    (Join-Path $env:ProgramFiles "$ver\pythonw.exe"),
+                    (Join-Path $env:LOCALAPPDATA "Programs\Python\$ver\python.exe"),
+                    (Join-Path $env:ProgramFiles "$ver\python.exe")
+                )) {
+                    if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf) -and ($cand -notmatch 'WindowsApps')) {
+                        $pyRunner = $cand
+                        break
+                    }
+                }
+                if ($pyRunner) { break }
+            }
+        }
+        if ($pyRunner -and (Test-Path -LiteralPath $pywPath -PathType Leaf)) {
+            $psiPy = New-Object System.Diagnostics.ProcessStartInfo
+            $psiPy.FileName = $pyRunner
+            $psiPy.Arguments = "`"$pywPath`""
+            $psiPy.WorkingDirectory = $ScriptDir
+            $psiPy.UseShellExecute = $false
+            $psiPy.CreateNoWindow = $true
+            [void][System.Diagnostics.Process]::Start($psiPy)
+            Write-SidecarLog -Level 'INFO' -Message "Avvio fallback background via launch_hidden.pyw ($pyRunner)."
         } elseif (Test-Path -LiteralPath $cmdPath -PathType Leaf) {
-            Start-Process -FilePath 'cmd.exe' -ArgumentList "/c `"$cmdPath`"" -WorkingDirectory $ScriptDir -WindowStyle Hidden | Out-Null
+            $psiCmd = New-Object System.Diagnostics.ProcessStartInfo
+            $psiCmd.FileName = 'cmd.exe'
+            $psiCmd.Arguments = "/c `"$cmdPath`""
+            $psiCmd.WorkingDirectory = $ScriptDir
+            $psiCmd.UseShellExecute = $false
+            $psiCmd.CreateNoWindow = $true
+            [void][System.Diagnostics.Process]::Start($psiCmd)
             Write-SidecarLog -Level 'INFO' -Message "Avvio fallback background via launch_server.cmd."
         } else {
-            Write-SidecarLog -Level 'ERROR' -Message 'Nessun launcher fallback trovato (launch_hidden.vbs / launch_server.cmd).'
+            Write-SidecarLog -Level 'ERROR' -Message 'Nessun launcher fallback trovato (launch_hidden.pyw / launch_server.cmd).'
             return $false
         }
     }

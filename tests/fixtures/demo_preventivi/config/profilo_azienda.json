@@ -2,17 +2,17 @@
   "meta": {
     "schema_version": "2.0",
     "updated_at": "2026-12-06T20:52:19",
-    "profile_slug": "sergon",
+    "profile_slug": "studio_demo",
     "onboarding_status": "CONFIGURATO"
   },
   "anagrafica": {
     "ragione_sociale": "Studio Demo Back-Office",
     "forma_giuridica": "[NON CONFIGURATO]",
-    "partita_iva": "01212270324",
-    "codice_fiscale": "SRGNDR86S02L424Y",
-    "codice_sdi": "N92GLON",
+    "partita_iva": "01234567890",
+    "codice_fiscale": "RSSMRA80A01H501U",
+    "codice_sdi": "0000000",
     "regime_fiscale": "RF01",
-    "sede_legale": "via Andrea Rapicio 5, Trieste (TS)",
+    "sede_legale": "Via Roma 10, 20121 Milano (MI)",
     "rappresentante_legale": "Studio Demo Back-Office",
     "codici_ateco": [
       {
@@ -30,26 +30,18 @@
   "coordinate_bancarie": {
     "iban_principali": [
       {
-        "etichetta": "Conto BancoPosta Principale",
-        "banca": "Poste Italiane Spa",
-        "iban": "IT23G0760102200000067386565",
-        "bic": "BPPIITRRXXX",
-        "abi": "07601",
-        "cab": "02200",
-        "cin": "G",
-        "numero_conto": "000067386565",
+        "etichetta": "Conto Aziendale Demo",
+        "banca": "Banca Demo S.p.A.",
+        "iban": "IT60X0542811101000000123456",
+        "bic": "BCITITMMXXX",
+        "abi": "05428",
+        "cab": "11101",
+        "cin": "X",
+        "numero_conto": "000000123456",
         "principale": true
       }
     ],
-    "altri_rapporti": [
-      {
-        "tipo": "libretto_postale",
-        "etichetta": "Libretto Postale",
-        "numero": "43793991",
-        "istituto": "Poste Italiane",
-        "note": ""
-      }
-    ]
+    "altri_rapporti": []
   },
   "canali_comunicazione": {
     "email_ordinaria": {
@@ -72,7 +64,7 @@
     },
     "email_accounts": [
       {
-        "alias": "netsons_andrea",
+        "alias": "studio_demo_default",
         "email": "info@studio-demo.it",
         "display_name": "Studio Demo Back-Office",
         "tipo": "standard",
@@ -91,16 +83,16 @@
     ],
     "telegram": {
       "mode": "dual_bot",
-      "bot_username": "@andrea_backoffice_bot",
+      "bot_username": "@demo_backoffice_bot",
       "bot_token_env": "TELEGRAM_BOT_TOKEN",
       "bots": {
         "assistant": {
-          "bot_username": "@andrea_backoffice_bot",
+          "bot_username": "@demo_backoffice_bot",
           "bot_token_env": "TELEGRAM_BOT_TOKEN",
           "display_name": "BackOffice Assistente"
         },
         "manager": {
-          "bot_username": "@backoffice_manager_andrea_bot",
+          "bot_username": "@demo_manager_bot",
           "bot_token_env": "TELEGRAM_BOT_TOKEN_MANAGER",
           "display_name": "BackOffice Manager",
           "allowed_roles": [
@@ -145,7 +137,7 @@
         "label": "Back-Office Documenti",
         "description": "",
         "remote_folder_name": "Back-Office Documenti",
-        "remote_folder_id": "17f-NgOmLS2uyzJx6Q5a3YqayIBQ3IX-O",
+        "remote_folder_id": "",
         "max_file_mb": 25,
         "extensions_profile": "office",
         "allowed_extensions": [],

@@ -485,11 +485,24 @@ StartSidecarTaskHidden() {
         return
     } catch {
     }
-    ; Fallback relative to repo layout
-    vbsCandidate := A_ScriptDir "\..\docx_preview_sidecar\launch_hidden.vbs"
-    if (FileExist(vbsCandidate)) {
+    ; Fallback relative to repo layout (zero-VBS)
+    pywCandidate := A_ScriptDir "\..\docx_preview_sidecar\launch_hidden.pyw"
+    if (FileExist(pywCandidate)) {
         try {
-            Run('wscript.exe "' vbsCandidate '"', , "Hide")
+            Run('pythonw.exe "' pywCandidate '"', A_ScriptDir "\..\docx_preview_sidecar", "Hide")
+            return
+        } catch {
+            try {
+                Run('python.exe "' pywCandidate '"', A_ScriptDir "\..\docx_preview_sidecar", "Hide")
+                return
+            } catch {
+            }
+        }
+    }
+    cmdCandidate := A_ScriptDir "\..\docx_preview_sidecar\launch_server.cmd"
+    if (FileExist(cmdCandidate)) {
+        try {
+            Run('cmd.exe /c "' cmdCandidate '"', A_ScriptDir "\..\docx_preview_sidecar", "Hide")
         } catch {
         }
     }

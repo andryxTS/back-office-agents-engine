@@ -24,14 +24,42 @@ if (-not $ForceLegacy -and ((Test-Path $SidecarManifest) -or (Test-Path $TrayAut
     exit 0
 }
 
-$VbsPath = Join-Path $PSScriptRoot "launch_watcher_hidden.vbs"
-if (-not (Test-Path $VbsPath)) {
-    throw "File mancante: $VbsPath"
+function Resolve-PythonwExe {
+    $cands = New-Object System.Collections.Generic.List[string]
+    foreach ($ver in @('Python312', 'Python313', 'Python311', 'Python310')) {
+        if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $cands.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\$ver\pythonw.exe"))
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $cands.Add((Join-Path $env:ProgramFiles "$ver\pythonw.exe"))
+        }
+    }
+    foreach ($c in $cands) {
+        if ((Test-Path -LiteralPath $c -PathType Leaf) -and ($c -notmatch 'WindowsApps')) {
+            return $c
+        }
+    }
+    $cmds = @(Get-Command -Name 'pythonw.exe' -All -ErrorAction SilentlyContinue)
+    foreach ($cmd in $cmds) {
+        if ($null -ne $cmd -and $null -ne $cmd.PSObject.Properties['Source']) {
+            $src = [string]$cmd.Source
+            if ((Test-Path -LiteralPath $src -PathType Leaf) -and ($src -notmatch 'WindowsApps')) {
+                return $src
+            }
+        }
+    }
+    return 'pythonw.exe'
 }
 
-$Action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "//B //NoLogo `"$VbsPath`""
+$WatcherScript = Join-Path $PSScriptRoot "backoffice_watcher.py"
+if (-not (Test-Path $WatcherScript)) {
+    throw "File mancante: $WatcherScript"
+}
+
+$PythonwExe = Resolve-PythonwExe
+$Action = New-ScheduledTaskAction -Execute $PythonwExe -Argument "`"$WatcherScript`" run --tray" -WorkingDirectory $EngineRoot
 $Trigger = New-ScheduledTaskTrigger -AtLogOn
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 365)
 
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Description "Back-Office Watcher Modulare con Tray Badge e Notifiche Windows" -Force | Out-Null
-Write-Host "Task '$TaskName' installato (avvio al logon, 0 finestre). Per avviare subito: schtasks /run /tn `"$TaskName`""
+Write-Host "Task '$TaskName' installato (avvio al logon via pythonw.exe, 0 finestre). Per avviare subito: Start-ScheduledTask -TaskName `"$TaskName`""
