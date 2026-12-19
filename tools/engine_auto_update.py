@@ -423,6 +423,24 @@ def _restart_services_if_needed(engine_root: Path, changed_files: Sequence[str])
                 except OSError as exc:
                     res["details"].append(f"docs_sidecar.py restart warning: {exc}")
 
+    touched_watcher = any(
+        f.startswith("tools/watcher/")
+        or f.startswith(".agents/plugins/backoffice-suite/sidecars/backoffice_watcher/")
+        for f in changed_files
+    )
+    if touched_watcher:
+        ps_stop_watcher = (
+            "$procs = Get-CimInstance Win32_Process | "
+            "Where-Object { ($_.Name -like 'python*.exe') -and ($_.CommandLine -like '*backoffice_watcher.py*') -and ($_.CommandLine -like '*--sidecar*') }; "
+            "if ($procs) { $procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Write-Output 'STOPPED' } "
+            "else { Write-Output 'NOT_RUNNING' }"
+        )
+        rc_w, out_w, _ = _run_powershell(ps_stop_watcher, timeout=15)
+        if rc_w == 0 and out_w.strip() == "STOPPED":
+            res["executed"] = True
+            res["watcher_sidecar_restarted"] = True
+            res["details"].append("backoffice_watcher.py --sidecar terminato (auto-restart Antigravity)")
+
     return res
 
 
@@ -751,6 +769,8 @@ def run_engine_update(
             "details": [],
         }
         audit_summary: Optional[Dict[str, Any]] = None
+        bo_plugin_sync_res: Optional[Dict[str, Any]] = None
+        migrations_res: Optional[Dict[str, Any]] = None
         issue_notes: List[str] = []
 
         if new_head != old_head:
@@ -763,6 +783,26 @@ def run_engine_update(
                     except Exception as exc:
                         cu_build_res = {"status": "ERROR", "warning": str(exc)}
                         issue_notes.append(f"computer-use build errore: {exc}")
+
+            if any(f.startswith(".agents/plugins/backoffice-suite/") for f in changed_files):
+                if suite_updater_mod is not None and hasattr(suite_updater_mod, "sync_backoffice_suite_plugin"):
+                    try:
+                        bo_plugin_sync_res = suite_updater_mod.sync_backoffice_suite_plugin(
+                            engine, execute_sync=True, dry_run=False
+                        )
+                    except Exception as exc:
+                        bo_plugin_sync_res = {"status": "ERROR", "error": str(exc)}
+
+            try:
+                from tools import post_update_migrations
+
+                migrations_res = post_update_migrations.run_migrations(
+                    engine_root=engine,
+                    user_root=user,
+                    allow_agent_wakeup=False,
+                )
+            except Exception as exc:
+                migrations_res = {"ok": False, "error": str(exc)}
 
             if install_deps_on_change:
                 deps_res = _run_deps_hooks(engine, changed_files)
@@ -828,6 +868,8 @@ def run_engine_update(
             "new_head": new_head,
             "changed_files": changed_files,
             "computer_use_build": cu_build_res,
+            "backoffice_suite_plugin_sync": bo_plugin_sync_res,
+            "post_update_migrations": migrations_res,
             "dependencies": deps_res,
             "services": services_res,
             "blueprint_audit_readonly": audit_summary,

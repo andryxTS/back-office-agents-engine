@@ -12,7 +12,7 @@
 | :--- | :--- |
 | *"controlla gli aggiornamenti di Antigravity"*, *"controlla il changelog di Antigravity"*, *"novità Antigravity"*, *"update Antigravity"*, *"triggera il tracker del changelog"* | **Solo Manutentore** — esecuzione diretta e immediata tramite i comandi pronti in Sez. 2. |
 
-> **Regola Zero-Esplorazione & 1-Chat**: deroga esplicita alla gerarchia 3 livelli del Manutentore. Esegui tutto **in 1 sola chat** senza creare subagenti L2/L3, **senza** leggere `changelog_tracker.py`, `optimizer_engine.py`, `backoffice_watcher.py` o `elaborazione-inbox-manutentore.md`, e **senza** avviare l'intero ciclo `optimizer_engine.py` (`prepare`/`fetch`/`publish`).
+> **Regola Zero-Esplorazione & 1-Chat**: esegui tutto **in 1 sola chat**, **senza** leggere `changelog_tracker.py`, `optimizer_engine.py`, `backoffice_watcher.py` o `elaborazione-inbox-manutentore.md`, e **senza** avviare l'intero ciclo `optimizer_engine.py` (`prepare`/`fetch`/`publish`).
 
 ---
 

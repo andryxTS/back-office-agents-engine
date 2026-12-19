@@ -40,7 +40,7 @@ Il sistema separa fisicamente l'**Engine** (aggiornabile via `git pull`) dai dat
 2. **Smistamento**:
    - *Flusso standard (Quickboot)*: eseguire subito il comando one-liner indicato.
    - *Flusso scrittura/avanzato*: leggere *on-demand* con `read_file` la sotto-procedura indicata in `sotto-procedure/*.md` ed eseguirla.
-3. **Esecuzione Diretta**: lanciare i comandi esattamente come scritti (**vietato usare `--help`, esplorare il codice sorgente `.py` o fare chiamate esplorative intermedie**). In *Modalità Utilizzatore* esegue direttamente l'agente principale (o un singolo subagente rapido `flash`/`inherit`); in *Modalità Manutentore* si opera con la gerarchia a 3 livelli (`L1` ➔ `L2` ➔ `L3`).
+3. **Esecuzione Diretta**: lanciare i comandi esattamente come scritti (**vietato usare `--help`, esplorare il codice sorgente `.py` o fare chiamate esplorative intermedie**), eseguendo direttamente oppure delegando a un singolo subagente rapido `flash`/`inherit`.
 
 ---
 

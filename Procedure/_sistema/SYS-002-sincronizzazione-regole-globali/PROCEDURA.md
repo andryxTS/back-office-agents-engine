@@ -31,7 +31,7 @@
 > ℹ️ **Risoluzione Canonica & Dual-Repo Fratelli (Remoto Linux)**: i comandi sotto vanno eseguiti dalla root dell'Engine (`<ENGINE_ROOT>`, risolta dinamicamente da `tools/workspace_paths.py` tramite `get_engine_root()`, tipicamente `/home/antigravity/<owner>/back-office-agents-suite/`). In configurazione **Dual-Repo Fratelli** (`/home/antigravity/<owner>/back-office-agents-suite/` + `/home/antigravity/<owner>/back-office-utente-<nome>/`), il file `AGENTS.md` del repository utente fratello è già caricato automaticamente da Antigravity dal secondo repo / workspace utente; `SYS-002` adatta l'`AGENTS.md` dell'Engine senza rompere il fallback locale `./utente/`.
 
 ### Flusso 1 — Sincronizzazione Completa (Standard)
-1. **Step 1 — Script Deterministico** (zero script in `scratch/`, zero gerarchia L1 ➔ L2 ➔ L3):
+1. **Step 1 — Script Deterministico** (zero script in `scratch/`):
    ```bash
    python3 Procedure/_sistema/SYS-002-sincronizzazione-regole-globali/sincronizza_regole.py
    ```

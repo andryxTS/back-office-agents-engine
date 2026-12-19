@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "known_template_hashes": [
+    {
+      "sha256": "637ff39bb67e5566b1062e4b6a40a52b4b11708ff16cbf3c3b579cfc8c973b29",
+      "version": "v1",
+      "description": "Template storico commit d2b3545f (con Sezione 0 L1-L2-L3 / Regista)"
+    },
+    {
+      "sha256": "81847548fc4e4000da17aef6a937810b79baca45d96cb1234bcf24f1d6668636",
+      "version": "v2",
+      "description": "Template senza Sezione 0 L1-L2-L3, con marker BACKOFFICE-MANAGED"
+    }
+  ],
+  "known_managed_hashes": [
+    {
+      "sha256": "ee1adcca85406ee8eac5c536c8d8a5efca8bb976aaa38411ecae21656601c081",
+      "version": "v2",
+      "description": "Blocco BACKOFFICE-MANAGED v2"
+    }
+  ],
+  "deprecated_global_skills": [
+    "multi-agent-orchestration"
+  ]
+}

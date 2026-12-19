@@ -25,14 +25,15 @@ COMPACTION_REF_TOKENS = 500_000
 COMPACTION_DROP_TOKENS = 100_000
 DEFAULT_HANDOVER_MODEL = "gemini-pro-orchestrator-neon"
 
-SERVICE_TAGS = {"watcher", "memory_digest", "automation", "service", "triage"}
-SERVICE_TITLE_PREFIXES = ("aggiornamento memoria operativa", "[watcher]")
+SERVICE_TAGS = {"watcher", "memory_digest", "automation", "service", "triage", "system_migration"}
+SERVICE_TITLE_PREFIXES = ("aggiornamento memoria operativa", "[watcher]", "allineamento sistema back-office")
 SERVICE_HEADER_MARKERS = (
     "TU SEI UN ESECUTORE OPERATIVO DIRETTO",
     "SOLO ORCHESTRATORE",
     "Aggiornamento memoria operativa",
     "triage_queue",
     "BACKOFFICE_WATCHER_SERVICE",
+    "[SYSTEM_MIGRATION]",
 )
 
 

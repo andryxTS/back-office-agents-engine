@@ -20,9 +20,8 @@
 
 ## 3. ⚙️ Flusso Operativo Prescrittivo (5 Fasi)
 
-### Fase 1 — Attivazione Orchestratore L2 & Lettura Obbligatoria Principi
-1. L1 Regista **non esegue modifiche dirette**: spawna/riattiva via `send_message` un **Orchestratore L2** dedicato a `.agents/plugins/computer-use/`.
-2. Nel prompt di L2 imporre la **lettura obbligatoria** di `.agents/plugins/computer-use/OPTIMIZATION_PRINCIPLES.md`:
+### Fase 1 — Lettura Obbligatoria Principi
+1. Leggere obbligatoriamente `.agents/plugins/computer-use/OPTIMIZATION_PRINCIPLES.md` prima di proporre modifiche:
    - **Modifiche 100% universali/generalizzate** (zero benchmaxing/over-fitting);
    - **Low-Tier First** (target primario modelli `low`/`flash`);
    - **Contorno LLM prima dei millisecondi** (ridurre turni, prefill, payload prima del worker C#);

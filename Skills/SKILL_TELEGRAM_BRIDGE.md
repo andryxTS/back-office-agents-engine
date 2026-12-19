@@ -1,33 +1,33 @@
 # SKILL: Telegram Bridge & Split Poller (`tools/telegram_poller.py` + `tools/telegram_bridge.py`)
 
-Guida operativa rapida per l'architettura **Split Poller Daemon + Waiter su Disco**, il **Guardrail Modello su L1**, il **Subagente Listener Ultra-Snello**, il controllo accessi e la gestione dei ping Keep-Alive.
+Guida operativa rapida per l'architettura **Split Poller Daemon + Waiter su Disco**, il **Guardrail Modello sull'Agente Padre**, il **Subagente Listener Ultra-Snello**, il controllo accessi e la gestione dei ping Keep-Alive.
 
-> 🛑 **Regola di Lettura Esclusiva (Solo L1)**: **SOLO il Padre (L1)** legge questo file (`Skills/SKILL_TELEGRAM_BRIDGE.md`). Il **Subagente Listener** NON deve mai leggere questa skill, `AGENTS.md`, `PRD_TELEGRAM_BRIDGE.md` né altre skill/documentazioni: riceve da L1 il solo **Micro-Prompt Inline** della Sezione 2.
+> 🛑 **Regola di Lettura Esclusiva (Solo Agente Padre)**: **SOLO l'Agente Padre** legge questo file (`Skills/SKILL_TELEGRAM_BRIDGE.md`). Il **Subagente Listener** NON deve mai leggere questa skill, `AGENTS.md`, `PRD_TELEGRAM_BRIDGE.md` né altre skill/documentazioni: riceve dall'Agente Padre il solo **Micro-Prompt Inline** della Sezione 2.
 
 ---
 
-## 0. Guardrail Modello su L1 (Pre-Flight Obbligatorio Prima di Avviare il Listener)
+## 0. Guardrail Modello sull'Agente Padre (Pre-Flight Obbligatorio Prima di Avviare il Listener)
 
-Prima di avviare o spawnare il Subagente Listener (e prima di avviare il Poller per quello spawn), **L1 deve eseguire questo pre-flight**:
+Prima di avviare o spawnare il Subagente Listener (e prima di avviare il Poller per quello spawn), **Agente Padre deve eseguire questo pre-flight**:
 
 1. **Check Zero-Tool del Modello Attivo:**
-   - L1 verifica il proprio modello corrente direttamente dal proprio contesto conversazionale (`<USER_SETTINGS_CHANGE>`, **zero tool**).
+   - Agente Padre verifica il proprio modello corrente direttamente dal proprio contesto conversazionale (`<USER_SETTINGS_CHANGE>`, **zero tool**).
    - **Fallback eventuale:** *solo* se `<USER_SETTINGS_CHANGE>` non è presente nel contesto, legge il campo `"model"` dell'ultimo record `PLANNER_RESPONSE` in `transcript.jsonl`.
-   - **Stato Non Determinabile (`unknown`):** se né `<USER_SETTINGS_CHANGE>` né `transcript.jsonl` forniscono il campo `"model"` (es. ambienti remoti come `jetski_remote_agents_3p_devbox` privi di `<USER_SETTINGS_CHANGE>`, `FileNotFoundError` o assenza di record `PLANNER_RESPONSE` al primo turno), lo stato del modello è **`unknown` (non determinabile)**. In questo caso L1 **non deve mai bloccare né chiedere conferma preventiva**, così da garantire l'avvio immediato al primo prompt anche in sessioni automatizzate.
+   - **Stato Non Determinabile (`unknown`):** se né `<USER_SETTINGS_CHANGE>` né `transcript.jsonl` forniscono il campo `"model"` (es. ambienti remoti come `jetski_remote_agents_3p_devbox` privi di `<USER_SETTINGS_CHANGE>`, `FileNotFoundError` o assenza di record `PLANNER_RESPONSE` al primo turno), lo stato del modello è **`unknown` (non determinabile)**. In questo caso L'Agente Padre **non deve mai bloccare né chiedere conferma preventiva**, così da garantire l'avvio immediato al primo prompt anche in sessioni automatizzate.
 2. **Gestione Modello Non Determinabile (`unknown`) — Avvio Immediato + Nota Post-Avvio:**
    - Se lo stato è `unknown`:
-     - **Procede subito senza blocchi né domande:** L1 avvia immediatamente Poller e Subagente Listener al primo prompt (non si ferma mai a chiedere conferme);
-     - **Nota in evidenza nella risposta:** dopo l'avvio (salvo modalità Manutentore o `ping`/`eod`), L1 include nella propria risposta finale un avviso ben visibile:
+     - **Procede subito senza blocchi né domande:** Agente Padre avvia immediatamente Poller e Subagente Listener al primo prompt (non si ferma mai a chiedere conferme);
+     - **Nota in evidenza nella risposta:** dopo l'avvio (salvo modalità Manutentore o `ping`/`eod`), Agente Padre include nella propria risposta finale un avviso ben visibile:
        > [!IMPORTANT]
        > **IMPORTANTE:** Non è stato possibile rilevare automaticamente il modello attivo. Controlla che questa chat sia impostata su **Gemini Helium (Low)** per evitare consumi inutili della quota mensile durante i cicli di attesa `idle`.
 3. **Regola di Resistenza Attiva (Solo Modello Rilevato con Certezza e Diverso):**
-   - Il blocco rigoroso scatta **esclusivamente** quando il modello viene letto con certezza ed è diverso da **`Gemini Helium (Low)`** *(riferimento tecnico interno: `gemini-helium-low`)*. In tal caso L1 **deve fare resistenza attiva e NON far partire il Listener** (né il Poller se non ancora avviato per quello spawn):
+   - Il blocco rigoroso scatta **esclusivamente** quando il modello viene letto con certezza ed è diverso da **`Gemini Helium (Low)`** *(riferimento tecnico interno: `gemini-helium-low`)*. In tal caso L'Agente Padre **deve fare resistenza attiva e NON far partire il Listener** (né il Poller se non ancora avviato per quello spawn):
      - **Blocca l'avvio**;
      - **Spiega brevemente** in tono chiaro che modelli più pesanti consumano inutilmente la quota mensile durante i cicli di attesa `idle` ogni 9 minuti;
      - **Chiede all'utente** di selezionare **Gemini Helium (Low)** dal selettore modello in chat prima di riprovare.
-   - **Stile comunicativo:** in chat verso l'utente, L1 usa sempre il nome leggibile **Gemini Helium (Low)** (mantenendo lo slug `gemini-helium-low` solo come riferimento tecnico interno).
+   - **Stile comunicativo:** in chat verso l'utente, Agente Padre usa sempre il nome leggibile **Gemini Helium (Low)** (mantenendo lo slug `gemini-helium-low` solo come riferimento tecnico interno).
 4. **Eccezione Manutentore (ZERO Resistenza):**
-   - Se l'utente dichiara esplicitamente di essere il **manutentore** (o sta operando esplicitamente in modalità Manutentore), **ZERO resistenza**: L1 procede immediatamente all'avvio del Listener con il modello corrente senza blocchi né richieste di conferma (anche se il modello è diverso o `unknown`).
+   - Se l'utente dichiara esplicitamente di essere il **manutentore** (o sta operando esplicitamente in modalità Manutentore), **ZERO resistenza**: Agente Padre procede immediatamente all'avvio del Listener con il modello corrente senza blocchi né richieste di conferma (anche se il modello è diverso o `unknown`).
 5. **Coerenza con Keep-Alive (`tools/keepalive_client/agy_keepalive.py`):**
    - `agy_keepalive.py` (`build_command`) lancia `agy --remote-agent --project <project> --model gemini-helium-low -i <prompt> [--conversation=<uuid>]` garantendo il modello corretto fin dal primo turno:
      - **`ping` / `eod`** (quando il Listener è già attivo): verifica in 1 secondo senza riavviare nulla e rispondi solo `"ok"`, **senza blocchi**;
@@ -46,8 +46,8 @@ L'ascolto Telegram è separato in **due processi indipendenti** per garantire co
   - **Modalità:** **`IsDaemon: false`** (idempotente: se il Poller è già vivo esce subito con `already_running: true`; altrimenti avvia `tools/telegram_poller.py` in modalità detached OS, attende che `poller_health.json` sia pronto ed esce con exit `0`, 0 token LLM e nessun task appeso in `manage_task`).
   - **Arresto pulito:** `python3 tools/telegram_bridge.py stop-poller` (chiusura pulita `< 1s`, marcatura `stopped` e rimozione `poller.lock`).
 - **Fallback documentato (cgroup reaper uVM):**
-  - *Solo* qualora una specifica uVM applicasse un cgroup reaper sui processi detached al termine di `IsDaemon: false`, il fallback è avviare `python3 tools/telegram_poller.py` con **`IsDaemon: true`** con **ownership esclusiva di L1**.
-  - Il Subagente Listener **non deve MAI** lanciare `IsDaemon: true` sul proprio albero; in caso di `poller_down` non recuperabile con `start-poller`, fa escalation a L1 (`POLLER_DOWN_ESCALATION`).
+  - *Solo* qualora una specifica uVM applicasse un cgroup reaper sui processi detached al termine di `IsDaemon: false`, il fallback è avviare `python3 tools/telegram_poller.py` con **`IsDaemon: true`** con **ownership esclusiva dell'Agente Padre**.
+  - Il Subagente Listener **non deve MAI** lanciare `IsDaemon: true` sul proprio albero; in caso di `poller_down` non recuperabile con `start-poller`, fa escalation all'Agente Padre (`POLLER_DOWN_ESCALATION`).
 - **Responsabilità esclusive:**
   - Acquisisce il lock anti-409 (`poller.lock`, immune ai reboot tramite `boot_id`);
   - Esegue il long-polling HTTP `getUpdates(timeout=30)` con backoff esponenziale e gestione automatica di `409 Conflict`, `429 Retry-After` e `TimeoutError`;
@@ -70,11 +70,11 @@ L'ascolto Telegram è separato in **due processi indipendenti** per garantire co
 
 ---
 
-## 2. Listener Ultra-Snello (Micro-Prompt Inline) & Gestione Eventi su L1
+## 2. Listener Ultra-Snello (Micro-Prompt Inline) & Gestione Eventi sull'Agente Padre
 ```
 Utente (Telegram)
    ▲
-   │ getUpdates (HTTP)                    send (HTTP) [da L1 / Worker]
+   │ getUpdates (HTTP)                    send (HTTP) [dall'Agente Padre / Worker]
    ▼                                          ▲
 Poller Daemon (`tools/telegram_poller.py`, detached via `start-poller` con `IsDaemon: false`, 0 token)
    │  scrittura atomica + media (TTL 24h)
@@ -83,27 +83,27 @@ Poller Daemon (`tools/telegram_poller.py`, detached via `start-poller` con `IsDa
    │                     drena tutti gli eventi in `events_processing/` + `os._exit(0)`
    ▼
 Subagente Listener Ultra-Snello (`Model: "inherit"`, ZERO lettura skill)
-   │  inoltra payload a L1 (`send_message`) ──► `ack <id1> [id2 ...]` ──► rilancia `wait`
+   │  inoltra payload all'Agente Padre (`send_message`) ──► `ack <id1> [id2 ...]` ──► rilancia `wait`
    ▼
-Padre (L1) [SOLO L1 legge SKILL_TELEGRAM_BRIDGE.md, AGENTS.md, PROC-xxx, sicurezza Sez. 6/7]
+Agente Padre [SOLO Agente Padre legge SKILL_TELEGRAM_BRIDGE.md, AGENTS.md, PROC-xxx, sicurezza Sez. 6/7]
    ├──► Pre-flight Guardrail Modello (Sez. 0) + spawn/rotazione Listener (40–45 `idle`) + avvio/stop Poller
    └──► Elaborazione reale o delega a Worker Operativo (`read_file` `.ogg`/media + `send`)
 ```
 
-### 2.1 Spawn del Listener & Vincoli Invariati (Solo L1 legge la Skill)
-- **Separazione netta:** **SOLO L1** legge `Skills/SKILL_TELEGRAM_BRIDGE.md` e le altre skill operative. Il **Subagente Listener** è un puro relay ultra-snello: ha il **DIVIETO ASSOLUTO** di leggere `SKILL_TELEGRAM_BRIDGE.md`, `AGENTS.md`, `PRD_TELEGRAM_BRIDGE.md` o qualsiasi altra skill/documentazione.
-- **Invocazione da L1** *(solo dopo aver superato il Guardrail Modello della Sezione 0 e, se in locale, la Sezione 8.1)*:
+### 2.1 Spawn del Listener & Vincoli Invariati (Solo Agente Padre legge la Skill)
+- **Separazione netta:** **SOLO Agente Padre** legge `Skills/SKILL_TELEGRAM_BRIDGE.md` e le altre skill operative. Il **Subagente Listener** è un puro relay ultra-snello: ha il **DIVIETO ASSOLUTO** di leggere `SKILL_TELEGRAM_BRIDGE.md`, `AGENTS.md`, `PRD_TELEGRAM_BRIDGE.md` o qualsiasi altra skill/documentazione.
+- **Invocazione dall'Agente Padre** *(solo dopo aver superato il Guardrail Modello della Sezione 0 e, se in locale, la Sezione 8.1)*:
   `invoke_subagent(TypeName: "self", Model: "inherit", Role: "Telegram Bridge Listener", Prompt: <Micro-Prompt Inline sotto>)`
 - **Vincoli INVARIATI:**
-  - In modalità legacy `agy_keepalive.py`, mantenere **`Model: "inherit"`**; in modalità **Staffetta Cloud Automations** (Sez. 2.5, Opzione C), L1 gira su **`Flash`** e spawna il Listener con **`Model: "flash_lite"`** (puro relay a costo minimo);
+  - In modalità legacy `agy_keepalive.py`, mantenere **`Model: "inherit"`**; in modalità **Staffetta Cloud Automations** (Sez. 2.5, Opzione C), Agente Padre gira su **`Flash`** e spawna il Listener con **`Model: "flash_lite"`** (puro relay a costo minimo);
   - Mantenere soglia di rotazione **`40–45` cicli `idle`** *(per la finestra di sospensione uVM ~5h)* e **`--max-wait 540`**;
   - **Nessuno stop notturno** nella modalità legacy *(in Staffetta Cloud Automations gli slot `08/12/16/20` con `--slot-hours 8,12,16,20,23` coprono `08:00→22:58`, restando entro il limite giornaliero ~16h/gg di uptime VM remota con reset `00:00 PT` / `09:00 CET`)*.
 
 ### 2.2 Template Micro-Prompt Inline (~17 righe, 100% Autosufficiente)
-Passare questo prompt compatto sostituendo `<L1_CONV_ID>` e `<ENGINE_ROOT>`:
+Passare questo prompt compatto sostituendo `<PARENT_CONV_ID>` e `<ENGINE_ROOT>`:
 
 ````text
-Sei il Subagente Listener Ultra-Snello del ponte Telegram. Parent L1: <L1_CONV_ID>.
+Sei il Subagente Listener Ultra-Snello del ponte Telegram. Agente Padre: <PARENT_CONV_ID>.
 DIVIETO ASSOLUTO: NON leggere SKILL_TELEGRAM_BRIDGE.md, AGENTS.md, PRD_TELEGRAM_BRIDGE.md né altre skill/doc.
 Comandi CLI ammessi (cwd `<ENGINE_ROOT>`):
 - `python3 tools/telegram_bridge.py status`
@@ -113,28 +113,28 @@ Comandi CLI ammessi (cwd `<ENGINE_ROOT>`):
 - `python3 tools/telegram_bridge.py send --chat-id <id> --text "⏳ Ricevuto, ci sto lavorando..."` (SOLO per feedback immediato presa in carico su utenti già autorizzati; MAI per `unknown_unverified`, ping, né per brevi riscontri senza richieste né allegati come `ok`, `va bene`, `grazie`, `perfetto`, `ricevuto`, `👍`).
 Avvio: esegui `status`; se poller spento esegui `start-poller` (`IsDaemon: false`), poi lancia `wait --max-wait 540`.
 Regole su uscita di `wait`:
-1. `idle`: incrementa contatore `idle` (0 testo superfluo). Se `< 40` (soglia 40–45), rilancia subito `wait --max-wait 540`. A **40–45 `idle`**, invia `LISTENER_ROTATION_REQUESTED` a L1 via `send_message` e fermati in `idle`.
-2. `telegram_message` / `telegram_batch` / `pending_events`: se contiene messaggi utente Telegram con `chat_id` già autorizzato (`auth.status != "unknown_unverified"` — 1 solo invio per `chat_id` nei batch; MAI per `pending_events` proattivi come `proactive_email` / `proactive_triage_batch` privi di messaggio umano, e MAI per brevi ack puri come `ok`, `va bene`, `grazie`, `perfetto`, `ricevuto`, `👍` senza richieste/allegati), invia subito il feedback `send --chat-id <id> --text "⏳ Ricevuto, ci sto lavorando..."`; poi inoltra l'intero payload JSON (`event_ids`, `chat_id`, `auth`, `messages`/`user_groups`, `media`, `routing`, `other_events`, `events`) a L1 via `send_message`, esegui `ack <id1> [id2 ...]`, azzera `idle` e rilancia subito `wait --max-wait 540`.
-3. `poller_down`: esegui 1 retry di `start-poller` (`IsDaemon: false`); se attivo rilancia `wait`, se fallisce invia `POLLER_DOWN_ESCALATION` a L1 via `send_message` e fermati in `idle`.
+1. `idle`: incrementa contatore `idle` (0 testo superfluo). Se `< 40` (soglia 40–45), rilancia subito `wait --max-wait 540`. A **40–45 `idle`**, invia `LISTENER_ROTATION_REQUESTED` all'Agente Padre via `send_message` e fermati in `idle`.
+2. `telegram_message` / `telegram_batch` / `pending_events`: se contiene messaggi utente Telegram con `chat_id` già autorizzato (`auth.status != "unknown_unverified"` — 1 solo invio per `chat_id` nei batch; MAI per `pending_events` proattivi come `proactive_email` / `proactive_triage_batch` privi di messaggio umano, e MAI per brevi ack puri come `ok`, `va bene`, `grazie`, `perfetto`, `ricevuto`, `👍` senza richieste/allegati), invia subito il feedback `send --chat-id <id> --text "⏳ Ricevuto, ci sto lavorando..."`; poi inoltra l'intero payload JSON (`event_ids`, `chat_id`, `auth`, `messages`/`user_groups`, `media`, `routing`, `other_events`, `events`) all'Agente Padre via `send_message`, esegui `ack <id1> [id2 ...]`, azzera `idle` e rilancia subito `wait --max-wait 540`.
+3. `poller_down`: esegui 1 retry di `start-poller` (`IsDaemon: false`); se attivo rilancia `wait`, se fallisce invia `POLLER_DOWN_ESCALATION` all'Agente Padre via `send_message` e fermati in `idle`.
 4. `environment restarted`: esegui `status`, se serve `start-poller` (`IsDaemon: false`), poi `wait --max-wait 540 --force-unlock`.
-5. `uVM is in STOPPED state` / `terminal uVM execution failure`: max 2 retry (`run_command`, il 2° con `--force-unlock`); se falliscono entrambi STOP, invia `UVM_STOPPED_ESCALATION` a L1 via `send_message` (con ultimo `idle` e timestamp) e fermati in `idle`.
-6. `TELEGRAM_BOT_TOKEN not found`: invia `TOKEN_MISSING_POST_RESTART` a L1 via `send_message` e fermati in `idle`.
-7. Comando di STOP/interruzione da L1: chiama `manage_task(Action="list")` e termina con `manage_task(Action="kill", TaskId=...)` ogni processo attivo (es. `wait`), conferma lo stop a L1 via `send_message` e fermati in `idle` (NON rilanciare `wait`).
+5. `uVM is in STOPPED state` / `terminal uVM execution failure`: max 2 retry (`run_command`, il 2° con `--force-unlock`); se falliscono entrambi STOP, invia `UVM_STOPPED_ESCALATION` all'Agente Padre via `send_message` (con ultimo `idle` e timestamp) e fermati in `idle`.
+6. `TELEGRAM_BOT_TOKEN not found`: invia `TOKEN_MISSING_POST_RESTART` all'Agente Padre via `send_message` e fermati in `idle`.
+7. Comando di STOP/interruzione dall'Agente Padre: chiama `manage_task(Action="list")` e termina con `manage_task(Action="kill", TaskId=...)` ogni processo attivo (es. `wait`), conferma lo stop all'Agente Padre via `send_message` e fermati in `idle` (NON rilanciare `wait`).
 ````
 
-### 2.3 Elaborazione su L1 / Worker (Ricezione Eventi da Listener & Regola UX `telegram_batch`)
-- **Ordine `ack` & Relay:** per utenti già autorizzati (`auth.status != "unknown_unverified"`), il Listener invia subito il feedback di presa in carico (`⏳ Ricevuto, ci sto lavorando...`), consegna a L1 l'intero payload via `send_message`, quindi chiama `ack <id1> [id2 ...]` *(rimuove i JSON da `events_processing/` lasciando intatti gli asset in `events_pending/assets/<event_id>/` con TTL 24h)* e rilancia subito `wait --max-wait 540`. L1 (o un **Worker Operativo** dedicato invocato da L1) legge tutte le skill e le `PROC-xxx` necessarie per eseguire il lavoro reale.
-- **Caso Singolo (`telegram_message`):** L1/Worker elabora la richiesta (leggendo eventuali note vocali `.ogg` in `events_pending/assets/<event_id>/` con `read_file` nativo), verifica i vincoli di sicurezza/accessi (Sez. 6 e 7) e risponde con `python3 tools/telegram_bridge.py send --chat-id <id> --text "..."`.
+### 2.3 Elaborazione sull'Agente Padre / Worker (Ricezione Eventi da Listener & Regola UX `telegram_batch`)
+- **Ordine `ack` & Relay:** per utenti già autorizzati (`auth.status != "unknown_unverified"`), il Listener invia subito il feedback di presa in carico (`⏳ Ricevuto, ci sto lavorando...`), consegna all'Agente Padre l'intero payload via `send_message`, quindi chiama `ack <id1> [id2 ...]` *(rimuove i JSON da `events_processing/` lasciando intatti gli asset in `events_pending/assets/<event_id>/` con TTL 24h)* e rilancia subito `wait --max-wait 540`. Agente Padre (o un **Worker Operativo** dedicato invocato dall'Agente Padre) legge tutte le skill e le `PROC-xxx` necessarie per eseguire il lavoro reale.
+- **Caso Singolo (`telegram_message`):** Agente Padre/Worker elabora la richiesta (leggendo eventuali note vocali `.ogg` in `events_pending/assets/<event_id>/` con `read_file` nativo), verifica i vincoli di sicurezza/accessi (Sez. 6 e 7) e risponde con `python3 tools/telegram_bridge.py send --chat-id <id> --text "..."`.
 - **Caso Batch (`telegram_batch`, 2+ eventi drenati):** il payload contiene `total_events`, `event_ids`, `user_groups` *(ordinati per `(chat_id, user_id)` con `messages`, `combined_text`, `media`, `auth_status`, `pending_empty_id_hint`, `routing`, `event_ids`)* ed eventuali `other_events`.
-  - **Regola UX Obbligatoria (lato L1/Worker):** per ogni gruppo utente in `user_groups`, leggi insieme **tutti i messaggi** (`combined_text` / `messages`) e **tutti gli allegati** (`media`, incluse note vocali `.ogg` via `read_file`) e invia **una sola risposta coerente per utente** (evitando risposte frammentate/duplicate); se presenti **utenti diversi**, rispondi a ciascuno sul proprio `chat_id` rispettando `auth_status` (Sez. 7.2); gestisci eventuali `other_events` (come anche in `pending_events`).
-- **Staffetta Continua (Rotazione Listener ogni 40–45 `idle`):** quando L1 riceve `LISTENER_ROTATION_REQUESTED`, termina il vecchio Listener (`manage_subagents(Action="kill")`) e ne spawna uno nuovo con il Micro-Prompt Inline (Sez. 2.2): con `start-poller` detached il Poller **continua a girare ininterrottamente** senza mai toccarlo.
+  - **Regola UX Obbligatoria (lato Agente Padre/Worker):** per ogni gruppo utente in `user_groups`, leggi insieme **tutti i messaggi** (`combined_text` / `messages`) e **tutti gli allegati** (`media`, incluse note vocali `.ogg` via `read_file`) e invia **una sola risposta coerente per utente** (evitando risposte frammentate/duplicate); se presenti **utenti diversi**, rispondi a ciascuno sul proprio `chat_id` rispettando `auth_status` (Sez. 7.2); gestisci eventuali `other_events` (come anche in `pending_events`).
+- **Staffetta Continua (Rotazione Listener ogni 40–45 `idle`):** quando Agente Padre riceve `LISTENER_ROTATION_REQUESTED`, termina il vecchio Listener (`manage_subagents(Action="kill")`) e ne spawna uno nuovo con il Micro-Prompt Inline (Sez. 2.2): con `start-poller` detached il Poller **continua a girare ininterrottamente** senza mai toccarlo.
 - **Eventi Proattivi da Watcher Remoto (`proactive_email` / `proactive_triage_batch`) & Prefetch `pymupdf`:**
   - In VM Linux remota `start-poller` avvia automaticamente in background (detached, zero ritardi all'avvio) il prefetch di `pymupdf` se assente.
-  - Per presidio email proattivo a 0 token, L1 può avviare in background (`IsDaemon: true`) `python3 tools/watcher/backoffice_watcher.py run --remote-telegram` e censirlo con `register-daemon` in `daemons.json`.
+  - Per presidio email proattivo a 0 token, Agente Padre può avviare in background (`IsDaemon: true`) `python3 tools/watcher/backoffice_watcher.py run --remote-telegram` e censirlo con `register-daemon` in `daemons.json`.
   - Alla ricezione di `proactive_email` (dentro `pending_events` o `other_events`): se `action == "notify_only"` (avviso email personalizzato utente), invia **solo** una notifica breve e chiara via `send --bot manager` (citando mittente, oggetto e l'eventuale completamento/rimozione `one_shot_consumed`, **senza** avviare `SKILL_PREVENTIVI_COWORKING.md`); altrimenti elabora secondo il `prompt` / [`SKILL_PREVENTIVI_COWORKING.md`](./SKILL_PREVENTIVI_COWORKING.md), inviando specchietto verticale mobile + allegato Pro-Forma PDF via `send-document --bot manager` (mai invio email automatico senza conferma esplicita).
   - **Stile essenziale su avvisi proattivi Telegram & Invio diretto 0-token (`remind_only`)**: i promemoria `remind_only` vengono inviati **direttamente a 0 token** da `backoffice_watcher.py --remote-telegram` (e registrati automaticamente in `session_handover.json` / `recent_context`). Per gli altri avvisi Telegram (`proactive_email` `notify_only`, `proactive_snoozed_toast`), invia un messaggio **breve, asciutto e conclusivo**, **senza** proporre di *"gestirlo qui"* né di *"posticiparlo di 10 minuti"* (su Telegram il messaggio resta già in chat; se l'utente risponde con un semplice `"Ok"`, rispondi in modo minimale es. `👍` o `Ricevuto 👍`).
   - **Silenziamento temporaneo avvisi (`mute` / `unmute` cross-host)**: se l'utente chiede *"non mandarmi più avvisi fino a questo pomeriggio / per 2 ore / fino a domani"* (o *"riattiva gli avvisi"*), esegui `python3 tools/watcher/backoffice_watcher.py mute --until <afternoon|evening|tomorrow_morning|+2h|HH:MM> --json` (o `unmute --json`): silenzia i push sia su Telegram sia su Windows lasciando gli eventi solo nel Centro Notifiche.
-  - Alla ricezione di `proactive_triage_batch`: L1/Worker valuta le email dubbie in silenzio eseguendo `apply-triage`, elaborando verso Telegram (`--bot manager`) solo quelle promosse e scartando lo spam senza disturbare l'utente.
+  - Alla ricezione di `proactive_triage_batch`: Agente Padre/Worker valuta le email dubbie in silenzio eseguendo `apply-triage`, elaborando verso Telegram (`--bot manager`) solo quelle promosse e scartando lo spam senza disturbare l'utente.
 - **Architettura Multi-Bot (`single_bot` vs `dual_bot` — Listener Unico):**
   - **`single_bot` (default)**: usa solo `TELEGRAM_BOT_TOKEN`; il profilo `manager` fa fallback trasparente sul bot principale (1 solo loop `getUpdates`, `.offset.json`, zero `409 Conflict`).
   - **`dual_bot` (PMI con dipendenti)**: configura `canali_comunicazione.telegram.mode = "dual_bot"` in `profilo_azienda.json` + `TELEGRAM_BOT_TOKEN_MANAGER` (Vault/env). Un unico `telegram_poller.py` avvia 2 thread nel medesimo processo con offset atomici separati (`.offset_assistant.json`, `.offset_manager.json`) e mascheramento multi-token.
@@ -143,12 +143,12 @@ Regole su uscita di `wait`:
 
 ### 2.4 Gestione Ping Periodici CLI Keep-Alive (`tools/keepalive_client/agy_keepalive.py`)
 - Il client Keep-Alive Cross-Platform (`start_day`, `ping`, `eod`, `--dry-run`, exit code `10` per sessione scaduta) opera da Windows AHK v2 (`tools/keepalive_client/windows/install_windows.ps1`), Android Termux (`tools/keepalive_client/android_termux/`) e iOS Shortcuts (v. [`SKILL_INSTALLAZIONE_BACKOFFICE.md`](./SKILL_INSTALLAZIONE_BACKOFFICE.md) Sez. 5.10 e 12).
-- Comportamento di L1 sui prompt inviati da `agy_keepalive.py`:
+- Comportamento dell'Agente Padre sui prompt inviati da `agy_keepalive.py`:
   - **`ping` / `eod`** *(Listener già attivo)*: verifica in 1 secondo che Listener/Poller sia attivo (**senza riavviare nulla se già vivo**) e rispondi solo **`"ok"`** (senza blocchi di modello) per minimizzare latenza e consumo token;
   - **`start_day`**: se la sessione è già su **Gemini Helium (Low)** verifica/avvia normalmente e rispondi `"ok"`; se la sessione è su un modello diverso (non Manutentore), applica il Guardrail della Sezione 0 segnalando chiaramente di impostare **Gemini Helium (Low)**.
 
 ### 2.5 Staffetta Cloud Automations + Cloudflare KV (Opzione C — `tools/telegram_shift_relay.py`)
-> ✅ **Architettura Ufficiale di Produzione (promossa `2026-12-10`, Opzione C — fascia `08:00 → 22:58`)**: **4 Cloud Automations giornaliere** (`08:00 / 12:00 / 16:00 / 20:00`) configurate su modello **`Flash`** per il **Padre L1** (dorme a 0 token durante il polling; si sveglia solo all'avvio/chiusura turno e sui messaggi utente reali), che spawna il **Subagente Listener Ultra-Snello** con **`Model: "flash_lite"`** (puro relay meccanico: **divieto assoluto** al Listener di elaborare richieste o rispondere nel merito). La chiusura serale alle **`22:58`** (`14h 52m` puri/gg) mantiene la staffetta entro il limite giornaliero ~16h/gg di *remote agent environment time* (reset `00:00 PT` = `09:00 CET`, oppure `08:00` nelle ~3 settimane di sfasamento DST USA/UE). Le **Impostazioni Back-Office** (`Telegram & Remoto`) monitorano e controllano lo stato live direttamente da Cloudflare KV; il client locale `agy_keepalive.py` (Sez. 2.4) resta solo come fallback CLI manuale legacy.
+> ✅ **Architettura Ufficiale di Produzione (promossa `2026-12-10`, Opzione C — fascia `08:00 → 22:58`)**: **4 Cloud Automations giornaliere** (`08:00 / 12:00 / 16:00 / 20:00`) configurate su modello **`Flash`** per l'**Agente Padre** (dorme a 0 token durante il polling; si sveglia solo all'avvio/chiusura turno e sui messaggi utente reali), che spawna il **Subagente Listener Ultra-Snello** con **`Model: "flash_lite"`** (puro relay meccanico: **divieto assoluto** al Listener di elaborare richieste o rispondere nel merito). La chiusura serale alle **`22:58`** (`14h 52m` puri/gg) mantiene la staffetta entro il limite giornaliero ~16h/gg di *remote agent environment time* (reset `00:00 PT` = `09:00 CET`, oppure `08:00` nelle ~3 settimane di sfasamento DST USA/UE). Le **Impostazioni Back-Office** (`Telegram & Remoto`) monitorano e controllano lo stato live direttamente da Cloudflare KV; il client locale `agy_keepalive.py` (Sez. 2.4) resta solo come fallback CLI manuale legacy.
 
 - **Coordinamento inter-uVM & Rolling Session Handover su Cloudflare KV (`BRIDGE_STATE_KV`, Worker `v2.3.0`)**:
   - `presence:tg_shift_relay`: lease del turno attivo (`ttl_sec=600`, rinnovo ogni `420s` ➔ `~128` write/gg su 15h), porta `shift_id` e `offset`.
@@ -160,30 +160,30 @@ Regole su uscita di `wait`:
   - `python3 tools/telegram_shift_relay.py fetch-file --file-id <FILE_ID> [--filename <nome>] [--bot auto|assistant|manager]` *(riscarica istantaneamente in `<data_dir>/restored_media/` qualsiasi foto/PDF/vocale di un turno precedente citato in `recent_context.recent_media`)*.
   - `python3 tools/telegram_shift_relay.py release --reason <reason>` *(ferma Poller, invia conferma server-side Telegram `getUpdates(offset=N, timeout=0, limit=1)`, fa flush di `state:tg_session_context` se dirty e rilascia `tg_shift_relay` salvando l'`offset` in `last_meta`)*.
   - `python3 tools/telegram_shift_relay.py status` *(diagnostica locale + Cloudflare KV)*.
-- **Chiusura turno su `SHIFT_ENDED:<reason>` / `SHIFT_QUOTA_EXHAUSTED` (lato L1)**: su `SHIFT_ENDED:<reason>`, attendi fine eventuale lavorazione utente già avviata (graceful drain), termina `backoffice_watcher.py run --remote-telegram` via `manage_task(Action="kill")`, esegui `release --reason <reason>` e chiudi la chat senza rilanciare `wait`. Su `SHIFT_QUOTA_EXHAUSTED` (sandbox già fermata per esaurimento quota giornaliera), **non** eseguire `release` né altri comandi sulla VM (il lease KV scade automaticamente in 10 minuti per TTL `600s`) e chiudi la chat. Dettagli completi in [`Manutentore/PRD_TELEGRAM_BRIDGE.md`](../Manutentore/PRD_TELEGRAM_BRIDGE.md) Sez. 8.
+- **Chiusura turno su `SHIFT_ENDED:<reason>` / `SHIFT_QUOTA_EXHAUSTED` (lato Agente Padre)**: su `SHIFT_ENDED:<reason>`, attendi fine eventuale lavorazione utente già avviata (graceful drain), termina `backoffice_watcher.py run --remote-telegram` via `manage_task(Action="kill")`, esegui `release --reason <reason>` e chiudi la chat senza rilanciare `wait`. Su `SHIFT_QUOTA_EXHAUSTED` (sandbox già fermata per esaurimento quota giornaliera), **non** eseguire `release` né altri comandi sulla VM (il lease KV scade automaticamente in 10 minuti per TTL `600s`) e chiudi la chat. Dettagli completi in [`Manutentore/PRD_TELEGRAM_BRIDGE.md`](../Manutentore/PRD_TELEGRAM_BRIDGE.md) Sez. 8.
 
 #### Template Prompt Ufficiale Cloud Automations (4 turni: `08:00 / 12:00 / 16:00 / 20:00` → `22:58` — Modello GUI: `Flash`, 100% portabile)
 Da incollare tale e quale in ciascuna delle 4 Cloud Automations giornaliere — impostate TASSATIVAMENTE su ambiente **`Remote`**, sul progetto remoto **`Back-Office Remoto`** (repo utente + Engine auto-clonato dal Setup Script, oppure 2 repo se montati) e con selettore modello GUI su **`Flash`**:
 
 ````text
-Avvia il turno della staffetta Telegram Back-Office (Architettura Opzione C: tu sei L1 su Flash; il Subagente Listener gira su flash_lite).
+Avvia il turno della staffetta Telegram Back-Office (Architettura Opzione C: tu sei l'Agente Padre su Flash; il Subagente Listener gira su flash_lite).
 
 1. Risolvi la root Engine (`<ENG_DIR>`): usa `.` se contiene `tools/telegram_shift_relay.py`, altrimenti `../back-office-agents-engine` (o `../back-office-agents-suite`). Esegui tutte le letture `Skills/` e tutti i comandi `python3 tools/...` da `<ENG_DIR>`. Leggi `<ENG_DIR>/Skills/SKILL_TELEGRAM_BRIDGE.md` (in particolare Sez. 2.5, 2.6, 6 e 7).
 2. Acquisisci il turno ed avvia poller + watcher remoto (`--remote-telegram` gestito automaticamente da `acquire`/`release`):
    `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py acquire --slot-hours 8,12,16,20,23 --tz Europe/Rome --margin-seconds 120`
    - Salva mentalmente `recent_context` restituito nel JSON di `acquire` (ultimi messaggi e `recent_media` con `file_id` del turno precedente).
    - Se `acquire` esce con codice 3 (`previous_shift_still_active`), fermati e riporta l'esito.
-3. Spawna il Subagente Listener Ultra-Snello con `invoke_subagent(TypeName="self", Model="flash_lite", Role="Telegram Shift Listener")` passando questo micro-prompt inline (sostituendo `<L1_CONV_ID>` con il tuo conversation ID e `<ENG_DIR>` con la root Engine risolta al punto 1):
-   "Sei il Subagente Listener Ultra-Snello del turno Telegram. Parent L1: <L1_CONV_ID>. Root Engine (`cwd`): <ENG_DIR>.
+3. Spawna il Subagente Listener Ultra-Snello con `invoke_subagent(TypeName="self", Model="flash_lite", Role="Telegram Shift Listener")` passando questo micro-prompt inline (sostituendo `<PARENT_CONV_ID>` con il tuo conversation ID e `<ENG_DIR>` con la root Engine risolta al punto 1):
+   "Sei il Subagente Listener Ultra-Snello del turno Telegram. Agente Padre: <PARENT_CONV_ID>. Root Engine (`cwd`): <ENG_DIR>.
    DIVIETO ASSOLUTO: NON leggere skill/AGENTS.md, NON elaborare richieste utente e NON rispondere mai nel merito su Telegram (unico invio consentito: feedback presa in carico).
    Lancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540` con `IsDaemon: false` e `WaitMsBeforeAsync: 500`.
    Su uscita di `wait`:
    - `idle`: rilancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540` senza testo superfluo.
-   - `telegram_message` / `telegram_batch` / `pending_events`: se contiene messaggi utente autorizzati (`auth.status != 'unknown_unverified'`) e NON è un semplice riscontro breve senza richieste/allegati (`ok`, `va bene`, `grazie`, `perfetto`, `ricevuto`, `👍`), invia 1 solo feedback `cd <ENG_DIR> && python3 tools/telegram_bridge.py send --chat-id <id> --text "⏳ Ricevuto, ci sto lavorando..."`; poi inoltra l'intero payload JSON a L1 via `send_message`, esegui `cd <ENG_DIR> && python3 tools/telegram_bridge.py ack <id1> [id2 ...]` e rilancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540`.
-   - `poller_down`: 1 retry `cd <ENG_DIR> && python3 tools/telegram_bridge.py start-poller` (`IsDaemon: false`); se ok rilancia `wait`, altrimenti invia `POLLER_DOWN_ESCALATION` a L1 e fermati in `idle`.
-   - `shift_end`: invia `SHIFT_ENDED:<reason>` a L1 via `send_message` e fermati in `idle` (NON rilanciare `wait`).
-   - Errore quota/sandbox (`sandbox is stopped` / `today's allowance of remote agent environment time`): NON ritentare alcun comando, invia `SHIFT_QUOTA_EXHAUSTED` a L1 via `send_message` e fermati in `idle`."
-4. Regole operative per L1 (Flash) quando ricevi messaggi dal Listener:
+   - `telegram_message` / `telegram_batch` / `pending_events`: se contiene messaggi utente autorizzati (`auth.status != 'unknown_unverified'`) e NON è un semplice riscontro breve senza richieste/allegati (`ok`, `va bene`, `grazie`, `perfetto`, `ricevuto`, `👍`), invia 1 solo feedback `cd <ENG_DIR> && python3 tools/telegram_bridge.py send --chat-id <id> --text "⏳ Ricevuto, ci sto lavorando..."`; poi inoltra l'intero payload JSON all'Agente Padre via `send_message`, esegui `cd <ENG_DIR> && python3 tools/telegram_bridge.py ack <id1> [id2 ...]` e rilancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540`.
+   - `poller_down`: 1 retry `cd <ENG_DIR> && python3 tools/telegram_bridge.py start-poller` (`IsDaemon: false`); se ok rilancia `wait`, altrimenti invia `POLLER_DOWN_ESCALATION` all'Agente Padre e fermati in `idle`.
+   - `shift_end`: invia `SHIFT_ENDED:<reason>` all'Agente Padre via `send_message` e fermati in `idle` (NON rilanciare `wait`).
+   - Errore quota/sandbox (`sandbox is stopped` / `today's allowance of remote agent environment time`): NON ritentare alcun comando, invia `SHIFT_QUOTA_EXHAUSTED` all'Agente Padre via `send_message` e fermati in `idle`."
+4. Regole operative per l'Agente Padre (Flash) quando ricevi messaggi dal Listener:
    - **Continuità tra turni**: se l'utente fa riferimento a messaggi/foto/PDF precedenti, consulta `recent_context` e riscarica subito l'allegato con `python3 tools/telegram_shift_relay.py fetch-file --file-id <FILE_ID>`.
    - **Google Drive (`SYS-007`)**: i documenti dell'utente vivono su Google Drive (`work_sources[]` e relativo `remote_folder_id` in `profilo_azienda.json`). Mai salvare documenti richiesti dall'utente solo sul disco effimero della VM dicendo di averli salvati su Drive.
    - **Canale Telegram pulito**: VIETATO inviare `sidecar://`, `:3016`, path `/home/antigravity/...` o cornici `****`. Usa `send-document` per i file prodotti e `python3 tools/telegram_bridge.py send --chat-id <id> --text - <<'EOF'` per inviare risposte sicure senza perdita di backtick/ID.
@@ -238,7 +238,7 @@ Quando rispondi a un utente su **Telegram** (in particolare da VM Linux remota),
   # Aggiornamento atomico routing
   python3 tools/telegram_bridge.py set-routing --active-worker-id <conv_id> --last-chat-id <chat_id>
   ```
-  Passare `--chat-id <id>` nella risposta di L1/Worker *(o del Listener solo se espressamente autorizzato da L1)* (con fallback automatico su `routing_state.json` o `allowed_senders` se omesso). `cmd_send` converte automaticamente `*grassetto*`/`**grassetto**`, `_corsivo_` e `` `codice` `` in HTML sicuro (con fallback plain su HTTP 400), disabilita le preview su link `.pdf` e supporta `--text -` (`<<'EOF'`) o `--text-file` per evitare l'espansione shell dei backtick; esegue fino a 3 retry con backoff esponenziale (`1s`, `2s`, `4s`) su errori di rete/`URLError` o HTTP `>= 500`.
+  Passare `--chat-id <id>` nella risposta dell'Agente Padre/Worker *(o del Listener solo se espressamente autorizzato dall'Agente Padre)* (con fallback automatico su `routing_state.json` o `allowed_senders` se omesso). `cmd_send` converte automaticamente `*grassetto*`/`**grassetto**`, `_corsivo_` e `` `codice` `` in HTML sicuro (con fallback plain su HTTP 400), disabilita le preview su link `.pdf` e supporta `--text -` (`<<'EOF'`) o `--text-file` per evitare l'espansione shell dei backtick; esegue fino a 3 retry con backoff esponenziale (`1s`, `2s`, `4s`) su errori di rete/`URLError` o HTTP `>= 500`.
 
 ### 3.1 Cassetto d'Ingresso Mobile (`tools/telegram_inbox.py`)
 Per l'acquisizione batch di foto, DDT, PDF e note vocali da smartphone in pacchetti strutturati (raggruppa messaggi dello stesso mittente entro **180s** in `Inbox_Telegram/PKG_YYYYMMDD_HHMMSS_<Mittente>/` con `manifest.json`):
@@ -263,7 +263,7 @@ python tools/telegram_inbox.py verify-bot --register-profile
 ## 4. Resilienza uVM: `environment restarted` vs `uVM is in STOPPED state`
 
 ### A. `environment was paused and has been restarted` (VM viva)
-1. Eseguire `python3 tools/telegram_bridge.py status`; se il Poller non è attivo, riavviare subito `python3 tools/telegram_bridge.py start-poller` (`IsDaemon: false`; se la uVM applica un cgroup reaper sui processi detached, fare escalation a L1 per il fallback `IsDaemon: true`).
+1. Eseguire `python3 tools/telegram_bridge.py status`; se il Poller non è attivo, riavviare subito `python3 tools/telegram_bridge.py start-poller` (`IsDaemon: false`; se la uVM applica un cgroup reaper sui processi detached, fare escalation all'Agente Padre per il fallback `IsDaemon: true`).
 2. Eseguire subito `python3 tools/telegram_bridge.py wait --max-wait 540 --force-unlock` (`IsDaemon: false`, `WaitMsBeforeAsync: 500`).
 3. Verificare ed eventualmente ripristinare i demoni di supporto censiti in `~/.gemini/telegram_bridge/daemons.json`:
    ```bash
@@ -276,40 +276,40 @@ python tools/telegram_inbox.py verify-bot --register-profile
 1. Massimo **2 tentativi** di `run_command` (il 2° con `--force-unlock`).
 2. Se **entrambi** falliscono con `STOPPED` / `terminal uVM execution failure`:
    - **STOP immediato dei retry** (divieto di loop infiniti);
-   - Invio obbligatorio al Padre (L1) via `send_message` con codice **`UVM_STOPPED_ESCALATION`** indicando ultimo ciclo `idle` e timestamp;
+   - Invio obbligatorio all'Agente Padre via `send_message` con codice **`UVM_STOPPED_ESCALATION`** indicando ultimo ciclo `idle` e timestamp;
    - Ingresso immediato in stato `idle`.
 
 ---
 
-## 5. Escalation Proattiva a L1, Auto-Heal & Terminazione Manuale Completa
+## 5. Escalation Proattiva all'Agente Padre, Auto-Heal & Terminazione Manuale Completa
 
-### Codici di Escalation Listener ➔ Padre (L1)
-Il Listener deve inviare un `send_message` a L1 (e poi attendere in `idle`) nei seguenti scenari:
+### Codici di Escalation Listener ➔ Agente Padre
+Il Listener deve inviare un `send_message` all'Agente Padre (e poi attendere in `idle`) nei seguenti scenari:
 - **`LISTENER_ROTATION_REQUESTED`**: al raggiungimento di **40–45 cicli `idle`** consecutivi (per evitare saturazione contesto), poi entra in `idle`.
 - **`POLLER_DOWN_ESCALATION`**: se il retry di riavvio tramite `start-poller` (`IsDaemon: false`) fallisce (o se la uVM termina i processi detached con un cgroup reaper), poi entra in `idle`.
 - **`TOKEN_MISSING_POST_RESTART`**: se Poller o `wait` falliscono con `TELEGRAM_BOT_TOKEN not found`, poi entra in `idle`.
 - **`UVM_STOPPED_ESCALATION`**: dopo 2 tentativi falliti su `uVM is in STOPPED state`, poi entra in `idle`.
 
-### Regola Auto-Heal di L1 (al risveglio o riapertura sessione)
-Quando L1 riceve uno di questi codici (o alla ripresa della sessione):
+### Regola Auto-Heal dell'Agente Padre (al risveglio o riapertura sessione)
+Quando Agente Padre riceve uno di questi codici (o alla ripresa della sessione):
 1. Esegue `python3 tools/telegram_bridge.py status` e `python3 tools/telegram_bridge.py heartbeat-report` per ispezionare `poller_health.json`, lock (auto-pulizia `boot_id` mismatch), `events_pending/`, `events_processing/`, `offset` e `daemons`.
 2. Se manca il token (`TOKEN_MISSING_POST_RESTART`), esegue `BACKOFFICE_SECRETS_KEY="<key>" python3 tools/credentials_manager.py sync-down` (che ripristina anche `~/.gemini/backoffice/secrets_cache.json`).
 3. Termina l'eventuale vecchio Listener bloccato/saturo tramite `manage_subagents(Action: "kill", ConversationIds: [...])`. *(In caso di normale staffetta `LISTENER_ROTATION_REQUESTED`, con `start-poller` detached il Poller **continua a girare ininterrottamente** senza mai toccarlo.)*
-4. Se il Poller non è attivo, lo avvia/ripristina con `python3 tools/telegram_bridge.py start-poller` (**`IsDaemon: false`**); *solo* se la uVM applica un cgroup reaper sui processi detached al termine di `IsDaemon: false`, utilizza il fallback `python3 tools/telegram_poller.py` con **`IsDaemon: true`** mantenendone l'**ownership esclusiva su L1**. Ripristina eventuali altri demoni elencati in `daemons.json`, poi spawna un nuovo Listener pulito applicando il Guardrail Modello della Sezione 0 e il Micro-Prompt Inline della Sezione 2.2.
+4. Se il Poller non è attivo, lo avvia/ripristina con `python3 tools/telegram_bridge.py start-poller` (**`IsDaemon: false`**); *solo* se la uVM applica un cgroup reaper sui processi detached al termine di `IsDaemon: false`, utilizza il fallback `python3 tools/telegram_poller.py` con **`IsDaemon: true`** mantenendone l'**ownership esclusiva sull'Agente Padre**. Ripristina eventuali altri demoni elencati in `daemons.json`, poi spawna un nuovo Listener pulito applicando il Guardrail Modello della Sezione 0 e il Micro-Prompt Inline della Sezione 2.2.
 
 ### 5.1 Terminazione Manuale Completa (Stop Pulito — Nessun Processo in Sospeso in UI)
-Quando l'utente autorizzato chiede di **fermare/interrompere il Listener e il Poller Telegram**, l'agente (L1) **DEVE eseguire tutti e 4 questi step in ordine** prima di rispondere all'utente:
+Quando l'utente autorizzato chiede di **fermare/interrompere il Listener e il Poller Telegram**, l'agente (Agente Padre) **DEVE eseguire tutti e 4 questi step in ordine** prima di rispondere all'utente:
 > 🛑 **DIVIETO ASSOLUTO:** NON eseguire **mai** prima `manage_subagents(Action="kill")` sul Subagente Listener e successivamente il kill dei processi, perché in quel modo l'interfaccia di Antigravity mostra processi in sospeso.
 
-1. **Stop dei processi delegato al Subagente Listener:** individuare il Listener (`manage_subagents(Action="list")`) e inviargli via `send_message` l'ordine di interrompere tutti i suoi processi attivi (`manage_task(Action="list")` ➔ `manage_task(Action="kill", TaskId=...)` su `wait` ecc.), NON rilanciare `wait`, confermare a L1 via `send_message` e restare in **`idle`**. Attendere la conferma del Listener.
-2. **Stop del Poller + Pulizia Task di L1:** eseguire `python3 tools/telegram_bridge.py stop-poller` (chiusura pulita `< 1s` + marcatura `stopped` + rimozione `poller.lock`), quindi verificare `manage_task(Action="list")` su L1 e killare solo eventuali task di proprietà L1 (es. fallback `telegram_poller.py` `IsDaemon: true`).
+1. **Stop dei processi delegato al Subagente Listener:** individuare il Listener (`manage_subagents(Action="list")`) e inviargli via `send_message` l'ordine di interrompere tutti i suoi processi attivi (`manage_task(Action="list")` ➔ `manage_task(Action="kill", TaskId=...)` su `wait` ecc.), NON rilanciare `wait`, confermare all'Agente Padre via `send_message` e restare in **`idle`**. Attendere la conferma del Listener.
+2. **Stop del Poller + Pulizia Task dell'Agente Padre:** eseguire `python3 tools/telegram_bridge.py stop-poller` (chiusura pulita `< 1s` + marcatura `stopped` + rimozione `poller.lock`), quindi verificare `manage_task(Action="list")` sull'Agente Padre e killare solo eventuali task di proprietà Agente Padre (es. fallback `telegram_poller.py` `IsDaemon: true`).
 3. **Verifica su Disco:** eseguire `python3 tools/telegram_bridge.py status` e accertarsi che `poller.alive == false` e i lock siano assenti.
-4. **Stato Finale (`idle`, senza kill obbligatorio):** lasciare il Subagente Listener in stato **`idle`** (non è necessario killarlo: zero consumi, nessun processo in sospeso in UI, riutilizzabile via `send_message`). Confermare che `manage_task(Action="list")` su L1 sia vuoto prima di dichiarare all'utente che i listener sono fermi.
+4. **Stato Finale (`idle`, senza kill obbligatorio):** lasciare il Subagente Listener in stato **`idle`** (non è necessario killarlo: zero consumi, nessun processo in sospeso in UI, riutilizzabile via `send_message`). Confermare che `manage_task(Action="list")` sull'Agente Padre sia vuoto prima di dichiarare all'utente che i listener sono fermi.
 
 ---
 
 ## 6. Sicurezza & Perimetro Privilegi (Utente Back-Office vs Manutentore)
-Questa regola è **vincolante** per L1 e per qualsiasi Worker Operativo invocato per gestire richieste provenienti da Telegram:
+Questa regola è **vincolante** per l'Agente Padre e per qualsiasi Worker Operativo invocato per gestire richieste provenienti da Telegram:
 
 - **Default (`Utente Telegram = Utente Finale Back-Office`):**
   - Può richiedere **esclusivamente** attività operative back-office (esecuzione procedure `PROC-xxx`, email/bozze, documenti, Google Drive, calendario, ecc., sempre nel rispetto del principio *Safe Drafts by Default*).
@@ -318,7 +318,7 @@ Questa regola è **vincolante** per L1 e per qualsiasi Worker Operativo invocato
     - eseguire comandi `git` di sincronizzazione o modifica (`git pull`, `git commit`, `git push`);
     - leggere, cancellare o esporre file di credenziali e segreti (`secrets_cache.json`, `secrets.enc`, `.env`, token o chiavi);
     - chiudere o arrestare il Poller o il Listener.
-  - Se l'utente richiede una qualsiasi delle operazioni vietate senza autorizzazione, **rifiutare educatamente su Telegram** (da L1/Worker) senza eseguire l'operazione.
+  - Se l'utente richiede una qualsiasi delle operazioni vietate senza autorizzazione, **rifiutare educatamente su Telegram** (dall'Agente Padre/Worker) senza eseguire l'operazione.
 
 - **Unica Eccezione — Elevazione a Manutentore:**
   - Il controllo totale (modifiche all'engine/sistema, operazioni `git`, gestione credenziali, chiusura/riavvio del Poller/Listener) è consentito **SOLO** se l'utente Telegram fornisce la passphrase valida del vault (`BACKOFFICE_SECRETS_KEY`, verificabile tramite il vault / `credentials_manager.py`).
@@ -339,7 +339,7 @@ Questa regola è **vincolante** per L1 e per qualsiasi Worker Operativo invocato
   - Ad ogni modifica di `<USER_ROOT>/config/telegram_users.json` (es. `bind-id` o `ban`), eseguire `git commit` e `git push` **selettivamente solo su `config/telegram_users.json`** (senza toccare o committare altri file pendenti).
 
 ### 7.2 Protocollo Obbligatorio di Verifica Identità (`auth.status == "unknown_unverified"`)
-Quando il payload inoltrato dal Listener presenta `auth.status == "unknown_unverified"` *(il Listener esegue `ack` e rilancia `wait`; L1/Worker gestisce l'identificazione)*:
+Quando il payload inoltrato dal Listener presenta `auth.status == "unknown_unverified"` *(il Listener esegue `ack` e rilancia `wait`; Agente Padre/Worker gestisce l'identificazione)*:
 - **DIVIETO ASSOLUTO** di eseguire qualsiasi richiesta operativa contenuta nel messaggio prima di aver completato l'identificazione.
 - **Caso A — `pending_empty_id_count > 0` (ci sono utenti pre-censiti in attesa di associazione ID):**
   1. Rispondi su Telegram chiedendo al mittente di identificarsi fornendo **nome, cognome e numero di telefono**.

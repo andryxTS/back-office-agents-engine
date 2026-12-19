@@ -167,7 +167,7 @@ def adapt_content(content, config):
     linux_section_1 = (
         "## 1. 🛡️ INIEZIONE DIRETTA NEL SYSTEM PROMPT (ZERO FILE READS) & REGOLE SHELL/PYTHON LINUX\n\n"
         "### 1. Regole Già nel System Prompt (Divieto di Lettura Ridondante da Disco)\n"
-        "- **Iniezione Nativa a Turno 0**: Nella Sandbox Linux Remota, l'intero contenuto delle Regole Globali (`global-agent-rules`) e delle Regole di Progetto (`project-agent-rules`) è **già iniettato integralmente nel System Prompt (`<skills>`)** di ogni agente e subagente (L1, L2, L3).\n"
+        "- **Iniezione Nativa a Turno 0**: Nella Sandbox Linux Remota, l'intero contenuto delle Regole Globali (`global-agent-rules`) e delle Regole di Progetto (`project-agent-rules`) è **già iniettato integralmente nel System Prompt (`<skills>`)** di ogni agente e subagente.\n"
         "- **Divieto di Duplicazione nel Contesto**: È **TASSATIVAMENTE VIETATO** leggere `AGENTS.md` o `GEMINI.md` da disco, chiamare `lookup_skill` su `global-agent-rules` / `project-agent-rules`, o creare file `AGENTS_GLOBAL_YYYY-MM-DD.md` in `scratch/`. Qualsiasi lettura da disco duplicherebbe inutilmente le regole nella finestra contestuale.\n\n"
         "### 2. Regole Comandi Bash e Python 3 su Debian Linux\n"
         "1. **Shell Predefinita `/bin/bash` (UTF-8 Nativo)**:\n"
@@ -184,21 +184,7 @@ def adapt_content(content, config):
         flags=re.DOTALL,
     )
 
-    # 4. Inserisce l'Eccezione di Efficienza Deterministica in Sezione 0 se non già presente
-    if "Eccezione di Efficienza Deterministica" not in adapted:
-        efficiency_clause = (
-            "\n### ⚡ Eccezione di Efficienza Deterministica: Task Atomici e Script di Procedura (Anti-Burocrazia L1)\n"
-            "- **Task Deterministici / Procedurali (`Procedure/_sistema/` & `<USER_ROOT>/procedure/`)**: Quando la richiesta dell'utente attiva una procedura standard censita (es. `PROC-001` calendario chitarra, `SYS-002` sincronizzazione regole globali) o consiste in un comando atomico/deterministico, **è vietato creare catene gerarchiche L1 ➔ L2 ➔ L3**. L1 esegue direttamente lo script deterministico con *Zero-Waste Tooling* (oppure delega a un singolo sub-agente rapido `flash`/`inherit` senza intermediari L2).\n"
-            "- **Ordine Esplicito dell'Utente**: Se l'utente chiede espressamente a L1 di agire direttamente senza delegare, L1 opera in prima persona.\n"
-            "- **Task Complessi / Multi-Modulo**: Per tutti i compiti complessi, architetturali o multi-file, vige tassativamente la gerarchia strutturata L1 ➔ L2 ➔ L3.\n"
-        )
-        adapted = adapted.replace(
-            "### Tolleranza Zero sulle Indagini nel Thread Principale",
-            efficiency_clause.lstrip("\n") + "\n### Tolleranza Zero sulle Indagini nel Thread Principale",
-            1,
-        )
-
-    # 5. Sostituisce tutti gli ordini di rileggere AGENTS.md da disco nei subagenti con il riferimento alle System Skills già iniettate
+    # 4. Sostituisce tutti gli ordini di rileggere AGENTS.md da disco nei subagenti con il riferimento alle System Skills già iniettate
     no_disk_read_msg = "rispettare rigorosamente le direttive già iniettate nel proprio System Prompt (`global-agent-rules` e `project-agent-rules`, senza rileggere file `AGENTS.md` da disco)"
     adapted = adapted.replace(
         "consultare ed interiorizzare le direttive del file `AGENTS.md` globale (`/home/antigravity/andryxTS/back-office-agents-suite/remote_config/AGENTS_REMOTE_GLOBAL.md`) e del file `AGENTS.md` di progetto",

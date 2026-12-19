@@ -1180,13 +1180,31 @@ def cmd_install_global_agents(args: argparse.Namespace) -> Tuple[int, Dict[str, 
     if not source.is_file():
         return 1, {"ok": False, "error": f"Template globale non trovato: {source}"}
 
-    src_text = source.read_text(encoding="utf-8")
+    raw_tpl_text = source.read_text(encoding="utf-8")
+    try:
+        from tools import post_update_migrations as _pum
+
+        src_text = _pum.render_template_for_machine(raw_tpl_text)
+    except Exception:
+        _pum = None  # type: ignore[assignment]
+        src_text = raw_tpl_text.replace("C:\\Users\\info", "%USERPROFILE%").replace("C:/Users/info", "%USERPROFILE%")
     force = bool(getattr(args, "force", False))
     backup_path: Optional[str] = None
+
+    def _record_sync_state() -> None:
+        if _pum is None:
+            return
+        try:
+            u_root = get_user_root(engine_root=engine).resolve()
+            _pum.record_global_agents_applied(u_root, src_text, src_text, mode="installer")
+        except Exception:
+            pass
 
     if target.is_file():
         cur_text = target.read_text(encoding="utf-8", errors="replace")
         if cur_text == src_text and not force:
+            if not args.dry_run:
+                _record_sync_state()
             return 0, {
                 "ok": True,
                 "dry_run": bool(args.dry_run),
@@ -1209,6 +1227,7 @@ def cmd_install_global_agents(args: argparse.Namespace) -> Tuple[int, Dict[str, 
             }
         shutil.copy2(target, bak)
         _atomic_write_text(target, src_text)
+        _record_sync_state()
         return 0, {
             "ok": True,
             "dry_run": False,
@@ -1229,6 +1248,7 @@ def cmd_install_global_agents(args: argparse.Namespace) -> Tuple[int, Dict[str, 
         }
 
     _atomic_write_text(target, src_text)
+    _record_sync_state()
     return 0, {
         "ok": True,
         "dry_run": False,

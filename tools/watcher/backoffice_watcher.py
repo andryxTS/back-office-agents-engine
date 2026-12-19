@@ -2704,8 +2704,8 @@ def run_auto_optimizer_batch(
         "e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni). Se in seguito ricevi un `<SYSTEM_MESSAGE>` di sistema, rispondi solo `ok` e termina subito."
     )
     single_chat_rule = (
-        "ESECUZIONE SNELLA IN 1 SOLA CHAT (OBBLIGATORIO — deroga alla gerarchia 3 livelli): "
-        "NON creare Team Leader L2 né catene L1->L2->L3. Opera direttamente in questa singola conversazione con Zero-Waste Tooling (niente subagenti a cascata)."
+        "ESECUZIONE SNELLA IN 1 SOLA CHAT (OBBLIGATORIO): "
+        "opera direttamente in questa singola conversazione con Zero-Waste Tooling (niente subagenti a cascata)."
     )
     if role == "maintainer":
         changelog_cnt = int(probe.get("changelog_pending_count") or 0)
@@ -3078,8 +3078,8 @@ def handle_optimizer_decision(
             "e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni)."
         )
         single_chat_rule = (
-            "ESECUZIONE SNELLA IN 1 SOLA CHAT (OBBLIGATORIO — deroga alla gerarchia 3 livelli): "
-            "NON creare Team Leader L2 né catene L1->L2->L3. Opera direttamente in questa singola conversazione."
+            "ESECUZIONE SNELLA IN 1 SOLA CHAT (OBBLIGATORIO): "
+            "opera direttamente in questa singola conversazione con Zero-Waste Tooling."
         )
         prop_md_p = str(review_ctx.get("proposal_md_path") or "")
         patch_p = str(review_ctx.get("patch_diff_path") or "")
@@ -6093,6 +6093,7 @@ def cmd_run(
         last_heartbeat_wall = time.time()
         last_memory_digest_wall = time.time()
         last_auto_optimizer_wall = 0.0
+        last_migrations_wall = time.time()
         last_kross_sync_wall = 0.0
         last_sched_wall = 0.0
         last_cal_wall = 0.0
@@ -6104,6 +6105,7 @@ def cmd_run(
         last_cal_events_ref: List[Optional[List[Dict[str, Any]]]] = [None]
         memory_digest_lock = threading.Lock()
         auto_optimizer_lock = threading.Lock()
+        migrations_lock = threading.Lock()
 
         def _is_remote_paused_by_local_pc(now_w: float) -> bool:
             if not remote_telegram or ignore_presence:
@@ -6206,6 +6208,25 @@ def cmd_run(
             finally:
                 auto_optimizer_lock.release()
 
+        def _trigger_post_update_migrations() -> None:
+            if not migrations_lock.acquire(blocking=False):
+                return
+            try:
+                from tools import post_update_migrations as _pum
+
+                m_res = _pum.run_migrations(
+                    engine_root=engine_root,
+                    user_root=user_root,
+                    allow_agent_wakeup=True,
+                )
+                m_status = str(m_res.get("status") or "")
+                if m_status not in ("skipped_maintainer", "up_to_date"):
+                    logger.info("Post-update migrations: status=%s ok=%s", m_status, m_res.get("ok"))
+            except Exception as exc:
+                logger.warning("Errore post_update_migrations: %s", exc)
+            finally:
+                migrations_lock.release()
+
         if use_sidecar and not remote_telegram and not dry_run:
             threading.Thread(target=_send_presence_heartbeat, daemon=True).start()
             try:
@@ -6230,6 +6251,11 @@ def cmd_run(
                     if md_boot.get("enabled", True) and md_boot.get("run_on_startup", True):
                         _trigger_memory_digest()
             threading.Thread(target=_startup_memory_catchup, daemon=True).start()
+
+            def _startup_migrations_check() -> None:
+                if not stop_ev.wait(timeout=25.0):
+                    _trigger_post_update_migrations()
+            threading.Thread(target=_startup_migrations_check, daemon=True).start()
         step_sec = _compute_loop_step_seconds(use_tray, use_sidecar, remote_telegram, poll_sec)
         while not stop_ev.wait(timeout=step_sec):
             now_wall = time.time()
@@ -6444,6 +6470,9 @@ def cmd_run(
                             threading.Thread(target=_trigger_auto_optimizer, daemon=True).start()
                     except Exception as exc:
                         logger.warning("Errore schedulazione auto_optimizer: %s", exc)
+                if now_wall - last_migrations_wall >= 21600.0:
+                    last_migrations_wall = now_wall
+                    threading.Thread(target=_trigger_post_update_migrations, daemon=True).start()
                 kross_cfg = _load_kross_watcher_config(user_root)
                 if kross_cfg is not None:
                     kross_sec = max(300, int(kross_cfg.get("watcher_sync_minutes") or 30) * 60)
@@ -6581,6 +6610,12 @@ def cmd_run(
                             keep_id="",
                             title_prefix="Ottimizzazione automatica sistema",
                             tag="auto_optimizer",
+                            idle_only=True,
+                        ),
+                        lambda: wakeup_adapter.cleanup_memory_digest_conversations(
+                            keep_id="",
+                            title_prefix="Allineamento sistema Back-Office",
+                            tag="system_migration",
                             idle_only=True,
                         ),
                     ):

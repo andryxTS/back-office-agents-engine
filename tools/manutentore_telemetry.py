@@ -250,7 +250,7 @@ def create_case(
     edge_cases: Optional[str] = None,
     hours_saved: float = 15.0,
     tokens_saved: int = 40000,
-    author: str = "Orchestratore L2 / Worker L3",
+    author: str = "Agente Back-Office",
     context: str = "PMI Back-Office",
     workspace_dir: Optional[Path] = None
 ) -> Dict[str, Any]:
