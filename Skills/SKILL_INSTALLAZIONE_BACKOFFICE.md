@@ -113,7 +113,7 @@ Prima di avviare il provisioning cloud e i demoni locali, assicurarsi che sul PC
    - Consolidamento dei sidecar nel plugin nativo **`.agents/plugins/backoffice-suite/`** (sincronizzato in `%USERPROFILE%\.gemini\config\plugins\backoffice-suite\` tramite `SYS-005`, Sezioni 5.3 e 5.9), che integra insieme `backoffice-suite/docx_preview` (anteprima/editing documenti + `file_extensions` in *Overview -> Files*), `backoffice-suite/backoffice_watcher` (Centro Notifiche, Sezione 15) e i tool MCP della Scrivania Back-Office (`bo_file_card`, `bo_draft_card`, `bo_open_desk`).
    - Regole e skill di workspace per apertura istantanea in chat: `.agents/rules/apertura-rapida-sidecar.md` e `.agents/skills/apri/SKILL.md` (Sezione 5.4).
 4. **Plugin Opzionali Nativi (Abilitazione a Richiesta Cliente)**:
-   - **`scadenze-ordini`** (`.agents/plugins/scadenze-ordini/`, sincronizzato via `SYS-005`, **`"disabled": true` di default**): modulo **opzionale** **Scadenze & Ordini** (`bo_reconciliation_card`, `bo_open_reconciliation`, sidebar *"Scadenze & Ordini"*). Parte spento di default sulle nuove installazioni; abilitarlo da *Plugins Manager* (`customization://scadenze-ordini`) solo sui clienti che utilizzano scadenziario, ordini, riconciliazione fatture o distinte SEPA.
+   - **`scadenze-ordini`** (`.agents/plugins/scadenze-ordini/`, sincronizzato via `SYS-005`, **`"disabled": true` di default**): modulo **opzionale** **Scadenze & Ordini** (`bo_reconciliation_card`, `bo_open_reconciliation`, sidebar *"Scadenze & Ordini"*). Parte spento di default sulle nuove installazioni; abilitarlo da *Plugins (`Installed`)* (`customization://scadenze-ordini`) solo sui clienti che utilizzano scadenziario, ordini, riconciliazione fatture o distinte SEPA.
    - **`video-studio`** (`.agents/plugins/video-studio/`, sincronizzato via `SYS-005`): modulo **opzionale** **Video & Audio Studio** (`vs_open_studio`, `vs_get_project`, sidebar *"Video & Audio Studio"*), da abilitare solo sui PC che utilizzano montaggio video/audio.
 
 ### 2.6 Copia Automatica di `AGENTS.md` Globale (da Template Engine) & Skill Globali
@@ -127,7 +127,7 @@ Prima di avviare il provisioning cloud e i demoni locali, assicurarsi che sul PC
 > python -c "import os, pathlib, shutil; home = os.environ['USERPROFILE']; src = pathlib.Path('config/global_agents.template.md'); dst = pathlib.Path(home) / '.gemini' / 'config' / 'AGENTS.md'; dst.parent.mkdir(parents=True, exist_ok=True); (shutil.copy2(dst, dst.with_suffix('.md.bak')) if dst.exists() else None); txt = src.read_text(encoding='utf-8').replace('C:\\Users\\info', home).replace('C:/Users/info', home.replace('\\', '/')); dst.write_text(txt, encoding='utf-8'); sz = dst.stat().st_size; print(f'OK: {dst} ({sz} bytes, cap 24576)')"
 > ```
 >
-> - **Skill Globali**: copiare anche la cartella **`%USERPROFILE%\.gemini\config\skills\`** (es. `chrome-browser`, `playwright-headless`, `multi-agent-orchestration`) dal PC del manutentore dentro `%USERPROFILE%\.gemini\config\` del PC target. Senza questi file l'agente del cliente perde regole chiave (4 backtick proattivi, Zero-Waste Tooling, porte `3005–3020`, `read_file` multimodale, protocollo `chrome-browser`).
+> - **Skill Globali**: copiare anche la cartella **`%USERPROFILE%\.gemini\config\skills\`** (es. `chrome-browser`, `playwright-headless`) dal PC del manutentore dentro `%USERPROFILE%\.gemini\config\` del PC target. Senza questi file l'agente del cliente perde regole chiave (4 backtick proattivi, Zero-Waste Tooling, porte `3005–3020`, `read_file` multimodale, protocollo `chrome-browser`).
 > - **Manutenzione Template (sul PC Manutentore)**: ogni volta che il manutentore aggiorna il proprio `%USERPROFILE%\.gemini\config\AGENTS.md`, riallineare il template nell'Engine prima di pubblicare la release con:
 >   ```powershell
 >   Copy-Item "$env:USERPROFILE\.gemini\config\AGENTS.md" "config\global_agents.template.md" -Force
@@ -588,7 +588,7 @@ Per il controllo accessi multi-utente del bridge Telegram e la cooperazione asin
      python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py set --field storage_e_percorsi.bacheca_agenti.drive_folder_id --value "<DRIVE_FOLDER_ID>"
      python3 tools/bacheca_manager.py init
      ```
-   - **Operatività Bacheca (`tools/bacheca_manager.py`) & Zero Polling**: l'agente NON interroga la bacheca su Drive ad ogni turno; interviene **solo** quando riceve una notifica nei file `<USER_ROOT>/notifiche/*.md`, valutando se gestirla in modo silente (L3) o coinvolgendo l'utente. A lavorazione conclusa svuota il file con `python3 tools/bacheca_manager.py notify-clear --target locale|remoto [--git-commit]` e conferma con `mark-read --id <ID> --reader locale|remoto` (altri comandi: `status`, `list`, `post`, `read`).
+   - **Operatività Bacheca (`tools/bacheca_manager.py`) & Zero Polling**: l'agente NON interroga la bacheca su Drive ad ogni turno; interviene **solo** quando riceve una notifica nei file `<USER_ROOT>/notifiche/*.md`, valutando se gestirla in modo silente o coinvolgendo l'utente. A lavorazione conclusa svuota il file con `python3 tools/bacheca_manager.py notify-clear --target locale|remoto [--git-commit]` e conferma con `mark-read --id <ID> --reader locale|remoto` (altri comandi: `status`, `list`, `post`, `read`).
    - **Sincronizzazione Git Selettiva Repo Utente (`tools/user_repo_git.py`)**: esegue `git pull` a inizio sessione su `<USER_ROOT>` e `git commit` + `git push` selettivo esclusivamente sui file di configurazione/notifica (`config/telegram_users.json`, `notifiche/*.md`).
 
 ---
@@ -1033,7 +1033,7 @@ Ad ogni futuro aggiornamento dell'Engine tramite la procedura di sistema:
 python Procedure/_sistema/SYS-005-aggiornamento-suite/suite_updater.py update
 # oppure: python Procedure/_sistema/SYS-005-aggiornamento-suite/suite_updater.py status
 ```
-`SYS-005` esegue `git pull`, ricompila automaticamente `computer-use` se `ComputerUseWorker.cs` è cambiato, riallinea `%USERPROFILE%\.gemini\config\plugins\computer-use` e sincronizza incrementalmente `backoffice-suite`, `scadenze-ordini` (opzionale) e `video-studio` (opzionale) in `%USERPROFILE%\.gemini\config\plugins\` (aggiornando `docx_preview`, `backoffice_watcher`, MCP e bundle UI, nel rispetto dello stato abilitato/disabilitato scelto per singolo PC in *Plugins Manager*).
+`SYS-005` esegue `git pull`, ricompila automaticamente `computer-use` se `ComputerUseWorker.cs` è cambiato, riallinea `%USERPROFILE%\.gemini\config\plugins\computer-use` e sincronizza incrementalmente `backoffice-suite`, `scadenze-ordini` (opzionale) e `video-studio` (opzionale) in `%USERPROFILE%\.gemini\config\plugins\` (aggiornando `docx_preview`, `backoffice_watcher`, MCP e bundle UI, nel rispetto dello stato abilitato/disabilitato scelto per singolo PC in *Plugins (`Installed`)*).
 
 #### 5. Pulizia Plugin Legacy (`terminator` / `agent-desktop`)
 - **Non installare `terminator`**: nella checklist di setup di un nuovo PC ricordare di **NON installare** il vecchio server MCP `terminator` (deprecato e rimosso dall'architettura per furto di focus e pesantezza di compilazione).
@@ -1055,7 +1055,7 @@ Su tutte le nuove installazioni PMI con Bot Telegram su **Antigravity Remote (uV
 2. **Creare 4 Cloud Automations giornaliere** nella GUI web/desktop di Antigravity (**Automations ➔ New Automation**):
    - **Progetto**: progetto remoto del cliente (es. `Back-Office Remoto`).
    - **Orari**: 4 schedulazioni giornaliere identiche alle **`08:00`**, **`12:00`**, **`16:00`**, **`20:00`** *(copertura `08:00 ➔ 22:58` con `--slot-hours 8,12,16,20,23`, notte spenta a 0 consumi per rispettare il limite giornaliero ~16h/gg di remote agent environment time con reset `00:00 PT` / `09:00 CET`)*.
-   - **Modello GUI**: impostare **`Flash`** (il Padre L1 dorme a 0 token durante il polling e spawna il Listener su `flash_lite`).
+   - **Modello GUI**: impostare **`Flash`** (l'Agente Padre dorme a 0 token durante il polling e spawna il Listener su `flash_lite`).
    - **Prompt**: incollare integralmente il **Template Prompt Ufficiale portabile** da [`SKILL_TELEGRAM_BRIDGE.md`](./SKILL_TELEGRAM_BRIDGE.md) **Sezione 2.5** (oppure copiarlo con 1 clic dalle **Impostazioni Back-Office ➔ Telegram & Remoto**).
 3. **Monitoraggio & Zero conflitti**: nelle **Impostazioni Back-Office ➔ Telegram & Remoto** sono disponibili stato live dal cloud (Cloudflare KV), arresto pulito del turno attivo, copia prompt e pulsante 1-click per disattivare l'eventuale vecchio timer locale Windows (Sez. 5.10.2).
 
@@ -1543,7 +1543,7 @@ graph TD
 Quando l'Agevolatore installa la suite sul computer di un nuovo cliente PMI:
 
 #### 1. Configurazione Multi-Cartella nei Project Settings ("Folders") & Regole Workspace
-In Antigravity 2.0 Standalone aprire *Project Settings -> Folders* (`Active Workspaces`) e aggiungere:
+In Antigravity 2.0 Standalone aprire *Settings -> Projects -> Folders* (`Active Workspaces`) e aggiungere:
 1. La cartella dell'Engine: `C:\Antigravity\back-office-agents-suite`
 2. La cartella dei documenti reali dell'impiegato: ad es. `C:\Users\MarioRossi\Documents` (oppure `Z:\Condivisa_Aziendale`).
 > *Nota Multi-Cartella & Cap 24 KB*: Aggiungere entrambe le cartelle legittima il perimetro di sicurezza senza iniettare token inutili (lettura JIT on-demand). Se invece su un profilo PMI viene aperta una cartella documenti isolata **senza** `back-office-agents-suite` tra gli `Active Workspaces`, replicare `.agents/rules/apertura-rapida-sidecar.md` (e `.agents/skills/apri/SKILL.md`) in quella cartella, rispettando il **limite massimo di 24.000 byte** per singolo file `.agents/rules/*.md`.
@@ -1567,7 +1567,7 @@ Il motore elabora in locale tutti i documenti PDF, Word, Excel, FatturaPA ed EML
 
 #### 4. Integrazione Desktop Windows 11, Plugin `backoffice-suite`, Plugin Opzionali & Collaudo `:3016` (Multi-Root)
 1. Completare gli **Step 1–5 della Sezione 5** (`AntigravityWordServer`, sync plugin via `SYS-005` + cutover eventuali vecchi sidecar standalone in `%USERPROFILE%\.gemini\config\sidecars\` e riavvio Antigravity, `ahk_suite\install_startup.ps1`, `install_win11_context_menu.ps1` o fallback `install_sendto.ps1`).
-2. **Scelta Plugin Opzionali in *Plugins Manager***: verificare con il cliente quali moduli opzionali servono davvero — **`scadenze-ordini`** (`customization://scadenze-ordini`, spento di default via `"disabled": true`) va abilitato solo per PMI che gestiscono scadenziario/ordini/riconciliazione, mentre **`video-studio`** (`customization://video-studio`) va tenuto attivo solo se usano editing video/audio.
+2. **Scelta Plugin Opzionali in *Plugins (`Installed`)*:** verificare con il cliente quali moduli opzionali servono davvero — **`scadenze-ordini`** (`customization://scadenze-ordini`, spento di default via `"disabled": true`) va abilitato solo per PMI che gestiscono scadenziario/ordini/riconciliazione, mentre **`video-studio`** (`customization://video-studio`) va tenuto attivo solo se usano editing video/audio.
 3. Verificare che il sidecar `:3016` serva sia i file dell'engine sia i documenti dell'utente:
    - `http://127.0.0.1:3016/` apre **`launcher.html`** (Home Launcher con ricerca FTS5 e selettore nativo);
    - `http://127.0.0.1:3016/api/list-docs` elenca i documenti di tutte le root configurate;
@@ -2076,12 +2076,12 @@ Per mantenere il monitoraggio email attivo in background a zero token (con avvio
      python tools/watcher/backoffice_watcher.py setup-project --json
      python tools/watcher/backoffice_watcher.py doctor --json
      ```
-     Verificare che `doctor --json` restituisca `"watcher_project_ok": true` (nome **`Centro Notifiche Back-Office`** + tutte e 3 le cartelle montate in `projectResources.resources`: `back-office-agents-suite`, `back-office-utente-<nome>`, cartella Documenti; in alternativa impostarle manualmente da UI in *Project Settings ➔ Folders*).
+     Verificare che `doctor --json` restituisca `"watcher_project_ok": true` (nome **`Centro Notifiche Back-Office`** + tutte e 3 le cartelle montate in `projectResources.resources`: `back-office-agents-suite`, `back-office-utente-<nome>`, cartella Documenti; in alternativa impostarle manualmente da UI in *Settings ➔ Projects ➔ Folders*).
    - **Nota di Cutover da Installazioni Pre-Consolidamento**: se sulla postazione era presente il vecchio sidecar standalone in `%USERPROFILE%\.gemini\config\sidecars\backoffice_watcher\`, rimuoverlo (e pulire l'eventuale voce legacy in `%USERPROFILE%\.gemini\config\config.json`, vedi Sezione 5.3 punto 4) prima di riavviare Antigravity, per evitare **voci duplicate** del Centro Notifiche nel pannello laterale.
    - Avvia automaticamente la **Tray Icon Windows** con badge numerico delle pratiche non lette (numero grande a tutta icona se `> 0`, spunta grigia neutra `✓` a `0`) e finestra dedicata sul browser predefinito Chromium (Brave/Chrome/Edge, senza duplicare finestre già aperte).
 2. **Avvio Automatico di Antigravity in Tray Icon al Login di Windows**:
    - > [!IMPORTANT]
-     > **PREREQUISITO OBBLIGATORIO IN ANTIGRAVITY 2.0**: prima (o subito dopo) l'installazione, apri **Antigravity ➔ Settings ➔ App Settings** e **abilita `Run in background`** (su Windows è disattivato di default). Con `Run in background` attivo, chiudendo la finestra principale Antigravity resta in esecuzione nella **Tray Icon nativa** mantenendo accesi `language_server`, il Sidecar `backoffice_watcher` e il Presence Lease verso Cloudflare KV.
+     > **PREREQUISITO OBBLIGATORIO IN ANTIGRAVITY 2.0**: prima (o subito dopo) l'installazione, apri **Antigravity ➔ Settings ➔ Preferences ➔ General** e **abilita `Run in background`** (su Windows è disattivato di default). Con `Run in background` attivo, chiudendo la finestra principale Antigravity resta in esecuzione nella **Tray Icon nativa** mantenendo accesi `language_server`, il Sidecar `backoffice_watcher` e il Presence Lease verso Cloudflare KV.
    - Installa il collegamento silenzioso in Esecuzione Automatica (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AntigravityTrayAutostart.lnk`, zero flash console tramite `launch_antigravity_tray_hidden.vbs` + `start_antigravity_tray.ps1`):
      ```powershell
      powershell -ExecutionPolicy Bypass -File tools/watcher/install_antigravity_autostart.ps1

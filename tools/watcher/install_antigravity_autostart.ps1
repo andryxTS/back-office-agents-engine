@@ -155,7 +155,7 @@ Write-Host "Collegamento Startup installato: $ShortcutPath -> $wscriptExe //B //
 if ($runInBg) {
     Write-Host "OK: 'Run in background' risulta attivo in Antigravity (app_storage.json)." -ForegroundColor Green
 } else {
-    Write-Warning "AZIONE RICHIESTA SU ANTIGRAVITY: apri Settings -> App Settings e attiva 'Run in background', altrimenti al login Antigravity resterà minimizzato invece di nascondersi nella Tray Icon."
+    Write-Warning "AZIONE RICHIESTA SU ANTIGRAVITY: apri Settings -> Preferences -> General e attiva 'Run in background', altrimenti al login Antigravity resterà minimizzato invece di nascondersi nella Tray Icon."
 }
 
 exit 0

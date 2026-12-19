@@ -36,14 +36,14 @@ Interpreta il JSON restituito:
    python "Procedure/_sistema/SYS-008-completamento-installazione-pc/verify_and_complete_setup.py" repair --json
    ```
 3. Se tra `missing_steps` erano presenti prerequisiti di sistema (`prereq_git`, `prereq_node`, `prereq_ahk`, `prereq_chrome`, `prereq_gdrive`), installali via `winget` e poi rilancia `repair --json`.
-4. Riesegui `audit --json` per confermare che tutti i componenti siano verdi (`ready_for_onboarding: true`, incluso `chrome_devtools_mcp` in `~/.gemini/config/mcp_config.json`; se è appena stato installato, avvisa l'utente che può ricaricare gli MCP da `... → MCP Servers` o usare subito il fallback Playwright CDP `:9223`).
-5. Se `windows.antigravity_run_in_bg` è `false`, ricorda gentilmente all'utente di attivare **Run in background**, **Keep computer awake**, **invio immediato dei messaggi (non in coda)** e **Modalità Turbo** nelle impostazioni di Antigravity.
+4. Riesegui `audit --json` per confermare che tutti i componenti siano verdi (`ready_for_onboarding: true`, incluso `chrome_devtools_mcp` in `~/.gemini/config/mcp_config.json`; se è appena stato installato, avvisa l'utente che può ricaricare gli MCP da **Plugins → Installed → MCP Servers** o usare subito il fallback Playwright CDP `:9223`).
+5. Se `windows.antigravity_run_in_bg` è `false`, ricorda gentilmente all'utente di attivare **Run in background**, **Keep computer awake** e **invio immediato dei messaggi (non in coda)** in **Settings → Preferences → General**, e la **Modalità Turbo** in **Settings → Agent → Permissions**.
 
 ### Fase 3 — Onboarding Account & Canali
 Una volta completata la parte tecnica, leggi e segui [`Skills/SKILL_ONBOARDING_PRIMA_CHAT.md`](../../../Skills/SKILL_ONBOARDING_PRIMA_CHAT.md):
 1. Profilo aziendale (`SYS-000`).
 2. Google Drive Mirror & cartelle di lavoro (`SYS-007`).
-3. **Account Google (Strategia Zero-GCP) & App Password Gmail su `ChromeBackOffice :9223`**: verifica che `chrome-devtools-mcp` sia attivo (o usa Playwright CDP `:9223` come fallback; **VIETATO `computer-use`** sul browser). Guida l'utente ad attivare i **plugin ufficiali Google Workspace** (`gmail`, `gcalendar`, `gdrive`, `gdocs`, `gsheets`) dal *Plugins Manager* / `<plugin-card>` con 1 clic *"Sign in with Google"* (zero Google Cloud Console). Se usa una casella `@gmail.com` per l'Email Watcher a 0 token, apri `ChromeBackOffice` (`python tools/chrome_backoffice.py show`) per verificare la 2FA e generare la **Password per le app** a 16 caratteri su `myaccount.google.com/apppasswords` (senza mai stamparla in chat).
+3. **Account Google (Strategia Zero-GCP) & App Password Gmail su `ChromeBackOffice :9223`**: verifica che `chrome-devtools-mcp` sia attivo (o usa Playwright CDP `:9223` come fallback; **VIETATO `computer-use`** sul browser). Guida l'utente ad attivare i **plugin ufficiali Google Workspace** (`gmail`, `gcalendar`, `gdrive`, `gdocs`, `gsheets`) da **Plugins → Marketplace** / `<plugin-card>` con 1 clic *"Sign in with Google"* (zero Google Cloud Console). Se usa una casella `@gmail.com` per l'Email Watcher a 0 token, apri `ChromeBackOffice` (`python tools/chrome_backoffice.py show`) per verificare la 2FA e generare la **Password per le app** a 16 caratteri su `myaccount.google.com/apppasswords` (senza mai stamparla in chat).
 4. Email aziendale / PEC nel Vault cifrato.
 5. Opzionali: Bot Telegram + verifica live Ponte Cloudflare KV (`BRIDGE_STATE_KV`), WhatsApp/Telegram Web, backup GitHub repo utente, plugin opzionali.
 6. Smoke test finale live.

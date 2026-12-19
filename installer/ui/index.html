@@ -745,7 +745,7 @@
         rowHtml('Auto-Update Engine (AntigravityEngineAutoUpdate)', isMaintainerMain ? 'Disattivato su PC Manutentore (branch main)' : (w.engine_autoupdate_task ? 'Attivo (branch release)' : 'Opzionale — attiva sui PC clienti'), isMaintainerMain || !!w.engine_autoupdate_task) +
         rowHtml('AutoHotkey Dock & Demone Startup', 'BackOfficeSuiteAHK.lnk + AntigravityDockAHK.lnk', !!w.ahk_startup) +
         rowHtml('Avvio Automatico Tray Antigravity', 'AntigravityTrayAutostart.lnk', !!w.antigravity_tray) +
-        rowHtml('Antigravity "Run in background"', w.antigravity_run_in_bg ? 'Attivo in app_storage.json' : 'Attiva in Antigravity -> Settings -> App Settings', !!w.antigravity_run_in_bg) +
+        rowHtml('Antigravity "Run in background"', w.antigravity_run_in_bg ? 'Attivo in app_storage.json' : 'Attiva in Antigravity -> Settings -> Preferences -> General', !!w.antigravity_run_in_bg) +
         rowHtml('Menu Contestuale / Invia a Antigravity', ctxMeta, !!w.context_menu_ok);
       const step4Ok = !!(
         w.workspace_pin &&
@@ -801,7 +801,7 @@
         <div class="guide-item">
           <input type="checkbox" ${chkState('userdir')} onchange="onGuideCheck('userdir', this.checked)" />
           <div>
-            <div class="check-title">3. Aggiungi la cartella Utente (Project Settings → Folders)</div>
+            <div class="check-title">3. Aggiungi la cartella Utente (Settings → Projects → &lt;Progetto&gt; → Folders)</div>
             <div class="check-meta">Aggiungi come seconda cartella del workspace:</div>
             <span class="path-chip">${userRepoPath}</span>
             <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyText('${userRepoPath.replace(/\\/g, '\\\\')}')">Copia</button>
@@ -811,14 +811,14 @@
           <input type="checkbox" ${chkState('gdrive')} onchange="localStorage.setItem('bo_chk_gdrive', this.checked ? '1' : '0')" />
           <div>
             <div class="check-title">4. Aggiungi la cartella sincronizzata su Google Drive (opzionale / anche dopo)</div>
-            <div class="check-meta">Se Google Drive for Desktop è già configurato, aggiungi la cartella lavoro in Project Settings → Folders; altrimenti lascia questo punto in sospeso per dopo.</div>
+            <div class="check-meta">Se Google Drive for Desktop è già configurato, aggiungi la cartella lavoro in Settings → Projects → Folders; altrimenti lascia questo punto in sospeso per dopo.</div>
           </div>
         </div>
         <div class="guide-item">
           <input type="checkbox" ${w.antigravity_run_in_bg ? 'checked' : ''} disabled />
           <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
-              <div class="check-title">5a. Settings → App Settings: Attivo in background (Run in background)</div>
+              <div class="check-title">5a. Settings → Preferences → General: Attivo in background (Run in background)</div>
               <div class="check-meta">Necessario per Tray Icon e Centro Notifiche automatici.</div>
             </div>
             <span class="pill ${w.antigravity_run_in_bg ? 'ok' : 'warn'}">${w.antigravity_run_in_bg ? 'Attivo' : 'Da attivare'}</span>
@@ -828,7 +828,7 @@
           <input type="checkbox" ${w.antigravity_keep_awake ? 'checked' : ''} disabled />
           <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
-              <div class="check-title">5b. Settings → App Settings: Evita sleep (Keep computer awake)</div>
+              <div class="check-title">5b. Settings → Preferences → General: Evita sleep (Keep computer awake)</div>
               <div class="check-meta">Evita che il PC vada in sospensione durante i lavori dell'agente.</div>
             </div>
             <span class="pill ${w.antigravity_keep_awake ? 'ok' : 'warn'}">${w.antigravity_keep_awake ? 'Attivo' : 'Da attivare'}</span>
@@ -837,14 +837,14 @@
         <div class="guide-item">
           <input type="checkbox" ${chkState('telemetry')} onchange="onGuideCheck('telemetry', this.checked)" />
           <div>
-            <div class="check-title">5c. Settings → Privacy / App Settings: Disattiva telemetria</div>
+            <div class="check-title">5c. Settings → Account (profilo in basso a sinistra): Disattiva telemetria</div>
             <div class="check-meta">Disabilita l'invio di dati di telemetria / raccolta dati per la privacy del cliente.</div>
           </div>
         </div>
         <div class="guide-item">
           <input type="checkbox" ${chkState('interrupt')} onchange="onGuideCheck('interrupt', this.checked)" />
           <div>
-            <div class="check-title">5d. Settings → Agent / Chat: Invia messaggi subito durante il lavoro (non in coda)</div>
+            <div class="check-title">5d. Settings → Preferences → General: Invia messaggi subito durante il lavoro (Queued messages → Send Immediately)</div>
             <div class="check-meta">Imposta l'invio immediato dei messaggi mentre l'agente sta lavorando, così puoi correggerlo o interromperlo al volo senza accodare i messaggi.</div>
           </div>
         </div>
@@ -852,7 +852,7 @@
           <input type="checkbox" ${chkState('turbo')} onchange="onGuideCheck('turbo', this.checked)" />
           <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
-              <div class="check-title">5e. Settings → Permissions: Attiva modalità Turbo su ENTRAMBI (This Computer / Locale e Remote / Remoto)</div>
+              <div class="check-title">5e. Settings → Agent → Permissions: Attiva modalità Turbo su ENTRAMBI (This Computer / Locale e Remote / Remoto)</div>
               <div class="check-meta"><strong>IMPORTANTISSIMO:</strong> imposta il Permission Preset su <strong>Turbo</strong> sia in <strong>This Computer (Locale)</strong> sia in <strong>Remote (Remoto)</strong> — non basta impostarlo solo in Remoto! Su <em>This Computer</em> la modalità <strong>Turbo</strong> è anche ciò che disattiva la <strong>Terminal Sandbox</strong> (altrimenti la sandbox Windows blocca <code>G:\Il mio Drive</code> in streaming, <code>%APPDATA%</code> e <code>git</code>).</div>
             </div>
             <span class="pill info">Importante</span>
@@ -868,15 +868,15 @@
         <div class="guide-item">
           <input type="checkbox" ${chkState('models')} onchange="onGuideCheck('models', this.checked)" />
           <div>
-            <div class="check-title">5e-ter. Impostazioni Modelli Antigravity: Orchestratore Neon Low &amp; Esecutore Helium Low</div>
-            <div class="check-meta">Imposta i modelli consigliati di Antigravity: <strong>Orchestratore → Neon Low</strong> ed <strong>Esecutore → Helium Low</strong> (miglior equilibrio tra qualità, velocità e consumo).</div>
+            <div class="check-title">5e-ter. Settings → Agent → Models &amp; Usage: Orchestratore Neon Low &amp; Esecutore Helium Low</div>
+            <div class="check-meta">In <strong>Orchestrator Settings</strong> imposta i modelli consigliati di Antigravity: <strong>Orchestratore → Neon Low</strong> ed <strong>Esecutore → Helium Low</strong> (miglior equilibrio tra qualità, velocità e consumo).</div>
           </div>
         </div>
         <div class="guide-item">
           <input type="checkbox" ${chkState('quotaind')} onchange="onGuideCheck('quotaind', this.checked)" />
           <div>
-            <div class="check-title">5e-quater. Settings → Appearance → Advanced: Attiva indicatore quota</div>
-            <div class="check-meta">Mostra sempre l'indicatore della quota disponibile nell'interfaccia di Antigravity (utile per monitorare i consumi in tempo reale).</div>
+            <div class="check-title">5e-quater. Settings → Preferences → Appearance → Advanced Settings: Attiva indicatore quota</div>
+            <div class="check-meta">Attiva <strong>Chat Layout → Context and quota indicator</strong> per mostrare sempre l'indicatore della quota disponibile nell'interfaccia di Antigravity (utile per monitorare i consumi in tempo reale).</div>
           </div>
         </div>
         <div class="guide-item">
@@ -884,7 +884,7 @@
           <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
               <div class="check-title">5f. MCP Browser nativo (chrome-devtools-mcp su ChromeBackOffice :9223)</div>
-              <div class="check-meta">Configurato automaticamente allo Step 4 (o tramite <code>SYS-008 repair</code>). Verifica che risulti attivo in <code>... → MCP Servers</code> (clicca <strong>Refresh</strong> o riavvia Antigravity se era già aperto).</div>
+              <div class="check-meta">Configurato automaticamente allo Step 4 (o tramite <code>SYS-008 repair</code>). Verifica che risulti attivo in <strong>Plugins → Installed → MCP Servers</strong> (clicca <strong>Refresh</strong> o riavvia Antigravity se era già aperto).</div>
             </div>
             <span class="pill ${w.chrome_devtools_mcp ? 'ok' : 'warn'}">${w.chrome_devtools_mcp ? 'Pronto' : 'Esegui Step 4'}</span>
           </div>
@@ -894,7 +894,7 @@
           <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
               <div class="check-title">5g. Attiva il Plugin Back-Office Suite in Antigravity (Sidebar &amp; Centro Notifiche)</div>
-              <div class="check-meta">I plugin locali copiati allo Step 4 partono <strong>disattivati di default</strong> in Antigravity: apri <strong>Plugins Manager / Customizations</strong> e attiva <strong>Back-Office Suite</strong> (attiva <em>Impostazioni Back-Office</em>, <em>Esplora Documenti</em>, <em>Anteprima Documenti</em> e <em>Centro Notifiche</em>). Gli altri plugin (<em>Computer Use</em>, <em>Preventivi Automatici</em>, <em>Scadenze Ordini</em>, <em>Video Studio</em>) sono facoltativi e si possono attivare solo quando servono. Poi clicca <strong>Ricontrolla Impostazioni</strong>.</div>
+              <div class="check-meta">I plugin locali copiati allo Step 4 partono <strong>disattivati di default</strong> in Antigravity: dalla barra laterale sinistra apri <strong>Plugins → Installed</strong> e attiva <strong>Back-Office Suite</strong> (attiva <em>Impostazioni Back-Office</em>, <em>Esplora Documenti</em>, <em>Anteprima Documenti</em> e <em>Centro Notifiche</em>). Gli altri plugin (<em>Computer Use</em>, <em>Preventivi Automatici</em>, <em>Scadenze Ordini</em>, <em>Video Studio</em>) sono facoltativi e si possono attivare solo quando servono. Poi clicca <strong>Ricontrolla Impostazioni</strong>.</div>
             </div>
             <span class="pill ${w.suite_plugins_enabled ? 'ok' : 'warn'}">${w.suite_plugins_enabled ? 'Attivo' : 'Da attivare'}</span>
           </div>
@@ -904,7 +904,7 @@
           <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
               <div class="check-title">5g-bis. Attiva i Plugin Ufficiali Google Workspace (Zero Google Cloud)</div>
-              <div class="check-meta">Se il cliente usa Google: in Antigravity apri <strong>Plugins Manager / Marketplace</strong>, installa e attiva <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong> e <strong>Google Sheets</strong>, poi clicca <em>"Sign in with Google"</em> (nessun progetto GCP e nessuna scadenza a 7 giorni).</div>
+              <div class="check-meta">Se il cliente usa Google: in Antigravity apri <strong>Plugins → Marketplace</strong> (barra laterale sinistra), installa e attiva <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong> e <strong>Google Sheets</strong>, poi clicca <em>"Sign in with Google"</em> (nessun progetto GCP e nessuna scadenza a 7 giorni).</div>
             </div>
             <span class="pill info">Google</span>
           </div>
@@ -1123,8 +1123,8 @@
               &nbsp;&nbsp;• <strong>Google Drive (<code>+ Add Resource → Google Drive</code>) — Facoltativo (solo singole cartelle)</strong>: il selettore Google consente di scegliere solo singole cartelle (non l'intero <em>Il mio Drive</em>). Se il cliente ha 1–2 cartelle principali di lavoro collegale qui; per accedere a <strong>tutto Google Drive</strong> (lettura e scrittura) basta invece il <strong>plugin ufficiale Google Drive</strong> al punto 5.<br/>
               4. <strong>Nome Progetto OBBLIGATORIO — Esattamente <code>Back-Office Remoto</code></strong>: clicca <strong>Next</strong>, inserisci come nome progetto <strong>esattamente</strong> <strong><code>Back-Office Remoto</code></strong> <em>(rispetta maiuscole, trattino e spazio: le automazioni e gli script remoti cercano questo nome esatto)</em> e clicca <strong>Create</strong>.<br/>
               5. <strong>Plugin Google Workspace (incluso Gmail) &amp; Permessi Remote</strong>:<br/>
-              &nbsp;&nbsp;• In <strong>Customizations → Installed / Marketplace</strong> verifica che siano installati e connessi (<em>Signed in with Google</em>) i <strong>5 plugin ufficiali Google Workspace</strong>: <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong>, <strong>Google Sheets</strong> <em>(danno accesso completo a <strong>tutto Google Drive</strong> e a <strong>Gmail via OAuth</strong> anche da remoto/Telegram senza App Password; i plugin locali come Back-Office Suite / Computer Use invece esistono solo su PC Windows e NON vanno cercati in remoto)</em>.<br/>
-              &nbsp;&nbsp;• In <strong>Settings → Permissions</strong> (su Antigravity Web o voce <em>Remote</em> nell'app desktop) verifica che sia attivo <strong>Always proceed (Turbo)</strong>, poi spunta la casella a sinistra.
+              &nbsp;&nbsp;• In <strong>Plugins → Installed / Marketplace</strong> verifica che siano installati e connessi (<em>Signed in with Google</em>) i <strong>5 plugin ufficiali Google Workspace</strong>: <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong>, <strong>Google Sheets</strong> <em>(danno accesso completo a <strong>tutto Google Drive</strong> e a <strong>Gmail via OAuth</strong> anche da remoto/Telegram senza App Password; i plugin locali come Back-Office Suite / Computer Use invece esistono solo su PC Windows e NON vanno cercati in remoto)</em>.<br/>
+              &nbsp;&nbsp;• In <strong>Settings → Agent → Permissions</strong> (su Antigravity Web o voce <em>Remote</em> nell'app desktop) verifica che sia attivo <strong>Always proceed (Turbo)</strong>, poi spunta la casella a sinistra.
             </div>
             <div class="actions-bar" style="margin-top:8px;">
               <span class="btn-pair">
@@ -1144,7 +1144,7 @@
               <span class="pill ${remoteCopiedOk ? 'ok' : 'warn'}">${remoteCopiedOk ? 'Configurato ✓' : 'Da fare'}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
-              1. Apri il progetto <strong><code>Back-Office Remoto</code></strong> appena creato → clicca <strong>Project Settings → Environment → Setup script</strong>.<br/>
+              1. Apri il progetto <strong><code>Back-Office Remoto</code></strong> appena creato → clicca <strong>Settings → Projects → Back-Office Remoto → Environment → Setup script</strong>.<br/>
               2. Clicca <strong>Copia Setup Script negli Appunti</strong> qui sotto (include clone automatico HTTPS dell'Engine pubblico se assente, sblocco sicuro del Vault <code>secrets.enc</code> e pacchetti Python <code>pypdf</code>/<code>openpyxl</code>).<br/>
               3. Incolla (<code>Ctrl+V</code>) nel campo <strong>Setup script</strong>, clicca <strong>Save</strong> e spunta la casella a sinistra.
             </div>

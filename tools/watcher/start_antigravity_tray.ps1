@@ -230,7 +230,7 @@ if ($PostWindowSettleSec -gt 0) {
 
 $runInBgNow = Test-AntigravityRunInBackground
 if (-not $runInBgNow) {
-    Write-TrayLog "AVVISO: Settings -> App Settings -> Run in background non è attivo; finestra lasciata minimizzata."
+    Write-TrayLog "AVVISO: Settings -> Preferences -> General -> Run in background non è attivo; finestra lasciata minimizzata."
     exit 0
 }
 

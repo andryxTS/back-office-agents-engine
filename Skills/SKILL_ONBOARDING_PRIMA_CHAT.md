@@ -34,7 +34,7 @@ python "Procedure/_sistema/SYS-008-completamento-installazione-pc/verify_and_com
   python "Procedure/_sistema/SYS-008-completamento-installazione-pc/verify_and_complete_setup.py" repair --json
   ```
   (aggiungendo `--slug <slug>` se manca il repo utente) e riesegui `audit --json`.
-- **Verifica MCP `chrome-devtools-mcp`**: controlla che `windows.chrome_devtools_mcp` sia `true`. Se è appena stato aggiunto da `repair --json`, ricorda all'utente di cliccare **Refresh** in `... → MCP Servers` (o riavviare Antigravity) per attivare i tool MCP; nella chat corrente usa intanto il fallback Playwright CDP `:9223` senza bloccarti.
+- **Verifica MCP `chrome-devtools-mcp`**: controlla che `windows.chrome_devtools_mcp` sia `true`. Se è appena stato aggiunto da `repair --json`, ricorda all'utente di cliccare **Refresh** in **Plugins → Installed → MCP Servers** (o riavviare Antigravity) per attivare i tool MCP; nella chat corrente usa intanto il fallback Playwright CDP `:9223` senza bloccarti.
 - Conferma all'utente in 1 riga che l'ambiente è pronto e chiedi da quale blocco vuole partire (o procedi in ordine).
 
 ---
@@ -63,7 +63,7 @@ La sincronizzazione locale tramite **Google Drive for Desktop** è fondamentale 
 
 Chiedi se l'utente usa Google Workspace / Gmail / Calendar / Docs / Sheets:
 - **Unico Percorso Standard (Plugin Ufficiali Antigravity — ZERO Google Cloud Console)**:
-  1. Verifica quali plugin ufficiali Google Workspace (`gmail`, `gcalendar`, `gdrive`, `gdocs`, `gsheets`) sono già installati/attivi. Per quelli mancanti, usa `search_marketplace` e mostra direttamente in chat le `<plugin-card>` (oppure guida l'utente nel *Plugins Manager* di Antigravity) così può installarli/attivarli con 1 clic e collegare il proprio account con *"Sign in with Google"* — **nessun progetto Google Cloud**, nessun `client_secret.json` e **nessuna scadenza a 7 giorni** (refresh gestito automaticamente da Antigravity).
+  1. Verifica quali plugin ufficiali Google Workspace (`gmail`, `gcalendar`, `gdrive`, `gdocs`, `gsheets`) sono già installati/attivi. Per quelli mancanti, usa `search_marketplace` e mostra direttamente in chat le `<plugin-card>` (oppure guida l'utente in **Plugins → Marketplace** di Antigravity) così può installarli/attivarli con 1 clic e collegare il proprio account con *"Sign in with Google"* — **nessun progetto Google Cloud**, nessun `client_secret.json` e **nessuna scadenza a 7 giorni** (refresh gestito automaticamente da Antigravity).
   2. **Come funzionano i token**: i plugin ufficiali di Antigravity 2.0 mantengono il token isolato dentro Antigravity (non scrivono `token.json` su disco). Di conseguenza:
      - In chat funzionano subito al 100% (Calendar, Docs, Sheets, Drive, Gmail).
      - I file `.docx` / `.xlsx` / `.pdf` sincronizzati tramite **Google Drive for Desktop (`G:\`, Step 3)** si aprono a 0ms nella Finestra di anteprima (`:3016`) senza alcun token Google.
@@ -131,9 +131,9 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
      - **`+ Add Resource → GitHub`**: alla prima volta clicca **Connect / Authorize GitHub** accedendo con l'**account GitHub del cliente** (Step 8 / Step 6.1 dell'Installer), poi seleziona **solo** `<utente>/back-office-utente-<slug>` *(il picker mostra solo i repo dell'account cliente; il `Setup script` qui sotto clona automaticamente l'Engine pubblico `andryxTS/back-office-agents-engine` in 2–3 secondi)*.
      - **`+ Add Resource → Google Drive` (Facoltativo — solo singole cartelle)**: il picker Google consente di scegliere solo singole cartelle (non l'intero *Il mio Drive*); utile per pinnare 1–2 cartelle di lavoro dedicate. L'accesso completo a **tutto Google Drive** (lettura e scrittura) è garantito dal **plugin ufficiale `Google Drive`** nel Marketplace.
    - Clicca **Next**, assegna **obbligatoriamente e testualmente** il nome **`Back-Office Remoto`** *(rispetta maiuscole, trattino e spazio)* e clicca **Create**.
-   - In **Customizations → Installed / Marketplace** verifica che siano installati e connessi (*Signed in with Google*) i **5 plugin ufficiali Google Workspace** (**Gmail**, **Google Calendar**, **Google Drive**, **Google Docs**, **Google Sheets**): in remoto Gmail opera nativamente via plugin OAuth, mentre i plugin locali della suite (`backoffice-suite`, `computer-use`, ecc.) esistono solo su desktop Windows.
-   - Verifica in **Settings → Permissions** (voce *Remote*) che sia attivo **Always proceed (Turbo)**.
-   - Infine apri **Project Settings → Environment → Setup script** del progetto `Back-Office Remoto`, incolla lo script di boot automatico (clona l'Engine pubblico se assente, sblocca il Vault con `BACKOFFICE_SECRETS_KEY` e installa `pypdf`/`openpyxl`) e clicca **Save**:
+   - In **Plugins → Installed / Marketplace** verifica che siano installati e connessi (*Signed in with Google*) i **5 plugin ufficiali Google Workspace** (**Gmail**, **Google Calendar**, **Google Drive**, **Google Docs**, **Google Sheets**): in remoto Gmail opera nativamente via plugin OAuth, mentre i plugin locali della suite (`backoffice-suite`, `computer-use`, ecc.) esistono solo su desktop Windows.
+   - Verifica in **Settings → Agent → Permissions** (voce *Remote*) che sia attivo **Always proceed (Turbo)**.
+   - Infine apri **Settings → Projects → Back-Office Remoto → Environment → Setup script**, incolla lo script di boot automatico (clona l'Engine pubblico se assente, sblocca il Vault con `BACKOFFICE_SECRETS_KEY` e installa `pypdf`/`openpyxl`) e clicca **Save**:
      ```bash
      LOG="/tmp/backoffice_setup.log"
      echo "ts=$(date -u +%FT%TZ) user=$(whoami) home=$HOME pwd=$PWD" > "$LOG"
@@ -191,7 +191,7 @@ L'Installer GUI crea il repository utente `back-office-utente-<slug>` in locale 
 ---
 
 ## Step 9 — Moduli Opzionali & Extra (Opzionale)
-- **Plugin Opzionali** (`disabled: true` di default): se utili all'utente, guidalo ad abilitare in *Plugins Manager* di Antigravity **`preventivi-auto`** (risposte automatiche a preventivi), **`scadenze-ordini`** (riconciliazione fatture/banca) o **`video-studio`**.
+- **Plugin Opzionali** (`disabled: true` di default): se utili all'utente, guidalo ad abilitare in **Plugins → Installed** di Antigravity **`preventivi-auto`** (risposte automatiche a preventivi), **`scadenze-ordini`** (riconciliazione fatture/banca) o **`video-studio`**.
 - **Cloudflare Mail Bridge**: già coperto allo Step `5k` dell'Installer GUI e allo Step 6 quando si attiva Telegram Remoto (`provision_worker.py --auto-kv`); in assenza di Telegram Remoto serve solo se si vuole accedere a caselle IMAP/SMTP da VM remota.
 
 ---

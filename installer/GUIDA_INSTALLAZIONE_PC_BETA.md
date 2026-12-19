@@ -19,11 +19,11 @@ Questa guida descrive la sequenza esatta per installare **Back-Office Agents Sui
 
 ### Passo 1 — Installa Antigravity 2.0
 1. Installa **Antigravity 2.0 Standalone** sul PC del beta-tester e fai login con il suo account.
-2. In Antigravity apri **Settings -> App Settings** e attiva **Run in background** (serve per l'avvio silenzioso in Tray Icon e il Centro Notifiche).
+2. In Antigravity apri **Settings -> Preferences -> General** e attiva **Run in background** (serve per l'avvio silenzioso in Tray Icon e il Centro Notifiche).
 
 ### Passo 2 — Avvia l'Installer GUI dalla chiavetta
 1. Copia la cartella `BackOffice_Installer\` dalla chiavetta sul Desktop (o in `C:\Users\<utente>\BackOffice\`).
-2. Fai **doppio clic** su `Installa_BackOffice.cmd`: si apre automaticamente la finestra dell'Installer in Microsoft Edge (`--app`) senza finestre nere di terminale.
+2. Fai **doppio clic** su `Installa_BackOffice.cmd`: avvia il server in background (senza `.vbs`) e apre automaticamente la finestra dell'Installer in Microsoft Edge (`--app`) senza finestre di terminale persistenti.
 
 ### Passo 3 — Step 1 GUI: Prerequisiti Windows
 - Controlla i semafori di **Git**, **Python 3.12**, **Node.js LTS**, **AutoHotkey v2**, **Google Chrome**, **Google Drive for Desktop** e **Antigravity 2.0**.
@@ -47,8 +47,8 @@ Questa guida descrive la sequenza esatta per installare **Back-Office Agents Sui
 
 ### Passo 6 — Step 5 e Step 6 GUI: Configura Antigravity -> Prima Chat (`SYS-008` + Onboarding)
 1. Vai allo **Step 5** (`Configura Antigravity`) e completa la checklist guidata:
-   - Login in Antigravity, creazione Progetto sulla cartella `back-office-agents-suite`, aggiunta cartella `back-office-utente-<slug>` (e cartella Google Drive se pronta) in *Project Settings -> Folders*.
-   - **Settings**: attiva **Run in background**, **Keep computer awake**, **Disattiva telemetria**, imposta **invio immediato dei messaggi durante il lavoro (non in coda)** e **IMPORTANTISSIMO: attiva la modalità Turbo fin da subito**.
-   - **MCP & Plugin Google (`5f`–`5h`)**: verifica **MCP `chrome-devtools-mcp`** attivo in `... → MCP Servers` (Refresh o riavvio Antigravity), attiva nel *Plugins Manager* i **plugin ufficiali Google Workspace** (`Gmail`, `Google Calendar`, `Google Drive`, `Google Docs`, `Google Sheets`) con *"Sign in with Google"* e (se usa `@gmail.com`) tieni pronto il telefono per la **Password per le app** (richiede 2FA attiva).
+   - Login in Antigravity, creazione Progetto sulla cartella `back-office-agents-suite`, aggiunta cartella `back-office-utente-<slug>` (e cartella Google Drive se pronta) in *Settings -> Projects -> Folders*.
+   - **Settings**: in **Preferences -> General** attiva **Run in background**, **Keep computer awake** e imposta **Queued messages → Send Immediately**; in **Account** (profilo in basso a sinistra) **Disattiva telemetria**; in **Agent -> Permissions** (**IMPORTANTISSIMO**) attiva la modalità **Turbo** su entrambi (*This Computer / Locale* e *Remote / Remoto*); in **Agent -> Models & Usage** imposta Orchestratore **Neon Low** & Esecutore **Helium Low**; in **Preferences -> Appearance -> Advanced Settings** attiva l'indicatore quota.
+   - **MCP & Plugin Google (`5f`–`5h`)**: verifica **MCP `chrome-devtools-mcp`** attivo in **Plugins → Installed → MCP Servers** (Refresh o riavvio Antigravity), attiva in **Plugins → Marketplace** i **plugin ufficiali Google Workspace** (`Gmail`, `Google Calendar`, `Google Drive`, `Google Docs`, `Google Sheets`) con *"Sign in with Google"* e (se usa `@gmail.com`) tieni pronto il telefono per la **Password per le app** (richiede 2FA attiva).
    - Clicca **Esegui Health Check Completo** per verificare `:3016` e gli stati verdi.
 2. Vai allo **Step 6**, clicca **Copia Prompt Onboarding Prima Chat**, poi **Apri Antigravity** e incolla il prompt nella prima chat: l'agente eseguirà **`SYS-008`** (`verify_and_complete_setup.py audit/repair`, incluso `chrome-devtools-mcp`) e poi gestirà profilo azienda (`SYS-000`), **Google Drive Mirror (`SYS-007`)**, verifica plugin Google, eventuale **Password per le app Gmail** su `ChromeBackOffice :9223` (via MCP `chrome-devtools-mcp` / Playwright CDP, mai `computer-use`), Email/PEC nel Vault, eventuale Telegram e smoke test finale.
