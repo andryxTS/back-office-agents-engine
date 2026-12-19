@@ -78,6 +78,14 @@ DEFAULT_WAIT_POLL_INTERVAL = 0.5
 DEFAULT_COALESCE_MS = 1000
 DEFAULT_HEALTH_STALE_SECONDS = 90.0
 DEFAULT_REQUEUE_STALE_SECONDS = 600.0
+DEFAULT_ACQUIRE_CF_RETRY_DELAYS: tuple[float, ...] = (1.5, 3.0)
+DEFAULT_CF_PROMOTE_BACKOFF_STEPS: tuple[float, ...] = (30.0, 60.0, 120.0)
+_NON_TRANSIENT_CF_ERRORS = frozenset({
+    "email_tool_unavailable",
+    "bridge_not_configured_or_disabled",
+    "bridge_not_configured",
+    "kv_not_configured",
+})
 DEFAULT_TZ = "Europe/Rome"
 
 SHIFT_STATE_FILENAME = "shift_relay_state.json"
@@ -256,6 +264,43 @@ def _cf_kv_put(
         return res if isinstance(res, dict) else {"ok": False, "kv_configured": False, "key": key}
     except Exception as exc:
         return {"ok": False, "kv_configured": False, "key": key, "error": str(exc)}
+
+
+def _is_cf_transient_error(res: dict[str, Any] | None) -> bool:
+    """Return True if a Cloudflare KV response looks like a transient DNS/network/runtime failure."""
+    if not isinstance(res, dict):
+        return True
+    if res.get("ok") and res.get("kv_configured"):
+        return False
+    # Worker reachable and explicitly reported no KV binding configured
+    if res.get("ok") is True and res.get("kv_configured") is False:
+        return False
+    if res.get("configured") is False:
+        return False
+    err_low = str(res.get("error") or "").strip().lower()
+    if err_low in _NON_TRANSIENT_CF_ERRORS:
+        return False
+    return True
+
+
+def _cf_call_with_transient_retry(
+    fn: Any,
+    *,
+    retry_delays: tuple[float, ...] = DEFAULT_ACQUIRE_CF_RETRY_DELAYS,
+) -> tuple[dict[str, Any], int]:
+    """Call a KV wrapper with brief retries on transient DNS/network errors."""
+    res = fn()
+    retries_used = 0
+    for delay in retry_delays:
+        if isinstance(res, dict) and res.get("ok") and res.get("kv_configured"):
+            break
+        if not _is_cf_transient_error(res):
+            break
+        if delay > 0:
+            time.sleep(delay)
+        retries_used += 1
+        res = fn()
+    return (res if isinstance(res, dict) else {"ok": False, "kv_configured": False}), retries_used
 
 
 # ---------------------------------------------------------------------------
@@ -720,6 +765,7 @@ def run_acquire(
     no_start_poller: bool = False,
     no_start_watcher: bool | None = None,
     force_on_timeout: bool = False,
+    cf_retry_delays: tuple[float, ...] = DEFAULT_ACQUIRE_CF_RETRY_DELAYS,
     now_ts: float | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Acquire shift lease (with Cloudflare KV handover), seed offset, and start poller."""
@@ -729,16 +775,21 @@ def run_acquire(
 
     cf_mode = "disabled" if no_cf else "active"
     cf_warning: str | None = None
+    cf_retry_eligible = False
     handoff_requested = False
     waited_seconds = 0.0
     remote_offset: int | None = None
     remote_offset_mgr: int | None = None
 
     if not no_cf:
-        status_res = _cf_presence_status(owner=owner)
+        status_res, _ = _cf_call_with_transient_retry(
+            lambda: _cf_presence_status(owner=owner),
+            retry_delays=cf_retry_delays,
+        )
         if not status_res.get("ok") or not status_res.get("kv_configured"):
             cf_mode = "fallback_timer_only"
             cf_warning = str(status_res.get("error") or "kv_not_configured")
+            cf_retry_eligible = _is_cf_transient_error(status_res)
         else:
             # Check if another shift is currently active
             cur_meta = status_res.get("meta") if isinstance(status_res.get("meta"), dict) else {}
@@ -752,15 +803,21 @@ def run_acquire(
                 )
                 wait_start = time.monotonic()
                 deadline = wait_start + max(0.0, float(acquire_timeout))
+                consecutive_wait_cf_errors = 0
                 while time.monotonic() < deadline:
                     sleep_s = min(max(0.2, float(poll_interval)), max(0.0, deadline - time.monotonic()))
                     if sleep_s > 0:
                         time.sleep(sleep_s)
                     status_res = _cf_presence_status(owner=owner)
                     if not status_res.get("ok") or not status_res.get("kv_configured"):
+                        if _is_cf_transient_error(status_res) and consecutive_wait_cf_errors < 2:
+                            consecutive_wait_cf_errors += 1
+                            continue
                         cf_mode = "fallback_timer_only"
                         cf_warning = str(status_res.get("error") or "kv_lost_during_wait")
+                        cf_retry_eligible = _is_cf_transient_error(status_res)
                         break
+                    consecutive_wait_cf_errors = 0
                     if not status_res.get("active"):
                         break
                 waited_seconds = round(time.monotonic() - wait_start, 2)
@@ -818,10 +875,14 @@ def run_acquire(
             offset=local_off,
             offset_mgr=local_off_mgr,
         )
-        hb_res = _cf_presence_heartbeat(owner=owner, ttl_sec=int(ttl_sec), meta=hb_meta)
+        hb_res, _ = _cf_call_with_transient_retry(
+            lambda: _cf_presence_heartbeat(owner=owner, ttl_sec=int(ttl_sec), meta=hb_meta),
+            retry_delays=cf_retry_delays,
+        )
         if not hb_res.get("ok") or not hb_res.get("kv_configured"):
             cf_mode = "fallback_timer_only"
             cf_warning = str(hb_res.get("error") or "heartbeat_failed")
+            cf_retry_eligible = _is_cf_transient_error(hb_res)
 
     shift_state: dict[str, Any] = {
         "shift_id": shift_id,
@@ -833,9 +894,14 @@ def run_acquire(
         "heartbeat_sec": float(heartbeat_sec),
         "cf_enabled": cf_mode == "active",
         "cf_mode": cf_mode,
+        "cf_retry_eligible": cf_retry_eligible if cf_mode == "fallback_timer_only" else False,
+        "cf_warning": cf_warning,
+        "cf_promote_attempts": 0,
         "released": False,
         "updated_at": time.time(),
     }
+    if cf_mode == "fallback_timer_only" and cf_retry_eligible:
+        shift_state["cf_next_promote_ts"] = started_at + DEFAULT_CF_PROMOTE_BACKOFF_STEPS[0]
     tb._atomic_write_json(_shift_state_path(state_dir), shift_state)
 
     poller_res: dict[str, Any] | None = None
@@ -913,6 +979,7 @@ def run_wait(
     skip_poller_check: bool = False,
     force_unlock: bool = False,
     bot_profile: str = "all",
+    cf_promote_backoff_steps: tuple[float, ...] = DEFAULT_CF_PROMOTE_BACKOFF_STEPS,
 ) -> tuple[int, dict[str, Any]]:
     """Shift-aware disk waiter: drains `events_pending/`, renews KV lease, watches handoff & deadline."""
     shift_state = tb._read_json(_shift_state_path(state_dir), default=None)
@@ -931,7 +998,19 @@ def run_wait(
     ttl_sec = int(shift_state.get("ttl_sec") or DEFAULT_TTL_SEC)
     heartbeat_sec = max(30.0, float(shift_state.get("heartbeat_sec") or DEFAULT_HEARTBEAT_SEC))
     cf_enabled = bool(shift_state.get("cf_enabled", False))
+    cf_mode = str(shift_state.get("cf_mode") or ("active" if cf_enabled else "disabled"))
+    cf_retry_eligible = bool(shift_state.get("cf_retry_eligible", True)) if cf_mode == "fallback_timer_only" else False
+    cf_promote_steps = tuple(max(0.01, float(s)) for s in (cf_promote_backoff_steps or DEFAULT_CF_PROMOTE_BACKOFF_STEPS))
+    cf_promote_attempts = max(0, int(shift_state.get("cf_promote_attempts") or 0))
     started_at = float(shift_state.get("started_at") or 0.0)
+
+    step_now = cf_promote_steps[min(cf_promote_attempts, len(cf_promote_steps) - 1)]
+    persisted_next = shift_state.get("cf_next_promote_ts")
+    if isinstance(persisted_next, (int, float)) and persisted_next > 0:
+        next_cf_promote_wall = min(float(persisted_next), time.time() + step_now)
+    else:
+        now_init = time.time()
+        next_cf_promote_wall = now_init if (now_init - started_at) >= step_now else (started_at + step_now)
 
     if ends_at > 0 and time.time() >= ends_at:
         return 0, {
@@ -1008,6 +1087,107 @@ def run_wait(
                     "shift_id": shift_id,
                     "ts": now_wall,
                 }
+
+            # 2.5 Lazy periodic Cloudflare KV promotion when in fallback_timer_only (0 writes while offline)
+            if not cf_enabled and cf_mode == "fallback_timer_only" and cf_retry_eligible and now_wall >= next_cf_promote_wall:
+                st_res = _cf_presence_status(owner=owner)
+                if not st_res.get("ok") or not st_res.get("kv_configured"):
+                    if not _is_cf_transient_error(st_res):
+                        cf_retry_eligible = False
+                        shift_state["cf_retry_eligible"] = False
+                        shift_state["cf_warning"] = str(st_res.get("error") or "kv_not_configured")
+                        shift_state["updated_at"] = now_wall
+                    else:
+                        cf_promote_attempts += 1
+                        delay = cf_promote_steps[min(cf_promote_attempts - 1, len(cf_promote_steps) - 1)]
+                        next_cf_promote_wall = now_wall + delay
+                        shift_state["cf_promote_attempts"] = cf_promote_attempts
+                        shift_state["cf_next_promote_ts"] = next_cf_promote_wall
+                        shift_state["cf_warning"] = str(st_res.get("error") or "kv_unreachable")
+                        shift_state["updated_at"] = now_wall
+                    try:
+                        tb._atomic_write_json(_shift_state_path(state_dir), shift_state)
+                    except Exception:
+                        pass
+                else:
+                    cur_meta = st_res.get("meta") if isinstance(st_res.get("meta"), dict) else {}
+                    active_sid = str(cur_meta.get("shift_id") or "").strip()
+                    if st_res.get("active") and active_sid and active_sid != shift_id:
+                        # Race condition: another shift took ownership while we were offline.
+                        # Do NOT overwrite KV; exit cleanly to avoid 409 Conflict on Telegram.
+                        shift_state["cf_superseded_by"] = active_sid
+                        shift_state["updated_at"] = time.time()
+                        try:
+                            tb._atomic_write_json(_shift_state_path(state_dir), shift_state)
+                        except Exception:
+                            pass
+                        return 0, {
+                            "event": "shift_end",
+                            "reason": "superseded_by_active_shift",
+                            "active_shift_id": active_sid,
+                            "active_owner_meta": cur_meta,
+                            "shift_id": shift_id,
+                            "ts": time.time(),
+                        }
+
+                    # Free, expired, or already owned by same shift_id -> acquire lease & promote
+                    source_meta = (
+                        st_res.get("last_meta")
+                        if isinstance(st_res.get("last_meta"), dict) and st_res.get("last_meta")
+                        else cur_meta
+                    )
+                    raw_off = source_meta.get("offset")
+                    raw_off_mgr = source_meta.get("offset_mgr")
+                    seed_local_offsets(
+                        data_dir,
+                        remote_offset=raw_off if isinstance(raw_off, int) and raw_off > 0 else None,
+                        remote_offset_mgr=raw_off_mgr if isinstance(raw_off_mgr, int) and raw_off_mgr > 0 else None,
+                    )
+                    local_off, local_off_mgr = read_local_offsets(data_dir)
+                    hb_meta = _build_kv_meta(
+                        shift_id=shift_id,
+                        state="active",
+                        started_at=started_at,
+                        ends_at=ends_at,
+                        offset=local_off,
+                        offset_mgr=local_off_mgr,
+                    )
+                    hb_res = _cf_presence_heartbeat(owner=owner, ttl_sec=ttl_sec, meta=hb_meta)
+                    if hb_res.get("ok") and hb_res.get("kv_configured"):
+                        local_ho = tb.load_session_handover(data_dir)
+                        if not (local_ho.get("messages") or local_ho.get("recent_media")):
+                            _load_handover_from_cf(data_dir, use_cf=True)
+                        else:
+                            _sync_handover_to_cf(data_dir, force=False)
+                        promoted_at = time.time()
+                        shift_state["cf_mode"] = "active"
+                        shift_state["cf_enabled"] = True
+                        shift_state["cf_retry_eligible"] = False
+                        shift_state["cf_promoted_at"] = promoted_at
+                        shift_state["cf_warning"] = None
+                        shift_state["cf_next_promote_ts"] = None
+                        shift_state["updated_at"] = promoted_at
+                        try:
+                            tb._atomic_write_json(_shift_state_path(state_dir), shift_state)
+                        except Exception:
+                            pass
+                        cf_enabled = True
+                        cf_mode = "active"
+                        cf_retry_eligible = False
+                        last_hb_mono = now_mono
+                        last_handoff_check = 0.0
+                    else:
+                        cf_promote_attempts += 1
+                        delay = cf_promote_steps[min(cf_promote_attempts - 1, len(cf_promote_steps) - 1)]
+                        next_cf_promote_wall = now_wall + delay
+                        shift_state["cf_promote_attempts"] = cf_promote_attempts
+                        shift_state["cf_next_promote_ts"] = next_cf_promote_wall
+                        shift_state["cf_warning"] = str(hb_res.get("error") or "heartbeat_failed")
+                        shift_state["updated_at"] = now_wall
+                        try:
+                            tb._atomic_write_json(_shift_state_path(state_dir), shift_state)
+                        except Exception:
+                            pass
 
             # 3. Check Cloudflare KV handoff request (pure KV read)
             if cf_enabled and (now_mono - last_handoff_check) >= eff_handoff_interval:
@@ -1109,23 +1289,59 @@ def run_release(
 
     local_off, local_off_mgr = read_local_offsets(data_dir)
 
+    superseded_by = str(shift_state.get("cf_superseded_by") or "").strip() or (
+        "unknown" if reason == "superseded_by_active_shift" else ""
+    )
+
     tg_ack_res: list[dict[str, Any]] = []
-    if not skip_telegram_ack:
+    if superseded_by:
+        tg_ack_res = [{"skipped": True, "reason": "superseded_by_active_shift"}]
+    elif not skip_telegram_ack:
         tg_ack_res = _ack_telegram_offsets_server_side(data_dir)
 
     cf_context_sync: dict[str, Any] | None = None
     cf_release_res: dict[str, Any] | None = None
     if not no_cf:
-        cf_context_sync = _sync_handover_to_cf(data_dir, force=False)
-        rel_meta = _build_kv_meta(
-            shift_id=shift_id,
-            state="released",
-            reason=reason,
-            offset=local_off,
-            offset_mgr=local_off_mgr,
-            released_at=time.time(),
-        )
-        cf_release_res = _cf_presence_release(owner=eff_owner, meta=rel_meta)
+        if superseded_by:
+            cf_release_res = {
+                "ok": True,
+                "skipped": True,
+                "reason": "superseded_by_active_shift",
+                "active_shift_id": superseded_by,
+            }
+        elif not shift_state.get("cf_enabled") and shift_state.get("cf_mode") == "fallback_timer_only":
+            chk_res = _cf_presence_status(owner=eff_owner)
+            chk_meta = chk_res.get("meta") if isinstance(chk_res.get("meta"), dict) else {}
+            active_sid = str(chk_meta.get("shift_id") or "").strip()
+            if chk_res.get("ok") and chk_res.get("kv_configured") and chk_res.get("active") and active_sid and active_sid != shift_id:
+                cf_release_res = {
+                    "ok": True,
+                    "skipped": True,
+                    "reason": "owned_by_other_shift",
+                    "active_shift_id": active_sid,
+                }
+            else:
+                cf_context_sync = _sync_handover_to_cf(data_dir, force=False)
+                rel_meta = _build_kv_meta(
+                    shift_id=shift_id,
+                    state="released",
+                    reason=reason,
+                    offset=local_off,
+                    offset_mgr=local_off_mgr,
+                    released_at=time.time(),
+                )
+                cf_release_res = _cf_presence_release(owner=eff_owner, meta=rel_meta)
+        else:
+            cf_context_sync = _sync_handover_to_cf(data_dir, force=False)
+            rel_meta = _build_kv_meta(
+                shift_id=shift_id,
+                state="released",
+                reason=reason,
+                offset=local_off,
+                offset_mgr=local_off_mgr,
+                released_at=time.time(),
+            )
+            cf_release_res = _cf_presence_release(owner=eff_owner, meta=rel_meta)
 
     shift_state["released"] = True
     shift_state["released_at"] = time.time()

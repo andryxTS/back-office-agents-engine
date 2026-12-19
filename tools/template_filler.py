@@ -43,6 +43,8 @@ Uso CLI:
   python tools/template_filler.py batch modello.xlsx --records ordini.csv --out-dir preventivi/ --pattern "Prev_{{NUMERO}}.xlsx"
 """
 
+from __future__ import annotations
+
 import os
 import sys
 import re
@@ -67,12 +69,15 @@ try:
     from docx.table import _Row, Table
 except ImportError:
     docx = None
+    _Row = None
+    Table = Any
 
 try:
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Border, Alignment
 except ImportError:
     openpyxl = None
+    Font = PatternFill = Border = Alignment = None
 
 
 # ==============================================================================

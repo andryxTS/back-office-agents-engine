@@ -204,6 +204,55 @@ def _check_chrome_devtools_mcp() -> bool:
         return False
 
 
+def _check_google_oauth() -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "client_secret_present": False,
+        "client_secret_path": "",
+        "gdocs_sheets_token_present": False,
+        "gdocs_sheets_scopes_ok": False,
+        "gdocs_sheets_missing_scopes": [],
+        "gcalendar_token_present": False,
+        "gcp_oauth_complete": False,
+    }
+    try:
+        if str(ENGINE_ROOT) not in sys.path:
+            sys.path.insert(0, str(ENGINE_ROOT))
+        from tools.workspace_paths import resolve_oauth_file  # type: ignore
+
+        cs = resolve_oauth_file("client_secret.json", engine_root=ENGINE_ROOT, for_write=False)
+        cs_ok = cs.is_file() or (ENGINE_ROOT / "client_secret.json").is_file()
+        out["client_secret_present"] = cs_ok
+        out["client_secret_path"] = str(cs)
+
+        req = ("documents", "spreadsheets", "drive")
+        tok = resolve_oauth_file("token.json", engine_root=ENGINE_ROOT, for_write=False)
+        p_docs = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "gdocs" / "token.json"
+        p_sheets = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "gsheets" / "token.json"
+        tok_p = tok if tok.is_file() else (p_docs if p_docs.is_file() else (p_sheets if p_sheets.is_file() else None))
+        if tok_p is not None:
+            out["gdocs_sheets_token_present"] = True
+            try:
+                data = json.loads(tok_p.read_text(encoding="utf-8", errors="replace"))
+                sc = data.get("scopes") or data.get("scope") or []
+                sc_txt = " ".join(str(x) for x in sc) if isinstance(sc, list) else str(sc)
+                missing = [s for s in req if s not in sc_txt]
+                out["gdocs_sheets_missing_scopes"] = missing
+                out["gdocs_sheets_scopes_ok"] = len(missing) == 0
+            except Exception:
+                out["gdocs_sheets_missing_scopes"] = list(req)
+                out["gdocs_sheets_scopes_ok"] = False
+
+        cal = resolve_oauth_file("calendar_token.json", engine_root=ENGINE_ROOT, for_write=False)
+        p_cal = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "gcalendar" / "token.json"
+        out["gcalendar_token_present"] = cal.is_file() or p_cal.is_file()
+        out["gcp_oauth_complete"] = bool(
+            out["client_secret_present"] and out["gdocs_sheets_scopes_ok"] and out["gcalendar_token_present"]
+        )
+    except Exception:
+        pass
+    return out
+
+
 def _check_vault_channels(skip_live_probe: bool = False) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "telegram_bot_configured": False,
@@ -426,6 +475,7 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
                 "sidecar_3016_online": sidecar_online,
             },
             "channels": _check_vault_channels(),
+            "google_oauth": _check_google_oauth(),
         },
         "recommended_commands": recommended_commands,
     }
@@ -555,15 +605,15 @@ def run_repair(base_dir: Path, slug: Optional[str], dry_run: bool) -> Dict[str, 
             if ahk_ps.is_file():
                 _exec("install_ahk_startup", ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ahk_ps)], timeout=30)
 
-        # Avvia subito i demoni AHK (Dock + BackOfficeSuite) se non già attivi, senza attendere il riavvio di Windows
+        # Avvia subito i demoni AHK (Dock + BackOfficeSuite) separatamente se non già attivi, senza attendere il riavvio di Windows
         if not dry_run:
             ps_start_ahk = (
-                "$running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'AutoHotkey*' }); "
-                "if ($running.Count -eq 0) { "
+                "$cmds = @(Get-CimInstance Win32_Process -Filter \"Name LIKE 'AutoHotkey%'\" -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.CommandLine }); "
                 "$sd = [Environment]::GetFolderPath('Startup'); "
-                "foreach ($lnk in @('BackOfficeSuiteAHK.lnk','AntigravityDockAHK.lnk')) { "
-                "$p = Join-Path $sd $lnk; if (Test-Path -LiteralPath $p) { Start-Process -FilePath $p } "
-                "} }"
+                "if (-not ($cmds | Where-Object { $_ -like '*backoffice_daemon.ahk*' })) { "
+                "$p = Join-Path $sd 'BackOfficeSuiteAHK.lnk'; if (Test-Path -LiteralPath $p) { Start-Process -FilePath $p } }; "
+                "if (-not ($cmds | Where-Object { $_ -like '*antigravity_dock.ahk*' })) { "
+                "$p = Join-Path $sd 'AntigravityDockAHK.lnk'; if (Test-Path -LiteralPath $p) { Start-Process -FilePath $p } }"
             )
             _exec("start_ahk_daemons", ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_start_ahk], timeout=20)
 

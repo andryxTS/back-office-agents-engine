@@ -635,6 +635,317 @@ class TestTelegramShiftRelay(unittest.TestCase):
         self.assertEqual(handover["recent_media"][0]["file_id"], "BQAC_DOC_77")
         self.assertEqual(handover["recent_media"][0]["filename"], "Referto_Test.pdf")
 
+    # ------------------------------------------------------------------
+    # 8. DNS/network transient retry, lazy CF promotion & race safety
+    # ------------------------------------------------------------------
+    def test_acquire_retries_transient_dns_then_succeeds_active(self) -> None:
+        dns_err = {
+            "ok": False,
+            "configured": True,
+            "kv_configured": False,
+            "active": False,
+            "error": "Cloudflare Mail Bridge irraggiungibile (presence_status): [Errno -3] Temporary failure in name resolution",
+        }
+        status_seq = [
+            dns_err,
+            dns_err,
+            {"ok": True, "kv_configured": True, "active": False, "last_meta": {"offset": 4200}},
+        ]
+        with (
+            mock.patch.object(tsr, "_cf_presence_status", side_effect=status_seq) as mock_st,
+            mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}) as mock_hb,
+            mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=10.0,
+                no_start_poller=True,
+                cf_retry_delays=(0.0, 0.0),
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(payload["cf_mode"], "active")
+        self.assertEqual(payload["local_offset"], 4200)
+        self.assertEqual(mock_st.call_count, 3)
+        mock_hb.assert_called_once()
+        saved = tb._read_json(tsr._shift_state_path(self.state_dir), default={})
+        self.assertTrue(saved["cf_enabled"])
+        self.assertEqual(saved["cf_mode"], "active")
+
+    def test_acquire_fallback_then_wait_promotes_atomically_to_active(self) -> None:
+        dns_err = {
+            "ok": False,
+            "configured": True,
+            "kv_configured": False,
+            "active": False,
+            "error": "URLError: [Errno -3] Temporary failure in name resolution",
+        }
+        with mock.patch.object(tsr, "_cf_presence_status", return_value=dns_err):
+            rc, acq = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=30.0,
+                no_start_poller=True,
+                cf_retry_delays=(0.0, 0.0),
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(acq["cf_mode"], "fallback_timer_only")
+        saved_fb = tb._read_json(tsr._shift_state_path(self.state_dir), default={})
+        self.assertFalse(saved_fb["cf_enabled"])
+        self.assertTrue(saved_fb["cf_retry_eligible"])
+
+        # Force probe immediately by clearing persisted future ts
+        saved_fb["cf_next_promote_ts"] = time.time() - 1.0
+        tb._atomic_write_json(tsr._shift_state_path(self.state_dir), saved_fb)
+
+        # First probe still fails (0 KV writes), second probe succeeds (lease free),
+        # third call is the immediate handoff_owner check right after promotion.
+        status_calls: list[str] = []
+
+        def fake_status(owner: str = tsr.DEFAULT_OWNER, timeout: int = 5):
+            status_calls.append(owner)
+            if len(status_calls) == 1:
+                return dns_err
+            if owner == tsr.DEFAULT_OWNER:
+                return {"ok": True, "kv_configured": True, "active": False, "last_meta": {"offset": 888}}
+            return {"ok": True, "kv_configured": True, "active": False, "meta": {}}
+
+        remote_ctx = {
+            "messages": [{"ts": 1700000100.0, "dir": "in", "chat_id": "123", "text": "Contesto remoto"}],
+            "recent_media": [],
+            "updated_at": 1700000100.0,
+        }
+        with (
+            mock.patch.object(tsr, "_cf_presence_status", side_effect=fake_status),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}) as mock_hb,
+            mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": True, "value": remote_ctx}) as mock_get,
+        ):
+            rc_w, ev = tsr.run_wait(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                max_wait=0.2,
+                poll_interval=0.02,
+                handoff_check_interval=1.0,
+                skip_poller_check=True,
+                cf_promote_backoff_steps=(0.02, 0.04),
+            )
+
+        self.assertEqual(rc_w, 0)
+        self.assertEqual(ev["event"], "idle")
+        # Exactly 1 heartbeat write (none during the failed first probe)
+        mock_hb.assert_called_once()
+        self.assertEqual(mock_hb.call_args.kwargs["owner"], tsr.DEFAULT_OWNER)
+        self.assertEqual(mock_hb.call_args.kwargs["meta"]["shift_id"], acq["shift_id"])
+        # Handoff check ran immediately after promotion
+        self.assertIn(tsr.DEFAULT_HANDOFF_OWNER, status_calls)
+        # Empty local context was populated from KV
+        mock_get.assert_called_once()
+        ho = tb.load_session_handover(self.data_dir)
+        self.assertEqual(ho["messages"][0]["text"], "Contesto remoto")
+        # Local shift state persisted as active
+        saved_act = tb._read_json(tsr._shift_state_path(self.state_dir), default={})
+        self.assertTrue(saved_act["cf_enabled"])
+        self.assertEqual(saved_act["cf_mode"], "active")
+        self.assertIsNotNone(saved_act.get("cf_promoted_at"))
+        self.assertEqual(tsr.read_local_offsets(self.data_dir)[0], 888)
+
+    def test_wait_promotion_does_not_overwrite_local_context_when_non_empty(self) -> None:
+        tb._atomic_write_json(
+            tsr._shift_state_path(self.state_dir),
+            {
+                "shift_id": "shift_local_ctx",
+                "owner": tsr.DEFAULT_OWNER,
+                "handoff_owner": tsr.DEFAULT_HANDOFF_OWNER,
+                "started_at": time.time() - 60.0,
+                "ends_at": time.time() + 3600.0,
+                "ttl_sec": 600,
+                "heartbeat_sec": 420.0,
+                "cf_enabled": False,
+                "cf_mode": "fallback_timer_only",
+                "cf_retry_eligible": True,
+                "cf_next_promote_ts": time.time() - 1.0,
+                "released": False,
+            },
+        )
+        tb.append_session_handover(
+            self.data_dir,
+            direction="in",
+            chat_id="123",
+            text="Messaggio locale nuovo",
+            ts=1700000500.0,
+        )
+
+        with (
+            mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "meta": {}}),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+            mock.patch.object(tsr, "_cf_kv_get") as mock_get,
+            mock.patch.object(tsr, "_cf_kv_put", return_value={"ok": True, "kv_configured": True}) as mock_put,
+        ):
+            rc_w, ev = tsr.run_wait(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                max_wait=0.1,
+                poll_interval=0.02,
+                skip_poller_check=True,
+                cf_promote_backoff_steps=(0.02,),
+            )
+
+        self.assertEqual(rc_w, 0)
+        self.assertEqual(ev["event"], "idle")
+        mock_get.assert_not_called()
+        mock_put.assert_called_once()
+        ho = tb.load_session_handover(self.data_dir)
+        self.assertEqual(ho["messages"][0]["text"], "Messaggio locale nuovo")
+
+    def test_wait_promotion_race_with_other_active_shift_graceful_stop_and_safe_release(self) -> None:
+        tb._atomic_write_json(
+            tsr._shift_state_path(self.state_dir),
+            {
+                "shift_id": "shift_stale_fb",
+                "owner": tsr.DEFAULT_OWNER,
+                "handoff_owner": tsr.DEFAULT_HANDOFF_OWNER,
+                "started_at": time.time() - 60.0,
+                "ends_at": time.time() + 3600.0,
+                "ttl_sec": 600,
+                "heartbeat_sec": 420.0,
+                "cf_enabled": False,
+                "cf_mode": "fallback_timer_only",
+                "cf_retry_eligible": True,
+                "cf_next_promote_ts": time.time() - 1.0,
+                "released": False,
+            },
+        )
+
+        with (
+            mock.patch.object(
+                tsr,
+                "_cf_presence_status",
+                return_value={
+                    "ok": True,
+                    "kv_configured": True,
+                    "active": True,
+                    "meta": {"shift_id": "shift_other_active", "state": "active"},
+                },
+            ),
+            mock.patch.object(tsr, "_cf_presence_heartbeat") as mock_hb,
+        ):
+            rc_w, ev = tsr.run_wait(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                max_wait=1.0,
+                poll_interval=0.02,
+                skip_poller_check=True,
+                cf_promote_backoff_steps=(0.02,),
+            )
+
+        self.assertEqual(rc_w, 0)
+        self.assertEqual(ev["event"], "shift_end")
+        self.assertEqual(ev["reason"], "superseded_by_active_shift")
+        self.assertEqual(ev["active_shift_id"], "shift_other_active")
+        mock_hb.assert_not_called()
+
+        # Subsequent release must NOT overwrite the other shift's KV lease or send Telegram ACK
+        with (
+            mock.patch.object(tsr, "_run_bridge_subcommand", return_value={"ok": True, "returncode": 0}),
+            mock.patch.object(tsr, "_ack_telegram_offsets_server_side") as mock_ack,
+            mock.patch.object(tsr, "_cf_presence_release") as mock_cf_rel,
+        ):
+            rc_r, rel = tsr.run_release(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                reason="superseded_by_active_shift",
+            )
+
+        self.assertEqual(rc_r, 0)
+        self.assertTrue(rel["released"])
+        self.assertTrue(rel["cf_release"]["skipped"])
+        mock_ack.assert_not_called()
+        mock_cf_rel.assert_not_called()
+
+    def test_pymupdf_prefetch_without_python_docx_no_name_error(self) -> None:
+        import importlib
+        import preventivi_engine
+
+        sys.modules.pop("template_filler", None)
+        with mock.patch.dict(sys.modules, {"docx": None, "docx.table": None, "openpyxl": None, "openpyxl.styles": None}):
+            tf = importlib.import_module("template_filler")
+            self.assertIsNone(tf.docx)
+            self.assertTrue(hasattr(tf, "_process_docx_table"))
+
+        with (
+            mock.patch.dict("os.environ", {"BACKOFFICE_FORCE_PYMUPDF_PREFETCH": "1"}),
+            mock.patch.object(preventivi_engine, "start_pymupdf_background_install", return_value={"ok": True, "status": "already_installed"}),
+        ):
+            res = tb._maybe_prefetch_pymupdf_remote()
+        self.assertEqual(res, {"ok": True, "status": "already_installed"})
+
+    def test_remote_watcher_poll_once_recovers_after_dns_outage(self) -> None:
+        import socket
+        watcher_dir = _TOOLS_DIR / "watcher"
+        if str(watcher_dir) not in sys.path:
+            sys.path.insert(0, str(watcher_dir))
+        import backoffice_watcher as bw
+        import email_tool as et
+
+        user_root = Path(self._tmp.name) / "user_root"
+        (user_root / "config").mkdir(parents=True, exist_ok=True)
+        (user_root / "runtime").mkdir(parents=True, exist_ok=True)
+        state_db = user_root / "runtime" / "watcher_state.sqlite"
+        store = bw.WatcherStateStore(state_db)
+        store.set_cursor("default", "INBOX", "12345", 100)
+
+        dns_exc = OSError(-3, "Temporary failure in name resolution")
+
+        class _FlakyTransport:
+            mode = "worker"
+            last_search_uidvalidity = "12345"
+
+            def __init__(self, fail: bool) -> None:
+                self._fail = fail
+
+            def search(self, folder: str = "INBOX", query: str = "ALL", limit: int = 25):
+                if self._fail:
+                    raise socket.gaierror(-3, "Temporary failure in name resolution")
+                return 0, []
+
+            def fetch_raw(self, uid: str, folder: str = "INBOX", mark_seen: bool = False):
+                return folder, b"", {}
+
+        # Outage phase: presence_status & kv_get fail softly; IMAP search raises without advancing cursor
+        with (
+            mock.patch.object(et, "bridge_presence_status", side_effect=dns_exc),
+            mock.patch.object(et, "bridge_kv_get", side_effect=dns_exc),
+            mock.patch.object(et, "bridge_presence_release", side_effect=dns_exc),
+            mock.patch.object(et, "get_transport", return_value=("default", {}, _FlakyTransport(fail=True))),
+        ):
+            with self.assertRaises(socket.gaierror):
+                bw.poll_once(
+                    user_root=user_root,
+                    state_db=state_db,
+                    dry_run=True,
+                    remote_telegram=True,
+                    bridge_state_dir=self.state_dir,
+                )
+        self.assertEqual(store.get_cursor("default", "INBOX"), ("12345", 100))
+
+        # Recovery phase: DNS returns -> poll_once succeeds cleanly without restart
+        with (
+            mock.patch.object(et, "bridge_presence_status", return_value={"ok": True, "kv_configured": True, "local_pc_active": False}),
+            mock.patch.object(et, "bridge_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
+            mock.patch.object(et, "get_transport", return_value=("default", {}, _FlakyTransport(fail=False))),
+        ):
+            res = bw.poll_once(
+                user_root=user_root,
+                state_db=state_db,
+                dry_run=True,
+                remote_telegram=True,
+                bridge_state_dir=self.state_dir,
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(store.get_cursor("default", "INBOX"), ("12345", 100))
+
 
 if __name__ == "__main__":
     unittest.main()

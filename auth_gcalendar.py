@@ -13,6 +13,7 @@ import urllib.parse
 import http.server
 import threading
 import time
+import webbrowser
 from google_auth_oauthlib.flow import Flow
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
@@ -78,8 +79,8 @@ def get_client_config():
     )
 
 
-# Configurazione client GCP Back-Office Agents (risolta dinamicamente)
-CLIENT_CONFIG = get_client_config()
+# Nota: la configurazione client GCP viene risolta dinamicamente in start_calendar_oauth()
+# così eventuali import del modulo senza client_secret.json non sollevano errori.
 
 
 def get_calendar_credentials_custom():
@@ -172,10 +173,11 @@ class CalendarOAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
 
-def start_calendar_oauth(timeout_sec: int = 300, print_url_only: bool = False):
+def start_calendar_oauth(timeout_sec: int = 300, print_url_only: bool = False, open_browser: bool = False):
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     os.makedirs(os.path.dirname(TOKEN_FILE), exist_ok=True)
-    flow = Flow.from_client_config(CLIENT_CONFIG, scopes=SCOPES, redirect_uri=REDIRECT_URI)
+    client_config = get_client_config()
+    flow = Flow.from_client_config(client_config, scopes=SCOPES, redirect_uri=REDIRECT_URI)
     auth_url, state = flow.authorization_url(access_type='offline', prompt='consent')
 
     state_payload = {
@@ -191,6 +193,12 @@ def start_calendar_oauth(timeout_sec: int = 300, print_url_only: bool = False):
     print(f"AUTH_URL: {auth_url}", flush=True)
     if print_url_only:
         return
+
+    if open_browser:
+        try:
+            webbrowser.open(auth_url)
+        except Exception as e:
+            print(f"OPEN_BROWSER_WARNING: {e}", flush=True)
 
     server = http.server.HTTPServer(('127.0.0.1', PORT), CalendarOAuthCallbackHandler)
     server.flow = flow
@@ -213,6 +221,7 @@ def start_calendar_oauth(timeout_sec: int = 300, print_url_only: bool = False):
 if __name__ == '__main__':
     argv = sys.argv[1:]
     print_only = '--print-url-only' in argv
+    open_br = '--open-browser' in argv
     timeout_val = 300
     if '--timeout' in argv:
         idx = argv.index('--timeout')
@@ -221,4 +230,4 @@ if __name__ == '__main__':
                 timeout_val = int(argv[idx + 1])
             except ValueError:
                 timeout_val = 300
-    start_calendar_oauth(timeout_sec=timeout_val, print_url_only=print_only)
+    start_calendar_oauth(timeout_sec=timeout_val, print_url_only=print_only, open_browser=open_br)

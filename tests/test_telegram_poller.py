@@ -746,5 +746,104 @@ class TestMultiBotPollerAndAcl(unittest.TestCase):
                 _close_poller_logger(state_dir)
 
 
+class TestTransientNetworkBackoffAndRecovery(unittest.TestCase):
+    """Test fast 15s backoff cap on DNS/network errors and explicit recovery tracking."""
+
+    def test_dns_network_error_uses_fast_backoff_cap_15s_and_tracks_recovery(self) -> None:
+        import socket
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            data_dir = Path(tmp) / "data"
+            token = "555555:TOKEN_DNS_TEST"
+            args = _make_poller_args(state_dir, data_dir, once=False)
+
+            call_count = 0
+            sleep_calls: list[float] = []
+            degraded_snapshot: dict | None = None
+
+            def fake_api(_tok, _method, _params, timeout=35):
+                nonlocal call_count
+                call_count += 1
+                if call_count <= 6:
+                    raise urllib.error.URLError(socket.gaierror(-3, "Temporary failure in name resolution"))
+                return {"ok": True, "result": []}
+
+            def fake_sleep(seconds: float, _stop_event, _health, _interval) -> None:
+                nonlocal degraded_snapshot
+                sleep_calls.append(seconds)
+                if len(sleep_calls) == 6:
+                    degraded_snapshot = tb._read_json(state_dir / "poller_health.json")
+
+            orig_record_ok = tp.PollerHealthTracker.record_poll_ok
+
+            def spy_record_ok(self_tracker, updates_count: int = 0, offset=None):
+                rec = orig_record_ok(self_tracker, updates_count=updates_count, offset=offset)
+                # Terminate loop right after logging recovery
+                raise KeyboardInterrupt()
+
+            try:
+                with (
+                    mock.patch.object(tp, "resolve_bot_token", return_value=token),
+                    mock.patch.object(tb, "telegram_api_call", side_effect=fake_api),
+                    mock.patch.object(tp, "_interruptible_sleep", side_effect=fake_sleep),
+                    mock.patch.object(tp.PollerHealthTracker, "record_poll_ok", spy_record_ok),
+                ):
+                    rc = tp.run_poller(args)
+                self.assertEqual(rc, 0)
+
+                self.assertEqual(sleep_calls, [2.0, 4.0, 8.0, 12.0, 15.0, 15.0])
+                self.assertIsNotNone(degraded_snapshot)
+                self.assertEqual(degraded_snapshot["status"], "running")
+                self.assertEqual(degraded_snapshot["network_status"], "degraded")
+                self.assertIsNotNone(degraded_snapshot["network_down_since_ts"])
+                self.assertEqual(degraded_snapshot["consecutive_errors"], 6)
+
+                final_health = tb._read_json(state_dir / "poller_health.json")
+                self.assertEqual(final_health["network_status"], "online")
+                self.assertIsNone(final_health["network_down_since_ts"])
+                self.assertIsNotNone(final_health["network_recovered_ts"])
+                self.assertEqual(final_health["last_recovery_error_count"], 6)
+                self.assertIsNone(final_health["last_error"])
+                self.assertIn("Temporary failure in name resolution", final_health["last_recovered_error"])
+            finally:
+                _close_poller_logger(state_dir)
+
+    def test_http_500_keeps_conservative_60s_backoff_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            data_dir = Path(tmp) / "data"
+            token = "555555:TOKEN_500_TEST"
+            args = _make_poller_args(state_dir, data_dir, once=False)
+
+            sleep_calls: list[float] = []
+
+            def fake_api(_tok, _method, _params, timeout=35):
+                raise urllib.error.HTTPError(
+                    f"https://api.telegram.org/bot{token}/getUpdates",
+                    500,
+                    "Internal Server Error",
+                    {},
+                    io.BytesIO(b'{"ok": false, "description": "Internal error"}'),
+                )
+
+            def fake_sleep(seconds: float, stop_event, _health, _interval) -> None:
+                sleep_calls.append(seconds)
+                if len(sleep_calls) >= 6:
+                    stop_event.set()
+
+            try:
+                with (
+                    mock.patch.object(tp, "resolve_bot_token", return_value=token),
+                    mock.patch.object(tb, "telegram_api_call", side_effect=fake_api),
+                    mock.patch.object(tp, "_interruptible_sleep", side_effect=fake_sleep),
+                ):
+                    rc = tp.run_poller(args)
+                self.assertEqual(rc, 0)
+                self.assertEqual(sleep_calls, [2.0, 4.0, 8.0, 16.0, 30.0, 60.0])
+            finally:
+                _close_poller_logger(state_dir)
+
+
 if __name__ == "__main__":
     unittest.main()

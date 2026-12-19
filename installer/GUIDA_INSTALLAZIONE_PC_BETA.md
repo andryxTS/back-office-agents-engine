@@ -15,7 +15,10 @@ Questa guida descrive la sequenza esatta per installare **Back-Office Agents Sui
 
 ---
 
-## B. Installazione su ogni PC Beta-Tester (6 passi fisici)
+## B. Installazione su ogni PC Beta-Tester (8 passi: Step 0 → Step 7)
+
+### Step 0 — Panoramica & Consenso Cliente (Prima di Iniziare)
+- Appena si apre l'Installer GUI (`Installa_BackOffice.cmd`), leggi insieme al cliente la schermata **0. Panoramica & Account**: riepiloga gli account/servizi che verranno creati o attivati a suo nome (**Progetto Google Cloud "In Produzione"**, **GitHub**, **Cloudflare**, eventuale **Bot Telegram**, **2FA/App Password Gmail** e **chiave Vault `secrets.key`**), i canali collegati in automatico e la differenza tra permessi tecnici R/W e modalità operativa ***Safe Drafts***.
 
 ### Passo 1 — Installa Antigravity 2.0
 1. Installa **Antigravity 2.0 Standalone** sul PC del beta-tester e fai login con il suo account.
@@ -30,25 +33,25 @@ Questa guida descrive la sequenza esatta per installare **Back-Office Agents Sui
 - Clicca il pulsante unico **Installa Tutti i Prerequisiti Mancanti** (oppure i singoli bottoni **Installa** su ogni voce gialla *"Da configurare"*).
 - Apri **Google Drive for Desktop** e fai login con l'account Google del beta-tester (così le cartelle sincronizzate saranno subito pronte per `SYS-007` nella prima chat). Al termine clicca **Aggiorna Stato**: tutti i prerequisiti diventano verdi.
 
-### Passo 4 — Step 2 GUI: Chiave SSH (Deploy Key RO) + Test SSH + Clone Engine + Repo Utente
-1. Clicca **Genera & Copia Chiave SSH Engine (RO)**: l'installer genera `~/.ssh/backoffice_engine_readonly_ed25519`, configura `~/.ssh/config` (`Host github-backoffice-engine`, con percorso quotato anche in presenza di spazi nel nome utente) e copia la chiave pubblica negli appunti.
-2. Aggiungi la chiave pubblica come **Deploy Key Read-Only** su GitHub (dal tuo account Manutentore, anche dal telefono o cliccando **Apri GitHub Deploy Keys**):
-   - URL: `https://github.com/andryxTS/back-office-agents-suite/settings/keys`
-   - Clicca **Add deploy key** -> Titolo es. `Beta-Mario` -> incolla la chiave -> **lascia DESELEZIONATO** *"Allow write access"* -> **Add key**.
-3. Clicca **Testa Connessione SSH** per verificare subito che GitHub accetti la chiave prima del clone.
-4. Inserisci lo **Slug Azienda / Utente** dell'amico (es. `mario`, minuscolo senza spazi).
-5. Verifica che *URL Repo Engine* sia `git@github-backoffice-engine:andryxTS/back-office-agents-suite.git` e *Branch Engine* sia `release`, quindi clicca **Clona Engine / Crea Repo Utente & Percorsi** (i log scorrono in tempo reale in modalità asincrona, senza blocchi né errori `Failed to fetch`).
+### Passo 4 — Step 2 GUI: Repository Engine Pubblico (HTTPS) + Repo Utente
+1. Inserisci lo **Slug Azienda / Utente** del cliente (es. `mario`, minuscolo senza spazi).
+2. Verifica che *URL Repo Engine* sia `https://github.com/andryxTS/back-office-agents-engine.git` e *Branch Engine* sia `release` (nessuna chiave SSH richiesta per l'Engine pubblico; la sezione Deploy Key SSH è solo sotto *"Opzioni avanzate"*).
+3. Clicca **Clona Engine / Crea Repo Utente & Percorsi** (i log scorrono in tempo reale in modalità asincrona).
 
 ### Passo 5 — Step 3 e Step 4 GUI: Dipendenze & Integrazioni Windows
 1. Vai allo **Step 3** e clicca **Installa Dipendenze, Playwright & Modello Memoria** (installa `requirements.txt` con `--prefer-binary`, pre-scarica il modello ONNX della memoria, installa Playwright JS per `ChromeBackOffice :9223` e compila/verifica Computer Use; i log scorrono in diretta).
 2. Vai allo **Step 4** e clicca:
-   - **Configura Integrazioni Windows** (regole globali, **MCP `chrome-devtools-mcp` su `:9223`**, servizio anteprima documenti `:3016` con verifica online automatica, AHK Dock & Startup, Tray Autostart, Menu Contestuale Win11 / "Invia a").
+   - **Configura Integrazioni Windows** (regole globali, **MCP `chrome-devtools-mcp` su `:9223`**, sync plugin e cutover eventuali sidecar legacy duplicati, servizio anteprima documenti `:3016` con verifica online automatica, AHK Dock & Startup, Tray Autostart, Menu Contestuale Win11 / "Invia a").
    - **Attiva Auto-Update Engine (Solo PC Cliente)** (registra il task giornaliero di aggiornamento silente sul branch `release`).
 
-### Passo 6 — Step 5 e Step 6 GUI: Configura Antigravity -> Prima Chat (`SYS-008` + Onboarding)
+### Passo 6 — Step 5 e Step 6 GUI: Configura Antigravity, GCP OAuth & Backup GitHub/Remoto
 1. Vai allo **Step 5** (`Configura Antigravity`) e completa la checklist guidata:
    - Login in Antigravity, creazione Progetto sulla cartella `back-office-agents-suite`, aggiunta cartella `back-office-utente-<slug>` (e cartella Google Drive se pronta) in *Settings -> Projects -> Folders*.
    - **Settings**: in **Preferences -> General** attiva **Run in background**, **Keep computer awake** e imposta **Queued messages → Send Immediately**; in **Account** (profilo in basso a sinistra) **Disattiva telemetria**; in **Agent -> Permissions** (**IMPORTANTISSIMO**) attiva la modalità **Turbo** su entrambi (*This Computer / Locale* e *Remote / Remoto*); in **Agent -> Models & Usage** imposta Orchestratore **Neon Low** & Esecutore **Helium Low**; in **Preferences -> Appearance -> Advanced Settings** attiva l'indicatore quota.
-   - **MCP & Plugin Google (`5f`–`5h`)**: verifica **MCP `chrome-devtools-mcp`** attivo in **Plugins → Installed → MCP Servers** (Refresh o riavvio Antigravity), attiva in **Plugins → Marketplace** i **plugin ufficiali Google Workspace** (`Gmail`, `Google Calendar`, `Google Drive`, `Google Docs`, `Google Sheets`) con *"Sign in with Google"* e (se usa `@gmail.com`) tieni pronto il telefono per la **Password per le app** (richiede 2FA attiva).
+   - **MCP, Plugin & GCP (`5f`–`5g-ter`)**: verifica **MCP `chrome-devtools-mcp`** attivo, attiva il plugin **Back-Office Suite** (`5g`) e i **5 plugin ufficiali Google Workspace** (`5g-bis`). Nella sezione **`5g-ter` (OBBLIGATORIA)** crea il progetto Google Cloud con app pubblicata **"In Produzione"** (token permanente a vita), salva `client_secret.json` e autorizza sia **Anteprime Docs/Sheets/Drive** (`auth_gdocs.py`) sia **Sensore Calendario Watcher** (`auth_gcalendar.py`) — oppure lascia completare automaticamente all'agente in Prima Chat.
+   - **Canali opzionali (`5h`–`5k`)**: eventuale Password per le app Gmail (`5h`), QR WhatsApp/Telegram Web (`5i`), Bot Telegram (`5j`) e Ponte Cloudflare Mail Bridge + KV (`5k`, obbligatorio se usa Telegram Remoto).
    - Clicca **Esegui Health Check Completo** per verificare `:3016` e gli stati verdi.
-2. Vai allo **Step 6**, clicca **Copia Prompt Onboarding Prima Chat**, poi **Apri Antigravity** e incolla il prompt nella prima chat: l'agente eseguirà **`SYS-008`** (`verify_and_complete_setup.py audit/repair`, incluso `chrome-devtools-mcp`) e poi gestirà profilo azienda (`SYS-000`), **Google Drive Mirror (`SYS-007`)**, verifica plugin Google, eventuale **Password per le app Gmail** su `ChromeBackOffice :9223` (via MCP `chrome-devtools-mcp` / Playwright CDP, mai `computer-use`), Email/PEC nel Vault, eventuale Telegram e smoke test finale.
+2. Vai allo **Step 6** (`Backup GitHub & Remoto`): crea il repo privato su GitHub del cliente (`6.1–6.2`), genera e incolla la Deploy Key RW (`6.3`), esegui primo push + Auto-Sync 3h (`6.4`), crea il progetto **`Back-Office Remoto`** su `antigravity.google.com` (`6.5`), incolla il **Setup Script** (`6.6`) e, se usa Bot Telegram, crea le **4 Automazioni della Staffetta** (`6.7`).
+
+### Passo 7 — Step 7 GUI: Prima Chat (`SYS-008` + Onboarding)
+- Vai allo **Step 7**, verifica il cruscotto finale, clicca **Copia Prompt Onboarding Prima Chat**, poi **Apri Antigravity** e incolla il prompt nella prima chat: l'agente eseguirà **`SYS-008`** (`verify_and_complete_setup.py audit/repair`, incluso `chrome-devtools-mcp` e verifica `checks.google_oauth`) e completerà profilo azienda (`SYS-000`), **Google Drive Mirror (`SYS-007`)**, eventuale Playbook **GCP "In Produzione"** (`auth_gdocs.py` + `auth_gcalendar.py`), Email/PEC nel Vault, Telegram e smoke test finale.

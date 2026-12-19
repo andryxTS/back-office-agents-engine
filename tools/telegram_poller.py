@@ -57,6 +57,7 @@ DEFAULT_POLLER_POLL_TIMEOUT = 30
 DEFAULT_HEALTH_INTERVAL = 30.0
 ASSET_CLEANUP_INTERVAL_SECONDS = 3600.0
 BACKOFF_STEPS = (2.0, 4.0, 8.0, 16.0, 30.0, 60.0)
+TRANSIENT_NET_BACKOFF_STEPS = (2.0, 4.0, 8.0, 12.0, 15.0)
 CONFLICT_409_BACKOFF_STEPS = (30.0, 45.0, 60.0)
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
@@ -412,6 +413,12 @@ class PollerHealthTracker:
             "consecutive_errors": 0,
             "conflict_409_count": 0,
             "timeout_error_since_ts": None,
+            "network_status": "unknown",
+            "network_down_since_ts": None,
+            "network_recovered_ts": None,
+            "last_recovery_downtime_sec": None,
+            "last_recovery_error_count": 0,
+            "last_recovered_error": None,
             "updates_processed": 0,
             "offset": initial_offset,
             "bots": {},
@@ -432,10 +439,34 @@ class PollerHealthTracker:
         updates_count: int = 0,
         offset: int | None = None,
         bot_role: str | None = None,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         now = time.time()
+        recovery_info: dict[str, Any] | None = None
         with self._lock:
+            prev_consecutive = int(self._state.get("consecutive_errors", 0))
+            if prev_consecutive > 0:
+                down_since = (
+                    self._state.get("network_down_since_ts")
+                    or self._state.get("timeout_error_since_ts")
+                    or self._state.get("last_error_ts")
+                    or now
+                )
+                downtime_sec = round(max(0.0, now - float(down_since)), 1)
+                prev_err = self._state.get("last_error")
+                self._state["network_recovered_ts"] = now
+                self._state["last_recovery_downtime_sec"] = downtime_sec
+                self._state["last_recovery_error_count"] = prev_consecutive
+                self._state["last_recovered_error"] = prev_err
+                self._state["last_error"] = None
+                recovery_info = {
+                    "recovered_ts": now,
+                    "downtime_sec": downtime_sec,
+                    "error_count": prev_consecutive,
+                    "last_error": prev_err,
+                }
             self._state["status"] = "running"
+            self._state["network_status"] = "online"
+            self._state["network_down_since_ts"] = None
             self._state["last_poll_ok_ts"] = now
             self._state["last_heartbeat_ts"] = now
             self._state["consecutive_errors"] = 0
@@ -448,6 +479,10 @@ class PollerHealthTracker:
                 bots_map = self._state.setdefault("bots", {})
                 b_entry = bots_map.setdefault(bot_role, {"updates_processed": 0})
                 b_entry["last_poll_ok_ts"] = now
+                b_entry["network_status"] = "online"
+                if prev_consecutive > 0:
+                    b_entry["last_error"] = None
+                    b_entry["network_recovered_ts"] = now
                 if updates_count:
                     b_entry["updates_processed"] = int(b_entry.get("updates_processed", 0)) + updates_count
                 if offset is not None:
@@ -457,12 +492,14 @@ class PollerHealthTracker:
             atomic_write_json(self.health_path, snapshot)
         except Exception:
             pass
+        return recovery_info
 
     def record_error(
         self,
         error_msg: str,
         is_409: bool = False,
         is_timeout: bool = False,
+        is_network: bool = False,
         bot_role: str | None = None,
     ) -> int:
         now = time.time()
@@ -476,11 +513,17 @@ class PollerHealthTracker:
                 self._state["conflict_409_count"] = int(self._state.get("conflict_409_count", 0)) + 1
             if is_timeout and self._state.get("timeout_error_since_ts") is None:
                 self._state["timeout_error_since_ts"] = now
+            if is_network or is_timeout:
+                self._state["network_status"] = "degraded"
+                if self._state.get("network_down_since_ts") is None:
+                    self._state["network_down_since_ts"] = now
             if bot_role:
                 bots_map = self._state.setdefault("bots", {})
                 b_entry = bots_map.setdefault(bot_role, {"updates_processed": 0})
                 b_entry["last_error"] = safe_err
                 b_entry["last_error_ts"] = now
+                if is_network or is_timeout:
+                    b_entry["network_status"] = "degraded"
             consecutive = int(self._state["consecutive_errors"])
             snapshot = dict(self._state)
         try:
@@ -738,6 +781,31 @@ def _is_timeout_exception(exc: BaseException) -> bool:
     return "timed out" in str(exc).lower()
 
 
+_TRANSIENT_NET_MARKERS = (
+    "temporary failure in name resolution",
+    "name or service not known",
+    "nodename nor servname",
+    "getaddrinfo failed",
+    "network is unreachable",
+    "connection reset",
+    "connection refused",
+    "remote end closed",
+    "timed out",
+)
+_TRANSIENT_NET_ERRNOS = frozenset({-3, -2, 101, 110, 111, 113})
+
+
+def _is_transient_network_exception(exc: BaseException) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    if isinstance(exc, (socket.gaierror, socket.timeout, TimeoutError, ConnectionError, urllib.error.URLError)):
+        return True
+    if isinstance(exc, OSError) and exc.errno in _TRANSIENT_NET_ERRNOS:
+        return True
+    msg_low = str(exc).lower()
+    return any(m in msg_low for m in _TRANSIENT_NET_MARKERS)
+
+
 def _interruptible_sleep(seconds: float, stop_event: threading.Event, health: PollerHealthTracker, health_interval: float) -> None:
     """Sleep for `seconds` while waking on `stop_event` and keeping health fresh."""
     deadline = time.monotonic() + max(seconds, 0.0)
@@ -829,14 +897,22 @@ def _poll_worker_loop(
                 if new_offset is not None:
                     offset = new_offset
                 if single_bot:
-                    health.record_poll_ok(updates_count=written, offset=offset)
+                    rec = health.record_poll_ok(updates_count=written, offset=offset)
                 else:
-                    health.record_poll_ok(updates_count=written, offset=offset, bot_role=bot_role)
+                    rec = health.record_poll_ok(updates_count=written, offset=offset, bot_role=bot_role)
             else:
                 if single_bot:
-                    health.record_poll_ok(updates_count=0, offset=offset)
+                    rec = health.record_poll_ok(updates_count=0, offset=offset)
                 else:
-                    health.record_poll_ok(updates_count=0, offset=offset, bot_role=bot_role)
+                    rec = health.record_poll_ok(updates_count=0, offset=offset, bot_role=bot_role)
+            if isinstance(rec, dict):
+                logger.info(
+                    "[%s] Network/polling RECOVERED after %d consecutive error(s) (downtime=%.1fs, prev_error=%s)",
+                    bot_role,
+                    rec["error_count"],
+                    rec["downtime_sec"],
+                    rec["last_error"],
+                )
 
         except urllib.error.HTTPError as exc:
             raw_body, parsed_body = _parse_http_error_body(exc)
@@ -912,18 +988,22 @@ def _poll_worker_loop(
             if stop_event.is_set():
                 break
             is_timeout = _is_timeout_exception(exc)
+            is_network = _is_transient_network_exception(exc)
             err_text = f"{type(exc).__name__}: {exc}"
             consecutive = health.record_error(
                 err_text,
                 is_timeout=is_timeout,
+                is_network=is_network,
                 bot_role=bot_role if not single_bot else None,
             )
-            delay = BACKOFF_STEPS[min(consecutive - 1, len(BACKOFF_STEPS) - 1)]
+            steps = TRANSIENT_NET_BACKOFF_STEPS if (is_network or is_timeout) else BACKOFF_STEPS
+            delay = steps[min(consecutive - 1, len(steps) - 1)]
             logger.warning(
-                "[%s] Poll error (consecutive=%d, timeout=%s): %s — backing off %.1fs",
+                "[%s] Poll error (consecutive=%d, timeout=%s, network=%s): %s — backing off %.1fs",
                 bot_role,
                 consecutive,
                 is_timeout,
+                is_network,
                 mask_token_text(err_text, token),
                 delay,
             )

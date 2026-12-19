@@ -275,25 +275,28 @@
   <aside>
     <div class="brand">Back-Office Agents</div>
     <div id="dryBadge" class="badge-dry">MODALITA' DRY-RUN / DIAGNOSTICA</div>
-    <button class="nav-item active" onclick="showStep(1)">
+    <button class="nav-item active" data-step="0" onclick="showStep(0)">
+      <span>0. Panoramica &amp; Account</span><span id="dot0" class="dot"></span>
+    </button>
+    <button class="nav-item" data-step="1" onclick="showStep(1)">
       <span>1. Prerequisiti &amp; Antigravity</span><span id="dot1" class="dot"></span>
     </button>
-    <button class="nav-item" onclick="showStep(2)">
+    <button class="nav-item" data-step="2" onclick="showStep(2)">
       <span>2. Repository &amp; Profilo</span><span id="dot2" class="dot"></span>
     </button>
-    <button class="nav-item" onclick="showStep(3)">
+    <button class="nav-item" data-step="3" onclick="showStep(3)">
       <span>3. Dipendenze &amp; Build</span><span id="dot3" class="dot"></span>
     </button>
-    <button class="nav-item" onclick="showStep(4)">
+    <button class="nav-item" data-step="4" onclick="showStep(4)">
       <span>4. Integrazioni Windows</span><span id="dot4" class="dot"></span>
     </button>
-    <button class="nav-item" onclick="showStep(5)">
+    <button class="nav-item" data-step="5" onclick="showStep(5)">
       <span>5. Configura Antigravity</span><span id="dot5" class="dot"></span>
     </button>
-    <button class="nav-item" onclick="showStep(6)">
+    <button class="nav-item" data-step="6" onclick="showStep(6)">
       <span>6. Backup GitHub &amp; Remoto</span><span id="dot6" class="dot"></span>
     </button>
-    <button class="nav-item" onclick="showStep(7)">
+    <button class="nav-item" data-step="7" onclick="showStep(7)">
       <span>7. Prima Chat &amp; Onboarding</span><span id="dot7" class="dot"></span>
     </button>
     <div class="sidebar-footer">
@@ -305,12 +308,112 @@
   <main>
     <div class="header-row">
       <div>
-        <h1 id="stepTitle">1. Prerequisiti Windows</h1>
-        <p id="stepSub" class="subtitle">Verifica automatica dei componenti di base necessari su Windows 10/11.</p>
+        <h1 id="stepTitle">0. Panoramica &amp; Account</h1>
+        <p id="stepSub" class="subtitle">Cosa verrà creato a nome del cliente, a quali canali si connette la suite e come funzionano i permessi di sicurezza.</p>
       </div>
     </div>
 
-    <section id="step1" class="step-panel active">
+    <section id="step0" class="step-panel active" data-step="0">
+      <div class="callout">
+        <strong>Promemoria da condividere con il cliente prima di avviare l'installazione:</strong><br/>
+        Ecco esattamente quali account e servizi verranno creati o attivati a suo nome (oltre all'account Google già usato per Antigravity), a quali canali la suite si collegherà in automatico e come funzionano i permessi di lettura/scrittura e le protezioni <em>Safe Drafts</em>.
+      </div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <div class="check-title" style="font-size:15px;margin-bottom:8px;">1. Account e servizi da creare o attivare a nome del cliente</div>
+        <div class="check-meta" style="margin-bottom:10px;">Oltre all'account Google già esistente (con piano abilitato al Remote es. <strong>Google AI Pro / Ultra</strong> se usa l'assistente da remoto/Telegram):</div>
+        <div class="check-row">
+          <div>
+            <div class="check-title">Progetto Google Cloud (GCP — gratuito, App OAuth &ldquo;In Produzione&rdquo;)</div>
+            <div class="check-meta">Abilita in modo <strong>permanente a vita</strong> (zero scadenza a 7 giorni): 1) le <strong>anteprime live di Google Docs &amp; Google Sheets</strong> nella Finestra di anteprima (<code>:3016</code>); 2) il <strong>Sensore Calendario del Watcher</strong> (Modalità Non Disturbare durante le riunioni, briefing pre-riunione, avvisi conflitti orari, attività taggate <code>[AI]</code>/<code>#ai</code> a 0 token).</div>
+          </div>
+          <span class="pill err">Obbligatorio</span>
+        </div>
+        <div class="check-row">
+          <div>
+            <div class="check-title">Account GitHub gratuito</div>
+            <div class="check-meta">Registrabile con <em>Continue with Google</em>. Ospita il repository <strong>privato</strong> del cliente (<code>back-office-utente-&lt;slug&gt;</code>) con profilo, archivi, procedure, memoria e Vault cifrato (<code>secrets.enc</code>) + Deploy Key SSH RW dedicata al PC.</div>
+          </div>
+          <span class="pill err">Obbligatorio</span>
+        </div>
+        <div class="check-row">
+          <div>
+            <div class="check-title">Account Cloudflare gratuito</div>
+            <div class="check-meta">Registrabile con <em>Continue with Google</em> (€0/mese, zero carta di credito). Ospita il Worker Mail Bridge e il KV (<code>BRIDGE_STATE_KV</code>) per il coordinamento PC locale ↔ VM remota (zero notifiche doppie su Telegram). <em>(In alternativa, in Fase 1 sul tenant dell'Agevolatore con esplicitazione GDPR/DPA.)</em></div>
+          </div>
+          <span class="pill warn">Remoto / Telegram</span>
+        </div>
+        <div class="check-row">
+          <div>
+            <div class="check-title">Bot Telegram dedicato (via <code>@BotFather</code>)</div>
+            <div class="check-meta">Intestato all'account Telegram del cliente, con whitelist utente e <strong>4 Automazioni Remote</strong> (<code>08:00 / 12:00 / 16:00 / 20:00</code>).</div>
+          </div>
+          <span class="pill info">Opz. Mobile</span>
+        </div>
+        <div class="check-row">
+          <div>
+            <div class="check-title">Verifica in 2 passaggi Google (2FA) + Password per le app Gmail (16 caratteri)</div>
+            <div class="check-meta">Necessaria se il cliente usa una casella <code>@gmail.com</code> per l'Email Watcher in background a 0 token via IMAP (nessuna scadenza).</div>
+          </div>
+          <span class="pill info">Se usa @gmail.com</span>
+        </div>
+        <div class="check-row">
+          <div>
+            <div class="check-title">Chiave di cifratura del Vault (<code>secrets.key</code>)</div>
+            <div class="check-meta">Chiave AES-256 generata localmente per cifrare tutte le password/token in <code>secrets.enc</code>. Resta solo sul PC del cliente e nello Setup Script di Antigravity Remote (mai committata in chiaro su GitHub).</div>
+          </div>
+          <span class="pill ok">Automatica</span>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <div class="check-title" style="font-size:15px;margin-bottom:8px;">2. Componenti e canali a cui la suite si collega in automatico</div>
+        <div class="check-row">
+          <div>
+            <div class="check-title">Comuni a quasi tutti gli utenti</div>
+            <div class="check-meta" style="line-height:1.6;margin-top:3px;">
+              • <strong>Google Workspace</strong>: Gmail, Google Drive (+ <em>Google Drive for Desktop</em> su <code>G:\</code>), Docs, Sheets, Slides, Calendar.<br/>
+              • <strong>Email aziendali &amp; PEC</strong>: provider standard IMAP/SMTP (Aruba, Netsons, Register, cPanel, Microsoft 365, PEC con <code>daticert.xml</code>).<br/>
+              • <strong>WhatsApp Web &amp; Telegram Web</strong>: sessioni persistenti su profilo browser isolato <code>ChromeBackOffice</code> (lettura, ricerca, trascrizione vocali, bozze).<br/>
+              • <strong>File locali Windows &amp; eventuale NAS / SMB</strong>: indicizzazione locale FTS5 (Word, Excel, PDF, CSV, FatturePA <code>.xml</code>/<code>.p7m</code>, SEPA, SQLite).<br/>
+              • <strong>Desktop Windows &amp; app locali (<code>computer-use</code>)</strong>: visione schermo e automazione controllata dei programmi installati.<br/>
+              • <strong>Rubrica contatti</strong>: archivio locale <code>rubrica_contatti.json</code>, import <code>.vcf</code>/<code>.ics</code>/<code>.eml</code> o Microsoft 365.
+            </div>
+          </div>
+        </div>
+        <div class="check-row">
+          <div>
+            <div class="check-title">Opzionali / Verticali (solo se richiesti dal cliente)</div>
+            <div class="check-meta" style="line-height:1.6;margin-top:3px;">
+              • <strong>Portali web / Web App aziendali</strong> su <code>ChromeBackOffice</code> (i portali <em>strict 2FA</em> come banche/SCA, SPID/CIE, AdE, INPS non salvano sessioni e restano solo sul browser personale con utente presente).<br/>
+              • <strong>Connettori verticali opt-in</strong>: Kross Booking (RO), MioDottore / Studio Agenda (RO), plugin opzionali (<code>preventivi-auto</code>, <code>scadenze-ordini</code>, <code>video-studio</code>).
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="check-title" style="font-size:15px;margin-bottom:8px;">3. Trasparenza permessi: tecnico (R/W) vs operativo (<em>Safe Drafts</em>)</div>
+        <div class="callout warn" style="margin-bottom:10px;">
+          <strong>Distinzione fondamentale da chiarire al cliente:</strong><br/>
+          • <strong>Livello tecnico (permessi/token):</strong> le connessioni hanno accesso in <strong>lettura e scrittura</strong> (necessario per salvare bozze, aggiornare documenti/fogli, gestire file e inviare su ordine).<br/>
+          • <strong>Livello operativo (guardrail <em>Safe Drafts</em>):</strong> email, PEC, WhatsApp e Telegram preparano solo <strong>bozze</strong> (nessun invio autonomo senza ordine esplicito o policy attivata dal cliente); Google Calendar chiede conferma prima di creare/modificare; i file locali modificati mantengono backup <code>.bak</code>.<br/>
+          • <strong>Proprietà e revoca:</strong> il cliente è <strong>proprietario al 100%</strong> di tutti gli account e può revocare qualsiasi accesso in qualunque momento (disconnessione QR, revoca App Password/OAuth, eliminazione repo o Worker).
+        </div>
+        <div class="guide-item" style="border-bottom:none;padding-bottom:0;">
+          <input id="chkIntroAck" type="checkbox" onchange="localStorage.setItem('bo_chk_intro_ack', this.checked ? '1' : '0'); updateDynamicDots();" />
+          <div>
+            <div class="check-title">Ho informato il cliente su account, canali connessi e modalità <em>Safe Drafts</em></div>
+            <div class="check-meta">Spunta questa casella dopo aver riepilogato i punti qui sopra insieme al cliente.</div>
+          </div>
+        </div>
+        <div class="step-nav-footer">
+          <button class="btn" onclick="showStep(1)">Inizia Installazione → Step 1: Prerequisiti &amp; Antigravity</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="step1" class="step-panel" data-step="1">
       <div id="agyCallout" class="callout warn" style="display:none;">
         <strong>Passaggio guidato — Antigravity 2.0:</strong> Antigravity non risulta ancora installato su questo PC.
         Clicca <strong>Installa / Scarica Antigravity</strong> nella riga qui sotto, completa l'installazione e poi clicca <strong>Aggiorna Stato</strong>.
@@ -330,7 +433,7 @@
       </div>
     </section>
 
-    <section id="step2" class="step-panel">
+    <section id="step2" class="step-panel" data-step="2">
       <div class="card" style="margin-bottom:14px;">
         <div class="callout" style="margin-bottom:10px;">
           <strong>Repository Engine Pubblico (HTTPS — nessuna chiave SSH richiesta):</strong> il motore Back-Office viene clonato e aggiornato automaticamente via HTTPS dal mirror pubblico <code>andryxTS/back-office-agents-engine</code> (branch <code>release</code>).
@@ -380,7 +483,7 @@
       </div>
     </section>
 
-    <section id="step3" class="step-panel">
+    <section id="step3" class="step-panel" data-step="3">
       <div class="card">
         <div id="depsList">Caricamento stato...</div>
         <div class="actions-bar">
@@ -392,7 +495,7 @@
       </div>
     </section>
 
-    <section id="step4" class="step-panel">
+    <section id="step4" class="step-panel" data-step="4">
       <div class="card">
         <div id="winList">Caricamento stato...</div>
         <div class="actions-bar">
@@ -405,7 +508,7 @@
       </div>
     </section>
 
-    <section id="step5" class="step-panel">
+    <section id="step5" class="step-panel" data-step="5">
       <div class="card">
         <div class="callout">
           <strong>Guida passo-passo in Antigravity:</strong> segui questa checklist nell'ordine indicato prima di aprire la prima chat con l'agente.
@@ -423,7 +526,7 @@
       </div>
     </section>
 
-    <section id="step6" class="step-panel">
+    <section id="step6" class="step-panel" data-step="6">
       <div class="card">
         <div class="callout">
           <strong>Perché serve questo passaggio (OBBLIGATORIO per Antigravity Remote e Bot Telegram):</strong><br/>
@@ -437,7 +540,7 @@
       </div>
     </section>
 
-    <section id="step7" class="step-panel">
+    <section id="step7" class="step-panel" data-step="7">
       <div class="card">
         <div id="healthList">Caricamento stato...</div>
         <div class="callout" style="margin-top:12px;">
@@ -472,13 +575,14 @@
 
   <script>
     const STEP_META = {
+      0: ['0. Panoramica & Account', 'Cosa verrà creato a nome del cliente, a quali canali si connette la suite e come funzionano i permessi di sicurezza.'],
       1: ['1. Prerequisiti & Antigravity', 'Installa Git, Python, Node.js, AutoHotkey v2, Chrome, Google Drive e Antigravity 2.0 (usa pacchetti offline se presenti).'],
       2: ['2. Repository & Profilo', 'Clona il repository Engine pubblico (HTTPS, branch release) e crea il repository utente.'],
       3: ['3. Dipendenze & Build', 'Installa pacchetti Python, sidecar Node, Playwright JS e pre-scarica il modello ONNX.'],
       4: ['4. Integrazioni Windows', 'Regole globali, avvio automatico anteprima documenti, AHK Dock, Tray, Menu Contestuale e Auto-Update.'],
-      5: ['5. Configura Antigravity', 'Checklist guidata: login, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, modelli, indicatore quota, MCP browser, plugin Google, Gmail (facoltativo), WhatsApp/Telegram.'],
+      5: ['5. Configura Antigravity', 'Checklist guidata: login, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, modelli, indicatore quota, MCP browser, plugin Google, GCP OAuth (anteprime GDocs/GSheets & Sensore Calendario), Gmail, WhatsApp/Telegram.'],
       6: ['6. Backup GitHub & Remoto', 'Crea il repository privato su GitHub del cliente, collega la Deploy Key RW, esegui il primo push, attiva Auto-Sync 3h, crea il progetto Back-Office Remoto e configura il Setup Script.'],
-      7: ['7. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, canali, Staffetta Remote e smoke test).']
+      7: ['7. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, GCP OAuth In Produzione, canali, Staffetta Remote e smoke test).']
     };
 
     const ONBOARDING_PROMPT =
@@ -486,7 +590,9 @@
       'Segui la procedura SYS-008 (Procedure/_sistema/SYS-008-completamento-installazione-pc/PROCEDURA.md): ' +
       '1) verifica e completa/ripara automaticamente eventuali passaggi mancanti dell\'installazione (incluso chrome-devtools-mcp :9223); ' +
       '2) poi guidami nell\'onboarding (Skills/SKILL_ONBOARDING_PRIMA_CHAT.md): profilo aziendale SYS-000, Google Drive Mirror SYS-007, ' +
-      'attivazione plugin ufficiali Google Workspace (Zero-GCP), eventuale Password per le app Gmail (2FA + myaccount.google.com/apppasswords su ChromeBackOffice :9223 per Email Watcher IMAP), ' +
+      'attivazione plugin ufficiali Google Workspace + configurazione OBBLIGATORIA progetto Google Cloud (GCP con app pubblicata "In Produzione" per token permanenti) su ChromeBackOffice :9223 ' +
+      '+ autorizzazione OAuth auth_gdocs.py (anteprime live Google Docs/Sheets/Drive su :3016) e auth_gcalendar.py (Sensore Calendario del Watcher), ' +
+      'eventuale Password per le app Gmail (2FA + myaccount.google.com/apppasswords su ChromeBackOffice :9223 per Email Watcher IMAP), ' +
       'email aziendale/PEC, Telegram, backup GitHub automatico, accesso remoto/mobile (SYS-002) e verifica finale. ' +
       'REGOLA IMPORTANTE SUL BROWSER: per tutte le operazioni web agisci di default tu in autonomia sul profilo ChromeBackOffice (:9223) ' +
       'usando il tool MCP nativo chrome-devtools-mcp (o Playwright CDP :9223 come fallback), MAI computer-use sul browser; ' +
@@ -571,20 +677,40 @@
       box.scrollTop = box.scrollHeight;
     }
 
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function escapeJsArg(str) {
+      return String(str == null ? '' : str)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n');
+    }
+
     function showStep(n) {
-      document.querySelectorAll('.step-panel').forEach((el, idx) => {
-        el.classList.toggle('active', idx + 1 === n);
+      const target = Number(n);
+      document.querySelectorAll('.step-panel').forEach((el) => {
+        el.classList.toggle('active', Number(el.dataset.step) === target);
       });
-      document.querySelectorAll('.nav-item').forEach((el, idx) => {
-        el.classList.toggle('active', idx + 1 === n);
+      document.querySelectorAll('.nav-item').forEach((el) => {
+        el.classList.toggle('active', Number(el.dataset.step) === target);
       });
-      document.getElementById('stepTitle').textContent = STEP_META[n][0];
-      document.getElementById('stepSub').textContent = STEP_META[n][1];
+      if (STEP_META[target]) {
+        document.getElementById('stepTitle').textContent = STEP_META[target][0];
+        document.getElementById('stepSub').textContent = STEP_META[target][1];
+      }
     }
 
     function setDot(id, status) {
       const el = document.getElementById(id);
-      el.className = 'dot ' + status;
+      if (el) el.className = 'dot ' + status;
     }
 
     function updateDynamicDots() {
@@ -593,6 +719,7 @@
       const h = st.health || {};
       const chk = (k) => localStorage.getItem('bo_chk_' + k) === '1';
       const ug = st.user_github || {};
+      setDot('dot0', chk('intro_ack') ? 'ok' : 'warn');
       const step5Ok = !!(
         chk('login') &&
         chk('proj') &&
@@ -762,17 +889,26 @@
 
       const h = st.health || {};
       const v = st.vault || {};
+      const oa = st.oauth || {};
+      const introChkEl = document.getElementById('chkIntroAck');
+      if (introChkEl) introChkEl.checked = localStorage.getItem('bo_chk_intro_ack') === '1';
       const userRepoPath = (repos.length > 0) ? repos[0] : ((st.base_dir || 'C:\\Users\\<utente>\\BackOffice') + '\\back-office-utente-<slug>');
       const engPath = st.engine_root || 'C:\\Users\\<utente>\\BackOffice\\back-office-agents-suite';
       const chkState = (k) => localStorage.getItem('bo_chk_' + k) === '1' ? 'checked' : '';
       const gmailSaved = !!v.gmail_app_password_saved;
       const tgSaved = !!v.telegram_bot_token_saved;
       const mailBridgeSaved = !!v.mail_bridge_saved;
-      const mailBridgeUrlVal = (v.mail_bridge_url || '').replace(/"/g, '&quot;');
-      const gmailAddrVal = (localStorage.getItem('bo_gmail_addr') || v.gmail_email || '').replace(/"/g, '&quot;');
+      const mailBridgeUrlVal = escapeHtml(v.mail_bridge_url || '');
+      const gmailAddrVal = escapeHtml(localStorage.getItem('bo_gmail_addr') || v.gmail_email || '');
       const ug = st.user_github || {};
-      const ugRepoName = (localStorage.getItem('bo_gh_repo_name') || ug.github_repo_name || ug.repo_name || 'back-office-utente-azienda').replace(/"/g, '&quot;');
-      const ugOwnerVal = (localStorage.getItem('bo_gh_owner') || ug.github_owner || '').replace(/"/g, '&quot;');
+      const prevSlug = localStorage.getItem('bo_last_slug') || '';
+      if (ug.slug && (ug.slug !== prevSlug || ug.remote_url)) {
+        const defaultRepo = ug.github_repo_name || ug.repo_name || '';
+        if (defaultRepo) localStorage.setItem('bo_gh_repo_name', defaultRepo);
+        localStorage.setItem('bo_last_slug', ug.slug);
+      }
+      const ugRepoName = escapeHtml(localStorage.getItem('bo_gh_repo_name') || ug.github_repo_name || ug.repo_name || 'back-office-utente-azienda');
+      const ugOwnerVal = escapeHtml(localStorage.getItem('bo_gh_owner') || ug.github_owner || '');
       const ghCreatedOk = !!(ug.first_push_ok || localStorage.getItem('bo_chk_gh_created') === '1');
       const keyReadyOk = !!(ug.ssh_key_ok && ug.remote_url);
       const pushAndSyncOk = !!(ug.first_push_ok && ug.autosync_task);
@@ -780,6 +916,12 @@
       const remoteCopiedOk = localStorage.getItem('bo_chk_remote_setup_copied') === '1';
       const tgAutomationsOk = localStorage.getItem('bo_chk_tg_automations') === '1';
       const fullUserRepoLabel = ugOwnerVal ? `${ugOwnerVal}/${ugRepoName}` : ugRepoName;
+      const oaCsOk = !!oa.client_secret_ok;
+      const oaDocsOk = !!oa.gdocs_token_ok;
+      const oaDocsPresent = !!oa.gdocs_token_present;
+      const oaDocsMissing = Array.isArray(oa.gdocs_missing_scopes) ? oa.gdocs_missing_scopes : [];
+      const oaCalOk = !!oa.gcalendar_token_ok;
+      const oaAllOk = !!(oaCsOk && oaDocsOk && oaCalOk);
 
       document.getElementById('agyChecklist').innerHTML = `
         <div class="guide-item">
@@ -794,8 +936,8 @@
           <div>
             <div class="check-title">2. Crea un Progetto puntando alla cartella Suite</div>
             <div class="check-meta">Seleziona la cartella Engine principale:</div>
-            <span class="path-chip">${engPath}</span>
-            <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyText('${engPath.replace(/\\/g, '\\\\')}')">Copia</button>
+            <span class="path-chip">${escapeHtml(engPath)}</span>
+            <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyText('${escapeJsArg(engPath)}')">Copia</button>
           </div>
         </div>
         <div class="guide-item">
@@ -803,8 +945,8 @@
           <div>
             <div class="check-title">3. Aggiungi la cartella Utente (Settings → Projects → &lt;Progetto&gt; → Folders)</div>
             <div class="check-meta">Aggiungi come seconda cartella del workspace:</div>
-            <span class="path-chip">${userRepoPath}</span>
-            <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyText('${userRepoPath.replace(/\\/g, '\\\\')}')">Copia</button>
+            <span class="path-chip">${escapeHtml(userRepoPath)}</span>
+            <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyText('${escapeJsArg(userRepoPath)}')">Copia</button>
           </div>
         </div>
         <div class="guide-item">
@@ -903,10 +1045,60 @@
           <input type="checkbox" ${chkState('gplugins')} onchange="localStorage.setItem('bo_chk_gplugins', this.checked ? '1' : '0')" />
           <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
-              <div class="check-title">5g-bis. Attiva i Plugin Ufficiali Google Workspace (Zero Google Cloud)</div>
-              <div class="check-meta">Se il cliente usa Google: in Antigravity apri <strong>Plugins → Marketplace</strong> (barra laterale sinistra), installa e attiva <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong> e <strong>Google Sheets</strong>, poi clicca <em>"Sign in with Google"</em> (nessun progetto GCP e nessuna scadenza a 7 giorni).</div>
+              <div class="check-title">5g-bis. Attiva i Plugin Ufficiali Google Workspace (Chat &amp; Antigravity Remote)</div>
+              <div class="check-meta">Se il cliente usa Google: in Antigravity apri <strong>Plugins → Marketplace</strong> (barra laterale sinistra), installa e attiva <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong> e <strong>Google Sheets</strong>, poi clicca <em>"Sign in with Google"</em>.</div>
             </div>
             <span class="pill info">Google</span>
+          </div>
+        </div>
+        <div class="guide-item" style="border-color:${oaAllOk ? '#86efac' : '#fca5a5'};background:${oaAllOk ? '#f0fdf4' : '#fef2f2'};">
+          <input type="checkbox" ${oaAllOk ? 'checked' : ''} disabled />
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="check-title">5g-ter. Progetto Google Cloud (GCP &ldquo;In Produzione&rdquo;) — OBBLIGATORIO</div>
+              <span class="pill ${oaAllOk ? 'ok' : 'err'}">${oaAllOk ? 'Completo ✓' : 'Obbligatorio / Prima Chat'}</span>
+            </div>
+            <div class="check-meta" style="margin-top:4px;line-height:1.5;">
+              Necessario per due funzionalità sempre attive della suite:<br/>
+              • <strong>Anteprime live Google Docs &amp; Google Sheets</strong> dentro la Finestra di anteprima (<code>:3016</code>).<br/>
+              • <strong>Sensore Calendario del Watcher (0 token)</strong>: rileva riunioni in corso (<em>Meeting-Aware DND</em>), prepara briefing pre-riunione su contatti/ToDo/preventivi noti, avvisa di conflitti orari (<code>&gt;= 5 min</code>) ed esegue attività da eventi <code>[AI]</code>/<code>#ai</code>.<br/>
+              <strong>IMPORTANTE:</strong> in Google Cloud Console → <em>Pubblico / Audience</em> clicca <strong>Pubblica app (&ldquo;In Produzione&rdquo;)</strong> per ottenere un token <strong>permanente a vita</strong> (zero scadenza a 7 giorni).<br/>
+              <em>Puoi completarlo qui in 2 minuti oppure lasciarlo fare in autonomia all'agente su <strong>ChromeBackOffice (:9223)</strong> nella Prima Chat (Step 7).</em>
+            </div>
+            <div class="check-meta" style="margin-top:6px;">
+              <code>client_secret.json</code>: <strong>${oaCsOk ? 'Presente ✓' : 'Mancante'}</strong> ·
+              Anteprime Docs/Sheets/Drive: <strong>${oaDocsOk ? 'OK ✓' : (oaDocsPresent ? `Scope mancanti (${escapeHtml(oaDocsMissing.join(', '))})` : 'Da autorizzare')}</strong> ·
+              Sensore Calendario Watcher: <strong>${oaCalOk ? 'OK ✓' : 'Da autorizzare'}</strong>
+            </div>
+            <div class="actions-bar" style="margin-top:8px;">
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-gcp-console', { url: 'https://console.cloud.google.com/apis/dashboard' })">Apri Google Cloud Console</button>
+                <button class="btn-copy-url" title="Copia URL" onclick="copyUrlFeedback(this, 'https://console.cloud.google.com/apis/dashboard')">📋</button>
+              </span>
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-gcp-console', { url: 'https://console.cloud.google.com/auth/audience' })">Apri Pubblica App (Audience)</button>
+                <button class="btn-copy-url" title="Copia URL" onclick="copyUrlFeedback(this, 'https://console.cloud.google.com/auth/audience')">📋</button>
+              </span>
+              <span class="btn-pair">
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-gcp-console', { url: 'https://console.cloud.google.com/auth/clients' })">Apri Credenziali OAuth</button>
+                <button class="btn-copy-url" title="Copia URL" onclick="copyUrlFeedback(this, 'https://console.cloud.google.com/auth/clients')">📋</button>
+              </span>
+            </div>
+            <details style="margin-top:8px;">
+              <summary style="cursor:pointer;font-size:12px;color:#1d4ed8;font-weight:600;">Inserisci / Salva credenziali OAuth (client_secret.json)</summary>
+              <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
+                <textarea id="gcpClientSecretJson" rows="3" placeholder="Incolla qui il contenuto del file JSON scaricato da Google Cloud Console (redirect URI: http://localhost:8085/oauth/callback)..." style="width:100%;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-family:Consolas,monospace;font-size:12px;"></textarea>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                  <input id="gcpClientId" type="text" placeholder="Oppure Client ID (...apps.googleusercontent.com)" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+                  <input id="gcpClientSecret" type="password" placeholder="Client Secret (GOCSPX-...)" autocomplete="off" style="flex:1;min-width:180px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+                  <button class="btn btn-sec btn-sm" onclick="saveGoogleClientSecret()">Salva client_secret.json</button>
+                </div>
+              </div>
+            </details>
+            <div class="actions-bar" style="margin-top:8px;">
+              <button class="btn btn-sm" onclick="runStep('run-google-oauth', { target: 'workspace' })">Autorizza Anteprime Docs/Sheets/Drive</button>
+              <button class="btn btn-sm" onclick="runStep('run-google-oauth', { target: 'calendar' })">Autorizza Sensore Calendario</button>
+            </div>
           </div>
         </div>
         <div class="guide-item">
@@ -1081,9 +1273,9 @@
                 <button class="btn btn-sec btn-sm" onclick="openUserDeployKeys()">2. Apri Deploy Keys su GitHub</button>
                 <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="const u = getUserDeployKeysUrl(); if (u) copyUrlFeedback(this, u);">📋</button>
               </span>
-              ${ug.ssh_pubkey ? `<button class="btn btn-sec btn-sm" onclick="copyText('${ug.ssh_pubkey.replace(/'/g, "\\'")}')">Ricopia Chiave</button>` : ''}
+              ${ug.ssh_pubkey ? `<button class="btn btn-sec btn-sm" onclick="copyText('${escapeJsArg(ug.ssh_pubkey)}')">Ricopia Chiave</button>` : ''}
             </div>
-            ${ug.ssh_pubkey ? `<div class="check-meta" style="margin-top:6px;word-break:break-all;font-family:Consolas,monospace;background:#f8fafc;padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;">${ug.ssh_pubkey}</div>` : ''}
+            ${ug.ssh_pubkey ? `<div class="check-meta" style="margin-top:6px;word-break:break-all;font-family:Consolas,monospace;background:#f8fafc;padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;">${escapeHtml(ug.ssh_pubkey)}</div>` : ''}
           </div>
         </div>
 
@@ -1188,7 +1380,13 @@
       document.getElementById('healthList').innerHTML =
         rowHtml('Anteprima Documenti (:3016)', h.sidecar_3016_online ? 'Attivo e raggiungibile' : 'Offline (avvia da Step 4 o Antigravity)', !!h.sidecar_3016_online) +
         rowHtml('Antigravity "Run in background"', w.antigravity_run_in_bg ? 'Attivo' : 'Da attivare in Step 5', !!w.antigravity_run_in_bg) +
-        rowHtml('Antigravity "Keep computer awake"', w.antigravity_keep_awake ? 'Attivo' : 'Da attivare in Step 5', !!w.antigravity_keep_awake);
+        rowHtml('Antigravity "Keep computer awake"', w.antigravity_keep_awake ? 'Attivo' : 'Da attivare in Step 5', !!w.antigravity_keep_awake) +
+        rowHtml('Plugin Back-Office Suite in Antigravity', w.suite_plugins_enabled ? 'Attivo' : 'Attiva in Plugins → Installed (Step 5g)', !!w.suite_plugins_enabled) +
+        rowHtml('MCP Browser (chrome-devtools-mcp :9223)', w.chrome_devtools_mcp ? 'Configurato' : 'Esegui Step 4', !!w.chrome_devtools_mcp) +
+        rowHtml('OAuth Anteprime Docs/Sheets/Drive (GCP)', oaDocsOk ? 'Attivo (scope completi)' : (oaDocsPresent ? `Scope mancanti: ${escapeHtml(oaDocsMissing.join(', '))}` : 'Obbligatorio — Step 5g-ter o Prima Chat'), oaDocsOk) +
+        rowHtml('OAuth Sensore Calendario Watcher (GCP)', oaCalOk ? 'Attivo' : 'Obbligatorio — Step 5g-ter o Prima Chat', oaCalOk) +
+        rowHtml('Backup GitHub Privato & Auto-Sync 3h', pushAndSyncOk ? 'Attivo' : 'Da completare in Step 6', pushAndSyncOk) +
+        rowHtml('Ponte Cloudflare Mail Bridge & KV', mailBridgeSaved ? 'Configurato nel Vault' : 'Opzionale / Obbligatorio con Telegram Remoto (Step 5k)', mailBridgeSaved);
       updateDynamicDots();
     }
 
@@ -1304,6 +1502,22 @@
       } catch (e) {
         appendLog('Copia manualmente: ' + txt);
       }
+    }
+
+    async function saveGoogleClientSecret() {
+      const jsonEl = document.getElementById('gcpClientSecretJson');
+      const idEl = document.getElementById('gcpClientId');
+      const secEl = document.getElementById('gcpClientSecret');
+      const raw_json = (jsonEl ? jsonEl.value : '').trim();
+      const client_id = (idEl ? idEl.value : '').trim();
+      const client_secret = (secEl ? secEl.value : '').trim();
+      if (!raw_json && (!client_id || !client_secret)) {
+        alert('Incolla il JSON scaricato da Google Cloud Console oppure inserisci sia Client ID che Client Secret.');
+        return;
+      }
+      if (jsonEl) jsonEl.value = '';
+      if (secEl) secEl.value = '';
+      await executeAsyncStep('save-google-client-secret', { raw_json, client_id, client_secret });
     }
 
     async function saveGmailAppPassword() {

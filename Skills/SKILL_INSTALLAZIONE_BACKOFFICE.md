@@ -65,6 +65,44 @@ graph TD
 
 ---
 
+## 1.2 📋 Panoramica Account, Canali Connessi & Trasparenza Cliente (Briefing Pre-Installazione)
+
+> [!IMPORTANT]
+> **Da condividere con il cliente PRIMA di avviare il provisioning** (rispecchiato 1:1 nello **Step 0** dell'Installer GUI `Installa_BackOffice.cmd`): oltre all'account Google già necessario per Antigravity (con piano **Google AI Pro / Ultra** se usa il Remote/Telegram), chiarire sempre **cosa verrà creato a suo nome**, **a quali canali si connette la suite** e la differenza tra **permessi tecnici (R/W)** e **guardrail operativi (*Safe Drafts*)**.
+
+### A. Account e servizi creati / attivati a nome del cliente
+1. **Progetto Google Cloud (GCP — gratuito, App OAuth "In Produzione")** — **Obbligatorio**:
+   - Serve per le **anteprime live di Google Docs & Google Sheets** nella Finestra di anteprima (`:3016`, `token.json` via `auth_gdocs.py` con scope `documents`, `spreadsheets`, `drive`, `presentations`) e per il **Sensore Calendario del Watcher** (`calendar_token.json` via `auth_gcalendar.py`).
+   - Impostando lo stato di pubblicazione su **"In produzione"** (*Publish App*), il `refresh_token` diventa **permanente a vita** (zero scadenza a 7 giorni).
+2. **Account GitHub gratuito** — **Obbligatorio per backup automatico e Antigravity Remote**:
+   - Registrabile con *"Continue with Google"*. Ospita il repository **privato** `back-office-utente-<slug>` (profilo aziendale, archivi, procedure, memoria, Vault cifrato `secrets.enc`) + Deploy Key SSH RW dedicata al PC.
+3. **Account Cloudflare gratuito** — **Obbligatorio per Bot Telegram / accesso email da VM remota**:
+   - Registrabile con *"Continue with Google"* (€0/mese, zero carta di credito). Ospita il Worker Mail Bridge + namespace KV `BRIDGE_STATE_KV` per il Presence Lease (zero notifiche doppie PC↔Telegram). *(In Fase 1 può essere ospitato sul tenant dell'Agevolatore, esplicitandolo nell'incarico/DPA GDPR.)*
+4. **Bot Telegram dedicato (`@BotFather`)** — *Opzionale (assistente da smartphone)*:
+   - Intestato all'account Telegram del cliente, con whitelist utente e 4 Automazioni Remote (`08:00 / 12:00 / 16:00 / 20:00`).
+5. **Verifica in 2 passaggi Google (2FA) + App Password Gmail (16 caratteri)** — *Se usa `@gmail.com`*:
+   - Abilita l'Email Watcher in background a 0 token via IMAP senza scadenza.
+6. **Chiave di cifratura del Vault (`config/secrets.key`)** — *Automatica*:
+   - Chiave AES-256 che resta solo sul PC del cliente e nello Setup Script di Antigravity Remote (mai committata in chiaro su GitHub).
+
+### B. Cosa fa il Sensore Calendario del Watcher (`tools/watcher/sensors/calendar_sensor.py`, 0 token LLM)
+Monitora in sola lettura Google Calendar in background senza consumare token LLM e attiva 4 funzioni:
+- **Meeting-Aware DND**: rileva se è in corso una riunione e mette automaticamente in pausa le notifiche non urgenti;
+- **Pre-Meeting Briefing**: prima di un appuntamento riconosciuto nella rubrica/ToDo/preventivi/memoria locale prepara un riepilogo contestuale;
+- **Avvisi conflitti orari**: segnala sovrapposizioni `>= 5 min` nelle prossime 24h;
+- **Task automatici `[AI]` / `#ai`**: trasforma eventi taggati `[AI]` o `#ai` in attività guidate (sempre nel rispetto di *Safe Drafts*).
+
+### C. Componenti e canali collegati in automatico
+- **Comuni a quasi tutti gli utenti**: **Google Workspace** (Gmail, Drive + Drive for Desktop `G:\`, Docs, Sheets, Slides, Calendar), **Email aziendali & PEC** (IMAP/SMTP multi-account), **WhatsApp Web** e **Telegram Web** (sessioni persistenti su profilo isolato `ChromeBackOffice :9223`), **File locali Windows & eventuale NAS/SMB** (indice locale FTS5), **Desktop Windows & app locali** (`computer-use`), **Rubrica contatti** (locale / `.vcf` / Microsoft 365).
+- **Opzionali / Verticali (solo se richiesti)**: **Portali web / Web App aziendali** su `ChromeBackOffice` (banche/SCA, SPID/CIE, AdE, INPS restano *strict 2FA* solo sul browser personale con utente presente), **Kross Booking** (RO), **MioDottore / Studio Agenda** (RO), plugin opzionali (`preventivi-auto`, `scadenze-ordini`, `video-studio`).
+
+### D. Trasparenza Permessi (Tecnico R/W vs Operativo *Safe Drafts*) & Revoca
+- **Livello tecnico**: i token/sessioni hanno permessi di **lettura e scrittura** (indispensabili per salvare bozze, aggiornare documenti/fogli, gestire file e inviare su ordine).
+- **Livello operativo (*Safe Drafts*)**: di default email, PEC, WhatsApp e Telegram preparano solo **bozze** (nessun invio autonomo senza ordine esplicito o policy attivata dal cliente); Google Calendar chiede conferma prima di creare/modificare; i file locali modificati mantengono backup `.bak`.
+- **Proprietà e revoca**: il cliente resta **proprietario al 100%** di tutti gli account e può revocare qualsiasi accesso in qualunque momento (sessioni QR, App Password, OAuth, repo GitHub o Worker Cloudflare).
+
+---
+
 ## 2. 💻 Fase 1 — Prerequisiti di Sistema su Nuovo PC (Windows)
 
 Prima di avviare il provisioning cloud e i demoni locali, assicurarsi che sul PC Windows siano soddisfatti i seguenti prerequisiti essenziali:
@@ -157,8 +195,8 @@ sequenceDiagram
     Orch->>GCP: 2. Setup Schermata Consenso (Branding + antigravity.google)
     Orch->>GCP: 3. Switch "In Produzione" (Pulsante Pubblica App -> Token Permanenti)
     Orch->>GCP: 4. Creazione Credenziali OAuth Client Web App (Porta 8085)
-    Orch->>Orch: Aggiorna CLIENT_CONFIG in auth_gmail.py e auth_gdocs.py
-    Orch->>Chrome: Esegui Login Consenso OAuth (Porta 8085) -> "Avanzate" -> Consenti
+    Orch->>Orch: Salva client_secret.json in %APPDATA%\backoffice\oauth\
+    Orch->>Chrome: Esegui auth_gdocs.py (Docs/Sheets/Drive) + auth_gcalendar.py (Watcher)
     Orch->>Utente: Conferma token generati con successo!
 ```
 
@@ -253,24 +291,29 @@ Il subagent naviga direttamente agli endpoint parametrici di abilitazione sostit
 ---
 
 #### 🔹 Step 5: Completamento Automatico del Flusso Consenso OAuth (Porta 8085)
-1. L'agente avvia temporaneamente in background lo script di autenticazione:
+1. L'agente avvia temporaneamente in background gli script di autenticazione (supportano anche `--open-browser` per uso diretto dall'Installer GUI):
    ```powershell
+   # 1. Anteprime Google Docs, Sheets, Drive & Slides -> %APPDATA%\backoffice\oauth\token.json
+   python -u auth_gdocs.py --timeout 180
+
+   # 2. Sensore Calendario del Watcher -> %APPDATA%\backoffice\oauth\calendar_token.json
+   python -u auth_gcalendar.py --timeout 180
+
+   # (Opzionale) Solo se si usa gmail_tool.py legacy via API invece di IMAP/plugin ufficiale:
    python -u auth_gmail.py
-   # oppure per docs: python -u auth_gdocs.py
    ```
-   Lo script attiva il listener HTTP su `http://localhost:8085/oauth/callback`, genera il codice PKCE e salva lo stato in `scratch/oauth_state.json`.
-2. Il subagent browser legge l'URL generato (`AUTH_URL:...`) e vi naviga con `mcp_chrome_devtools_navigate_page`.
+   Ogni script attiva il listener HTTP su `http://127.0.0.1:8085/oauth/callback` e stampa `AUTH_URL: ...`.
+2. Il subagent browser (su `ChromeBackOffice :9223`) naviga all'`AUTH_URL` generato.
 3. Sequenza di click automatici:
    - Se compare la schermata di selezione account: click sull'account target.
    - Se compare la schermata di avviso *"Google non ha verificato questa app"* (tipica delle app personali in produzione senza audit formale):
      - Click su **"Avanzate"** (*Advanced*).
      - Click sul link in basso **"Apri Back-Office Agents (non sicura)"** (*Go to Back-Office Agents (unsafe)*).
    - Nella schermata delle autorizzazioni:
-     - Spuntare tutte le caselle di controllo per concedere i permessi richiesti.
+     - Spuntare tutte le caselle di controllo per concedere i permessi richiesti (`documents`, `spreadsheets`, `drive`, `presentations` per `auth_gdocs.py`; `calendar` per `auth_gcalendar.py`).
      - Click su **"Continua"** (*Continue*).
-4. La pagina reindirizza a `http://localhost:8085/oauth/callback` mostrando a video:
-   `<h1>Autenticazione completata con successo!</h1><p>Puoi chiudere questa scheda.</p>`
-5. Lo script salva automaticamente il file su disco (`gmail_token.json` o `token.json`) e termina pulito.
+4. La pagina reindirizza a `http://localhost:8085/oauth/callback` mostrando la conferma di avvenuta autenticazione e stampando `TOKEN_SAVED_SUCCESS`.
+5. Lo script salva automaticamente il file su disco (`token.json` o `calendar_token.json` in `%APPDATA%\backoffice\oauth\`) e termina pulito.
 
 ---
 

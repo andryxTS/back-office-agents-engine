@@ -4,7 +4,7 @@
 .DESCRIPTION
     Avvia un mini-server HTTP locale su 127.0.0.1 (senza privilegi di amministratore) con esecuzione
     asincrona dei job e streaming live dei log, e apre Microsoft Edge in modalita' app (--app)
-    con interfaccia grafica a 5 step per installare, verificare o riparare l'ambiente Back-Office Agents.
+    con interfaccia grafica guidata (Step 0 panoramica cliente + 7 step) per installare, verificare o riparare l'ambiente Back-Office Agents.
 .PARAMETER Port
     Porta TCP locale su 127.0.0.1. Default 0 = selezione automatica nel range 18900..18950.
 .PARAMETER DryRun
@@ -633,6 +633,12 @@ function Get-InstallerState {
     $vaultTgToken = $false
     $vaultBridgeSaved = $false
     $vaultBridgeUrl = ''
+    $oauthClientSecretOk = $false
+    $oauthClientSecretPath = ''
+    $oauthGdocsPresent = $false
+    $oauthGdocsOk = $false
+    $oauthGdocsMissingScopes = @()
+    $oauthGcalOk = $false
     if ($pyExe -and $enginePresent) {
         try {
             $vCode = "import json; from tools import credentials_manager as cm, workspace_paths as wp; c = cm.load_secrets_cache() or {}; env = c.get('env') or {}; prof_p = wp.get_user_config_dir() / 'profilo_azienda.json'; prof = json.loads(prof_p.read_text(encoding='utf-8')) if prof_p.exists() else {}; accs = (prof.get('canali') or {}).get('email') or (prof.get('canali_comunicazione') or {}).get('email_accounts') or prof.get('email_accounts') or []; gm = next((a.get('email','') for a in accs if isinstance(a, dict) and (a.get('alias')=='gmail_principale' or a.get('provider')=='gmail')), ''); b_url = str(env.get('MAIL_BRIDGE_URL','')).strip(); b_tok = str(env.get('MAIL_BRIDGE_TOKEN','')).strip(); print(json.dumps({'gmail_pass': bool(str(env.get('EMAIL_PASS_GMAIL_PRINCIPALE','')).strip()), 'gmail_email': gm, 'tg_token': bool(str(env.get('TELEGRAM_BOT_TOKEN','')).strip()), 'mail_bridge_saved': bool(b_url and b_tok), 'mail_bridge_url': b_url}))"
@@ -645,6 +651,32 @@ function Get-InstallerState {
                     $vaultTgToken = [bool]$vObj.tg_token
                     $vaultBridgeSaved = [bool]$vObj.mail_bridge_saved
                     if ($null -ne $vObj.mail_bridge_url) { $vaultBridgeUrl = [string]$vObj.mail_bridge_url }
+                }
+            }
+        } catch {
+        }
+        try {
+            $oCode = "import json; from pathlib import Path; from tools.workspace_paths import resolve_oauth_file; req = ('documents','spreadsheets','drive'); cs = resolve_oauth_file('client_secret.json', for_write=False); cs_ok = cs.is_file(); tok = resolve_oauth_file('token.json', for_write=False); p_docs = Path.home()/'.gemini'/'antigravity'/'plugin_data'/'gdocs'/'token.json'; p_sheets = Path.home()/'.gemini'/'antigravity'/'plugin_data'/'gsheets'/'token.json'; tok_p = tok if tok.is_file() else (p_docs if p_docs.is_file() else (p_sheets if p_sheets.is_file() else None)); tok_present = tok_p is not None; missing = []; tok_ok = False
+if tok_present:
+    try:
+        d = json.loads(tok_p.read_text(encoding='utf-8'))
+        sc = d.get('scopes') or d.get('scope') or []
+        sc_txt = ' '.join(sc) if isinstance(sc, list) else str(sc)
+        missing = [s for s in req if s not in sc_txt]
+        tok_ok = len(missing) == 0
+    except Exception:
+        missing = list(req)
+cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.home()/'.gemini'/'antigravity'/'plugin_data'/'gcalendar'/'token.json'; cal_ok = cal.is_file() or p_cal.is_file(); print(json.dumps({'client_secret_ok': cs_ok, 'client_secret_path': str(cs), 'gdocs_token_present': tok_present, 'gdocs_token_ok': tok_ok, 'gdocs_missing_scopes': missing, 'gcalendar_token_ok': cal_ok}))"
+            $rO = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $oCode) -WorkingDirectory $effEngine -TimeoutSec 6
+            if ($rO.ok -and -not [string]::IsNullOrWhiteSpace($rO.stdout)) {
+                $oObj = $rO.stdout | ConvertFrom-Json
+                if ($null -ne $oObj) {
+                    $oauthClientSecretOk = [bool]$oObj.client_secret_ok
+                    if ($null -ne $oObj.client_secret_path) { $oauthClientSecretPath = [string]$oObj.client_secret_path }
+                    $oauthGdocsPresent = [bool]$oObj.gdocs_token_present
+                    $oauthGdocsOk = [bool]$oObj.gdocs_token_ok
+                    if ($null -ne $oObj.gdocs_missing_scopes) { $oauthGdocsMissingScopes = @($oObj.gdocs_missing_scopes) }
+                    $oauthGcalOk = [bool]$oObj.gcalendar_token_ok
                 }
             }
         } catch {
@@ -769,6 +801,14 @@ function Get-InstallerState {
             telegram_bot_token_saved = $vaultTgToken
             mail_bridge_saved        = $vaultBridgeSaved
             mail_bridge_url          = $vaultBridgeUrl
+        }
+        oauth       = [ordered]@{
+            client_secret_ok     = $oauthClientSecretOk
+            client_secret_path   = $oauthClientSecretPath
+            gdocs_token_present  = $oauthGdocsPresent
+            gdocs_token_ok       = $oauthGdocsOk
+            gdocs_missing_scopes = $oauthGdocsMissingScopes
+            gcalendar_token_ok   = $oauthGcalOk
         }
         health      = [ordered]@{
             sidecar_3016_online = $sidecarOnline
@@ -1312,17 +1352,38 @@ function Invoke-WizardStep {
                     [void]$logs.Add("AVVISO sync plugin suite: $($_.Exception.Message)")
                 }
 
-                # Avvia subito i demoni AHK (Dock + BackOfficeSuite) senza attendere il riavvio di Windows
+                # Cutover sicuro vecchi sidecar standalone consolidati nel plugin backoffice-suite
                 try {
-                    $ahkRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'AutoHotkey*' })
-                    if ($ahkRunning.Count -eq 0) {
-                        $sd = [Environment]::GetFolderPath('Startup')
-                        foreach ($lnkName in @('BackOfficeSuiteAHK.lnk','AntigravityDockAHK.lnk')) {
-                            $lnkPath = Join-Path $sd $lnkName
-                            if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
-                                Start-Process -FilePath $lnkPath
-                                [void]$logs.Add("OK: Avviato demone $lnkName")
-                            }
+                    $legacySidecarsDir = Join-Path $env:USERPROFILE '.gemini\config\sidecars'
+                    foreach ($legacyName in @('docx_preview', 'backoffice_watcher')) {
+                        $legacyPath = Join-Path $legacySidecarsDir $legacyName
+                        if (Test-Path -LiteralPath $legacyPath) {
+                            Remove-Item -LiteralPath $legacyPath -Recurse -Force -ErrorAction SilentlyContinue
+                            [void]$logs.Add("OK: Rimosso vecchio sidecar legacy duplicato: $legacyName")
+                        }
+                    }
+                } catch {
+                    [void]$logs.Add("AVVISO pulizia sidecar legacy: $($_.Exception.Message)")
+                }
+
+                # Avvia subito i demoni AHK (Dock + BackOfficeSuite) separatamente se non già attivi
+                try {
+                    $ahkCmds = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'AutoHotkey%'" -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.CommandLine })
+                    $daemonRunning = ($ahkCmds | Where-Object { $_ -like '*backoffice_daemon.ahk*' }).Count -gt 0
+                    $dockRunning   = ($ahkCmds | Where-Object { $_ -like '*antigravity_dock.ahk*' }).Count -gt 0
+                    $sd = [Environment]::GetFolderPath('Startup')
+                    if (-not $daemonRunning) {
+                        $lnkPath = Join-Path $sd 'BackOfficeSuiteAHK.lnk'
+                        if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
+                            Start-Process -FilePath $lnkPath
+                            [void]$logs.Add('OK: Avviato demone BackOfficeSuiteAHK.lnk')
+                        }
+                    }
+                    if (-not $dockRunning) {
+                        $lnkPath = Join-Path $sd 'AntigravityDockAHK.lnk'
+                        if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
+                            Start-Process -FilePath $lnkPath
+                            [void]$logs.Add('OK: Avviato demone AntigravityDockAHK.lnk')
                         }
                     }
                 } catch {
@@ -1730,6 +1791,138 @@ function Invoke-WizardStep {
                 Add-JobLog -LogList $logs -Message "Aperta interfaccia web Antigravity Remote: $agyWebUrl"
             }
         }
+        'open-gcp-console' {
+            $gcpUrl = 'https://console.cloud.google.com/apis/dashboard'
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['url'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.url)) {
+                $candUrl = ([string]$Params.url).Trim()
+                if ($candUrl -match '^https://console\.(cloud|developers)\.google\.com/') {
+                    $gcpUrl = $candUrl
+                }
+            }
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata Google Cloud Console: $gcpUrl"
+            } else {
+                Start-Process $gcpUrl
+                Add-JobLog -LogList $logs -Message "Aperta Google Cloud Console: $gcpUrl"
+            }
+        }
+        'save-google-client-secret' {
+            $rawJson = ''
+            $cid = ''
+            $csec = ''
+            $projId = ''
+            if ($null -ne $Params) {
+                if ($null -ne $Params.PSObject.Properties['raw_json']) { $rawJson = ([string]$Params.raw_json).Trim() }
+                if ($null -ne $Params.PSObject.Properties['client_id']) { $cid = ([string]$Params.client_id).Trim() }
+                if ($null -ne $Params.PSObject.Properties['client_secret']) { $csec = ([string]$Params.client_secret).Trim() }
+                if ($null -ne $Params.PSObject.Properties['project_id']) { $projId = ([string]$Params.project_id).Trim() }
+            }
+            $finalObj = $null
+            if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
+                try {
+                    $parsed = $rawJson | ConvertFrom-Json
+                    $sectionKey = if ($null -ne $parsed.PSObject.Properties['web']) { 'web' } elseif ($null -ne $parsed.PSObject.Properties['installed']) { 'installed' } else { '' }
+                    if ([string]::IsNullOrWhiteSpace($sectionKey)) {
+                        $ok = $false; $exitCode = 1
+                        Add-JobLog -LogList $logs -Message 'JSON OAuth non valido: deve contenere la chiave "web" o "installed" (file scaricato da Google Cloud Console).'
+                    } else {
+                        $sec = $parsed.$sectionKey
+                        $pCid = [string]$sec.client_id
+                        $pCsec = [string]$sec.client_secret
+                        if ([string]::IsNullOrWhiteSpace($pCid) -or [string]::IsNullOrWhiteSpace($pCsec)) {
+                            $ok = $false; $exitCode = 1
+                            Add-JobLog -LogList $logs -Message 'JSON OAuth incompleto: mancano client_id o client_secret.'
+                        } else {
+                            $rUris = @()
+                            if ($null -ne $sec.PSObject.Properties['redirect_uris'] -and $null -ne $sec.redirect_uris) {
+                                $rUris = @($sec.redirect_uris | ForEach-Object { [string]$_ })
+                            }
+                            if ($rUris -notcontains 'http://localhost:8085/oauth/callback') {
+                                $rUris += 'http://localhost:8085/oauth/callback'
+                            }
+                            $finalObj = [ordered]@{
+                                web = [ordered]@{
+                                    client_id                   = $pCid
+                                    project_id                  = $(if (-not [string]::IsNullOrWhiteSpace([string]$sec.project_id)) { [string]$sec.project_id } else { 'back-office-agents' })
+                                    auth_uri                    = $(if (-not [string]::IsNullOrWhiteSpace([string]$sec.auth_uri)) { [string]$sec.auth_uri } else { 'https://accounts.google.com/o/oauth2/auth' })
+                                    token_uri                   = $(if (-not [string]::IsNullOrWhiteSpace([string]$sec.token_uri)) { [string]$sec.token_uri } else { 'https://oauth2.googleapis.com/token' })
+                                    auth_provider_x509_cert_url = $(if (-not [string]::IsNullOrWhiteSpace([string]$sec.auth_provider_x509_cert_url)) { [string]$sec.auth_provider_x509_cert_url } else { 'https://www.googleapis.com/oauth2/v1/certs' })
+                                    client_secret               = $pCsec
+                                    redirect_uris               = $rUris
+                                }
+                            }
+                        }
+                    }
+                } catch {
+                    $ok = $false; $exitCode = 1
+                    Add-JobLog -LogList $logs -Message "Errore parsing JSON OAuth: $($_.Exception.Message)"
+                }
+            } elseif (-not [string]::IsNullOrWhiteSpace($cid) -and -not [string]::IsNullOrWhiteSpace($csec)) {
+                $finalObj = [ordered]@{
+                    web = [ordered]@{
+                        client_id                   = $cid
+                        project_id                  = $(if (-not [string]::IsNullOrWhiteSpace($projId)) { $projId } else { 'back-office-agents' })
+                        auth_uri                    = 'https://accounts.google.com/o/oauth2/auth'
+                        token_uri                   = 'https://oauth2.googleapis.com/token'
+                        auth_provider_x509_cert_url = 'https://www.googleapis.com/oauth2/v1/certs'
+                        client_secret               = $csec
+                        redirect_uris               = @('https://antigravity.google/oauth-callback', 'http://localhost:8085/oauth/callback')
+                    }
+                }
+            } else {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Incolla il JSON scaricato da Google Cloud Console oppure inserisci sia Client ID che Client Secret.'
+            }
+            if ($ok -and $null -ne $finalObj) {
+                $oauthDir = Join-Path $env:APPDATA 'backoffice\oauth'
+                $csPath = Join-Path $oauthDir 'client_secret.json'
+                if ($IsDryRun) {
+                    Add-JobLog -LogList $logs -Message "[DRY-RUN] Salvataggio simulato client_secret.json in: $csPath (client_secret nascosto)."
+                } else {
+                    try {
+                        New-Item -ItemType Directory -Path $oauthDir -Force | Out-Null
+                        $jsonOut = $finalObj | ConvertTo-Json -Depth 6
+                        [System.IO.File]::WriteAllText($csPath, $jsonOut, (New-Object System.Text.UTF8Encoding($false)))
+                        Add-JobLog -LogList $logs -Message "OK: client_secret.json salvato in sicurezza in $csPath (client_secret non registrato nei log)."
+                        Set-JobProgress -JobRef $JobRef -BumpState
+                    } catch {
+                        $ok = $false; $exitCode = 1
+                        Add-JobLog -LogList $logs -Message "Errore salvataggio client_secret.json: $($_.Exception.Message)"
+                    }
+                }
+            }
+        }
+        'run-google-oauth' {
+            $target = 'workspace'
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['target'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.target)) {
+                $target = ([string]$Params.target).Trim().ToLowerInvariant()
+            }
+            $authScriptName = if ($target -eq 'calendar') { 'auth_gcalendar.py' } else { 'auth_gdocs.py' }
+            $authLabel = if ($target -eq 'calendar') { 'Sensore Calendario Watcher' } else { 'Anteprime Google Docs/Sheets/Drive' }
+            $authScriptPath = Join-Path $effEngine $authScriptName
+            $csDefault = Join-Path $env:APPDATA 'backoffice\oauth\client_secret.json'
+            $csLegacy = Join-Path $effEngine 'client_secret.json'
+            if (-not $pyExe -or -not (Test-Path -LiteralPath $authScriptPath -PathType Leaf)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message "Python o script $authScriptName non trovato: completa prima gli Step 1-3."
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Flusso OAuth simulato per $authLabel ($authScriptName --open-browser --timeout 180)."
+            } elseif (-not (Test-Path -LiteralPath $csDefault -PathType Leaf) -and -not (Test-Path -LiteralPath $csLegacy -PathType Leaf)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message "File client_secret.json non trovato ($csDefault). Salva prima le credenziali OAuth del progetto Google Cloud qui sopra."
+            } else {
+                Set-JobProgress -JobRef $JobRef -TaskLabel "Autorizzazione OAuth Google: $authLabel..."
+                Add-JobLog -LogList $logs -Message "Avvio autorizzazione OAuth per $authLabel (si aprira' il browser: accedi, clicca Avanzate -> Continua e spunta tutti i permessi)..."
+                $rAuth = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-u', $authScriptPath, '--open-browser', '--timeout', '180') -WorkingDirectory $effEngine -TimeoutSec 200 -LiveLogs $logs
+                if ($rAuth.ok -and $rAuth.stdout -match 'TOKEN_SAVED_SUCCESS') {
+                    Add-JobLog -LogList $logs -Message "OK: Token OAuth salvato con successo per $authLabel!"
+                    Set-JobProgress -JobRef $JobRef -BumpState
+                } else {
+                    $ok = $false; $exitCode = if ($rAuth.exit_code -ne 0) { $rAuth.exit_code } else { 1 }
+                    Add-JobLog -LogList $logs -Message "Autorizzazione OAuth per $authLabel non completata (verifica che il redirect URI http://localhost:8085/oauth/callback sia presente in GCP e che l'app sia pubblicata 'In Produzione')."
+                }
+            }
+        }
         'open-gmail-apppasswords' {
             $appPwUrl = 'https://myaccount.google.com/apppasswords'
             if ($IsDryRun) {
@@ -1815,6 +2008,8 @@ function Invoke-WizardStep {
             $stU = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
             $rName = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['repo_name'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.repo_name)) {
                 ([string]$Params.repo_name).Trim()
+            } elseif (-not [string]::IsNullOrWhiteSpace([string]$stU.user_github.github_repo_name)) {
+                [string]$stU.user_github.github_repo_name
             } else {
                 [string]$stU.user_github.repo_name
             }
@@ -1929,6 +2124,7 @@ function Invoke-WizardStep {
                     Add-JobLog -LogList $logs -Message 'Impossibile leggere o inizializzare config/secrets.key.'
                 } else {
                     $secVal = (Get-Content -LiteralPath $keyPath -Raw -Encoding UTF8).Trim()
+                    $secValSafe = $secVal -replace "'", "'`"'`"'"
                     $setupBash = @(
                         'LOG="/tmp/backoffice_setup.log"',
                         'echo "ts=$(date -u +%FT%TZ) user=$(whoami) home=$HOME pwd=$PWD" > "$LOG"',
@@ -1948,7 +2144,7 @@ function Invoke-WizardStep {
                         '  cp "$ENG_DIR/AGENTS.md" "$HOME/.gemini/AGENTS.md" 2>> "$LOG" || true',
                         'fi',
                         'if [ -f "$CM" ]; then',
-                        "  BACKOFFICE_SECRETS_KEY='$secVal' python3 `"`$CM`" unlock >> `"`$LOG`" 2>&1",
+                        "  BACKOFFICE_SECRETS_KEY='$secValSafe' python3 `"`$CM`" unlock >> `"`$LOG`" 2>&1",
                         'fi',
                         'python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG" 2>&1 || true'
                     ) -join "`n"
@@ -2278,7 +2474,7 @@ try {
                     Write-InstallerLog 'Log live inizializzato.'
                 }
                 if (-not $DryRun) {
-                    $tailCmd = "Host.UI.RawUI.WindowTitle = 'Back-Office Installer — Log Live'; Get-Content -LiteralPath '$LogFilePath' -Wait -Tail 50"
+                    $tailCmd = "`$Host.UI.RawUI.WindowTitle = 'Back-Office Installer — Log Live'; Get-Content -LiteralPath '$LogFilePath' -Wait -Tail 50"
                     Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit', '-NoProfile', '-Command', $tailCmd)
                 }
                 Send-JsonResponse -Response $res -StatusCode 200 -Payload @{ ok = $true; log_file = $LogFilePath }

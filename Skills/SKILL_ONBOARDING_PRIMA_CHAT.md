@@ -58,19 +58,21 @@ La sincronizzazione locale tramite **Google Drive for Desktop** è fondamentale 
 
 ---
 
-## Step 4 — Account Google (Strategia Zero-GCP)
+## Step 4 — Account Google (Plugin Ufficiali + Progetto GCP "In Produzione" OBBLIGATORIO)
 > **Regola Invariante**: per qualsiasi login/portale Google è **vietato** il browser interno harness (`TypeName: "browser"`) ed è **vietato `computer-use` (`cu_*`)** sul browser. Usa sempre **`ChromeBackOffice`** (`:9223`) tramite `tools/chrome_backoffice.py show` (fa auto-start se chiuso) controllandolo con **MCP `chrome-devtools-mcp` (Priorità 1)** o **Playwright CDP `:9223` (Priorità 2)**.
 
-Chiedi se l'utente usa Google Workspace / Gmail / Calendar / Docs / Sheets:
-- **Unico Percorso Standard (Plugin Ufficiali Antigravity — ZERO Google Cloud Console)**:
-  1. Verifica quali plugin ufficiali Google Workspace (`gmail`, `gcalendar`, `gdrive`, `gdocs`, `gsheets`) sono già installati/attivi. Per quelli mancanti, usa `search_marketplace` e mostra direttamente in chat le `<plugin-card>` (oppure guida l'utente in **Plugins → Marketplace** di Antigravity) così può installarli/attivarli con 1 clic e collegare il proprio account con *"Sign in with Google"* — **nessun progetto Google Cloud**, nessun `client_secret.json` e **nessuna scadenza a 7 giorni** (refresh gestito automaticamente da Antigravity).
-  2. **Come funzionano i token**: i plugin ufficiali di Antigravity 2.0 mantengono il token isolato dentro Antigravity (non scrivono `token.json` su disco). Di conseguenza:
-     - In chat funzionano subito al 100% (Calendar, Docs, Sheets, Drive, Gmail).
-     - I file `.docx` / `.xlsx` / `.pdf` sincronizzati tramite **Google Drive for Desktop (`G:\`, Step 3)** si aprono a 0ms nella Finestra di anteprima (`:3016`) senza alcun token Google.
-     - Eventuali Google Docs/Sheets nativi si consultano dal vivo in **`ChromeBackOffice`** affiancato in *Antigravity Dock* mentre l'agente li modifica via plugin `gdocs`/`gsheets`.
-  3. **Per l'Email Watcher a 0 token su `@gmail.com`**: prosegui subito allo **Step 5** (App Password IMAP, Zero-GCP e senza scadenza).
-- **Nota Opzionale Avanzata — Google Cloud Console (NON eseguire di default)**:
-  - Un progetto Google Cloud (`%APPDATA%\backoffice\oauth\client_secret.json` + aggiunta email in **Pubblico → Utenti di prova** su `https://console.cloud.google.com/auth/audience`) serve **solo** se il cliente richiede espressamente (a) l'anteprima Cloud `?gdoc=`/`?gsheet=` dentro `:3016` oppure (b) il sensore proattivo `calendar_sensor` nel Watcher (Meeting-Aware DND / Pre-Meeting Briefing). Avvisa sempre che in modalità *Testing* Google revoca il `refresh_token` ogni **7 giorni**.
+1. **Plugin Ufficiali Google Workspace (Chat & Antigravity Remote)**:
+   - Verifica quali plugin ufficiali Google Workspace (`gmail`, `gcalendar`, `gdrive`, `gdocs`, `gsheets`) sono già installati/attivi. Per quelli mancanti, usa `search_marketplace` e mostra direttamente in chat le `<plugin-card>` (oppure guida l'utente in **Plugins → Marketplace** di Antigravity) così può attivarli con 1 clic e collegare il proprio account con *"Sign in with Google"*.
+2. **Progetto Google Cloud (GCP "In Produzione") — OBBLIGATORIO per Anteprime GDocs/GSheets (`:3016`) & Sensore Calendario Watcher**:
+   - **Controllo preliminare**: leggi `checks.google_oauth.gcp_oauth_complete` dall'output `audit --json` di `SYS-008`. Se è già `true` (completato allo Step `5g-ter` dell'Installer GUI), **salta subito** questo blocco!
+   - Se `false`, esegui il **Playbook automatizzato Google Cloud & OAuth** ([`SKILL_INSTALLAZIONE_BACKOFFICE.md`](./SKILL_INSTALLAZIONE_BACKOFFICE.md), Fase 2) su **`ChromeBackOffice :9223`**:
+     1. Crea/seleziona il progetto `back-office-agents` e abilita le API (**Google Docs**, **Google Sheets**, **Google Drive**, **Google Slides**, **Google Calendar**).
+     2. Compila la schermata di consenso (**Branding**) e in **Audience** clicca **Pubblica app ("In produzione")** — passaggio cruciale perché rende i `refresh_token` **permanenti a vita** (zero scadenza a 7 giorni).
+     3. Crea il client OAuth Web App con redirect URI `http://localhost:8085/oauth/callback` e salva `client_secret.json` in **`%APPDATA%\backoffice\oauth\client_secret.json`**.
+     4. Esegui entrambi i flussi OAuth (su `ChromeBackOffice :9223`):
+        - `python -u auth_gdocs.py --timeout 180` → salva `token.json` con scope completi (`documents`, `spreadsheets`, `drive`, `presentations`) per le **anteprime live Google Docs & Google Sheets** dentro `:3016`.
+        - `python -u auth_gcalendar.py --timeout 180` → salva `calendar_token.json` per il **Sensore Calendario del Watcher** (DND riunioni in corso, Pre-Meeting Briefing su contesto locale, avvisi conflitti orari `>= 5 min`, task automatici da eventi `[AI]`/`#ai`).
+3. **Per l'Email Watcher a 0 token su `@gmail.com`**: prosegui allo **Step 5** (App Password IMAP, senza scadenza).
 
 ---
 
