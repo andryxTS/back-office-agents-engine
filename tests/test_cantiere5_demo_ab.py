@@ -131,51 +131,54 @@ class TestCantiere5DemoAB(unittest.TestCase):
         script_path = PROC_DIR / "esegui_controllo_pmi.py"
         self.assertTrue(script_path.exists(), f"Script esegui_controllo_pmi.py non trovato: {script_path}")
 
-        cmd = [
-            sys.executable,
-            str(script_path),
-            "--base-dir", str(SANDBOX_DIR),
-            "--regole", str(PROC_DIR / "regole_rossi.json"),
-            "--output-sepa", str(SANDBOX_DIR / "Distinta_Bonifici_Fornitori_Regolari.xml"),
-            "--output-bozze", str(SANDBOX_DIR / "Bozze_Generate"),
-            "--json"
-        ]
+        with tempfile.TemporaryDirectory(prefix="test_proc003_") as tmp_out:
+            tmp_sepa = Path(tmp_out) / "Distinta_Bonifici_Fornitori_Regolari.xml"
+            tmp_bozze = Path(tmp_out) / "Bozze_Generate"
+            cmd = [
+                sys.executable,
+                str(script_path),
+                "--base-dir", str(SANDBOX_DIR),
+                "--regole", str(PROC_DIR / "regole_rossi.json"),
+                "--output-sepa", str(tmp_sepa),
+                "--output-bozze", str(tmp_bozze),
+                "--json"
+            ]
 
-        t0 = time.perf_counter()
-        res = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8"
-        )
-        elapsed_s = time.perf_counter() - t0
+            t0 = time.perf_counter()
+            res = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8"
+            )
+            elapsed_s = time.perf_counter() - t0
 
-        self.assertEqual(res.returncode, 0, f"Errore esecuzione esegui_controllo_pmi.py: {res.stderr}")
-        self.assertLess(elapsed_s, 3.0, f"Tempo di esecuzione troppo lento: {elapsed_s:.3f}s >= 3.0s")
+            self.assertEqual(res.returncode, 0, f"Errore esecuzione esegui_controllo_pmi.py: {res.stderr}")
+            self.assertLess(elapsed_s, 3.0, f"Tempo di esecuzione troppo lento: {elapsed_s:.3f}s >= 3.0s")
 
-        data = json.loads(res.stdout)
-        self.assertEqual(data.get("status"), "SUCCESS")
+            data = json.loads(res.stdout)
+            self.assertEqual(data.get("status"), "SUCCESS")
 
-        # Verifica distinta SEPA
-        sepa_info = data.get("sepa", {})
-        self.assertEqual(sepa_info.get("nb_txs"), 2, "La distinta SEPA deve contenere esattamente 2 transazioni")
-        self.assertEqual(sepa_info.get("ctrl_sum"), 1790.00, "Totale distinta SEPA deve essere esattamente 1.790,00 €")
+            # Verifica distinta SEPA
+            sepa_info = data.get("sepa", {})
+            self.assertEqual(sepa_info.get("nb_txs"), 2, "La distinta SEPA deve contenere esattamente 2 transazioni")
+            self.assertEqual(sepa_info.get("ctrl_sum"), 1790.00, "Totale distinta SEPA deve essere esattamente 1.790,00 €")
 
-        # Verifica esclusione IdroMarket da SEPA
-        fornitori = data.get("fornitori_passivi", {})
-        self.assertEqual(fornitori.get("idromarket", {}).get("stato_approvazione"), "BLOCCATO")
+            # Verifica esclusione IdroMarket da SEPA
+            fornitori = data.get("fornitori_passivi", {})
+            self.assertEqual(fornitori.get("idromarket", {}).get("stato_approvazione"), "BLOCCATO")
 
-        # Verifica allarme PEC TRIG-PMI-02
-        pec_audit = data.get("pec_audit", {})
-        allarmi = pec_audit.get("allarmi_legali", [])
-        self.assertTrue(any(a.get("trigger_id") == "TRIG-PMI-02" for a in allarmi), "Allarme TRIG-PMI-02 mancante")
+            # Verifica allarme PEC TRIG-PMI-02
+            pec_audit = data.get("pec_audit", {})
+            allarmi = pec_audit.get("allarmi_legali", [])
+            self.assertTrue(any(a.get("trigger_id") == "TRIG-PMI-02" for a in allarmi), "Allarme TRIG-PMI-02 mancante")
 
-        # Verifica esistenza 4 bozze
-        bozze = data.get("bozze_create", [])
-        self.assertEqual(len(bozze), 4, f"Numero di bozze create errato: {len(bozze)} != 4")
-        for b in bozze:
-            self.assertTrue(Path(b).exists(), f"File bozza non trovato: {b}")
+            # Verifica esistenza 4 bozze
+            bozze = data.get("bozze_create", [])
+            self.assertEqual(len(bozze), 4, f"Numero di bozze create errato: {len(bozze)} != 4")
+            for b in bozze:
+                self.assertTrue(Path(b).exists(), f"File bozza non trovato: {b}")
 
     def test_04_atto2_sepa_xml_and_iban_mod97(self):
         """Atto 2: Validità formale distinta bancaria SEPA e algoritmo MOD 97-10."""

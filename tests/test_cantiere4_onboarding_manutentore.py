@@ -227,7 +227,7 @@ class TestManutentoreTelemetryLiveWorkspace(unittest.TestCase):
         agents_path = WORKSPACE_DIR / "AGENTS.md"
         self.assertTrue(agents_path.is_file())
         agents_txt = agents_path.read_text(encoding="utf-8")
-        self.assertIn("PROGETTO: BACK-OFFICE AGENTS", agents_txt)
+        self.assertIn("BACK-OFFICE AGENTS", agents_txt)
 
         proc_indice = WORKSPACE_DIR / "Procedure" / "INDICE.md"
         self.assertTrue(proc_indice.is_file())

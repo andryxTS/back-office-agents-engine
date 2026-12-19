@@ -8,7 +8,7 @@
   "validita_giorni": 30,
   "sconto_max_autonomo_pct": 5.0,
   "aliquota_iva_default": 22.0,
-  "regime_fiscale_override": "RF19",
+  "regime_fiscale_override": null,
   "bollo_forfettario_attivo": true,
   "bollo_forfettario_soglia": 77.47,
   "bollo_forfettario_importo": 2.0,

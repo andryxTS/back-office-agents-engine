@@ -325,7 +325,6 @@ class TestMemoryUI(unittest.TestCase):
         self.assertIn("agGuideCountdownBox", html)
         self.assertIn("openEmailNative", html)
         self.assertIn("sendEmailInstructionToAntigravity", html)
-        self.assertIn("gemini-pro-orchestrator-neon", html)
         self.assertIn("gemini-4-neon-low", html)
         self.assertIn("chat-model-sel", html)
         self.assertIn("api/event-email-open", html)

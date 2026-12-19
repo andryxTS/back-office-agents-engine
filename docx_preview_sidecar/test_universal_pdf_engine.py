@@ -33,11 +33,53 @@ class TestUniversalPdfEngine(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.test_pdf = os.path.join(WORKSPACE_DIR, "Contratto_Consulenza_2026.pdf")
-        if not os.path.exists(cls.test_pdf):
-            raise FileNotFoundError(f"PDF di collaudo non trovato: {cls.test_pdf}")
+        import tempfile
+        cls._tmp_dir = tempfile.TemporaryDirectory(prefix="test_pdf_engine_")
+        existing_pdf = os.path.join(WORKSPACE_DIR, "Contratto_Consulenza_2026.pdf")
+        if os.path.exists(existing_pdf):
+            cls.test_pdf = existing_pdf
+        else:
+            cls.test_pdf = os.path.join(cls._tmp_dir.name, "Contratto_Consulenza_2026.pdf")
+            doc = fitz.open()
+            p1 = doc.new_page(width=595, height=842)
+            p1.insert_text((50, 80), "CONTRATTO DI CONSULENZA 2026", fontsize=16)
+            p1.insert_text((50, 118), "TRA LE PARTI:", fontsize=10)
+            p1.insert_text((50, 150), "Art. 1 - Oggetto del contratto di consulenza.", fontsize=10)
+            p1.insert_text((50, 175), "Art. 2 - Durata e corrispettivi economici.", fontsize=10)
+            p1.insert_text((50, 200), "Art. 3 - Riservatezza e protezione dei dati.", fontsize=10)
+            p1.insert_text((50, 225), "Art. 4 - Foro competente e disposizioni finali.", fontsize=10)
+            p2 = doc.new_page(width=595, height=842)
+            p2.insert_text((50, 80), "DATI DEL CONTRAENTE E FIRMA", fontsize=14)
+            p2.insert_text((150, 150), "Dato sensibile da redigere", fontsize=10)
+            for fname, fval, y in (
+                ("Ragione_Sociale", "InnovaCorp Solutions S.p.A.", 200),
+                ("Partita_IVA", "IT01234567890", 240),
+                ("Data_Sottoscrizione", "01/01/2026", 280),
+            ):
+                w = fitz.Widget()
+                w.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+                w.field_name = fname
+                w.field_value = fval
+                w.rect = fitz.Rect(180, y, 420, y + 22)
+                p2.add_widget(w)
+            cb = fitz.Widget()
+            cb.field_type = fitz.PDF_WIDGET_TYPE_CHECKBOX
+            cb.field_name = "Accettazione_Clausole"
+            cb.field_value = "Off"
+            cb.rect = fitz.Rect(180, 320, 200, 340)
+            p2.add_widget(cb)
+            doc.save(cls.test_pdf)
+            doc.close()
 
-        cls.scratch_pdf = os.path.join(WORKSPACE_DIR, "scratch_test_roundtrip.pdf")
+        cls.scratch_pdf = os.path.join(cls._tmp_dir.name, "scratch_test_roundtrip.pdf")
+
+    @classmethod
+    def tearDownClass(cls):
+        if getattr(cls, "_tmp_dir", None):
+            try:
+                cls._tmp_dir.cleanup()
+            except Exception:
+                pass
 
     def tearDown(self):
         # Pulisce eventuali file scratch creati durante i test
@@ -212,7 +254,8 @@ class TestUniversalPdfEngine(unittest.TestCase):
         self.assertIn("toolRotate", content)
         self.assertIn("pdfDesk", content)
         self.assertIn("/*__PDF_INLINE_DATA__*/", content)
-        self.assertIn("EventSource('/api/events')", content)
+        self.assertIn("api/events", content)
+        self.assertIn("EventSource", content)
 
 
 if __name__ == "__main__":

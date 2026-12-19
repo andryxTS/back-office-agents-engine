@@ -508,6 +508,7 @@ class TestQuickbootAzienda(unittest.TestCase):
         sys000_dir = engine_dir / "Procedure" / "_sistema" / "SYS-000-quickboot-azienda"
         sys000_dir.mkdir(parents=True, exist_ok=True)
 
+        (engine_dir / "tools" / "__init__.py").write_text("", encoding="utf-8")
         shutil.copy2(ENGINE_ROOT / "tools" / "workspace_paths.py", engine_dir / "tools" / "workspace_paths.py")
         sepa_val = ENGINE_ROOT / "tools" / "sepa_validators.py"
         if sepa_val.exists():
@@ -522,6 +523,7 @@ class TestQuickbootAzienda(unittest.TestCase):
         clean_env = os.environ.copy()
         clean_env.pop("BACKOFFICE_USER_DIR", None)
         clean_env.pop("BACKOFFICE_ENGINE_DIR", None)
+        clean_env.pop("PYTHONPATH", None)
 
         res_status = subprocess.run(
             [sys.executable, str(sys000_dir / "quickboot_manager.py"), "status", "--json"],

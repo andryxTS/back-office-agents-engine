@@ -989,7 +989,16 @@ def _resolve_initial_dialog_dir(initial_dir: str) -> str:
         parent = os.path.dirname(clean)
         if parent and os.path.isdir(parent):
             return parent
-    for cand in (Path(r"D:\Documenti\Back-Office Documenti"), Path.home()):
+    cands = []
+    try:
+        from tools.workspace_paths import get_work_dir
+        wd = get_work_dir()
+        if wd:
+            cands.append(Path(wd))
+    except Exception:
+        pass
+    cands.append(Path.home())
+    for cand in cands:
         if cand.is_dir():
             return str(cand)
     return str(Path.home())

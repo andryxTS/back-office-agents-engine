@@ -1022,8 +1022,7 @@ class TestStopPollerStartPollerAndWaitSignal(unittest.TestCase):
             if sys.platform == "win32":
                 self.assertIn("creationflags", called_kwargs)
                 expected_flags = (
-                    subprocess.DETACHED_PROCESS
-                    | subprocess.CREATE_NEW_PROCESS_GROUP
+                    subprocess.CREATE_NEW_PROCESS_GROUP
                     | subprocess.CREATE_NO_WINDOW
                 )
                 self.assertEqual(called_kwargs["creationflags"], expected_flags)

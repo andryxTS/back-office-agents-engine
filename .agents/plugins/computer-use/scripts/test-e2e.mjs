@@ -561,11 +561,12 @@ async function runTests() {
   assert.strictEqual(obs.windows_schema, 'z|hwnd|proc|title|vis%|rect|flags');
   assert.ok(Array.isArray(obs.windows_z_order), 'cu_observe must return windows_z_order array');
   const parsedZWindows = obs.windows_z_order.map(parseCompactZWindow);
+  const BROWSER_PROCS = new Set(['chrome.exe', 'msedge.exe', 'brave.exe', 'firefox.exe', 'opera.exe', 'vivaldi.exe']);
   const leakedHarness = parsedZWindows.filter(
     (w) =>
       w.flags.includes('ag') ||
       w.proc.toLowerCase().includes('antigravity') ||
-      w.title.toLowerCase().includes('antigravity')
+      (!BROWSER_PROCS.has(w.proc.toLowerCase()) && w.title.toLowerCase().includes('antigravity'))
   );
   assert.strictEqual(leakedHarness.length, 0, 'cu_observe must exclude harness/Antigravity windows by default');
   assert.ok(

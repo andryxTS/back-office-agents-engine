@@ -216,7 +216,15 @@ class TestCantiere3ServerHttpRoutes(unittest.TestCase):
             s.connect(('127.0.0.1', self.server_port))
             req = f"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{self.server_port}\r\nAccept: text/event-stream\r\n\r\n"
             s.sendall(req.encode('utf-8'))
-            raw_resp = s.recv(1024).decode('utf-8', errors='ignore')
+            raw_resp = ""
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline:
+                chunk = s.recv(1024).decode('utf-8', errors='ignore')
+                if not chunk:
+                    break
+                raw_resp += chunk
+                if '"event":"connected"' in raw_resp:
+                    break
             self.assertIn("200 OK", raw_resp)
             self.assertIn("text/event-stream", raw_resp)
             self.assertIn('"event":"connected"', raw_resp)

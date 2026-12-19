@@ -25,8 +25,10 @@ const CHROME_TOOL_PY = path.join(__dirname, "chrome_backoffice.py");
 function loadPlaywright() {
   const candidates = [
     path.join(os.homedir(), ".antigravity-tools", "node_modules", "playwright"),
-    "C:/Users/info/.antigravity-tools/node_modules/playwright",
   ];
+  if (process.env.USERPROFILE) {
+    candidates.push(path.join(process.env.USERPROFILE, ".antigravity-tools", "node_modules", "playwright"));
+  }
   for (const p of candidates) {
     try {
       return require(p);

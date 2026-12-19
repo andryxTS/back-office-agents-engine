@@ -533,14 +533,68 @@ function listWorkspaceDocs(maxDepth = 4, options = {}) {
     return listWorkspaceDocsWithMeta(maxDepth, options).files.map(f => f.path);
 }
 
-// Risoluzione sicura dei percorsi con protezione anti path-traversal (..) e supporto multi-root
+const SENSITIVE_BASENAMES = new Set([
+    '.env', 'secrets.key', 'secrets.enc', 'token.json', 'gmail_token.json', 'client_secret.json'
+]);
+
+const DOWNLOAD_ALLOWED_EXTS = new Set([
+    '.docx', '.xlsx', '.csv', '.pdf', '.xml', '.p7m', '.sqlite', '.db',
+    '.eml', '.ics', '.vcf', '.html', '.htm', '.txt', '.md', '.json',
+    '.mp4', '.mov', '.webm', '.mkv', '.mp3', '.wav', '.m4a', '.ogg',
+    '.png', '.jpg', '.jpeg', '.webp', '.gif', '.zip', '.7z', '.rar'
+]);
+
+function _isSubPath(candidate, rootDir) {
+    if (!candidate || !rootDir) return false;
+    const normCand = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+    const normRoot = process.platform === 'win32' ? rootDir.toLowerCase() : rootDir;
+    const rel = path.relative(normRoot, normCand);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function getAllowedAccessRoots() {
+    const roots = [WORKSPACE_DIR, USER_DIR];
+    for (const r of getConfiguredRoots()) {
+        if (r && r.dir) roots.push(r.dir);
+    }
+    const agBrainDir = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+    if (isExistingDir(agBrainDir)) roots.push(agBrainDir);
+    const tmpDir = os.tmpdir();
+    if (tmpDir && isExistingDir(tmpDir)) roots.push(tmpDir);
+    return roots.map(r => path.resolve(r));
+}
+
+function isPathWithinAllowedRoots(resolvedAbs) {
+    if (!resolvedAbs || typeof resolvedAbs !== 'string') return false;
+    const abs = path.resolve(resolvedAbs);
+    const real = fs.existsSync(abs) ? safeRealpath(abs) : abs;
+    const roots = getAllowedAccessRoots();
+    return roots.some(root => {
+        const rootReal = fs.existsSync(root) ? safeRealpath(root) : root;
+        return _isSubPath(abs, root) && _isSubPath(real, rootReal);
+    });
+}
+
+function isSensitiveDownloadTarget(targetPath) {
+    if (!targetPath) return true;
+    const base = path.basename(targetPath).toLowerCase();
+    if (SENSITIVE_BASENAMES.has(base)) return true;
+    const norm = targetPath.replace(/\\/g, '/').toLowerCase();
+    if (norm.includes('/.ssh/') || norm.includes('/.gnupg/')) return true;
+    return false;
+}
+
+// Risoluzione sicura dei percorsi con protezione anti path-traversal (..), contenimento root e supporto multi-root
 function resolveWorkspaceFile(fileParam) {
     if (!fileParam || typeof fileParam !== 'string') return null;
     let cleanParam = fileParam.trim();
     if (!cleanParam) return null;
 
-    // Rigoroso blocco anti-directory-traversal (pre-normalizzazione)
-    if (cleanParam.includes('..')) {
+    let decodedCheck = cleanParam;
+    try { decodedCheck = decodeURIComponent(cleanParam); } catch (_) {}
+
+    // Rigoroso blocco anti-directory-traversal (pre-normalizzazione, anche URL-encoded)
+    if (cleanParam.includes('..') || decodedCheck.includes('..')) {
         console.warn(`[SECURITY] Tentativo di path traversal bloccato: ${cleanParam}`);
         return null;
     }
@@ -565,9 +619,13 @@ function resolveWorkspaceFile(fileParam) {
         }
     }
 
-    // 1. Se è un percorso assoluto esistente
+    // 1. Se è un percorso assoluto esistente (consentito SOLO dentro le root autorizzate)
     if (path.isAbsolute(cleanParam)) {
         const resolvedAbs = path.resolve(cleanParam);
+        if (!isPathWithinAllowedRoots(resolvedAbs)) {
+            console.warn(`[SECURITY] Accesso a percorso assoluto fuori root bloccato: ${resolvedAbs}`);
+            return null;
+        }
         if (fs.existsSync(resolvedAbs)) return resolvedAbs;
     }
 
@@ -575,25 +633,25 @@ function resolveWorkspaceFile(fileParam) {
     const cleanForward = cleanParam.replace(/\\/g, '/').replace(/^\/+/, '');
     if (/^utente\//i.test(cleanForward)) {
         const resolvedStrippedUser = path.resolve(USER_DIR, cleanForward.slice('utente/'.length));
-        if (fs.existsSync(resolvedStrippedUser)) return resolvedStrippedUser;
+        if (_isSubPath(resolvedStrippedUser, USER_DIR) && fs.existsSync(resolvedStrippedUser)) return resolvedStrippedUser;
     }
 
     const resolvedUserDirect = path.resolve(USER_DIR, cleanParam);
-    if (fs.existsSync(resolvedUserDirect)) return resolvedUserDirect;
+    if (_isSubPath(resolvedUserDirect, USER_DIR) && fs.existsSync(resolvedUserDirect)) return resolvedUserDirect;
 
     const resolvedDirect = path.resolve(WORKSPACE_DIR, cleanParam);
-    if (fs.existsSync(resolvedDirect)) return resolvedDirect;
+    if (_isSubPath(resolvedDirect, WORKSPACE_DIR) && fs.existsSync(resolvedDirect)) return resolvedDirect;
 
     const resolvedUserData = resolveUserPath('data', cleanParam);
-    if (fs.existsSync(resolvedUserData)) return resolvedUserData;
+    if (_isSubPath(resolvedUserData, USER_DIR) && fs.existsSync(resolvedUserData)) return resolvedUserData;
 
     const resolvedData = path.resolve(WORKSPACE_DIR, 'data', cleanParam);
-    if (fs.existsSync(resolvedData)) return resolvedData;
+    if (_isSubPath(resolvedData, WORKSPACE_DIR) && fs.existsSync(resolvedData)) return resolvedData;
 
     // 3. Risoluzione in tutte le altre root configurate (Documenti Lavoro, Archivio NAS, ecc.)
     for (const root of getConfiguredRoots()) {
         const candidate = path.resolve(root.dir, cleanParam);
-        if (fs.existsSync(candidate)) return candidate;
+        if (_isSubPath(candidate, root.dir) && fs.existsSync(candidate)) return candidate;
     }
 
     // 4. Ricerca euristica tra tutti i documenti indicizzati (inclusi interni/demo su apertura esplicita)
@@ -609,10 +667,10 @@ function resolveWorkspaceFile(fileParam) {
 
     if (match) {
         const resolvedMatch = path.resolve(match.fullPath);
-        if (fs.existsSync(resolvedMatch)) return resolvedMatch;
+        if (isPathWithinAllowedRoots(resolvedMatch) && fs.existsSync(resolvedMatch)) return resolvedMatch;
     }
 
-    return resolvedDirect;
+    return _isSubPath(resolvedDirect, WORKSPACE_DIR) ? resolvedDirect : null;
 }
 
 // Template HTML per i moduli della suite
@@ -3782,6 +3840,11 @@ const server = http.createServer(async (req, res) => {
         let targetPath = null;
         if (fileParam) {
             targetPath = resolveWorkspaceFile(fileParam);
+            if (!targetPath) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Accesso al percorso non consentito' }));
+                return;
+            }
         } else {
             const all = listWorkspaceDocs();
             if (pathname.endsWith('/api/docx')) targetPath = resolveWorkspaceFile(all.find(f => f.endsWith('.docx')));
@@ -3797,6 +3860,12 @@ const server = http.createServer(async (req, res) => {
 
         if (targetPath && fs.existsSync(targetPath)) {
             const ext = path.extname(targetPath).toLowerCase();
+            if (!isPathWithinAllowedRoots(targetPath) || isSensitiveDownloadTarget(targetPath) || !DOWNLOAD_ALLOWED_EXTS.has(ext)) {
+                console.warn(`[SECURITY] Download bloccato: ${targetPath}`);
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Tipo di file o percorso non consentito' }));
+                return;
+            }
             const mimeMap = {
                 '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
                 '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

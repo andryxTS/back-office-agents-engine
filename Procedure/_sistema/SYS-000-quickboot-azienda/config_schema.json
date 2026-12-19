@@ -258,6 +258,23 @@
             "finestra_raggruppamento_sec": { "type": "integer", "minimum": 0 },
             "strict_mode": { "type": "boolean" },
             "stato": { "type": "string" },
+            "mode": { "type": "string" },
+            "bots": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "bot_username": { "type": "string" },
+                  "bot_token_env": { "type": "string" },
+                  "display_name": { "type": "string" },
+                  "allowed_roles": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
+                  "fallback_to_assistant": { "type": "boolean" }
+                }
+              }
+            },
             "allowed_senders": {
               "type": "array",
               "items": { "type": "string" }

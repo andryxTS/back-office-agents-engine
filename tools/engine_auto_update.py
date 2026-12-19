@@ -961,7 +961,10 @@ def _build_filtered_public_snapshot(engine: Path, source_sha: str, dest_dir: Pat
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tf:
-        tf.extractall(path=dest_dir)
+        if hasattr(tarfile, "data_filter"):
+            tf.extractall(path=dest_dir, filter="data")
+        else:
+            tf.extractall(path=dest_dir)
 
     removed_paths: List[str] = []
     for rel in PUBLIC_MIRROR_EXCLUDE_PATHS:

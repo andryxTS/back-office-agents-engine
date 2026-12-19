@@ -420,11 +420,33 @@ class SidecarHandler(BaseHTTPRequestHandler):
         else:
             self._send_json(404, {"error": "Not found"})
 
+    def _read_json_body(self, max_bytes=10 * 1024 * 1024):
+        raw_len = self.headers.get('content-length', '0')
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            self._send_json(400, {"error": "Invalid Content-Length header"})
+            return None
+        if length < 0 or length > max_bytes:
+            self._send_json(400, {"error": "Content-Length out of range"})
+            return None
+        try:
+            raw = self.rfile.read(length) if length > 0 else b'{}'
+            body = json.loads(raw.decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            self._send_json(400, {"error": "Invalid JSON body"})
+            return None
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "JSON body must be an object"})
+            return None
+        return body
+
     def do_POST(self):
         path, doc_id, params = self._parse_params()
         if path == "/selection":
-            length = int(self.headers.get('content-length', 0))
-            body = json.loads(self.rfile.read(length).decode('utf-8'))
+            body = self._read_json_body()
+            if body is None:
+                return
             is_focus = bool(body.get("is_focus", False))
             text_val = body.get("text", "")
             doc_title = body.get("doc_title") or (state.cached_doc.get("title") if state.cached_doc else "Google Docs")
@@ -459,8 +481,9 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 "latency_ms": round(ms, 1)
             })
         elif path == "/batch":
-            length = int(self.headers.get('content-length', 0))
-            body = json.loads(self.rfile.read(length).decode('utf-8'))
+            body = self._read_json_body()
+            if body is None:
+                return
             requests_list = body.get("requests", [])
             status, res, ms = state.batch_update(requests_list, doc_id=doc_id)
             self._send_json(status, {
@@ -468,8 +491,9 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 "latency_ms": round(ms, 1)
             })
         elif path == "/slides/batch":
-            length = int(self.headers.get('content-length', 0))
-            body = json.loads(self.rfile.read(length).decode('utf-8'))
+            body = self._read_json_body()
+            if body is None:
+                return
             requests_list = body.get("requests", [])
             status, res, ms = state.slides_batch_update(requests_list, pres_id=doc_id)
             self._send_json(status, {
@@ -484,9 +508,10 @@ class SidecarHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(400, {"error": "docId required"})
         elif path == "/gmail/drafts":
-            length = int(self.headers.get('content-length', 0))
+            body = self._read_json_body()
+            if body is None:
+                return
             try:
-                body = json.loads(self.rfile.read(length).decode('utf-8'))
                 to_addr = body.get('to')
                 subject = body.get('subject', '')
                 body_text = body.get('body') or body.get('body_text', '')
@@ -501,9 +526,10 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 import gmail_tool
                 self._send_json(500, {"error": gmail_tool.format_error(e)})
         elif path == "/gmail/send":
-            length = int(self.headers.get('content-length', 0))
+            body = self._read_json_body()
+            if body is None:
+                return
             try:
-                body = json.loads(self.rfile.read(length).decode('utf-8'))
                 to_addr = body.get('to')
                 subject = body.get('subject', '')
                 body_text = body.get('body') or body.get('body_text', '')
@@ -518,9 +544,10 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 import gmail_tool
                 self._send_json(500, {"error": gmail_tool.format_error(e)})
         elif path == "/email/drafts":
-            length = int(self.headers.get('content-length', 0))
+            body = self._read_json_body()
+            if body is None:
+                return
             try:
-                body = json.loads(self.rfile.read(length).decode('utf-8'))
                 account = body.get('account')
                 to_addr = body.get('to')
                 subject = body.get('subject', '')
@@ -568,9 +595,10 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 import email_tool
                 self._send_json(500, {"error": email_tool.format_error(e)})
         elif path == "/email/send":
-            length = int(self.headers.get('content-length', 0))
+            body = self._read_json_body()
+            if body is None:
+                return
             try:
-                body = json.loads(self.rfile.read(length).decode('utf-8'))
                 account = body.get('account')
                 to_addr = body.get('to')
                 subject = body.get('subject', '')
@@ -632,9 +660,10 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 import email_tool
                 self._send_json(500, {"error": email_tool.format_error(e)})
         elif path == "/calendar/events":
-            length = int(self.headers.get('content-length', 0))
+            body = self._read_json_body()
+            if body is None:
+                return
             try:
-                body = json.loads(self.rfile.read(length).decode('utf-8'))
                 summary = body.get('summary')
                 start_iso = body.get('start')
                 end_iso = body.get('end')
@@ -660,9 +689,10 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 import calendar_tool
                 self._send_json(500, {"error": calendar_tool.format_error(e)})
         elif path == "/calendar/events/delete":
-            length = int(self.headers.get('content-length', 0))
+            body = self._read_json_body()
+            if body is None:
+                return
             try:
-                body = json.loads(self.rfile.read(length).decode('utf-8'))
                 event_id = body.get('id') or body.get('event_id')
                 if not event_id:
                     self._send_json(400, {"error": "Campo 'id' obbligatorio"})

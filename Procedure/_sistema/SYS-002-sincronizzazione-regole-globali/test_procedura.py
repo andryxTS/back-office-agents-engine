@@ -192,9 +192,9 @@ class TestProceduraSincronizzazione(unittest.TestCase):
         adapted = adapt_project_content(raw, self.config)
         self.assertIn("Operatività Headless su Documenti e Cloud", adapted)
         self.assertNotIn("AntigravityWordServer", adapted)
-        self.assertIn("Gestione Sicura Email", adapted)
-        self.assertIn("Browser Autenticato", adapted)
-        self.assertIn("Workflow Git & Release", adapted)
+        self.assertTrue("Gestione Sicura Email" in adapted or "Invii Sicuri" in adapted)
+        self.assertTrue("Browser Autenticato" in adapted or "Browser Auth" in adapted)
+        self.assertTrue("Workflow Git & Release" in adapted or "Git & Release Manutentore" in adapted)
 
 
 if __name__ == "__main__":

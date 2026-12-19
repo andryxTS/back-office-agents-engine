@@ -346,7 +346,7 @@ def adapt_project_content(
         "   - **Presentazione Output all'Utente**: mostra i risultati direttamente in chat, tramite link diretti ai documenti Google Cloud o generando Artifacts dedicati (`.md` / `.html`).\n"
     )
     text = re.sub(
-        r"2\. \*\*Priorità Unified Back-Office Suite.*?(?=\d+\. 📧 \*\*Gestione Sicura Email)",
+        r"2\. \*\*(?:Priorità Unified Back-Office Suite|Suite Documenti).*?(?=\d+\. 📧 \*\*(?:Gestione Sicura Email|Invii Sicuri))",
         remote_rules_2_to_7,
         text,
         flags=re.DOTALL,
