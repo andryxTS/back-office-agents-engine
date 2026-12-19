@@ -158,7 +158,7 @@ if ((Test-Path $configPath) -and (-not $ForceConfig)) {
     $cfgObj = [ordered]@{
         enabled                    = $true
         project                    = $Project
-        model                      = "gemini-4-hydrogen-low"
+        model                      = "gemini-helium-low"
         agy_bin                    = $AgyBin
         wait_seconds               = 25
         start_day_wait_seconds     = 45

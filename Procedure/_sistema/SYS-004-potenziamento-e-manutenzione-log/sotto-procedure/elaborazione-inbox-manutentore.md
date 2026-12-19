@@ -95,6 +95,7 @@ python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/optimizer_en
   python "Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/changelog_tracker.py" status --json
   ```
 - **Gate Rigoroso di Azionabilità Concreta (OBBLIGATORIO)**:
+  0. **Nuovi Modelli (`product == "models"`) — Notifica Obbligatoria**: qualsiasi nuovo modello o upgrade di famiglia **supera SEMPRE il Gate** e DEVE generare una card Corsia Gialla (`create-proposal --category game_changer --notify`, target es. `tools/watcher/wakeup_adapter.py,tools/watcher/backoffice_watcher.py,installer/ui/index.html`) — **VIETATO** silenziarla con `analyzed_no_action`.
   1. **Target reale verificato**: deve esistere un file/componente concreto già presente nella suite, ispezionato prima di proporre.
   2. **Impatto immediato**: `game_changer` (rimuove un workaround reale o migliora concretamente un modulo esistente) oppure `risk_warning` (breaking change / conflitto reale verificato sul codice).
   3. **Zero spunti generici**: mai notificare novità "da tenere a mente per il futuro" senza applicazione immediata; marca la release `analyzed_no_action` senza disturbare il Centro Notifiche.

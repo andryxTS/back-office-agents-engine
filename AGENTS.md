@@ -59,6 +59,7 @@ VM Linux (`/home/antigravity`): **FERMATI QUI** (`global-agent-rules`+`project-a
 - [`SYS-006`](./Procedure/_sistema/SYS-006-ottimizzazione-computer-use/PROCEDURA.md): **AUTO** ottimizzazione/debug `computer-use` o `transcript.jsonl` (Manutentore) -> 5 fasi L2 + `OPTIMIZATION_PRINCIPLES.md` (`SKILL.md<=7KB`, Sez. 7 deploy/kill/cache/sync + `test-e2e.mjs` + `cu_status` + re-test `low`).
 - [`SYS-007`](./Procedure/_sistema/SYS-007-setup-drive-mirror/PROCEDURA.md): Google Drive for Desktop (`native_drive`), `work_sources[]`, remoto `gdrive` -> `drive_mirror_setup.py` (`discover`/`add-source`, `remote_folder_id`) + `drive_mirror.py` (`sources`/`remote-*`).
 - [`SYS-008`](./Procedure/_sistema/SYS-008-completamento-installazione-pc/PROCEDURA.md): post-Installer PC cliente e onboarding prima chat -> `verify_and_complete_setup.py` (`audit`/`repair --json`) + `SKILL_ONBOARDING_PRIMA_CHAT.md`.
+- [`SYS-009`](./Procedure/_sistema/SYS-009-controllo-changelog-antigravity/PROCEDURA.md): **Manutentore** — *"aggiornamenti/update/novità/changelog Antigravity"*, *"triggera tracker changelog"* (1-chat diretta, 0 esplorazione) -> `SYS-004/.../changelog_tracker.py` (`probe --force` -> `export-pending` -> Gate -> `create-proposal --notify` / `mark-analyzed` -> `status`).
 
 > Dual-Repo: `<USER_ROOT>/AGENTS.md` già in `<user_rules>`; riga sotto solo per fallback `./utente/`.
 

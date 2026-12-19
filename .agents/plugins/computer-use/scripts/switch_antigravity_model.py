@@ -1119,7 +1119,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Cambia o ripristina il modello AI nella UI di Antigravity tramite ComputerUseWorker + WinSta0\\Default."
     )
-    parser.add_argument("--to", dest="target", help="Modello target da selezionare (es. 'Hydrogen Low').")
+    parser.add_argument("--to", dest="target", help="Modello target da selezionare (es. 'Helium Low').")
     parser.add_argument("--current", dest="current", help="Modello attuale da salvare nello state file per --restore.")
     parser.add_argument("--restore", action="store_true", help="Ripristina previous_model dallo state file.")
     parser.add_argument("--list", action="store_true", help="Elenca i modelli configurati nella mappa.")

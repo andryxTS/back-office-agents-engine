@@ -2575,7 +2575,7 @@ def should_run_scheduled_auto_optimizer(
 
 
 def _resolve_auto_optimizer_model(opt_cfg: Dict[str, Any], role: str) -> str:
-    """Seleziona il modello per il loop SYS-004 garantendo che non scenda mai su hydrogen-*."""
+    """Seleziona il modello per il loop SYS-004 garantendo che non scenda mai su helium-* (né legacy hydrogen-*)."""
     is_maint = str(role or "").strip().lower() == "maintainer"
     default_alias = "orchestrator" if is_maint else "neon_medium"
     raw = str(
@@ -2585,7 +2585,7 @@ def _resolve_auto_optimizer_model(opt_cfg: Dict[str, Any], role: str) -> str:
     ).strip()
     low = raw.lower()
     resolved = wakeup_adapter.resolve_agy_model(raw).lower()
-    if low in ("", "pro", "flash", "flash_lite") or "hydrogen" in low or "hydrogen" in resolved:
+    if low in ("", "pro", "flash", "flash_lite") or "helium" in low or "helium" in resolved or "hydrogen" in low or "hydrogen" in resolved:
         return default_alias
     return raw
 
@@ -2714,7 +2714,8 @@ def run_auto_optimizer_batch(
             changelog_step = (
                 f"3b. Monitoraggio Changelog Antigravity ({changelog_cnt} release non ancora analizzate): "
                 "esegui `python \"Procedure/_sistema/SYS-004-potenziamento-e-manutenzione-log/changelog_tracker.py\" export-pending --json` e applica il "
-                "**Filtro Rigoroso di Azionabilità Concreta**: proponi una card in Corsia Gialla (`changelog_tracker.py create-proposal --product <p> --version <v> --category <game_changer|risk_warning> --title \"...\" --problem \"...\" --fix \"...\" --reason \"...\" --target-files \"...\" --notify --json`) "
+                "**Filtro Rigoroso di Azionabilità Concreta**: per ogni nuova release con `product == \"models\"` (nuovo modello o upgrade di famiglia) crea **SEMPRE** una card Corsia Gialla (`create-proposal --category game_changer --notify` sui file di configurazione modelli della suite, es. `tools/watcher/wakeup_adapter.py,tools/watcher/backoffice_watcher.py,installer/ui/index.html`) — VIETATO silenziarla con `analyzed_no_action`. "
+                "Per gli altri prodotti (`hub`, ecc.), proponi una card in Corsia Gialla (`changelog_tracker.py create-proposal --product <p> --version <v> --category <game_changer|risk_warning> --title \"...\" --problem \"...\" --fix \"...\" --reason \"...\" --target-files \"...\" --notify --json`) "
                 "SOLO se una novità o breaking change di Antigravity ha un'applicazione concreta, verificata sul codice reale della suite e immediatamente implementabile su file esistenti (o risolve un rischio/workaround reale verificato). "
                 "VIETATO notificare spunti generici o idee future senza target reale nella suite: marca le release senza azioni concrete con "
                 "`changelog_tracker.py mark-analyzed --product <p> --version <v> --status analyzed_no_action --summary \"...\" --json` (0 notifiche).\n"
@@ -2852,7 +2853,7 @@ def handle_optimizer_decision(
     - `reject`: 100% deterministico, 0 token, aggiorna manifest.json, ack bundle se chiuso,
       diario OTTIMIZZAZIONI_APPLICATE.md, bacheca locale e stato evento.
     - `approve`: verifica clean tree su main, poi avvia 1 singola chat silenziosa con
-      modello `_resolve_auto_optimizer_model(opt_cfg, "maintainer")` (Orchestrator, MAI hydrogen)
+      modello `_resolve_auto_optimizer_model(opt_cfg, "maintainer")` (Orchestrator, MAI helium/hydrogen)
       e monitora l'esito fino a completamento/cleanup silenzioso.
     """
     ev_id_raw = data.get("event_id") if data.get("event_id") is not None else data.get("id")
@@ -4827,7 +4828,7 @@ def cmd_run(
         w_res = wakeup_adapter.launch_interactive_agy_terminal(
             prompt=prompt,
             project=str(w_cfg.get("project") or ""),
-            model=str(w_cfg.get("model") or "gemini-4-hydrogen-low"),
+            model=str(w_cfg.get("model") or "gemini-helium-low"),
             cwd=str(ENGINE_ROOT),
             dry_run=False,
             mode=str(w_cfg.get("mode") or "auto"),
@@ -4966,7 +4967,7 @@ def cmd_run(
         w_res = wakeup_adapter.launch_interactive_agy_terminal(
             prompt=term_prompt,
             project=str(w_cfg.get("project") or ""),
-            model=str(w_cfg.get("model") or "gemini-4-hydrogen-low"),
+            model=str(w_cfg.get("model") or "gemini-helium-low"),
             cwd=str(ENGINE_ROOT),
             dry_run=False,
             resume_conv_id=conv_id,

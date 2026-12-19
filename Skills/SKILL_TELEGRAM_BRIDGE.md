@@ -19,19 +19,19 @@ Prima di avviare o spawnare il Subagente Listener (e prima di avviare il Poller 
      - **Procede subito senza blocchi né domande:** L1 avvia immediatamente Poller e Subagente Listener al primo prompt (non si ferma mai a chiedere conferme);
      - **Nota in evidenza nella risposta:** dopo l'avvio (salvo modalità Manutentore o `ping`/`eod`), L1 include nella propria risposta finale un avviso ben visibile:
        > [!IMPORTANT]
-       > **IMPORTANTE:** Non è stato possibile rilevare automaticamente il modello attivo. Controlla che questa chat sia impostata su **Gemini 4 Hydrogen (Low)** per evitare consumi inutili della quota mensile durante i cicli di attesa `idle`.
+       > **IMPORTANTE:** Non è stato possibile rilevare automaticamente il modello attivo. Controlla che questa chat sia impostata su **Gemini Helium (Low)** per evitare consumi inutili della quota mensile durante i cicli di attesa `idle`.
 3. **Regola di Resistenza Attiva (Solo Modello Rilevato con Certezza e Diverso):**
-   - Il blocco rigoroso scatta **esclusivamente** quando il modello viene letto con certezza ed è diverso da **`Gemini 4 Hydrogen (Low)`** *(riferimento tecnico interno: `gemini-4-hydrogen-low`)*. In tal caso L1 **deve fare resistenza attiva e NON far partire il Listener** (né il Poller se non ancora avviato per quello spawn):
+   - Il blocco rigoroso scatta **esclusivamente** quando il modello viene letto con certezza ed è diverso da **`Gemini Helium (Low)`** *(riferimento tecnico interno: `gemini-helium-low`)*. In tal caso L1 **deve fare resistenza attiva e NON far partire il Listener** (né il Poller se non ancora avviato per quello spawn):
      - **Blocca l'avvio**;
      - **Spiega brevemente** in tono chiaro che modelli più pesanti consumano inutilmente la quota mensile durante i cicli di attesa `idle` ogni 9 minuti;
-     - **Chiede all'utente** di selezionare **Gemini 4 Hydrogen (Low)** dal selettore modello in chat prima di riprovare.
-   - **Stile comunicativo:** in chat verso l'utente, L1 usa sempre il nome leggibile **Gemini 4 Hydrogen (Low)** (mantenendo lo slug `gemini-4-hydrogen-low` solo come riferimento tecnico interno).
+     - **Chiede all'utente** di selezionare **Gemini Helium (Low)** dal selettore modello in chat prima di riprovare.
+   - **Stile comunicativo:** in chat verso l'utente, L1 usa sempre il nome leggibile **Gemini Helium (Low)** (mantenendo lo slug `gemini-helium-low` solo come riferimento tecnico interno).
 4. **Eccezione Manutentore (ZERO Resistenza):**
    - Se l'utente dichiara esplicitamente di essere il **manutentore** (o sta operando esplicitamente in modalità Manutentore), **ZERO resistenza**: L1 procede immediatamente all'avvio del Listener con il modello corrente senza blocchi né richieste di conferma (anche se il modello è diverso o `unknown`).
 5. **Coerenza con Keep-Alive (`tools/keepalive_client/agy_keepalive.py`):**
-   - `agy_keepalive.py` (`build_command`) lancia `agy --remote-agent --project <project> --model gemini-4-hydrogen-low -i <prompt> [--conversation=<uuid>]` garantendo il modello corretto fin dal primo turno:
+   - `agy_keepalive.py` (`build_command`) lancia `agy --remote-agent --project <project> --model gemini-helium-low -i <prompt> [--conversation=<uuid>]` garantendo il modello corretto fin dal primo turno:
      - **`ping` / `eod`** (quando il Listener è già attivo): verifica in 1 secondo senza riavviare nulla e rispondi solo `"ok"`, **senza blocchi**;
-     - **`start_day`**: se la sessione è già su **Gemini 4 Hydrogen (Low)** avvia/verifica normalmente e rispondi `"ok"`; se la sessione è rilevata con certezza su un modello diverso (non Manutentore), applica il Guardrail segnalando chiaramente di impostare **Gemini 4 Hydrogen (Low)** dal selettore modello prima di avviare il Listener; se il modello è `unknown`, avvia/verifica normalmente subito al primo prompt senza blocchi (applicando il punto 2).
+     - **`start_day`**: se la sessione è già su **Gemini Helium (Low)** avvia/verifica normalmente e rispondi `"ok"`; se la sessione è rilevata con certezza su un modello diverso (non Manutentore), applica il Guardrail segnalando chiaramente di impostare **Gemini Helium (Low)** dal selettore modello prima di avviare il Listener; se il modello è `unknown`, avvia/verifica normalmente subito al primo prompt senza blocchi (applicando il punto 2).
 
 ---
 
@@ -145,7 +145,7 @@ Regole su uscita di `wait`:
 - Il client Keep-Alive Cross-Platform (`start_day`, `ping`, `eod`, `--dry-run`, exit code `10` per sessione scaduta) opera da Windows AHK v2 (`tools/keepalive_client/windows/install_windows.ps1`), Android Termux (`tools/keepalive_client/android_termux/`) e iOS Shortcuts (v. [`SKILL_INSTALLAZIONE_BACKOFFICE.md`](./SKILL_INSTALLAZIONE_BACKOFFICE.md) Sez. 5.10 e 12).
 - Comportamento di L1 sui prompt inviati da `agy_keepalive.py`:
   - **`ping` / `eod`** *(Listener già attivo)*: verifica in 1 secondo che Listener/Poller sia attivo (**senza riavviare nulla se già vivo**) e rispondi solo **`"ok"`** (senza blocchi di modello) per minimizzare latenza e consumo token;
-  - **`start_day`**: se la sessione è già su **Gemini 4 Hydrogen (Low)** verifica/avvia normalmente e rispondi `"ok"`; se la sessione è su un modello diverso (non Manutentore), applica il Guardrail della Sezione 0 segnalando chiaramente di impostare **Gemini 4 Hydrogen (Low)**.
+  - **`start_day`**: se la sessione è già su **Gemini Helium (Low)** verifica/avvia normalmente e rispondi `"ok"`; se la sessione è su un modello diverso (non Manutentore), applica il Guardrail della Sezione 0 segnalando chiaramente di impostare **Gemini Helium (Low)**.
 
 ### 2.5 Staffetta Cloud Automations + Cloudflare KV (Opzione C — `tools/telegram_shift_relay.py`)
 > ✅ **Architettura Ufficiale di Produzione (promossa `2026-12-10`, Opzione C — fascia `08:00 → 22:58`)**: **4 Cloud Automations giornaliere** (`08:00 / 12:00 / 16:00 / 20:00`) configurate su modello **`Flash`** per il **Padre L1** (dorme a 0 token durante il polling; si sveglia solo all'avvio/chiusura turno e sui messaggi utente reali), che spawna il **Subagente Listener Ultra-Snello** con **`Model: "flash_lite"`** (puro relay meccanico: **divieto assoluto** al Listener di elaborare richieste o rispondere nel merito). La chiusura serale alle **`22:58`** (`14h 52m` puri/gg) mantiene la staffetta entro il limite giornaliero ~16h/gg di *remote agent environment time* (reset `00:00 PT` = `09:00 CET`, oppure `08:00` nelle ~3 settimane di sfasamento DST USA/UE). Le **Impostazioni Back-Office** (`Telegram & Remoto`) monitorano e controllano lo stato live direttamente da Cloudflare KV; il client locale `agy_keepalive.py` (Sez. 2.4) resta solo come fallback CLI manuale legacy.

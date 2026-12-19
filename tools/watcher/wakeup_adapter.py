@@ -36,13 +36,22 @@ AUTH_ERROR_PATTERNS = (
 )
 
 _MODEL_ALIAS_MAP = {
-    "flash": "gemini-4-hydrogen-low",
-    "flash_lite": "gemini-4-hydrogen-low",
+    "flash": "gemini-helium-low",
+    "flash_lite": "gemini-helium-low",
     "pro": "gemini-4-neon-medium",
     "orchestrator": "gemini-pro-orchestrator-neon",
+    "helium_low": "gemini-helium-low",
+    "helium_medium": "gemini-helium-medium",
+    "helium_high": "gemini-helium-high",
+    "helium_xhigh": "gemini-helium-xhigh",
     "neon_high": "gemini-4-neon-high",
     "neon_medium": "gemini-4-neon-medium",
     "neon_low": "gemini-4-neon-low",
+    # Retro-mapping difensivo per config client legacy su Hydrogen
+    "gemini-4-hydrogen-low": "gemini-helium-low",
+    "gemini-4-hydrogen-medium": "gemini-helium-medium",
+    "gemini-4-hydrogen-high": "gemini-helium-high",
+    "gemini-4-hydrogen-xhigh": "gemini-helium-xhigh",
 }
 
 WATCHER_PROJECT_DISPLAY_NAME = "Centro Notifiche Back-Office"
@@ -130,7 +139,7 @@ def _plugin_sidecar_rank(sid: str) -> int:
 def resolve_agy_model(model: str) -> str:
     clean = (model or "").strip()
     if not clean:
-        return "gemini-4-hydrogen-low"
+        return "gemini-helium-low"
     return _MODEL_ALIAS_MAP.get(clean.lower(), clean)
 
 
@@ -960,7 +969,7 @@ def cleanup_silent_worker_conversations(
 def launch_interactive_agy_terminal(
     prompt: str,
     project: str = "",
-    model: str = "gemini-4-hydrogen-low",
+    model: str = "gemini-helium-low",
     cwd: Optional[str] = None,
     dry_run: bool = False,
     resume_conv_id: str = "",

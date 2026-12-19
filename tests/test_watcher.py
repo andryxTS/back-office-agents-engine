@@ -262,7 +262,7 @@ class TestWatcherSuite(unittest.TestCase):
             self.assertIn("--project", cmd)
             self.assertIn("bdefd519-a715-4af8-a4dd-80dd5ecb0750", cmd)
             self.assertIn("--model", cmd)
-            self.assertIn("gemini-4-hydrogen-low", cmd)
+            self.assertIn("gemini-helium-low", cmd)
             self.assertIn("--mode", cmd)
             self.assertIn("auto", cmd)
             self.assertIn("--dangerously-skip-permissions", cmd)

@@ -46,7 +46,7 @@ DEFAULT_STATE_PATH = "~/.gemini/keepalive_state.json"
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": True,
     "project": "Back-Office Remoto",
-    "model": "gemini-4-hydrogen-low",
+    "model": "gemini-helium-low",
     "agy_bin": "agy",
     "wait_seconds": 25,
     "start_day_wait_seconds": 45,
@@ -959,7 +959,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--config", default=None, help="Percorso file di configurazione JSON.")
     parser.add_argument("--state-file", default=None, help="Percorso file di stato giornaliero JSON.")
     parser.add_argument("--project", default=None, help="Nome progetto remoto Antigravity.")
-    parser.add_argument("--model", default=None, help="Modello Antigravity CLI (default: gemini-4-hydrogen-low).")
+    parser.add_argument("--model", default=None, help="Modello Antigravity CLI (default: gemini-helium-low).")
     parser.add_argument("--agy-bin", default=None, help="Comando o percorso eseguibile agy.")
     parser.add_argument("--wait-seconds", type=float, default=None, help="Secondi di attesa risposta PTY.")
     parser.add_argument("--exit-wait-seconds", type=float, default=None, help="Secondi di attesa dopo /exit.")

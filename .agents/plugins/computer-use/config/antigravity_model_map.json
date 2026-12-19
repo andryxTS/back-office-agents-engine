@@ -4,7 +4,8 @@
     "Ispezione UIA passiva su Antigravity 2.0 Standalone (Chrome_WidgetWin_1, has_opaque_canvas=true): la webview Electron non espone il selettore modello nell'albero UIA. Quando --current viene omesso, switch_antigravity_model.py esegue l'auto-rilevamento zero-focus via OCR (cu_ocr_window tramite ComputerUseWorker) sulla barra inferiore della finestra.",
     "In Antigravity 2.0 Standalone il titolo finestra mostra il nome della chat attiva (es. 'Verifica Disponibilità Or...'), mentre process_name è stabilmente 'Antigravity.exe'. Lo script cerca quindi prima per process_name e usa window_title_contains come fallback.",
     "Nel sottomenu reasoning effort si entra con Right x1 (dove Low è già selezionato) e si scorre con Down x<sub_down> (Low=0, Medium=1, High=2, Extra=3).",
-    "Per cambiare scorciatoia su layout tastiera specifici sono supportati anche alias come 'Ctrl+Divide' (tastierino numerico) o 'Ctrl+Oem2' (VK_OEM_2 0xBF)."
+    "Per cambiare scorciatoia su layout tastiera specifici sono supportati anche alias come 'Ctrl+Divide' (tastierino numerico) o 'Ctrl+Oem2' (VK_OEM_2 0xBF).",
+    "Dopo la migrazione Hydrogen -> Gemini Helium (2026-12-19), verificare l'offset 'down' nel menu Ctrl+/ locale qualora l'ordine voci UI sia cambiato."
   ],
   "window_title_contains": "Antigravity",
   "process_name": "Antigravity",
@@ -51,50 +52,50 @@
         "Argon (High)"
       ]
     },
-    "Hydrogen Low": {
+    "Helium Low": {
       "down": 2,
       "right": 1,
       "sub_down": 0,
       "calibrated": true,
       "aliases": [
-        "Gemini 4 Hydrogen Low",
-        "Gemini 4 Hydrogen (Low)",
-        "Hydrogen (Low)"
+        "Gemini Helium Low",
+        "Gemini Helium (Low)",
+        "Helium (Low)"
       ]
     },
-    "Hydrogen Medium": {
+    "Helium Medium": {
       "down": 2,
       "right": 1,
       "sub_down": 1,
       "calibrated": true,
       "aliases": [
-        "Gemini 4 Hydrogen Medium",
-        "Gemini 4 Hydrogen (Medium)",
-        "Hydrogen (Medium)"
+        "Gemini Helium Medium",
+        "Gemini Helium (Medium)",
+        "Helium (Medium)"
       ]
     },
-    "Hydrogen High": {
+    "Helium High": {
       "down": 2,
       "right": 1,
       "sub_down": 2,
       "calibrated": true,
       "aliases": [
-        "Gemini 4 Hydrogen High",
-        "Gemini 4 Hydrogen (High)",
-        "Hydrogen (High)"
+        "Gemini Helium High",
+        "Gemini Helium (High)",
+        "Helium (High)"
       ]
     },
-    "Hydrogen Extra": {
+    "Helium Extra": {
       "down": 2,
       "right": 1,
       "sub_down": 3,
       "calibrated": true,
       "aliases": [
-        "Gemini 4 Hydrogen Extra",
-        "Gemini 4 Hydrogen (XHigh)",
-        "Hydrogen (XHigh)",
-        "Hydrogen XHigh",
-        "Gemini 4 Hydrogen (Extra)"
+        "Gemini Helium Extra",
+        "Gemini Helium (XHigh)",
+        "Helium (XHigh)",
+        "Helium XHigh",
+        "Gemini Helium (Extra)"
       ]
     },
     "Gemini Pro": {

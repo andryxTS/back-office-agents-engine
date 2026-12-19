@@ -1186,6 +1186,9 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         self.assertEqual(wakeup_adapter.resolve_agy_model("neon_high"), "gemini-4-neon-high")
         self.assertEqual(wakeup_adapter.resolve_agy_model("neon_medium"), "gemini-4-neon-medium")
         self.assertEqual(wakeup_adapter.resolve_agy_model("pro"), "gemini-4-neon-medium")
+        self.assertEqual(wakeup_adapter.resolve_agy_model("flash"), "gemini-helium-low")
+        self.assertEqual(wakeup_adapter.resolve_agy_model("helium_low"), "gemini-helium-low")
+        self.assertEqual(wakeup_adapter.resolve_agy_model("gemini-4-hydrogen-low"), "gemini-helium-low")
 
         captured_bodies: List[Dict[str, Any]] = []
 
@@ -1216,12 +1219,14 @@ class TestProactiveWatcherSuite(unittest.TestCase):
             self.assertTrue(r["ok"])
         self.assertEqual(captured_bodies[0]["model"], "gemini-pro-orchestrator-neon")
 
-        # Guardia anti-hydrogen su auto_optimizer (sia maintainer sia client, anche con config legacy)
-        for legacy in ({}, {"model": "pro"}, {"model": "flash"}, {"model": "gemini-4-hydrogen-low"}):
+        # Guardia anti-helium/anti-hydrogen su auto_optimizer (sia maintainer sia client, anche con config legacy)
+        for legacy in ({}, {"model": "pro"}, {"model": "flash"}, {"model": "gemini-helium-low"}, {"model": "gemini-4-hydrogen-low"}):
             m_maint = bw._resolve_auto_optimizer_model(legacy, "maintainer")
             m_cli = bw._resolve_auto_optimizer_model(legacy, "client")
             self.assertEqual(wakeup_adapter.resolve_agy_model(m_maint), "gemini-pro-orchestrator-neon")
             self.assertEqual(wakeup_adapter.resolve_agy_model(m_cli), "gemini-4-neon-medium")
+            self.assertNotIn("helium", wakeup_adapter.resolve_agy_model(m_maint).lower())
+            self.assertNotIn("helium", wakeup_adapter.resolve_agy_model(m_cli).lower())
             self.assertNotIn("hydrogen", wakeup_adapter.resolve_agy_model(m_maint).lower())
             self.assertNotIn("hydrogen", wakeup_adapter.resolve_agy_model(m_cli).lower())
 
@@ -1361,17 +1366,18 @@ class TestProactiveWatcherSuite(unittest.TestCase):
             self.assertEqual(res_dirty["error"], "dirty_tree")
             mock_create.assert_not_called()
 
-        # 4. handle_optimizer_decision(approve, dry_run=True): risolve modello orchestrator (mai hydrogen)
+        # 4. handle_optimizer_decision(approve, dry_run=True): risolve modello orchestrator (mai helium/hydrogen)
         res_ok = bw.handle_optimizer_decision(
             user_root=self.user_root,
             store=self.store,
             data={"event_id": ev_id2, "decision": "approve", "note": "ok procedi"},
-            rules_cfg={"auto_optimizer": {"model": "gemini-4-hydrogen-low"}},
+            rules_cfg={"auto_optimizer": {"model": "gemini-helium-low"}},
             dry_run=True,
             engine_root_override=fake_engine,
         )
         self.assertTrue(res_ok["ok"])
         self.assertEqual(wakeup_adapter.resolve_agy_model(res_ok["model"]), "gemini-pro-orchestrator-neon")
+        self.assertNotIn("helium", wakeup_adapter.resolve_agy_model(res_ok["model"]).lower())
         self.assertNotIn("hydrogen", wakeup_adapter.resolve_agy_model(res_ok["model"]).lower())
 
     def test_live_bridge_keeps_proactive_deliverable_ready_after_chat_deleted(self) -> None:

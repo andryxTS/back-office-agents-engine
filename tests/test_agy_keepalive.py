@@ -352,11 +352,11 @@ class TestAdaptiveScheduleEnabledAndFastMode(unittest.TestCase):
         for p in ka.START_DAY_PROMPTS:
             self.assertIn("SKILL_TELEGRAM_BRIDGE.md", p)
             self.assertIn("--remote-telegram", p)
-        cmd = ka.build_command("agy", "Back-Office Remoto", "test", None, model="gemini-4-hydrogen-low")
+        cmd = ka.build_command("agy", "Back-Office Remoto", "test", None, model="gemini-helium-low")
         self.assertIn("--model", cmd)
-        self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-4-hydrogen-low")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-helium-low")
         self.assertIn("-i", cmd)
-        cmd_resumed = ka.build_command("agy", "Back-Office Remoto", "test", "abc-123", model="gemini-4-hydrogen-low")
+        cmd_resumed = ka.build_command("agy", "Back-Office Remoto", "test", "abc-123", model="gemini-helium-low")
         self.assertIn("--conversation=abc-123", cmd_resumed)
         self.assertNotIn("-i", cmd_resumed)
         with tempfile.TemporaryDirectory() as tmp:
@@ -367,7 +367,7 @@ class TestAdaptiveScheduleEnabledAndFastMode(unittest.TestCase):
                 rc = ka.main(["start_day", "--dry-run", "--config", str(cfg_path), "--state-file", str(state_path)])
             self.assertEqual(rc, ka.EXIT_OK)
             payload = json.loads(buf.getvalue().strip())
-            self.assertEqual(payload["model"], "gemini-4-hydrogen-low")
+            self.assertEqual(payload["model"], "gemini-helium-low")
             self.assertEqual(payload["wait_seconds"], 45.0)
             self.assertIn("--model", payload["command"])
 

@@ -65,7 +65,7 @@ Esempio:
 {
   "enabled": true,
   "project": "Back-Office Remoto",
-  "model": "gemini-4-hydrogen-low",
+  "model": "gemini-helium-low",
   "agy_bin": "agy",
   "wait_seconds": 25,
   "start_day_wait_seconds": 45,
