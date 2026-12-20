@@ -2463,12 +2463,17 @@ def _rs_pid_alive(pid: Any) -> bool:
         return False
 
 
-def _get_remote_support_status() -> Dict[str, Any]:
+def _get_remote_support_status(probe: bool = False) -> Dict[str, Any]:
     shortcut_exists = _rs_desktop_shortcut_path().is_file()
     base_idle: Dict[str, Any] = {
         "running": False,
         "active": False,
         "status": "idle",
+        "connectionState": "idle",
+        "consecutiveErrors": 0,
+        "lastPollOkAt": None,
+        "lastPollError": None,
+        "relayReachable": None,
         "code": None,
         "mode": "read_only",
         "startedAt": None,
@@ -2491,6 +2496,23 @@ def _get_remote_support_status() -> Dict[str, Any]:
             raw_state = loaded
             break
     if state_path is None or not isinstance(raw_state, dict):
+        if probe:
+            try:
+                req = urllib.request.Request(
+                    "https://backoffice-remote-support.sgaia.workers.dev/health",
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=3.5) as resp:
+                    if 200 <= getattr(resp, "status", 200) < 300:
+                        base_idle["relayReachable"] = True
+                    else:
+                        base_idle["relayReachable"] = False
+                        base_idle["connectionState"] = "offline"
+                        base_idle["lastError"] = "Connessione Internet assente o server di assistenza non raggiungibile. Verifica il Wi-Fi."
+            except Exception:
+                base_idle["relayReachable"] = False
+                base_idle["connectionState"] = "offline"
+                base_idle["lastError"] = "Connessione Internet assente o server di assistenza non raggiungibile. Verifica il Wi-Fi."
         return base_idle
 
     pid = raw_state.get("pid")
@@ -2501,17 +2523,43 @@ def _get_remote_support_status() -> Dict[str, Any]:
                 state_path.unlink()
         except Exception:
             pass
+        if probe:
+            try:
+                req = urllib.request.Request(
+                    "https://backoffice-remote-support.sgaia.workers.dev/health",
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=3.5) as resp:
+                    base_idle["relayReachable"] = 200 <= getattr(resp, "status", 200) < 300
+            except Exception:
+                base_idle["relayReachable"] = False
+                base_idle["connectionState"] = "offline"
+                base_idle["lastError"] = "Connessione Internet assente o server di assistenza non raggiungibile. Verifica il Wi-Fi."
         return base_idle
 
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{int(port)}/api/status", method="GET")
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        suffix = "?probe=1" if probe else ""
+        timeout_sec = 5.0 if probe else 2.0
+        req = urllib.request.Request(f"http://127.0.0.1:{int(port)}/api/status{suffix}", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if isinstance(data, dict):
+            conn_state = str(data.get("connectionState") or ("online" if data.get("active") else "idle"))
+            probe_obj = data.get("probe") if isinstance(data.get("probe"), dict) else None
+            relay_reachable = (
+                bool(probe_obj.get("reachable"))
+                if probe_obj is not None and "reachable" in probe_obj
+                else (conn_state == "online" if data.get("active") else None)
+            )
             return {
                 "running": True,
                 "active": bool(data.get("active") or data.get("status") == "connected"),
                 "status": str(data.get("status") or "idle"),
+                "connectionState": conn_state,
+                "consecutiveErrors": int(data.get("consecutiveErrors") or 0),
+                "lastPollOkAt": data.get("lastPollOkAt"),
+                "lastPollError": data.get("lastPollError"),
+                "relayReachable": relay_reachable,
                 "code": data.get("code"),
                 "mode": str(data.get("mode") or "read_only"),
                 "startedAt": data.get("startedAt"),
@@ -2549,7 +2597,24 @@ def action_remote_support(payload: Dict[str, Any]) -> Dict[str, Any]:
     op = str(payload.get("op") or "status").strip().lower()
 
     if op == "status":
-        return {"ok": True, "remote_support": _get_remote_support_status()}
+        do_probe = bool(payload.get("probe"))
+        st = _get_remote_support_status(probe=do_probe)
+        res: Dict[str, Any] = {"ok": True, "remote_support": st}
+        if do_probe:
+            conn_state = str(st.get("connectionState") or "idle")
+            if st.get("relayReachable") is False or conn_state == "offline":
+                res["warning"] = st.get("lastPollError") or st.get("lastError") or (
+                    "Connessione Internet assente o server di assistenza non raggiungibile. Verifica il Wi-Fi."
+                )
+            elif conn_state == "reconnecting":
+                res["warning"] = st.get("lastPollError") or (
+                    "Connessione temporaneamente interrotta, tentativo di riconnessione in corso…"
+                )
+            elif st.get("active"):
+                res["message"] = "Connessione di assistenza attiva e raggiungibile."
+            else:
+                res["message"] = "Nessuna sessione attiva. Rete pronta."
+        return res
 
     if op == "start":
         mode = str(payload.get("mode") or "read_only").strip().lower()

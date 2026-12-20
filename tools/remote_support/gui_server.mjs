@@ -276,10 +276,17 @@ async function main() {
     }
 
     if (req.method === 'GET' && pathname === '/api/status') {
+      const doProbe = urlObj.searchParams.get('probe') === '1' || urlObj.searchParams.get('probe') === 'true';
+      let probe = null;
+      if (doProbe) {
+        probe = await session.probeConnection();
+        persistState();
+      }
       sendJson(res, 200, {
         ok: true,
         headless: opts.headless,
         controlPort,
+        ...(probe ? { probe } : {}),
         ...session.getSnapshot(),
       });
       return;

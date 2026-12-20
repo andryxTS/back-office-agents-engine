@@ -480,6 +480,31 @@ class TestSettingsBridge(unittest.TestCase):
         self.assertNotIn("loginReq", dist_html)
         self.assertGreater(len(dist_html), 50000)
 
+    def test_remote_support_status_probe_offline_warning(self):
+        from unittest import mock
+
+        offline_st = {
+            "running": True,
+            "active": True,
+            "status": "connected",
+            "connectionState": "offline",
+            "consecutiveErrors": 2,
+            "lastPollOkAt": None,
+            "lastPollError": "Connessione Internet assente o server di assistenza non raggiungibile. Verifica il Wi-Fi.",
+            "relayReachable": False,
+            "code": "ABC-123",
+            "mode": "full",
+            "commandCount": 0,
+            "events": [],
+        }
+        with mock.patch.object(sb, "_get_remote_support_status", return_value=offline_st) as m_get:
+            res = sb.action_remote_support({"op": "status", "probe": True})
+            m_get.assert_called_once_with(probe=True)
+            self.assertTrue(res["ok"])
+            self.assertIn("warning", res)
+            self.assertIn("Wi-Fi", res["warning"])
+            self.assertEqual(res["remote_support"]["connectionState"], "offline")
+
 
 if __name__ == "__main__":
     unittest.main()

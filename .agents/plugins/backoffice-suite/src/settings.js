@@ -1513,6 +1513,10 @@ function _rsSnapshotKey(rs) {
   return [
     rs.active ? "1" : "0",
     rs.status || "idle",
+    rs.connectionState || "idle",
+    String(rs.consecutiveErrors || 0),
+    rs.lastPollError || "",
+    rs.relayReachable === undefined || rs.relayReachable === null ? "" : (rs.relayReachable ? "1" : "0"),
     rs.code || "",
     rs.mode || "read_only",
     String(rs.commandCount || 0),
@@ -1597,8 +1601,13 @@ function renderRemoteSupportSection(d) {
             <h3>Sessione di assistenza attiva</h3>
             <p class="settings-help">Comunica questo codice al manutentore. Puoi chiudere la connessione in qualsiasi momento.</p>
           </div>
-          <span class="badge is-ok">Connessa</span>
+          ${rs.connectionState === "offline"
+            ? `<span class="badge is-err">Connessione assente</span>`
+            : rs.connectionState === "reconnecting"
+              ? `<span class="badge is-warn">Riconnessione…</span>`
+              : `<span class="badge is-ok">Connessa</span>`}
         </div>
+        ${rs.lastPollError ? `<div class="rs-error-box">${esc(rs.lastPollError)}</div>` : ""}
         <div class="rs-code-panel">
           <div class="rs-code-caption">Codice sessione</div>
           <div class="rs-code-big">${esc(rs.code)}</div>
@@ -2013,8 +2022,13 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (act === "rs-refresh") {
-    const r = await callCfgTool("bo_app_cfg_remote_support", { op: "status" });
+    const r = await callCfgTool("bo_app_cfg_remote_support", { op: "status", probe: true });
     if (r.remote_support && state.data) state.data.remote_support = r.remote_support;
+    if (r.warning) {
+      showToast(r.warning, "error");
+    } else if (r.message) {
+      showToast(r.message, "success");
+    }
     render();
     return;
   }

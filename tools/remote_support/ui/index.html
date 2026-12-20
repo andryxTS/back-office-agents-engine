@@ -418,7 +418,11 @@
 
       let pillClass = '';
       let pillText = 'Pronto';
-      if (isConnected) { pillClass = 'is-ok'; pillText = 'Sessione attiva'; }
+      if (isConnected) {
+        if (s.connectionState === 'offline') { pillClass = 'is-err'; pillText = 'Connessione assente'; }
+        else if (s.connectionState === 'reconnecting') { pillClass = 'is-warn'; pillText = 'Riconnessione…'; }
+        else { pillClass = 'is-ok'; pillText = 'Sessione attiva'; }
+      }
       else if (isConnecting) { pillClass = 'is-info'; pillText = 'Connessione…'; }
       else if (s.status === 'error') { pillClass = 'is-err'; pillText = 'Errore'; }
 
@@ -472,6 +476,7 @@
 
         bodyHtml = `
           <div class="card">
+            ${s.lastPollError ? `<div class="error-banner">${esc(s.lastPollError)}</div>` : ''}
             <div class="code-box">
               <div class="code-label">Comunica questo codice al manutentore</div>
               <div class="code-value">${esc(s.code)}</div>

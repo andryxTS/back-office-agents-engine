@@ -509,10 +509,37 @@ export async function dispatchRpc(cmd, activeMode) {
   }
 }
 
+const MSG_NETWORK_OFFLINE = 'Connessione Internet assente o server di assistenza non raggiungibile. Verifica il Wi-Fi.';
+const MSG_NETWORK_RECONNECTING = 'Connessione temporaneamente interrotta, tentativo di riconnessione in corso…';
+
+function _friendlyNetworkError(err) {
+  const raw = String(err?.message || err || '');
+  const lower = raw.toLowerCase();
+  if (
+    err?.name === 'TimeoutError' ||
+    err?.name === 'AbortError' ||
+    lower.includes('fetch failed') ||
+    lower.includes('enotfound') ||
+    lower.includes('econnrefused') ||
+    lower.includes('econnreset') ||
+    lower.includes('enetunreach') ||
+    lower.includes('ehostunreach') ||
+    lower.includes('timeout') ||
+    lower.includes('aborted')
+  ) {
+    return MSG_NETWORK_OFFLINE;
+  }
+  return raw || MSG_NETWORK_OFFLINE;
+}
+
 export class RemoteSupportSession extends EventEmitter {
   constructor(defaultRelayUrl = DEFAULT_RELAY_URL) {
     super();
     this.status = 'idle'; // idle | connecting | connected | error
+    this.connectionState = 'idle'; // idle | online | reconnecting | offline
+    this.consecutiveErrors = 0;
+    this.lastPollOkAt = null;
+    this.lastPollError = null;
     this.code = null;
     this.clientToken = null;
     this.mode = 'read_only';
@@ -531,6 +558,10 @@ export class RemoteSupportSession extends EventEmitter {
     return {
       status: this.status,
       active: this.status === 'connected',
+      connectionState: this.connectionState,
+      consecutiveErrors: this.consecutiveErrors,
+      lastPollOkAt: this.lastPollOkAt,
+      lastPollError: this.lastPollError,
       code: this.code,
       mode: this.mode,
       relayUrl: this.relayUrl,
@@ -613,6 +644,10 @@ export class RemoteSupportSession extends EventEmitter {
       this.startedAt = new Date().toISOString();
       this.expiresAt = session.expiresAt || null;
       this.status = 'connected';
+      this.connectionState = 'online';
+      this.consecutiveErrors = 0;
+      this.lastPollOkAt = new Date().toISOString();
+      this.lastPollError = null;
       this.lastError = null;
 
       appendAudit(`SESSION_OPEN code=${this.code} mode=${this.mode} relay=${this.relayUrl}`);
@@ -621,9 +656,52 @@ export class RemoteSupportSession extends EventEmitter {
       return this.getSnapshot();
     } catch (err) {
       this.status = 'error';
-      this.lastError = err?.message || String(err);
+      this.connectionState = 'offline';
+      this.lastError = _friendlyNetworkError(err);
       this._emitState();
       throw err;
+    }
+  }
+
+  async probeConnection() {
+    if (this.status === 'connected' && this.expiresAt) {
+      const expMs = Date.parse(this.expiresAt);
+      if (Number.isFinite(expMs) && Date.now() >= expMs) {
+        appendAudit(`SESSION_EXPIRED_LOCAL code=${this.code}`);
+        this._resetToIdle();
+        this.lastError = 'Sessione scaduta.';
+        this._emitState();
+        this.emit('ended', { reason: 'expired_local' });
+        return { ok: false, reachable: true, expired: true, error: 'Sessione scaduta.' };
+      }
+    }
+
+    try {
+      const res = await fetch(`${this.relayUrl}/health`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      if (this.status === 'connected') {
+        const lastOkMs = this.lastPollOkAt ? Date.parse(this.lastPollOkAt) : 0;
+        const isStale = !Number.isFinite(lastOkMs) || (Date.now() - lastOkMs) > 28000;
+        if (this.consecutiveErrors > 0 || this.connectionState !== 'online' || isStale) {
+          try { this._pollAbort?.abort(); } catch {}
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      }
+      return { ok: true, reachable: true };
+    } catch {
+      if (this.status === 'connected') {
+        this.connectionState = 'offline';
+        this.consecutiveErrors = Math.max(this.consecutiveErrors + 1, 2);
+        this.lastPollError = MSG_NETWORK_OFFLINE;
+        try { this._pollAbort?.abort(); } catch {}
+        this._emitState();
+      }
+      return { ok: false, reachable: false, error: MSG_NETWORK_OFFLINE };
     }
   }
 
@@ -634,6 +712,18 @@ export class RemoteSupportSession extends EventEmitter {
     const activeMode = this.mode;
 
     while (!this._stopping && this.status === 'connected' && this.code === activeCode) {
+      if (this.expiresAt) {
+        const expMs = Date.parse(this.expiresAt);
+        if (Number.isFinite(expMs) && Date.now() >= expMs) {
+          appendAudit(`SESSION_EXPIRED_LOCAL code=${activeCode}`);
+          this._resetToIdle();
+          this.lastError = 'Sessione scaduta.';
+          this._emitState();
+          this.emit('ended', { reason: 'expired_local' });
+          return;
+        }
+      }
+
       try {
         this._pollAbort = new AbortController();
         const timeoutId = setTimeout(() => this._pollAbort?.abort(), 35000);
@@ -659,8 +749,20 @@ export class RemoteSupportSession extends EventEmitter {
         }
 
         if (!pollRes.ok) {
-          await new Promise((r) => setTimeout(r, 2000));
+          this.consecutiveErrors += 1;
+          this.connectionState = this.consecutiveErrors >= 2 ? 'offline' : 'reconnecting';
+          this.lastPollError = this.consecutiveErrors >= 2 ? MSG_NETWORK_OFFLINE : MSG_NETWORK_RECONNECTING;
+          this._emitState();
+          await new Promise((r) => setTimeout(r, this.consecutiveErrors >= 3 ? 3000 : 2000));
           continue;
+        }
+
+        this.lastPollOkAt = new Date().toISOString();
+        if (this.consecutiveErrors > 0 || this.connectionState !== 'online' || this.lastPollError) {
+          this.consecutiveErrors = 0;
+          this.connectionState = 'online';
+          this.lastPollError = null;
+          this._emitState();
         }
 
         const data = await pollRes.json();
@@ -708,13 +810,21 @@ export class RemoteSupportSession extends EventEmitter {
         }
       } catch {
         if (this._stopping) break;
-        await new Promise((r) => setTimeout(r, 2000));
+        this.consecutiveErrors += 1;
+        this.connectionState = this.consecutiveErrors >= 2 ? 'offline' : 'reconnecting';
+        this.lastPollError = this.consecutiveErrors >= 2 ? MSG_NETWORK_OFFLINE : MSG_NETWORK_RECONNECTING;
+        this._emitState();
+        await new Promise((r) => setTimeout(r, this.consecutiveErrors >= 3 ? 3000 : 2000));
       }
     }
   }
 
   _resetToIdle() {
     this.status = 'idle';
+    this.connectionState = 'idle';
+    this.consecutiveErrors = 0;
+    this.lastPollOkAt = null;
+    this.lastPollError = null;
     this.code = null;
     this.clientToken = null;
     this.startedAt = null;
