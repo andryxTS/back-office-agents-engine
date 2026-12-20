@@ -23,8 +23,10 @@ Integrazione opzionale con **Nextcloud** per esplorare, cercare, scaricare, cari
 > python tools/nextcloud_tool.py resolve "/Documenti/Contratto.pdf" --open-link --json
 > python tools/nextcloud_tool.py resolve "C:\Users\<utente>\Nextcloud\Documenti\Contratto.pdf" --json
 >
-> # 5. Esplorazione, dettagli e ricerca (aggiungi --json per output strutturato)
+> # 5. Panoramica unica (1 chiamata), esplorazione, dettagli e ricerca (aggiungi --json per output strutturato)
+> python tools/nextcloud_tool.py overview --folders "/Documents,/Download" --recent 10 --json
 > python tools/nextcloud_tool.py ls "/"
+> python tools/nextcloud_tool.py ls "/Download" --sort mtime --only files --limit 15 --compact --with-local --json
 > python tools/nextcloud_tool.py stat "/Documenti/Contratto.pdf"
 > python tools/nextcloud_tool.py search --query "Fattura" --path "/Documenti"
 >
@@ -76,7 +78,8 @@ Integrazione opzionale con **Nextcloud** per esplorare, cercare, scaricare, cari
 ## 3. Flussi "Collante" con le Altre Skill
 
 1. **Consultazione & Modifica Documenti in Anteprima**:
-   - Scarica con `download "<path_remoto>" --open-link`.
+   - Per controlli multipli (spazio, cartelle, ultimi file, condivisioni) usa sempre `overview --folders "..." --recent 10 --json` in una singola chiamata. Se `local_exists` è `true`, usa direttamente `preview_link` e `bo_file_card(path=local_path)` senza chiamare `resolve` o `download`.
+   - Altrimenti scarica con `download "<path_remoto>" --open-link`.
    - Restituisci il link `sidecar://backoffice-suite/docx_preview/?file=<path>` in testa alla risposta e chiama `bo_file_card` sul file locale.
    - Dopo le modifiche locali confermate, ricarica con `upload "<file_locale>" "<path_remoto>" --overwrite`.
 2. **Invio Documenti via Email/PEC (Safe Drafts)**:

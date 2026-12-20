@@ -406,6 +406,151 @@ class TestNextcloudCLI(unittest.TestCase):
         self.assertIn("contratto%20test.pdf", link)
         self.assertIsNone(nextcloud_tool._sidecar_link(self.user_root / "binario.bin"))
 
+        docx = self.user_root / "lettera.docx"
+        docx.write_bytes(b"PK")
+        docx_link = nextcloud_tool._sidecar_link(docx)
+        self.assertIn("Visualizza ed Edita lettera.docx in Word A4", docx_link)
+
+        xlsx = self.user_root / "budget.xlsx"
+        xlsx.write_bytes(b"PK")
+        xlsx_link = nextcloud_tool._sidecar_link(xlsx)
+        self.assertIn("Visualizza ed Edita budget.xlsx in Excel Grid", xlsx_link)
+
+    def test_list_dir_sort_mtime_before_limit_and_filter(self) -> None:
+        def handler(method, url, **kwargs):
+            return _FakeResponse(
+                207,
+                content=_multistatus_xml(
+                    [
+                        {"href": "/remote.php/dav/files/mario/Download/", "name": "Download", "is_dir": True, "mtime": "Sun, 20 Dec 2026 10:00:00 GMT"},
+                        {"href": "/remote.php/dav/files/mario/Download/alpha_old.pdf", "name": "alpha_old.pdf", "is_dir": False, "size": 100, "mtime": "Mon, 01 Jan 2024 10:00:00 GMT"},
+                        {"href": "/remote.php/dav/files/mario/Download/sub_dir/", "name": "sub_dir", "is_dir": True, "mtime": "Sun, 20 Dec 2026 12:00:00 GMT"},
+                        {"href": "/remote.php/dav/files/mario/Download/zeta_newest.pdf", "name": "zeta_newest.pdf", "is_dir": False, "size": 200, "mtime": "Wed, 15 Jan 2025 10:00:00 GMT"},
+                        {"href": "/remote.php/dav/files/mario/Download/beta_mid.pdf", "name": "beta_mid.pdf", "is_dir": False, "size": 300, "mtime": "Fri, 01 Nov 2024 10:00:00 GMT"},
+                    ]
+                ),
+            )
+
+        client = NextcloudClient("https://cloud.test", "mario", "app-pass", session=_FakeSession(handler))
+        files_recent = client.list_dir("/Download", limit=2, sort_by="mtime", desc=True, only="files")
+        self.assertEqual([f["name"] for f in files_recent], ["zeta_newest.pdf", "beta_mid.pdf"])
+
+        files_big = client.list_dir("/Download", limit=2, sort_by="size", desc=True, only="files")
+        self.assertEqual([f["name"] for f in files_big], ["beta_mid.pdf", "zeta_newest.pdf"])
+
+    def test_ls_cli_sort_compact_and_overview(self) -> None:
+        sync_dir = self.user_root / "NextcloudSync"
+        (sync_dir / "Download").mkdir(parents=True, exist_ok=True)
+        (sync_dir / "Documents").mkdir(parents=True, exist_ok=True)
+        newest_pdf = sync_dir / "Download" / "zeta_recent.pdf"
+        newest_pdf.write_bytes(b"%PDF")
+
+        cfg_data = dict(nextcloud_tool.DEFAULT_CONFIG)
+        cfg_data.update(
+            {
+                "enabled": True,
+                "base_url": "https://cloud.test",
+                "username": "mario",
+                "local_sync_dir": str(sync_dir),
+                "local_target_path": "/",
+            }
+        )
+        nextcloud_tool.save_nextcloud_config(cfg_data, self.user_root)
+
+        def handler(method, url, **kwargs):
+            if "cloud/user" in url:
+                return _FakeResponse(
+                    200,
+                    json_data={
+                        "ocs": {
+                            "meta": {"status": "ok", "statuscode": 200},
+                            "data": {
+                                "id": "mario",
+                                "display-name": "Mario Test",
+                                "email": "mario@test.it",
+                                "quota": {"used": 1024 * 1024, "free": 10 * 1024 * 1024, "total": 11 * 1024 * 1024, "relative": 9.1},
+                            },
+                        }
+                    },
+                )
+            if "apps/files_sharing/api/v1/shares" in url:
+                return _FakeResponse(
+                    200,
+                    json_data={"ocs": {"meta": {"status": "ok", "statuscode": 200}, "data": [{"id": "1", "path": "/a.pdf", "share_type": 3, "permissions": 1, "url": "https://cloud.test/s/1"}]}},
+                )
+            if method == "PROPFIND" and url.rstrip("/").endswith("/files/mario"):
+                return _FakeResponse(
+                    207,
+                    content=_multistatus_xml(
+                        [
+                            {"href": "/remote.php/dav/files/mario/", "name": "mario", "is_dir": True},
+                            {"href": "/remote.php/dav/files/mario/Documents/", "name": "Documents", "is_dir": True},
+                            {"href": "/remote.php/dav/files/mario/Download/", "name": "Download", "is_dir": True},
+                            {"href": "/remote.php/dav/files/mario/Readme.md", "name": "Readme.md", "is_dir": False, "size": 10},
+                        ]
+                    ),
+                )
+            if method == "PROPFIND" and url.rstrip("/").endswith("/files/mario/Documents"):
+                return _FakeResponse(
+                    207,
+                    content=_multistatus_xml(
+                        [
+                            {"href": "/remote.php/dav/files/mario/Documents/", "name": "Documents", "is_dir": True},
+                            {"href": "/remote.php/dav/files/mario/Documents/vecchio.docx", "name": "vecchio.docx", "is_dir": False, "size": 500, "mtime": "Mon, 01 Jan 2024 10:00:00 GMT"},
+                        ]
+                    ),
+                )
+            if method == "PROPFIND" and url.rstrip("/").endswith("/files/mario/Download"):
+                return _FakeResponse(
+                    207,
+                    content=_multistatus_xml(
+                        [
+                            {"href": "/remote.php/dav/files/mario/Download/", "name": "Download", "is_dir": True},
+                            {"href": "/remote.php/dav/files/mario/Download/alpha.pdf", "name": "alpha.pdf", "is_dir": False, "size": 100, "mtime": "Mon, 01 Jan 2023 10:00:00 GMT"},
+                            {"href": "/remote.php/dav/files/mario/Download/beta.pdf", "name": "beta.pdf", "is_dir": False, "size": 200, "mtime": "Fri, 01 Nov 2024 10:00:00 GMT"},
+                            {"href": "/remote.php/dav/files/mario/Download/zeta_recent.pdf", "name": "zeta_recent.pdf", "is_dir": False, "size": 300, "mtime": "Wed, 15 Jan 2025 10:00:00 GMT"},
+                        ]
+                    ),
+                )
+            return _FakeResponse(404)
+
+        fake_client = NextcloudClient("https://cloud.test", "mario", "app-pass", session=_FakeSession(handler))
+
+        import io
+        from contextlib import redirect_stdout
+
+        with mock.patch.object(nextcloud_tool, "_build_client", return_value=fake_client):
+            buf_ls = io.StringIO()
+            args_ls = nextcloud_tool.build_parser().parse_args(
+                ["ls", "/Download", "--sort", "mtime", "--only", "files", "--limit", "2", "--compact", "--with-local", "--json", "--user-root", str(self.user_root)]
+            )
+            with redirect_stdout(buf_ls):
+                rc_ls = nextcloud_tool.cmd_ls(args_ls)
+            self.assertEqual(rc_ls, 0)
+            ls_out = json.loads(buf_ls.getvalue())
+            self.assertEqual(ls_out["total_count"], 3)
+            self.assertTrue(ls_out["truncated"])
+            self.assertEqual([i["name"] for i in ls_out["items"]], ["zeta_recent.pdf", "beta.pdf"])
+            self.assertTrue(ls_out["items"][0]["local_exists"])
+            self.assertIn("sidecar://backoffice-suite/docx_preview/?file=", ls_out["items"][0]["preview_link"])
+            self.assertNotIn("etag", ls_out["items"][0])
+
+            buf_ov = io.StringIO()
+            args_ov = nextcloud_tool.build_parser().parse_args(
+                ["overview", "--folders", "/Documents,/Download", "--recent", "5", "--json", "--user-root", str(self.user_root)]
+            )
+            with redirect_stdout(buf_ov):
+                rc_ov = nextcloud_tool.cmd_overview(args_ov)
+            self.assertEqual(rc_ov, 0)
+            ov_out = json.loads(buf_ov.getvalue())
+            self.assertTrue(ov_out["ok"])
+            self.assertEqual(ov_out["quota_human"]["used"], "1.0 MB")
+            self.assertEqual(ov_out["root_dirs"], ["Documents", "Download"])
+            self.assertEqual(ov_out["shares_count"], 1)
+            self.assertEqual(ov_out["suggested_preview"]["remote_path"], "/Download/zeta_recent.pdf")
+            self.assertTrue(ov_out["suggested_preview"]["local_exists"])
+            self.assertIn("sidecar://", ov_out["suggested_preview"]["preview_link"])
+
     def test_discover_desktop_clients_redacts_secrets(self) -> None:
         sync_dir = self.user_root / "NextcloudSync"
         sync_dir.mkdir(parents=True, exist_ok=True)

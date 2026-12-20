@@ -11,6 +11,7 @@ configurazione non sensibile in `<USER_ROOT>/config/nextcloud.json`.
 from __future__ import annotations
 
 import argparse
+import email.utils
 import json
 import os
 import posixpath
@@ -40,6 +41,7 @@ from tools import credentials_manager, workspace_paths  # noqa: E402
 from tools.nextcloud import (  # noqa: E402
     NextcloudClient,
     NextcloudConfigError,
+    NextcloudNotFoundError,
     discover_desktop_clients,
     login_flow_poll,
     login_flow_start,
@@ -215,9 +217,81 @@ def _sidecar_link(file_path: Path) -> Optional[str]:
     suffix = file_path.suffix.lower()
     if suffix not in _PREVIEWABLE_EXTENSIONS:
         return None
+    name = file_path.name
+    if suffix == ".docx":
+        label = f"Visualizza ed Edita {name} in Word A4"
+    elif suffix in (".xlsx", ".csv"):
+        label = f"Visualizza ed Edita {name} in Excel Grid"
+    elif suffix in (".xml", ".p7m"):
+        label = f"Visualizza Fattura Elettronica {name}"
+    elif suffix in (".sqlite", ".db"):
+        label = f"Apri Registro Live {name} in Data Grid"
+    elif suffix == ".eml":
+        label = f"Visualizza Email/PEC {name}"
+    elif suffix == ".ics":
+        label = f"Visualizza Evento Calendario {name}"
+    elif suffix == ".vcf":
+        label = f"Esplora Rubrica {name}"
+    else:
+        label = f"Visualizza {name}"
     norm = str(file_path.resolve()).replace("\\", "/")
     encoded = urllib.parse.quote(norm, safe="/:")
-    return f"👉 **[Visualizza {file_path.name}](sidecar://backoffice-suite/docx_preview/?file={encoded})**"
+    return f"👉 **[{label}](sidecar://backoffice-suite/docx_preview/?file={encoded})**"
+
+
+def _parse_mtime_ts(value: str) -> float:
+    text = (value or "").strip()
+    if not text:
+        return 0.0
+    try:
+        return float(email.utils.parsedate_to_datetime(text).timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def _enrich_local_info(
+    item: Dict[str, Any],
+    sync_dir: str,
+    target_path: str,
+    base_path: str,
+) -> Dict[str, Any]:
+    if not sync_dir or item.get("is_dir"):
+        return {}
+    mapped = map_remote_to_local(item["path"], sync_dir, target_path=target_path, base_path=base_path)
+    if mapped is None:
+        return {}
+    exists = mapped.is_file()
+    info: Dict[str, Any] = {
+        "local_path": str(mapped),
+        "local_exists": exists,
+    }
+    if exists:
+        link = _sidecar_link(mapped)
+        if link:
+            info["preview_link"] = link
+    return info
+
+
+def _compact_item(
+    item: Dict[str, Any],
+    sync_dir: str = "",
+    target_path: str = "/",
+    base_path: str = "/",
+    *,
+    include_local: bool = False,
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "path": item.get("path", ""),
+        "name": item.get("name", ""),
+        "is_dir": bool(item.get("is_dir")),
+        "size": int(item.get("size") or 0),
+        "size_human": "-" if item.get("is_dir") else _format_size(int(item.get("size") or 0)),
+        "last_modified": item.get("last_modified", ""),
+        "content_type": item.get("content_type", ""),
+    }
+    if include_local and not out["is_dir"] and sync_dir:
+        out.update(_enrich_local_info(item, sync_dir, target_path, base_path))
+    return out
 
 
 def _format_table(headers: List[str], rows: List[List[Any]]) -> str:
@@ -372,8 +446,55 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_ls(args: argparse.Namespace) -> int:
-    client = _build_client(args.user_root)
-    items = client.list_dir(args.path, depth=args.depth, limit=args.limit)
+    uroot = _resolve_user_root(args.user_root)
+    client = _build_client(uroot)
+    cfg = load_nextcloud_config(uroot)
+    sort_by = args.sort
+    order = args.order or ("desc" if sort_by in ("mtime", "size") else "asc")
+    is_desc = order == "desc"
+    only_val = None if args.only == "all" else args.only
+
+    all_items = client.list_dir(
+        args.path,
+        depth=args.depth,
+        limit=None,
+        sort_by=sort_by,
+        desc=is_desc,
+        only=only_val,
+    )
+    total_count = len(all_items)
+    truncated = bool(args.limit is not None and args.limit >= 0 and total_count > args.limit)
+    items = all_items[: args.limit] if (args.limit is not None and args.limit >= 0) else all_items
+
+    sync_dir = ""
+    target_path = "/"
+    sync_exists = False
+    if args.with_local:
+        sync_info = _resolve_sync_info(cfg)
+        sync_dir = sync_info["local_sync_dir"]
+        target_path = sync_info["local_target_path"]
+        sync_exists = bool(sync_dir and Path(sync_dir).expanduser().is_dir())
+
+    if args.compact:
+        items_out = [
+            _compact_item(
+                it,
+                sync_dir,
+                target_path,
+                client.base_path,
+                include_local=bool(args.with_local and sync_exists),
+            )
+            for it in items
+        ]
+    elif args.with_local and sync_exists:
+        items_out = []
+        for it in items:
+            enriched = dict(it)
+            enriched.update(_enrich_local_info(it, sync_dir, target_path, client.base_path))
+            items_out.append(enriched)
+    else:
+        items_out = items
+
     norm_path = normalize_remote_path(args.path, base_path=client.base_path)
     table = _format_table(
         ["Tipo", "Nome", "Percorso", "Dimensione", "Ultima modifica"],
@@ -385,14 +506,165 @@ def cmd_ls(args: argparse.Namespace) -> int:
                 "-" if it["is_dir"] else _format_size(it["size"]),
                 it["last_modified"],
             ]
-            for it in items
+            for it in items_out
         ],
     )
+    trunc_note = f" (mostrati {len(items_out)} di {total_count})" if truncated else ""
     return _emit(
-        {"ok": True, "path": norm_path, "count": len(items), "items": items},
-        f"### Contenuto `{norm_path}` ({len(items)})\n{table}",
+        {
+            "ok": True,
+            "path": norm_path,
+            "count": len(items_out),
+            "total_count": total_count,
+            "truncated": truncated,
+            "sort": sort_by,
+            "order": order,
+            "items": items_out,
+        },
+        f"### Contenuto `{norm_path}` ({len(items_out)}{trunc_note})\n{table}",
         args.json,
     )
+
+
+def cmd_overview(args: argparse.Namespace) -> int:
+    uroot = _resolve_user_root(args.user_root)
+    client = _build_client(uroot)
+    cfg = load_nextcloud_config(uroot)
+
+    sync_info = _resolve_sync_info(cfg)
+    sync_dir = sync_info["local_sync_dir"]
+    target_path = sync_info["local_target_path"]
+    sync_exists = bool(sync_dir and Path(sync_dir).expanduser().is_dir())
+
+    conn = client.test_connection(include_capabilities=False)
+    quota = conn.get("quota") or {}
+    used_val = quota.get("used")
+    free_val = quota.get("free")
+    total_val = quota.get("total")
+    rel_val = quota.get("relative")
+    quota_human = {
+        "used": _format_size(int(used_val)) if isinstance(used_val, (int, float)) else "-",
+        "free": _format_size(int(free_val)) if isinstance(free_val, (int, float)) and free_val >= 0 else "illimitato",
+        "total": _format_size(int(total_val)) if isinstance(total_val, (int, float)) and total_val >= 0 else "-",
+        "relative_pct": rel_val,
+    }
+
+    root_items = client.list_dir("/", depth=1, limit=None)
+    root_dirs = [it["name"] for it in root_items if it["is_dir"]]
+    root_files = [
+        _compact_item(it, sync_dir, target_path, client.base_path, include_local=sync_exists)
+        for it in root_items
+        if not it["is_dir"]
+    ]
+
+    raw_folders = [f.strip() for f in (args.folders or "").split(",") if f.strip()]
+    seen_folders = set()
+    folders_out: List[Dict[str, Any]] = []
+    recent_limit = max(0, int(args.recent))
+
+    suggested_preview: Optional[Dict[str, Any]] = None
+    best_ts = -1.0
+
+    for raw_f in raw_folders:
+        norm_f = normalize_remote_path(raw_f, base_path=client.base_path)
+        if norm_f in seen_folders:
+            continue
+        seen_folders.add(norm_f)
+        try:
+            f_items = client.list_dir(norm_f, depth=1, limit=None, sort_by="mtime", desc=True)
+        except NextcloudNotFoundError:
+            folders_out.append({"ok": False, "path": norm_f, "error": "not_found"})
+            continue
+
+        subdirs = sorted([it["name"] for it in f_items if it["is_dir"]], key=lambda n: n.lower())
+        files = [it for it in f_items if not it["is_dir"]]
+        recent_raw = files[:recent_limit]
+        recent_compact = [
+            _compact_item(it, sync_dir, target_path, client.base_path, include_local=sync_exists)
+            for it in recent_raw
+        ]
+        folders_out.append(
+            {
+                "ok": True,
+                "path": norm_f,
+                "total_dirs": len(subdirs),
+                "total_files": len(files),
+                "truncated": len(files) > recent_limit,
+                "subdirs": subdirs,
+                "recent_files": recent_compact,
+            }
+        )
+
+        for it in recent_compact:
+            ext = Path(it["name"]).suffix.lower()
+            if ext in _PREVIEWABLE_EXTENSIONS:
+                ts = _parse_mtime_ts(it.get("last_modified", ""))
+                if ts > best_ts:
+                    best_ts = ts
+                    suggested_preview = {
+                        "remote_path": it["path"],
+                        "name": it["name"],
+                        "local_path": it.get("local_path", ""),
+                        "local_exists": bool(it.get("local_exists", False)),
+                        "preview_link": it.get("preview_link", ""),
+                        "last_modified": it.get("last_modified", ""),
+                        "size_human": it.get("size_human", ""),
+                    }
+
+    shares_out: List[Dict[str, Any]] = []
+    if not args.no_shares:
+        raw_shares = client.list_shares()
+        shares_out = [
+            {
+                "id": s.get("id"),
+                "path": s.get("path"),
+                "share_type": s.get("share_type"),
+                "permissions": s.get("permissions"),
+                "expiration": s.get("expiration") or "",
+                "url": s.get("url") or "",
+            }
+            for s in raw_shares
+        ]
+
+    payload: Dict[str, Any] = {
+        "ok": True,
+        "user": {
+            "user_id": conn.get("user_id") or "",
+            "display_name": conn.get("display_name") or "",
+            "email": conn.get("email") or "",
+        },
+        "local_sync": {
+            "dir": sync_dir,
+            "target_path": target_path,
+            "exists": sync_exists,
+        },
+        "quota": quota,
+        "quota_human": quota_human,
+        "root_dirs": root_dirs,
+        "root_files": root_files,
+        "folders": folders_out,
+        "shares_count": len(shares_out),
+        "shares": shares_out,
+        "suggested_preview": suggested_preview,
+    }
+
+    md_lines = [
+        "### Panoramica Nextcloud",
+        f"- **Utente**: `{payload['user']['display_name'] or payload['user']['user_id']}` | **Spazio**: {quota_human['used']} usati / {quota_human['free']} liberi (tot. {quota_human['total']})",
+        f"- **Cartelle root**: {', '.join(root_dirs) if root_dirs else '-'}",
+        f"- **Condivisioni attive**: {len(shares_out)}",
+    ]
+    for f in folders_out:
+        if not f.get("ok"):
+            md_lines.append(f"- **`{f['path']}`**: non trovata")
+            continue
+        md_lines.append(f"- **`{f['path']}`**: {f['total_dirs']} cartelle, {f['total_files']} file (ultimi {len(f['recent_files'])})")
+    if suggested_preview:
+        md_lines.append(
+            f"- **Anteprima consigliata**: `{suggested_preview['remote_path']}` "
+            f"(locale={'Sì' if suggested_preview['local_exists'] else 'No'})"
+        )
+    return _emit(payload, "\n".join(md_lines), args.json)
 
 
 def cmd_stat(args: argparse.Namespace) -> int:
@@ -852,7 +1124,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_ls.add_argument("path", nargs="?", default="/")
     p_ls.add_argument("--depth", type=int, default=1)
     p_ls.add_argument("--limit", type=int, default=100)
+    p_ls.add_argument("--sort", choices=("name", "mtime", "size"), default="name", help="Criterio ordinamento prima del limite")
+    p_ls.add_argument("--order", choices=("asc", "desc"), default=None, help="Direzione (default: desc per mtime/size, asc per name)")
+    p_ls.add_argument("--only", choices=("all", "files", "dirs"), default="all", help="Filtra solo file o solo cartelle")
+    p_ls.add_argument("--compact", action="store_true", help="Output JSON snello senza campi interni WebDAV")
+    p_ls.add_argument("--with-local", action="store_true", help="Include mapping locale e link sidecar:// sui file")
     p_ls.set_defaults(func=cmd_ls)
+
+    p_ov = sub.add_parser("overview", help="Panoramica unica: quota, cartelle root, file recenti, condivisioni e anteprima")
+    add_common(p_ov)
+    p_ov.add_argument("--folders", default="", help="Cartelle da ispezionare separate da virgola (es. /Documents,/Download)")
+    p_ov.add_argument("--recent", type=int, default=10, help="Numero massimo di file recenti per cartella (default 10)")
+    p_ov.add_argument("--no-shares", action="store_true", help="Salta l'elenco delle condivisioni attive")
+    p_ov.set_defaults(func=cmd_overview)
 
     p_stat = sub.add_parser("stat", help="Metadati di un file o cartella remota")
     add_common(p_stat)

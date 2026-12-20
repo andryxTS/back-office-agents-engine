@@ -9,6 +9,7 @@ Usa solo `requests` e standard library (zero dipendenze extra).
 
 from __future__ import annotations
 
+import email.utils
 import os
 import posixpath
 import re
@@ -202,6 +203,16 @@ def _parse_int(value: Optional[str]) -> Optional[int]:
         return int(text)
     except ValueError:
         return None
+
+
+def _parse_http_mtime(value: str) -> float:
+    text = (value or "").strip()
+    if not text:
+        return 0.0
+    try:
+        return float(email.utils.parsedate_to_datetime(text).timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
 
 
 def _parse_multistatus(xml_bytes: bytes, username: str) -> List[Dict[str, Any]]:
@@ -464,7 +475,16 @@ class NextcloudClient:
             raise NextcloudNotFoundError(f"Risorsa non trovata: {norm}")
         return items[0]
 
-    def list_dir(self, remote_path: str = "/", depth: int = 1, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    def list_dir(
+        self,
+        remote_path: str = "/",
+        depth: int = 1,
+        limit: Optional[int] = None,
+        *,
+        sort_by: str = "name",
+        desc: bool = False,
+        only: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         norm, url = self._dav_url(remote_path)
         depth_val = max(0, int(depth))
         resp = self._request(
@@ -478,7 +498,26 @@ class NextcloudClient:
         raw_items = _parse_multistatus(resp.content, self.username)
         target_key = norm.rstrip("/") or "/"
         items = [it for it in raw_items if (it["path"].rstrip("/") or "/") != target_key]
-        items.sort(key=lambda it: (0 if it["is_dir"] else 1, it["name"].lower(), it["path"].lower()))
+
+        only_norm = (only or "all").strip().lower()
+        if only_norm == "files":
+            items = [it for it in items if not it["is_dir"]]
+        elif only_norm == "dirs":
+            items = [it for it in items if it["is_dir"]]
+
+        sort_key = (sort_by or "name").strip().lower()
+        if sort_key == "mtime":
+            items.sort(key=lambda it: (it["name"].lower(), it["path"].lower()))
+            items.sort(key=lambda it: _parse_http_mtime(it.get("last_modified", "")), reverse=bool(desc))
+        elif sort_key == "size":
+            items.sort(key=lambda it: (it["name"].lower(), it["path"].lower()))
+            items.sort(key=lambda it: int(it.get("size") or 0), reverse=bool(desc))
+        elif desc:
+            items.sort(key=lambda it: (it["name"].lower(), it["path"].lower()), reverse=True)
+            items.sort(key=lambda it: 0 if it["is_dir"] else 1)
+        else:
+            items.sort(key=lambda it: (0 if it["is_dir"] else 1, it["name"].lower(), it["path"].lower()))
+
         if limit is not None and limit >= 0:
             return items[:limit]
         return items
