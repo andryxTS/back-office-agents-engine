@@ -845,5 +845,42 @@ class TestTransientNetworkBackoffAndRecovery(unittest.TestCase):
                 _close_poller_logger(state_dir)
 
 
+class TestPollerLateOffsetReload(unittest.TestCase):
+    """Test that telegram_poller reloads a late-seeded .offset.json when started with offset=None."""
+
+    def test_reloads_late_seeded_offset_when_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            token = "555555:TOKEN_LATE_OFFSET"
+            args = _make_poller_args(state_dir, data_dir, once=False)
+
+            seen_offsets: list[int | None] = []
+
+            def fake_api(_tok, _method, params, timeout=35):
+                seen_offsets.append(params.get("offset"))
+                if len(seen_offsets) == 1:
+                    tb._atomic_write_json(
+                        data_dir / ".offset.json",
+                        {"offset": 985655136, "ts": time.time(), "seeded_by": "telegram_shift_relay"},
+                    )
+                    return {"ok": True, "result": []}
+                raise tp._PollerShutdown("done")
+
+            try:
+                with (
+                    mock.patch.object(tp, "resolve_bot_token", return_value=token),
+                    mock.patch.object(tb, "telegram_api_call", side_effect=fake_api),
+                ):
+                    rc = tp.run_poller(args)
+                self.assertEqual(rc, 0)
+                self.assertEqual(seen_offsets, [None, 985655136])
+                health = tb._read_json(state_dir / "poller_health.json")
+                self.assertEqual(health.get("offset"), 985655136)
+            finally:
+                _close_poller_logger(state_dir)
+
+
 if __name__ == "__main__":
     unittest.main()

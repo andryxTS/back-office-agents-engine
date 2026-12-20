@@ -777,10 +777,20 @@ class TestTelegramShiftRelay(unittest.TestCase):
             ts=1700000500.0,
         )
 
+        remote_ctx = {
+            "messages": [
+                {"direction": "in", "chat_id": "123", "bot_role": "assistant", "ts": 1700000100.0, "text": "Contesto turno precedente"},
+                {"direction": "in", "chat_id": "123", "bot_role": "assistant", "ts": 1700000500.0, "text": "Messaggio locale nuovo"},
+            ],
+            "recent_media": [
+                {"file_id": "fid_prev_1", "filename": "vecchia.jpg", "ts": 1700000100.0},
+            ],
+            "updated_at": 1700000100.0,
+        }
         with (
             mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "meta": {}}),
             mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
-            mock.patch.object(tsr, "_cf_kv_get") as mock_get,
+            mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": True, "value": remote_ctx}) as mock_get,
             mock.patch.object(tsr, "_cf_kv_put", return_value={"ok": True, "kv_configured": True}) as mock_put,
         ):
             rc_w, ev = tsr.run_wait(
@@ -794,10 +804,12 @@ class TestTelegramShiftRelay(unittest.TestCase):
 
         self.assertEqual(rc_w, 0)
         self.assertEqual(ev["event"], "idle")
-        mock_get.assert_not_called()
+        mock_get.assert_called_once()
         mock_put.assert_called_once()
         ho = tb.load_session_handover(self.data_dir)
-        self.assertEqual(ho["messages"][0]["text"], "Messaggio locale nuovo")
+        texts = [m["text"] for m in ho["messages"]]
+        self.assertEqual(texts, ["Contesto turno precedente", "Messaggio locale nuovo"])
+        self.assertEqual([m["file_id"] for m in ho["recent_media"]], ["fid_prev_1"])
 
     def test_wait_promotion_race_with_other_active_shift_graceful_stop_and_safe_release(self) -> None:
         tb._atomic_write_json(
@@ -881,6 +893,42 @@ class TestTelegramShiftRelay(unittest.TestCase):
             res = tb._maybe_prefetch_pymupdf_remote()
         self.assertEqual(res, {"ok": True, "status": "already_installed"})
 
+    def test_europe_rome_fallback_tz_no_recursion(self) -> None:
+        from datetime import datetime, timezone
+
+        tz = tsr._EuropeRomeFallbackTZ()
+        winter = datetime(2026, 12, 20, 12, 0, tzinfo=tz)
+        self.assertEqual(winter.utcoffset().total_seconds(), 3600)
+        self.assertEqual(winter.dst().total_seconds(), 0)
+        self.assertEqual(winter.tzname(), "CET")
+        self.assertEqual(winter.isoformat(), "2026-12-20T12:00:00+01:00")
+        _ = winter.timestamp()
+
+        summer = datetime(2026, 7, 15, 12, 0, tzinfo=tz)
+        self.assertEqual(summer.utcoffset().total_seconds(), 7200)
+        self.assertEqual(summer.dst().total_seconds(), 3600)
+        self.assertEqual(summer.tzname(), "CEST")
+        self.assertEqual(summer.isoformat(), "2026-07-15T12:00:00+02:00")
+
+        # Autumn DST fallback ambiguity (fold=0 CEST vs fold=1 CET)
+        amb_0 = datetime(2026, 10, 25, 2, 30, fold=0, tzinfo=tz)
+        amb_1 = datetime(2026, 10, 25, 2, 30, fold=1, tzinfo=tz)
+        self.assertEqual(amb_0.utcoffset().total_seconds(), 7200)
+        self.assertEqual(amb_1.utcoffset().total_seconds(), 3600)
+        self.assertEqual(datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc).astimezone(tz).fold, 0)
+        self.assertEqual(datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc).astimezone(tz).fold, 1)
+
+        with mock.patch.object(tsr, "ZoneInfo", None):
+            ends = tsr.compute_shift_ends_at(
+                now_ts=datetime(2026, 12, 20, 11, 0, tzinfo=timezone.utc).timestamp(),
+                slot_hours="8,12,16,20,23",
+                tz_name="Europe/Rome",
+                margin_seconds=120.0,
+            )
+            self.assertGreater(ends, 0)
+            iso_out = datetime.fromtimestamp(ends, tz=tsr._resolve_timezone("Europe/Rome")).isoformat()
+            self.assertTrue(iso_out.endswith("+01:00"))
+
     def test_remote_watcher_poll_once_recovers_after_dns_outage(self) -> None:
         import socket
         watcher_dir = _TOOLS_DIR / "watcher"
@@ -913,38 +961,54 @@ class TestTelegramShiftRelay(unittest.TestCase):
             def fetch_raw(self, uid: str, folder: str = "INBOX", mark_seen: bool = False):
                 return folder, b"", {}
 
-        # Outage phase: presence_status & kv_get fail softly; IMAP search raises without advancing cursor
-        with (
-            mock.patch.object(et, "bridge_presence_status", side_effect=dns_exc),
-            mock.patch.object(et, "bridge_kv_get", side_effect=dns_exc),
-            mock.patch.object(et, "bridge_presence_release", side_effect=dns_exc),
-            mock.patch.object(et, "get_transport", return_value=("default", {}, _FlakyTransport(fail=True))),
-        ):
-            with self.assertRaises(socket.gaierror):
-                bw.poll_once(
+        # Outage phase: presence_status & kv_get fail softly; IMAP error is isolated per-account without advancing cursor
+        et.reset_bridge_circuit_breaker()
+        try:
+            with (
+                mock.patch.object(bw, "_resolve_monitored_email_accounts", return_value=["default"]),
+                mock.patch.object(bw, "poll_proactive_once", return_value={}),
+                mock.patch.object(et, "bridge_presence_status", side_effect=dns_exc),
+                mock.patch.object(et, "bridge_kv_get", side_effect=dns_exc),
+                mock.patch.object(et, "bridge_presence_release", side_effect=dns_exc),
+                mock.patch.object(et, "get_transport", return_value=("default", {}, _FlakyTransport(fail=True))),
+            ):
+                outage_res = bw.poll_once(
                     user_root=user_root,
                     state_db=state_db,
                     dry_run=True,
                     remote_telegram=True,
                     bridge_state_dir=self.state_dir,
                 )
-        self.assertEqual(store.get_cursor("default", "INBOX"), ("12345", 100))
+            self.assertTrue(outage_res["ok"])
+            email_diag = outage_res["sensors"]["email"]
+            if email_diag.get("mode") == "error":
+                err_diag = email_diag
+            else:
+                err_diag = email_diag["accounts"]["default"]
+            self.assertEqual(err_diag["mode"], "error")
+            self.assertIn("Temporary failure in name resolution", err_diag["error"])
+            self.assertEqual(store.get_cursor("default", "INBOX"), ("12345", 100))
 
-        # Recovery phase: DNS returns -> poll_once succeeds cleanly without restart
-        with (
-            mock.patch.object(et, "bridge_presence_status", return_value={"ok": True, "kv_configured": True, "local_pc_active": False}),
-            mock.patch.object(et, "bridge_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
-            mock.patch.object(et, "get_transport", return_value=("default", {}, _FlakyTransport(fail=False))),
-        ):
-            res = bw.poll_once(
-                user_root=user_root,
-                state_db=state_db,
-                dry_run=True,
-                remote_telegram=True,
-                bridge_state_dir=self.state_dir,
-            )
-        self.assertTrue(res["ok"])
-        self.assertEqual(store.get_cursor("default", "INBOX"), ("12345", 100))
+            # Recovery phase: DNS returns -> poll_once succeeds cleanly without restart
+            with (
+                mock.patch.object(bw, "_resolve_monitored_email_accounts", return_value=["default"]),
+                mock.patch.object(bw, "poll_proactive_once", return_value={}),
+                mock.patch.object(et, "bridge_presence_status", return_value={"ok": True, "kv_configured": True, "local_pc_active": False}),
+                mock.patch.object(et, "bridge_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
+                mock.patch.object(et, "get_transport", return_value=("default", {}, _FlakyTransport(fail=False))),
+            ):
+                res = bw.poll_once(
+                    user_root=user_root,
+                    state_db=state_db,
+                    dry_run=True,
+                    remote_telegram=True,
+                    bridge_state_dir=self.state_dir,
+                )
+            self.assertTrue(res["ok"])
+            self.assertNotEqual(res["sensors"]["email"].get("mode"), "error")
+            self.assertEqual(store.get_cursor("default", "INBOX"), ("12345", 100))
+        finally:
+            et.reset_bridge_circuit_breaker()
 
 
 if __name__ == "__main__":

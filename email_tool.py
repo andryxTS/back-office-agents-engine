@@ -36,6 +36,7 @@ import smtplib
 import socket
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -355,6 +356,11 @@ def _merge_account_dicts(base: Dict[str, Any], fallback: Dict[str, Any]) -> Dict
     return merged
 
 
+def _stderr_warn(msg: str) -> None:
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+    print(f"{ts} [email_tool] {msg}", file=sys.stderr)
+
+
 def _read_legacy_accounts_file(path: Path) -> Dict[str, Dict[str, Any]]:
     """Legge un file legacy `email_accounts.json` (struttura piatta o sotto chiave `accounts`)."""
     if not path.is_file():
@@ -362,7 +368,7 @@ def _read_legacy_accounts_file(path: Path) -> Dict[str, Dict[str, Any]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as e:
-        print(f"[email_tool] Errore lettura config ({path}): {e}", file=sys.stderr)
+        _stderr_warn(f"Errore lettura config ({path}): {e}")
         return {}
     if isinstance(data, dict) and isinstance(data.get("accounts"), dict):
         return {k: dict(v) for k, v in data["accounts"].items() if isinstance(v, dict)}
@@ -394,7 +400,7 @@ def _read_profile_email_accounts() -> Tuple[Dict[str, Dict[str, Any]], set]:
     try:
         data = json.loads(profile_path.read_text(encoding="utf-8"))
     except Exception as e:
-        print(f"[email_tool] Errore lettura profilo_azienda.json ({profile_path}): {e}", file=sys.stderr)
+        _stderr_warn(f"Errore lettura profilo_azienda.json ({profile_path}): {e}")
         return accounts, disabled_aliases
 
     canali = data.get("canali_comunicazione") if isinstance(data, dict) else None
@@ -2340,12 +2346,103 @@ def get_presence_client(
     return CloudflareWorkerTransport("__presence__", {"bridge_url": url, "bridge_token": token})
 
 
+_BRIDGE_CB_LOCK = threading.Lock()
+_BRIDGE_CB_BACKOFF_STEPS: Tuple[float, ...] = (15.0, 30.0, 60.0, 120.0)
+_BRIDGE_CB_TRIP_THRESHOLD = 2
+_BRIDGE_CB_STATE: Dict[str, Any] = {
+    "consecutive_errors": 0,
+    "open_until": 0.0,
+    "last_error": "",
+}
+_TRANSIENT_BRIDGE_NET_MARKERS = (
+    "temporary failure in name resolution",
+    "getaddrinfo failed",
+    "name or service not known",
+    "network is unreachable",
+    "errno -3",
+    "connection reset",
+    "connection refused",
+    "timed out",
+)
+
+
+def _is_transient_bridge_network_error(exc: Optional[BaseException], err_text: str) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    if isinstance(exc, (socket.gaierror, ConnectionError, TimeoutError)):
+        return True
+    if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
+        return True
+    low = (err_text or "").lower()
+    return any(m in low for m in _TRANSIENT_BRIDGE_NET_MARKERS)
+
+
+def reset_bridge_circuit_breaker() -> None:
+    """Resetta lo stato del circuit breaker Cloudflare bridge (utile per test)."""
+    with _BRIDGE_CB_LOCK:
+        _BRIDGE_CB_STATE["consecutive_errors"] = 0
+        _BRIDGE_CB_STATE["open_until"] = 0.0
+        _BRIDGE_CB_STATE["last_error"] = ""
+
+
+def _bridge_cb_check() -> Optional[str]:
+    with _BRIDGE_CB_LOCK:
+        open_until = float(_BRIDGE_CB_STATE.get("open_until") or 0.0)
+        now = time.monotonic()
+        if open_until > now:
+            retry_in = int(open_until - now) + 1
+            last_err = str(_BRIDGE_CB_STATE.get("last_error") or "")
+            return f"cloudflare_bridge_circuit_open (retry in {retry_in}s; last: {last_err})"
+    return None
+
+
+def _bridge_cb_record_success() -> None:
+    prev = 0
+    with _BRIDGE_CB_LOCK:
+        prev = int(_BRIDGE_CB_STATE.get("consecutive_errors") or 0)
+        if prev > 0:
+            _BRIDGE_CB_STATE["consecutive_errors"] = 0
+            _BRIDGE_CB_STATE["open_until"] = 0.0
+            _BRIDGE_CB_STATE["last_error"] = ""
+    if prev > 0:
+        _stderr_warn(f"Cloudflare bridge RECOVERED after {prev} consecutive network error(s)")
+
+
+def _bridge_cb_record_error(exc: Optional[BaseException], err_text: str, op: str) -> None:
+    if not _is_transient_bridge_network_error(exc, err_text):
+        _stderr_warn(f"Warning {op}: {err_text}")
+        return
+    with _BRIDGE_CB_LOCK:
+        cnt = int(_BRIDGE_CB_STATE.get("consecutive_errors") or 0) + 1
+        _BRIDGE_CB_STATE["consecutive_errors"] = cnt
+        _BRIDGE_CB_STATE["last_error"] = (err_text or "")[:200]
+        delay = 0.0
+        if cnt >= _BRIDGE_CB_TRIP_THRESHOLD:
+            idx = min(cnt - _BRIDGE_CB_TRIP_THRESHOLD, len(_BRIDGE_CB_BACKOFF_STEPS) - 1)
+            delay = _BRIDGE_CB_BACKOFF_STEPS[idx]
+            _BRIDGE_CB_STATE["open_until"] = time.monotonic() + delay
+    if delay > 0.0:
+        _stderr_warn(f"Warning {op}: {err_text} (circuit breaker open {int(delay)}s, consecutive={cnt})")
+    else:
+        _stderr_warn(f"Warning {op}: {err_text}")
+
+
 def bridge_presence_heartbeat(
     owner: str = "local_pc",
     ttl_sec: int = 180,
     meta: Optional[Dict[str, Any]] = None,
     timeout: int = 5,
 ) -> Dict[str, Any]:
+    cb_err = _bridge_cb_check()
+    if cb_err:
+        return {
+            "ok": False,
+            "configured": True,
+            "kv_configured": False,
+            "circuit_open": True,
+            "owner": owner,
+            "error": cb_err,
+        }
     client = get_presence_client()
     if client is None:
         return {
@@ -2358,14 +2455,26 @@ def bridge_presence_heartbeat(
     try:
         res = client.presence_heartbeat(owner=owner, ttl_sec=ttl_sec, meta=meta, timeout=timeout)
         res.setdefault("configured", True)
+        _bridge_cb_record_success()
         return res
     except Exception as e:
         err = _redact_secrets(format_error(e), [client.bridge_token])
-        print(f"[email_tool] Warning presence_heartbeat: {err}", file=sys.stderr)
+        _bridge_cb_record_error(e, err, "presence_heartbeat")
         return {"ok": False, "configured": True, "kv_configured": False, "owner": owner, "error": err}
 
 
 def bridge_presence_status(owner: str = "local_pc", timeout: int = 5, retries: int = 1) -> Dict[str, Any]:
+    cb_err = _bridge_cb_check()
+    if cb_err:
+        return {
+            "ok": False,
+            "configured": True,
+            "kv_configured": False,
+            "local_pc_active": False,
+            "circuit_open": True,
+            "owner": owner,
+            "error": cb_err,
+        }
     client = get_presence_client()
     if client is None:
         return {
@@ -2378,17 +2487,20 @@ def bridge_presence_status(owner: str = "local_pc", timeout: int = 5, retries: i
         }
     attempts = max(1, int(retries) + 1)
     last_err = ""
+    last_exc: Optional[BaseException] = None
     for attempt in range(attempts):
         try:
             res = client.presence_status(owner=owner, timeout=timeout)
             res.setdefault("configured", True)
             res.setdefault("local_pc_active", False)
+            _bridge_cb_record_success()
             return res
         except Exception as e:
+            last_exc = e
             last_err = _redact_secrets(format_error(e), [client.bridge_token])
             if attempt + 1 < attempts:
                 time.sleep(0.4)
-    print(f"[email_tool] Warning presence_status: {last_err}", file=sys.stderr)
+    _bridge_cb_record_error(last_exc, last_err, "presence_status")
     return {
         "ok": False,
         "configured": True,
@@ -2404,6 +2516,18 @@ def bridge_presence_release(
     meta: Optional[Dict[str, Any]] = None,
     timeout: int = 5,
 ) -> Dict[str, Any]:
+    cb_err = _bridge_cb_check()
+    if cb_err:
+        return {
+            "ok": False,
+            "configured": True,
+            "kv_configured": False,
+            "released": False,
+            "local_pc_active": False,
+            "circuit_open": True,
+            "owner": owner,
+            "error": cb_err,
+        }
     client = get_presence_client()
     if client is None:
         return {
@@ -2418,10 +2542,11 @@ def bridge_presence_release(
     try:
         res = client.presence_release(owner=owner, meta=meta, timeout=timeout)
         res.setdefault("configured", True)
+        _bridge_cb_record_success()
         return res
     except Exception as e:
         err = _redact_secrets(format_error(e), [client.bridge_token])
-        print(f"[email_tool] Warning presence_release: {err}", file=sys.stderr)
+        _bridge_cb_record_error(e, err, "presence_release")
         return {
             "ok": False,
             "configured": True,
@@ -2434,6 +2559,18 @@ def bridge_presence_release(
 
 
 def bridge_kv_get(key: str, timeout: int = 5) -> Dict[str, Any]:
+    cb_err = _bridge_cb_check()
+    if cb_err:
+        return {
+            "ok": False,
+            "configured": True,
+            "kv_configured": False,
+            "found": False,
+            "circuit_open": True,
+            "key": key,
+            "value": None,
+            "error": cb_err,
+        }
     client = get_presence_client()
     if client is None:
         return {
@@ -2448,10 +2585,11 @@ def bridge_kv_get(key: str, timeout: int = 5) -> Dict[str, Any]:
     try:
         res = client.kv_get(key=key, timeout=timeout)
         res.setdefault("configured", True)
+        _bridge_cb_record_success()
         return res
     except Exception as e:
         err = _redact_secrets(format_error(e), [client.bridge_token])
-        print(f"[email_tool] Warning kv_get: {err}", file=sys.stderr)
+        _bridge_cb_record_error(e, err, "kv_get")
         return {
             "ok": False,
             "configured": True,
@@ -2469,6 +2607,16 @@ def bridge_kv_put(
     ttl_sec: int = 172800,
     timeout: int = 5,
 ) -> Dict[str, Any]:
+    cb_err = _bridge_cb_check()
+    if cb_err:
+        return {
+            "ok": False,
+            "configured": True,
+            "kv_configured": False,
+            "circuit_open": True,
+            "key": key,
+            "error": cb_err,
+        }
     client = get_presence_client()
     if client is None:
         return {
@@ -2481,10 +2629,11 @@ def bridge_kv_put(
     try:
         res = client.kv_put(key=key, value=value, ttl_sec=ttl_sec, timeout=timeout)
         res.setdefault("configured", True)
+        _bridge_cb_record_success()
         return res
     except Exception as e:
         err = _redact_secrets(format_error(e), [client.bridge_token])
-        print(f"[email_tool] Warning kv_put: {err}", file=sys.stderr)
+        _bridge_cb_record_error(e, err, "kv_put")
         return {
             "ok": False,
             "configured": True,
@@ -2495,6 +2644,17 @@ def bridge_kv_put(
 
 
 def bridge_seq_next(namespace: str, min_floor: int = 0, timeout: int = 5) -> Dict[str, Any]:
+    cb_err = _bridge_cb_check()
+    if cb_err:
+        return {
+            "ok": False,
+            "configured": True,
+            "kv_configured": False,
+            "circuit_open": True,
+            "namespace": namespace,
+            "value": None,
+            "error": cb_err,
+        }
     client = get_presence_client()
     if client is None:
         return {
@@ -2508,10 +2668,11 @@ def bridge_seq_next(namespace: str, min_floor: int = 0, timeout: int = 5) -> Dic
     try:
         res = client.seq_next(namespace=namespace, min_floor=min_floor, timeout=timeout)
         res.setdefault("configured", True)
+        _bridge_cb_record_success()
         return res
     except Exception as e:
         err = _redact_secrets(format_error(e), [client.bridge_token])
-        print(f"[email_tool] Warning seq_next: {err}", file=sys.stderr)
+        _bridge_cb_record_error(e, err, "seq_next")
         return {
             "ok": False,
             "configured": True,

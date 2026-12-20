@@ -40,6 +40,14 @@ if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
 import workspace_paths  # noqa: E402
+import preferred_contacts  # noqa: E402
+
+_norm_contact_key = preferred_contacts.norm_contact_key
+_extract_whatsapp_target_from_text = preferred_contacts.extract_whatsapp_target_from_text
+
+
+def _resolve_preferred_whatsapp_contact(chat_query: Optional[str]) -> Optional[Dict[str, Any]]:
+    return preferred_contacts.resolve_preferred_contact(chat_query, channel="whatsapp")
 
 CHROME_TOOL = os.path.join(TOOLS_DIR, "chrome_backoffice.py")
 CDP_SCRIPT = os.path.join(TOOLS_DIR, "whatsapp_cdp.cjs")
@@ -456,6 +464,13 @@ def cmd_transcript(args: argparse.Namespace) -> int:
 
     export_audio_dir = os.path.abspath(args.export_audio) if args.export_audio else None
 
+    preferred_contact: Optional[Dict[str, Any]] = None
+    eff_chat_id = args.chat_id
+    if args.chat and not args.chat_id:
+        preferred_contact = _resolve_preferred_whatsapp_contact(args.chat)
+        if preferred_contact and preferred_contact.get("chat_id"):
+            eff_chat_id = preferred_contact["chat_id"]
+
     was_running = is_cdp_running(port)
     ensure_chrome_hidden(port, prefer_headless=True)
     cancel_chrome_idle_stop(port)
@@ -464,7 +479,7 @@ def cmd_transcript(args: argparse.Namespace) -> int:
             "action": "transcript",
             "port": port,
             "chat": args.chat,
-            "chatId": args.chat_id,
+            "chatId": eff_chat_id,
             "sinceSec": since_sec,
             "untilSec": until_sec,
             "limit": effective_limit,
@@ -520,6 +535,8 @@ def cmd_transcript(args: argparse.Namespace) -> int:
             json_payload["action_required"] = "choose_chat"
         if export_audio_dir or exported_audio:
             json_payload["exported_audio"] = exported_audio
+        if preferred_contact:
+            json_payload["resolved_from_preference"] = preferred_contact
         output_text = json.dumps(sanitize_surrogates(json_payload), ensure_ascii=False, indent=2)
     elif ambiguous_mode == "ask":
         cands = res.get("candidates") or []
@@ -599,6 +616,8 @@ def cmd_transcript(args: argparse.Namespace) -> int:
         }
         if export_audio_dir or exported_audio:
             out_summary["exported_audio"] = exported_audio
+        if preferred_contact:
+            out_summary["resolved_from_preference"] = preferred_contact
         print_json(out_summary)
     else:
         print(output_text)
@@ -614,6 +633,13 @@ def cmd_search(args: argparse.Namespace) -> int:
         until=args.until,
         default_days=7,
     )
+    preferred_contact: Optional[Dict[str, Any]] = None
+    eff_chat_id = args.chat_id
+    if args.chat and not args.chat_id:
+        preferred_contact = _resolve_preferred_whatsapp_contact(args.chat)
+        if preferred_contact and preferred_contact.get("chat_id"):
+            eff_chat_id = preferred_contact["chat_id"]
+
     was_running = is_cdp_running(port)
     ensure_chrome_hidden(port)
     cancel_chrome_idle_stop(port)
@@ -624,7 +650,7 @@ def cmd_search(args: argparse.Namespace) -> int:
                 "port": port,
                 "query": args.query,
                 "chat": args.chat,
-                "chatId": args.chat_id,
+                "chatId": eff_chat_id,
                 "sinceSec": since_sec,
                 "untilSec": until_sec,
                 "limit": args.limit,
@@ -643,6 +669,8 @@ def cmd_search(args: argparse.Namespace) -> int:
         print_json(res)
         return 1
     res["range"] = range_label
+    if preferred_contact:
+        res["resolved_from_preference"] = preferred_contact
     print_json(res)
     return 0 if rc == 0 and res.get("ok") else 1
 
@@ -729,21 +757,31 @@ def _build_outbound_cdp_config(
     text_val: str,
     files: List[str],
     guard_ambiguous: Optional[bool] = None,
+    preferred_contact: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], int]:
     """Costruisce payload CDP e timeout scalato per draft/send/dispatch."""
+    eff_chat_id = args.chat_id
+    eff_phone = args.phone
+    eff_guard = guard_ambiguous
+    if preferred_contact:
+        if not eff_chat_id and preferred_contact.get("chat_id"):
+            eff_chat_id = preferred_contact["chat_id"]
+        if not eff_phone and preferred_contact.get("phone"):
+            eff_phone = preferred_contact["phone"]
+        eff_guard = False
     cfg: Dict[str, Any] = {
         "action": cdp_action,
         "port": args.port,
         "chat": args.chat,
-        "chatId": args.chat_id,
-        "phone": args.phone,
+        "chatId": eff_chat_id,
+        "phone": eff_phone,
         "text": text_val,
         "files": files,
         "filesMeta": _build_files_meta(files),
         "asMedia": bool(getattr(args, "as_media", False)),
     }
-    if guard_ambiguous is not None:
-        cfg["guardAmbiguousRecipient"] = guard_ambiguous
+    if eff_guard is not None:
+        cfg["guardAmbiguousRecipient"] = eff_guard
     cdp_timeout = max(60, 45 + 30 * len(files)) if (cdp_action == "send" and files) else 45
     return cfg, cdp_timeout
 
@@ -793,8 +831,15 @@ def cmd_draft(args: argparse.Namespace) -> int:
         return 1
     text_val, files = resolved_in
 
+    preferred_contact = (
+        _resolve_preferred_whatsapp_contact(args.chat)
+        if (args.chat and not args.chat_id and not args.phone)
+        else None
+    )
     show_win = bool(getattr(args, "show", False))
-    cdp_cfg, cdp_timeout = _build_outbound_cdp_config("draft", args, text_val, files)
+    cdp_cfg, cdp_timeout = _build_outbound_cdp_config(
+        "draft", args, text_val, files, preferred_contact=preferred_contact
+    )
     rc, res = _execute_outbound_cdp(
         port,
         cdp_cfg,
@@ -804,6 +849,8 @@ def cmd_draft(args: argparse.Namespace) -> int:
         track_window_shown=True,
     )
 
+    if preferred_contact:
+        res["resolved_from_preference"] = preferred_contact
     res["sent"] = False
     pol = _check_whatsapp_send_policy()
     res["send_policy"] = _format_send_policy_payload(pol)
@@ -892,11 +939,18 @@ def cmd_send(args: argparse.Namespace) -> int:
         print_json(blocked_payload)
         return 2
 
-    guard_ambiguous = bool(not confirm_send and not args.chat_id and not args.phone)
+    preferred_contact = (
+        _resolve_preferred_whatsapp_contact(args.chat)
+        if (args.chat and not args.chat_id and not args.phone)
+        else None
+    )
+    guard_ambiguous = bool(not confirm_send and not args.chat_id and not args.phone and not preferred_contact)
     cdp_cfg, cdp_timeout = _build_outbound_cdp_config(
-        "send", args, text_val, files, guard_ambiguous=guard_ambiguous
+        "send", args, text_val, files, guard_ambiguous=guard_ambiguous, preferred_contact=preferred_contact
     )
     rc, res = _execute_outbound_cdp(port, cdp_cfg, timeout=cdp_timeout, allow_show=False)
+    if preferred_contact:
+        res["resolved_from_preference"] = preferred_contact
 
     if res.get("blocked_reason") == "ambiguous_recipient":
         res["sent"] = False
@@ -930,6 +984,11 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         return 1
     text_val, files = resolved_in
 
+    preferred_contact = (
+        _resolve_preferred_whatsapp_contact(args.chat)
+        if (args.chat and not args.chat_id and not args.phone)
+        else None
+    )
     confirm_send = bool(getattr(args, "confirm_send", False))
     show_win = bool(getattr(args, "show", False))
     pol = _check_whatsapp_send_policy()
@@ -941,10 +1000,10 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         guard_ambiguous = False
     else:
         cdp_action = "send"
-        guard_ambiguous = bool(not args.chat_id and not args.phone)
+        guard_ambiguous = bool(not args.chat_id and not args.phone and not preferred_contact)
 
     cdp_cfg, cdp_timeout = _build_outbound_cdp_config(
-        cdp_action, args, text_val, files, guard_ambiguous=guard_ambiguous
+        cdp_action, args, text_val, files, guard_ambiguous=guard_ambiguous, preferred_contact=preferred_contact
     )
     rc, res = _execute_outbound_cdp(
         port,
@@ -954,6 +1013,8 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         dock=bool(getattr(args, "dock", False)),
         track_window_shown=(cdp_action == "draft"),
     )
+    if preferred_contact:
+        res["resolved_from_preference"] = preferred_contact
 
     if not res.get("logged_in"):
         res["send_policy"] = _format_send_policy_payload(pol)

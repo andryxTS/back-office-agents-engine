@@ -27,6 +27,8 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -90,6 +92,12 @@ AUTO_RESETTABLE_PREBUILT_FILES = frozenset({
     ".agents/plugins/computer-use/bin/prebuilt/StopOverlay.exe",
 })
 AUTO_RESETTABLE_PREBUILT_PREFIX = ".agents/plugins/computer-use/bin/prebuilt/"
+SELF_UPDATE_HOOK_FILES = frozenset({
+    "tools/engine_auto_update.py",
+    "tools/post_update_migrations.py",
+    "tools/migrate_vbs_launchers.py",
+    "Procedure/_sistema/SYS-005-aggiornamento-suite/suite_updater.py",
+})
 
 
 def _is_auto_resettable_prebuilt(path: str) -> bool:
@@ -362,12 +370,75 @@ def _find_pythonw() -> Path:
     return cand if cand.is_file() else exe
 
 
+def _check_word_server_health(timeout_sec: float = 6.0, poll_interval: float = 0.5) -> bool:
+    deadline = time.monotonic() + max(0.5, float(timeout_sec))
+    url = "http://127.0.0.1:3016/api/list-docs"
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=2.0) as resp:
+                if resp.status == 200 and resp.read(16):
+                    return True
+        except (urllib.error.URLError, TimeoutError, OSError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(min(max(0.1, float(poll_interval)), max(0.05, deadline - time.monotonic())))
+
+
+def _ensure_word_server_task_zero_vbs(engine_root: Path) -> Tuple[bool, str]:
+    ps_action = (
+        "$t = Get-ScheduledTask -TaskName 'AntigravityWordServer' -ErrorAction SilentlyContinue; "
+        "if ($null -eq $t -or $t.Actions.Count -eq 0) { Write-Output '__MISSING__' } "
+        "else { Write-Output (([string]$t.Actions[0].Execute) + ' ' + ([string]$t.Actions[0].Arguments)) }"
+    )
+    rc, out, _ = _run_powershell(ps_action, timeout=15)
+    if rc != 0 or not out or out == "__MISSING__":
+        return True, "missing"
+    low = out.lower()
+    if "wscript" not in low and ".vbs" not in low:
+        return True, "already_zero_vbs"
+
+    try:
+        from tools import migrate_vbs_launchers
+
+        mig_res = migrate_vbs_launchers.migrate_all(engine_root=engine_root, dry_run=False)
+        for err in (mig_res.get("errors") or []):
+            if str(err.get("item") or "") == "task:AntigravityWordServer":
+                return False, f"Migrazione AntigravityWordServer fallita: {err.get('detail') or 'errore'}"
+        for entry in (mig_res.get("migrated") or []):
+            if str(entry.get("item") or "") == "task:AntigravityWordServer":
+                return True, f"AntigravityWordServer migrato da legacy VBS a zero-VBS: {entry.get('detail') or 'ok'}"
+    except Exception:
+        pass
+
+    pyw = engine_root / "docx_preview_sidecar" / "launch_hidden.pyw"
+    pythonw = _find_pythonw()
+    if not pyw.is_file():
+        return False, f"File mancante per migrazione zero-VBS: {pyw}"
+    runner_esc = _ps_single_quote(str(pythonw))
+    pyw_esc = str(pyw)
+    wd_esc = _ps_single_quote(str(pyw.parent))
+    ps_reg = (
+        f"$a = New-ScheduledTaskAction -Execute {runner_esc} -Argument '\"{pyw_esc}\"' -WorkingDirectory {wd_esc}; "
+        "$t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; "
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew; "
+        "$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited; "
+        "Register-ScheduledTask -TaskName 'AntigravityWordServer' -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null"
+    )
+    rc_reg, _, err_reg = _run_powershell(ps_reg, timeout=20)
+    if rc_reg == 0:
+        return True, f"AntigravityWordServer migrato da legacy VBS a {pythonw} \"{pyw}\""
+    return False, f"Migrazione AntigravityWordServer fallita: {err_reg[:180]}"
+
+
 def _restart_services_if_needed(engine_root: Path, changed_files: Sequence[str]) -> Dict[str, Any]:
     res: Dict[str, Any] = {
         "executed": False,
         "word_server_restarted": False,
+        "word_server_healthy": None,
         "docs_sidecar_restarted": False,
         "details": [],
+        "errors": [],
     }
     if sys.platform != "win32":
         return res
@@ -383,6 +454,13 @@ def _restart_services_if_needed(engine_root: Path, changed_files: Sequence[str])
         rc_chk, out_chk, _ = _run_powershell(ps_check, timeout=15)
         if rc_chk == 0 and out_chk.strip() == "EXISTS":
             res["executed"] = True
+            mig_ok, mig_detail = _ensure_word_server_task_zero_vbs(engine_root)
+            if not mig_ok:
+                res["errors"].append(mig_detail)
+                res["details"].append(mig_detail)
+            elif mig_detail not in ("missing", "already_zero_vbs"):
+                res["details"].append(mig_detail)
+
             ps_stop = (
                 "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | "
                 "Where-Object { $_.CommandLine -like '*docx_preview_sidecar*' -and $_.CommandLine -like '*server.mjs*' } | "
@@ -390,11 +468,40 @@ def _restart_services_if_needed(engine_root: Path, changed_files: Sequence[str])
             )
             _run_powershell(ps_stop, timeout=15)
             rc_start, _, err_start = _run_powershell("schtasks /run /tn 'AntigravityWordServer'", timeout=15)
-            if rc_start == 0:
-                res["word_server_restarted"] = True
-                res["details"].append("AntigravityWordServer riavviato")
-            else:
+            if rc_start != 0:
                 res["details"].append(f"AntigravityWordServer restart warning: {err_start[:160]}")
+
+            healthy = _check_word_server_health(timeout_sec=6.0)
+            used_fallback = False
+            if not healthy:
+                pyw = engine_root / "docx_preview_sidecar" / "launch_hidden.pyw"
+                if pyw.is_file():
+                    try:
+                        detached = getattr(subprocess, "DETACHED_PROCESS", 0)
+                        cflags = _creation_flags() | detached
+                        subprocess.Popen(
+                            [str(_find_pythonw()), str(pyw)],
+                            cwd=str(pyw.parent),
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            creationflags=cflags,
+                        )
+                        used_fallback = True
+                        healthy = _check_word_server_health(timeout_sec=5.0)
+                    except OSError as exc:
+                        res["details"].append(f"Fallback launch_hidden.pyw fallito: {exc}")
+
+            res["word_server_healthy"] = healthy
+            res["word_server_restarted"] = healthy
+            if healthy:
+                if used_fallback:
+                    res["details"].append("AntigravityWordServer avviato via fallback launch_hidden.pyw e raggiungibile (:3016)")
+                else:
+                    res["details"].append("AntigravityWordServer riavviato e raggiungibile (:3016)")
+            else:
+                msg = "AntigravityWordServer (:3016) non risponde dopo il riavvio post-update"
+                res["errors"].append(msg)
+                res["details"].append(msg)
 
     if touched_docs_sidecar:
         ps_find = (
@@ -442,6 +549,169 @@ def _restart_services_if_needed(engine_root: Path, changed_files: Sequence[str])
             res["details"].append("backoffice_watcher.py --sidecar terminato (auto-restart Antigravity)")
 
     return res
+
+
+def _run_post_pull_hooks(
+    engine: Path,
+    user: Path,
+    old_head: str,
+    new_head: str,
+    changed_files: Sequence[str],
+    *,
+    restart_services: bool = True,
+    install_deps_on_change: bool = True,
+    rebuild_cu_on_change: bool = True,
+) -> Dict[str, Any]:
+    _ = (old_head, new_head)
+    suite_updater_mod = _load_suite_updater_module(engine)
+    cu_build_res: Optional[Dict[str, Any]] = None
+    deps_res: Dict[str, Any] = {"executed": False, "pip": None, "npm": None, "errors": []}
+    services_res: Dict[str, Any] = {
+        "executed": False,
+        "word_server_restarted": False,
+        "word_server_healthy": None,
+        "docs_sidecar_restarted": False,
+        "details": [],
+        "errors": [],
+    }
+    audit_summary: Optional[Dict[str, Any]] = None
+    bo_plugin_sync_res: Optional[Dict[str, Any]] = None
+    migrations_res: Optional[Dict[str, Any]] = None
+    issue_notes: List[str] = []
+
+    if rebuild_cu_on_change and any(f.startswith(".agents/plugins/computer-use/") for f in changed_files):
+        if suite_updater_mod is not None and hasattr(suite_updater_mod, "run_computer_use_build"):
+            try:
+                cu_build_res = suite_updater_mod.run_computer_use_build(engine, execute_build=True)
+                if isinstance(cu_build_res, dict) and cu_build_res.get("warning"):
+                    issue_notes.append(f"computer-use build warning: {cu_build_res['warning']}")
+            except Exception as exc:
+                cu_build_res = {"status": "ERROR", "warning": str(exc)}
+                issue_notes.append(f"computer-use build errore: {exc}")
+
+    if suite_updater_mod is not None and hasattr(suite_updater_mod, "sync_backoffice_suite_plugin"):
+        try:
+            bo_plugin_sync_res = suite_updater_mod.sync_backoffice_suite_plugin(
+                engine, execute_sync=True, dry_run=False
+            )
+            if isinstance(bo_plugin_sync_res, dict):
+                st_bo = str(bo_plugin_sync_res.get("status") or "")
+                warn_bo = bo_plugin_sync_res.get("warning") or bo_plugin_sync_res.get("error")
+                if st_bo in ("ERROR", "WARN_SYNC_FAILED") or warn_bo:
+                    issue_notes.append(f"backoffice-suite plugin sync warning ({st_bo}): {warn_bo or st_bo}")
+        except Exception as exc:
+            bo_plugin_sync_res = {"status": "ERROR", "error": str(exc)}
+            issue_notes.append(f"backoffice-suite plugin sync errore: {exc}")
+
+    try:
+        from tools import post_update_migrations
+
+        migrations_res = post_update_migrations.run_migrations(
+            engine_root=engine,
+            user_root=user,
+            allow_agent_wakeup=False,
+        )
+        if isinstance(migrations_res, dict):
+            if migrations_res.get("ok") is False:
+                issue_notes.append(f"post_update_migrations errore: {migrations_res.get('error') or migrations_res.get('status')}")
+            for decl in (migrations_res.get("declarative_migrations") or []):
+                if isinstance(decl, dict) and (decl.get("ok") is False or decl.get("status") == "failed"):
+                    issue_notes.append(
+                        f"Migrazione {decl.get('id')} fallita: {decl.get('error') or decl.get('status')}"
+                    )
+    except Exception as exc:
+        migrations_res = {"ok": False, "error": str(exc)}
+        issue_notes.append(f"post_update_migrations errore: {exc}")
+
+    if install_deps_on_change:
+        deps_res = _run_deps_hooks(engine, changed_files)
+        issue_notes.extend(deps_res.get("errors", []))
+
+    if restart_services:
+        services_res = _restart_services_if_needed(engine, changed_files)
+        issue_notes.extend(services_res.get("errors", []))
+
+    # Audit read-only Blueprint SYS-005 (MAI modifica i file utente in background)
+    if suite_updater_mod is not None:
+        try:
+            u_cfg = suite_updater_mod.load_updater_config(engine)
+            manifest = suite_updater_mod.load_blueprint_manifest(engine, u_cfg)
+            audit_res = suite_updater_mod.run_audit_all(engine, u_cfg, manifest, user_root=user)
+            auto_fixable = int(audit_res.get("total_auto_fixable", 0))
+            manual_issues = int(audit_res.get("total_manual", 0))
+            audit_summary = {
+                "all_compliant": bool(audit_res.get("all_compliant", True)),
+                "procedures_count": int(audit_res.get("procedures_count", 0)),
+                "total_auto_fixable": auto_fixable,
+                "total_manual": manual_issues,
+            }
+            if auto_fixable > 0 or manual_issues > 0:
+                issue_notes.append(
+                    f"Audit Blueprint SYS-005 (sola lettura): {auto_fixable} auto-fixable, "
+                    f"{manual_issues} gap manuali — eseguire `SYS-005` per allineare le procedure utente."
+                )
+        except Exception as exc:
+            audit_summary = {"error": str(exc)}
+
+    return {
+        "computer_use_build": cu_build_res,
+        "backoffice_suite_plugin_sync": bo_plugin_sync_res,
+        "post_update_migrations": migrations_res,
+        "dependencies": deps_res,
+        "services": services_res,
+        "blueprint_audit_readonly": audit_summary,
+        "issue_notes": issue_notes,
+    }
+
+
+def _delegate_post_pull_subprocess(
+    engine: Path,
+    user: Path,
+    old_head: str,
+    new_head: str,
+    *,
+    restart_services: bool,
+    install_deps_on_change: bool,
+    rebuild_cu_on_change: bool,
+) -> Optional[Dict[str, Any]]:
+    script_path = engine / "tools" / "engine_auto_update.py"
+    if not script_path.is_file():
+        return None
+    cmd = [
+        sys.executable,
+        str(script_path),
+        "post-pull",
+        "--engine-root", str(engine),
+        "--user-root", str(user),
+        "--old-head", old_head,
+        "--new-head", new_head,
+        "--json",
+    ]
+    if not restart_services:
+        cmd.append("--no-restart")
+    if not install_deps_on_change:
+        cmd.append("--no-deps")
+    if not rebuild_cu_on_change:
+        cmd.append("--no-rebuild-cu")
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(engine),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_creation_flags(),
+            timeout=300,
+            check=False,
+        )
+        if proc.returncode == 0 and (proc.stdout or "").strip():
+            parsed = json.loads(proc.stdout.strip())
+            if isinstance(parsed, dict) and "issue_notes" in parsed:
+                return parsed
+    except Exception:
+        pass
+    return None
 
 
 def _notify_locale_bacheca(user_root: Path, message: str) -> bool:
@@ -759,79 +1029,56 @@ def run_engine_update(
         changed_files = [ln.strip() for ln in diff_res["stdout"].splitlines() if ln.strip()] if diff_res["ok"] else []
 
         # Post-pull hooks intelligenti
-        suite_updater_mod = _load_suite_updater_module(engine)
         cu_build_res: Optional[Dict[str, Any]] = None
         deps_res: Dict[str, Any] = {"executed": False, "pip": None, "npm": None, "errors": []}
         services_res: Dict[str, Any] = {
             "executed": False,
             "word_server_restarted": False,
+            "word_server_healthy": None,
             "docs_sidecar_restarted": False,
             "details": [],
+            "errors": [],
         }
         audit_summary: Optional[Dict[str, Any]] = None
         bo_plugin_sync_res: Optional[Dict[str, Any]] = None
         migrations_res: Optional[Dict[str, Any]] = None
         issue_notes: List[str] = []
+        hooks_delegated_subprocess = False
 
         if new_head != old_head:
-            if rebuild_cu_on_change and any(f.startswith(".agents/plugins/computer-use/") for f in changed_files):
-                if suite_updater_mod is not None and hasattr(suite_updater_mod, "run_computer_use_build"):
-                    try:
-                        cu_build_res = suite_updater_mod.run_computer_use_build(engine, execute_build=True)
-                        if isinstance(cu_build_res, dict) and cu_build_res.get("warning"):
-                            issue_notes.append(f"computer-use build warning: {cu_build_res['warning']}")
-                    except Exception as exc:
-                        cu_build_res = {"status": "ERROR", "warning": str(exc)}
-                        issue_notes.append(f"computer-use build errore: {exc}")
-
-            if any(f.startswith(".agents/plugins/backoffice-suite/") for f in changed_files):
-                if suite_updater_mod is not None and hasattr(suite_updater_mod, "sync_backoffice_suite_plugin"):
-                    try:
-                        bo_plugin_sync_res = suite_updater_mod.sync_backoffice_suite_plugin(
-                            engine, execute_sync=True, dry_run=False
-                        )
-                    except Exception as exc:
-                        bo_plugin_sync_res = {"status": "ERROR", "error": str(exc)}
-
-            try:
-                from tools import post_update_migrations
-
-                migrations_res = post_update_migrations.run_migrations(
-                    engine_root=engine,
-                    user_root=user,
-                    allow_agent_wakeup=False,
+            hook_out: Optional[Dict[str, Any]] = None
+            if any(f in SELF_UPDATE_HOOK_FILES for f in changed_files) and (engine / "tools" / "engine_auto_update.py").is_file():
+                hook_out = _delegate_post_pull_subprocess(
+                    engine,
+                    user,
+                    old_head,
+                    new_head,
+                    restart_services=restart_services,
+                    install_deps_on_change=install_deps_on_change,
+                    rebuild_cu_on_change=rebuild_cu_on_change,
                 )
-            except Exception as exc:
-                migrations_res = {"ok": False, "error": str(exc)}
+                if hook_out is not None:
+                    hooks_delegated_subprocess = True
 
-            if install_deps_on_change:
-                deps_res = _run_deps_hooks(engine, changed_files)
-                issue_notes.extend(deps_res.get("errors", []))
+            if hook_out is None:
+                hook_out = _run_post_pull_hooks(
+                    engine,
+                    user,
+                    old_head,
+                    new_head,
+                    changed_files,
+                    restart_services=restart_services,
+                    install_deps_on_change=install_deps_on_change,
+                    rebuild_cu_on_change=rebuild_cu_on_change,
+                )
 
-            if restart_services:
-                services_res = _restart_services_if_needed(engine, changed_files)
-
-            # Audit read-only Blueprint SYS-005 (MAI modifica i file utente in background)
-            if suite_updater_mod is not None:
-                try:
-                    u_cfg = suite_updater_mod.load_updater_config(engine)
-                    manifest = suite_updater_mod.load_blueprint_manifest(engine, u_cfg)
-                    audit_res = suite_updater_mod.run_audit_all(engine, u_cfg, manifest, user_root=user)
-                    auto_fixable = int(audit_res.get("total_auto_fixable", 0))
-                    manual_issues = int(audit_res.get("total_manual", 0))
-                    audit_summary = {
-                        "all_compliant": bool(audit_res.get("all_compliant", True)),
-                        "procedures_count": int(audit_res.get("procedures_count", 0)),
-                        "total_auto_fixable": auto_fixable,
-                        "total_manual": manual_issues,
-                    }
-                    if auto_fixable > 0 or manual_issues > 0:
-                        issue_notes.append(
-                            f"Audit Blueprint SYS-005 (sola lettura): {auto_fixable} auto-fixable, "
-                            f"{manual_issues} gap manuali — eseguire `SYS-005` per allineare le procedure utente."
-                        )
-                except Exception as exc:
-                    audit_summary = {"error": str(exc)}
+            cu_build_res = hook_out.get("computer_use_build")
+            bo_plugin_sync_res = hook_out.get("backoffice_suite_plugin_sync")
+            migrations_res = hook_out.get("post_update_migrations")
+            deps_res = hook_out.get("dependencies") or deps_res
+            services_res = hook_out.get("services") or services_res
+            audit_summary = hook_out.get("blueprint_audit_readonly")
+            issue_notes = list(hook_out.get("issue_notes") or [])
 
         notified = False
         if notify_on_issues and issue_notes:
@@ -873,6 +1120,7 @@ def run_engine_update(
             "dependencies": deps_res,
             "services": services_res,
             "blueprint_audit_readonly": audit_summary,
+            "hooks_delegated_subprocess": hooks_delegated_subprocess,
             "issue_notes": issue_notes,
             "notified": notified,
             "engine_root": str(engine),
@@ -1432,6 +1680,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument("--timeout", type=int, default=30)
     p_pub.add_argument("--json", action="store_true")
 
+    p_pp = sub.add_parser("post-pull", help="Esegue gli hook post-pull usando la versione aggiornata di engine_auto_update.py.")
+    p_pp.add_argument("--engine-root", default=None)
+    p_pp.add_argument("--user-root", default=None)
+    p_pp.add_argument("--old-head", required=True)
+    p_pp.add_argument("--new-head", required=True)
+    p_pp.add_argument("--no-restart", action="store_true")
+    p_pp.add_argument("--no-deps", action="store_true")
+    p_pp.add_argument("--no-rebuild-cu", action="store_true")
+    p_pp.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -1480,6 +1738,30 @@ def main(argv: Optional[List[str]] = None) -> int:
             engine_root=engine_root,
             user_root=user_root,
             task_name=args.task_name,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "post-pull":
+        user_root = (
+            Path(args.user_root).expanduser().resolve()
+            if args.user_root
+            else get_user_root(engine_root=engine_root).resolve()
+        )
+        diff_res = _run_git(engine_root, ["diff", "--name-only", args.old_head, args.new_head], timeout=15)
+        changed_files = [ln.strip() for ln in diff_res["stdout"].splitlines() if ln.strip()] if diff_res["ok"] else []
+        res = _run_post_pull_hooks(
+            engine_root,
+            user_root,
+            args.old_head,
+            args.new_head,
+            changed_files,
+            restart_services=not bool(args.no_restart),
+            install_deps_on_change=not bool(args.no_deps),
+            rebuild_cu_on_change=not bool(args.no_rebuild_cu),
         )
         if args.json:
             print(json.dumps(res, ensure_ascii=False))

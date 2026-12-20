@@ -511,11 +511,12 @@ def get_mute_state(
     if check_kv:
         use_cache = False
         with _MUTE_STATE_LOCK:
-            if cache_ttl_sec > 0 and (now_ep - float(_MUTE_STATE_CACHE.get("ts") or 0.0)) < cache_ttl_sec:
+            cached_ts = float(_MUTE_STATE_CACHE.get("ts") or 0.0)
+            if cache_ttl_sec > 0 and cached_ts > 0.0 and (now_ep - cached_ts) < cache_ttl_sec:
                 cached = _MUTE_STATE_CACHE.get("data")
                 if isinstance(cached, dict):
                     kv_rec = dict(cached)
-                    use_cache = True
+                use_cache = True
         if not use_cache:
             try:
                 import email_tool  # type: ignore
@@ -4877,7 +4878,9 @@ def cmd_run(
             return res
         except Exception as exc:
             logger.exception("Errore poll: %s", exc)
-            sys.stderr.write(f"[watcher] errore poll: {exc}\n")
+            sys.stderr.write(
+                f"{datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')} [watcher] errore poll: {exc}\n"
+            )
             return {"ok": False, "error": str(exc)}
 
     def _wakeup_event(event_id: Optional[int] = None, custom_prompt: Optional[str] = None) -> Dict[str, Any]:
@@ -6185,20 +6188,10 @@ def cmd_run(
         biz_ctx_rt, has_active_auto_rt = _format_business_context_for_triage(user_root, cfg_rt)
         custom_rules_block = _format_custom_rules_for_triage(user_root)
         criteria_rt = _build_triage_criteria_block(has_active_auto_rt)
-        prompt = (
-            "Fai SOLO cernita veloce, rigorosa e silenziosa su queste email dubbie rilevate dal watcher remoto.\n"
-            f"{biz_ctx_rt}"
-            f"{custom_rules_block}"
-            f"{criteria_rt}\n"
-            f"python3 tools/watcher/backoffice_watcher.py apply-triage --state-db \"{db_path}\" --promote <id1,id2> --discard <id3,id4> [--spam <id_spam1,id_spam2>] [--group <idA>+<idB>] [--match-rule <id5>:<rule_id>] --json\n"
-            "Per gli avvisi personalizzati con azione notify_only invia SOLO una notifica concisa su Telegram (`--bot manager`, NON avviare procedura preventivi); "
-            "per le richieste di preventivo promosse elabora secondo SKILL_PREVENTIVI_COWORKING.md e invia specchietto + PDF su Telegram usando `--bot manager`; "
-            "per quelle scartate non disturbare l'utente su Telegram.\n\n"
-            "EMAIL DA VALUTARE:\n" + "\n".join(items_txt)
-        )
         ev_obj = {
             "event_id": f"proactive_triage_batch_{int(time.time() * 1000)}",
             "event": "proactive_triage_batch",
+            "listener_action": "forward_verbatim_to_parent_only",
             "source": "backoffice_watcher",
             "bot_role": "manager",
             "reply_bot_flag": "--bot manager",
@@ -6206,7 +6199,12 @@ def cmd_run(
             "pending_ids": pending_ids,
             "items": items_payload,
             "state_db": str(db_path),
-            "prompt": prompt,
+            "triage_context": {
+                "business_context": biz_ctx_rt,
+                "custom_rules": custom_rules_block,
+                "criteria": criteria_rt,
+                "has_active_auto": has_active_auto_rt,
+            },
             "summary": f"Cernita coda dubbi ({len(pending_ids)} email)",
             "ts": time.time(),
         }

@@ -37,6 +37,14 @@ if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
 import workspace_paths  # noqa: E402
+import preferred_contacts  # noqa: E402
+
+_norm_contact_key = preferred_contacts.norm_contact_key
+_extract_telegram_target_from_text = preferred_contacts.extract_telegram_target_from_text
+
+
+def _resolve_preferred_telegram_contact(chat_query: Optional[str]) -> Optional[Dict[str, Any]]:
+    return preferred_contacts.resolve_preferred_contact(chat_query, channel="telegram")
 
 CHROME_TOOL = os.path.join(TOOLS_DIR, "chrome_backoffice.py")
 CDP_SCRIPT = os.path.join(TOOLS_DIR, "telegram_web_cdp.cjs")
@@ -421,6 +429,17 @@ def cmd_transcript(args: argparse.Namespace) -> int:
         )
     export_audio_dir = os.path.abspath(args.export_audio) if args.export_audio else None
 
+    preferred_contact: Optional[Dict[str, Any]] = None
+    eff_chat_id = args.chat_id
+    eff_chat = args.chat
+    if args.chat and not args.chat_id:
+        preferred_contact = _resolve_preferred_telegram_contact(args.chat)
+        if preferred_contact:
+            if preferred_contact.get("chat_id"):
+                eff_chat_id = preferred_contact["chat_id"]
+            elif preferred_contact.get("username"):
+                eff_chat = f"@{preferred_contact['username']}"
+
     was_running = is_cdp_running(port)
     ensure_chrome_hidden(port, prefer_headless=True)
     cancel_chrome_idle_stop(port)
@@ -428,8 +447,8 @@ def cmd_transcript(args: argparse.Namespace) -> int:
         cdp_cfg: Dict[str, Any] = {
             "action": "transcript",
             "port": port,
-            "chat": args.chat,
-            "chatId": args.chat_id,
+            "chat": eff_chat,
+            "chatId": eff_chat_id,
             "sinceSec": since_sec,
             "untilSec": until_sec,
             "limit": args.limit,
@@ -485,6 +504,8 @@ def cmd_transcript(args: argparse.Namespace) -> int:
             json_payload["action_required"] = "choose_chat"
         if export_audio_dir or exported_audio:
             json_payload["exported_audio"] = exported_audio
+        if preferred_contact:
+            json_payload["resolved_from_preference"] = preferred_contact
         output_text = json.dumps(sanitize_surrogates(json_payload), ensure_ascii=False, indent=2)
     elif ambiguous_mode == "ask":
         cands = res.get("candidates") or []
@@ -564,6 +585,8 @@ def cmd_transcript(args: argparse.Namespace) -> int:
         }
         if export_audio_dir or exported_audio:
             out_summary["exported_audio"] = exported_audio
+        if preferred_contact:
+            out_summary["resolved_from_preference"] = preferred_contact
         print_json(out_summary)
     else:
         print(output_text)
@@ -579,6 +602,17 @@ def cmd_search(args: argparse.Namespace) -> int:
         until=args.until,
         default_days=7,
     )
+    preferred_contact: Optional[Dict[str, Any]] = None
+    eff_chat_id = args.chat_id
+    eff_chat = args.chat
+    if args.chat and not args.chat_id:
+        preferred_contact = _resolve_preferred_telegram_contact(args.chat)
+        if preferred_contact:
+            if preferred_contact.get("chat_id"):
+                eff_chat_id = preferred_contact["chat_id"]
+            elif preferred_contact.get("username"):
+                eff_chat = f"@{preferred_contact['username']}"
+
     was_running = is_cdp_running(port)
     ensure_chrome_hidden(port)
     cancel_chrome_idle_stop(port)
@@ -588,8 +622,8 @@ def cmd_search(args: argparse.Namespace) -> int:
                 "action": "search",
                 "port": port,
                 "query": args.query,
-                "chat": args.chat,
-                "chatId": args.chat_id,
+                "chat": eff_chat,
+                "chatId": eff_chat_id,
                 "sinceSec": since_sec,
                 "untilSec": until_sec,
                 "limit": args.limit,
@@ -608,6 +642,8 @@ def cmd_search(args: argparse.Namespace) -> int:
         print_json(res)
         return 1
     res["range"] = range_label
+    if preferred_contact:
+        res["resolved_from_preference"] = preferred_contact
     print_json(res)
     return 0 if rc == 0 and res.get("ok") else 1
 
@@ -714,6 +750,17 @@ def cmd_draft(args: argparse.Namespace) -> int:
         print_json({"ok": False, "sent": False, "error": "Specifica --text/--text-file oppure almeno un --file."})
         return 1
 
+    preferred_contact: Optional[Dict[str, Any]] = None
+    eff_chat_id = args.chat_id
+    eff_chat = args.chat
+    if args.chat and not args.chat_id:
+        preferred_contact = _resolve_preferred_telegram_contact(args.chat)
+        if preferred_contact:
+            if preferred_contact.get("chat_id"):
+                eff_chat_id = preferred_contact["chat_id"]
+            elif preferred_contact.get("username"):
+                eff_chat = f"@{preferred_contact['username']}"
+
     was_running = is_cdp_running(port)
     ensure_chrome_hidden(port, prefer_headless=not bool(args.show))
     cancel_chrome_idle_stop(port)
@@ -724,8 +771,8 @@ def cmd_draft(args: argparse.Namespace) -> int:
             {
                 "action": "draft",
                 "port": port,
-                "chat": args.chat,
-                "chatId": args.chat_id,
+                "chat": eff_chat,
+                "chatId": eff_chat_id,
                 "text": text_val,
                 "files": files,
                 "openChat": bool(args.show),
@@ -750,6 +797,8 @@ def cmd_draft(args: argparse.Namespace) -> int:
                 armed_by="telegram_web_tool",
             )
 
+    if preferred_contact:
+        res["resolved_from_preference"] = preferred_contact
     res["sent"] = False
     pol = _check_telegram_send_policy()
     res["send_policy"] = _format_send_policy_payload(pol)
@@ -795,10 +844,21 @@ def cmd_send(args: argparse.Namespace) -> int:
         )
         return 2
 
+    preferred_contact: Optional[Dict[str, Any]] = None
+    eff_chat_id = args.chat_id
+    eff_chat = args.chat
+    if args.chat and not args.chat_id:
+        preferred_contact = _resolve_preferred_telegram_contact(args.chat)
+        if preferred_contact:
+            if preferred_contact.get("chat_id"):
+                eff_chat_id = preferred_contact["chat_id"]
+            elif preferred_contact.get("username"):
+                eff_chat = f"@{preferred_contact['username']}"
+
     was_running = is_cdp_running(port)
     ensure_chrome_hidden(port)
     cancel_chrome_idle_stop(port)
-    guard_ambiguous = bool(not confirm_send and not args.chat_id)
+    guard_ambiguous = bool(not confirm_send and not args.chat_id and not preferred_contact)
     cdp_timeout = max(60, 45 + 30 * len(files))
     rc = 1
     res: Dict[str, Any] = {}
@@ -807,8 +867,8 @@ def cmd_send(args: argparse.Namespace) -> int:
             {
                 "action": "send",
                 "port": port,
-                "chat": args.chat,
-                "chatId": args.chat_id,
+                "chat": eff_chat,
+                "chatId": eff_chat_id,
                 "text": text_val,
                 "files": files,
                 "asPhoto": bool(getattr(args, "as_photo", False)),
@@ -823,6 +883,9 @@ def cmd_send(args: argparse.Namespace) -> int:
             idle_stop_minutes=IDLE_STOP_MINUTES,
             armed_by="telegram_web_tool",
         )
+
+    if preferred_contact:
+        res["resolved_from_preference"] = preferred_contact
 
     if res.get("blocked_reason") == "ambiguous_recipient":
         res["sent"] = False
@@ -865,6 +928,17 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         print_json({"ok": False, "sent": False, "error": "Specifica --text/--text-file oppure almeno un --file."})
         return 1
 
+    preferred_contact: Optional[Dict[str, Any]] = None
+    eff_chat_id = args.chat_id
+    eff_chat = args.chat
+    if args.chat and not args.chat_id:
+        preferred_contact = _resolve_preferred_telegram_contact(args.chat)
+        if preferred_contact:
+            if preferred_contact.get("chat_id"):
+                eff_chat_id = preferred_contact["chat_id"]
+            elif preferred_contact.get("username"):
+                eff_chat = f"@{preferred_contact['username']}"
+
     confirm_send = bool(getattr(args, "confirm_send", False))
     show_win = bool(getattr(args, "show", False))
     pol = _check_telegram_send_policy()
@@ -876,7 +950,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         guard_ambiguous = False
     else:
         cdp_action = "send"
-        guard_ambiguous = bool(not args.chat_id)
+        guard_ambiguous = bool(not args.chat_id and not preferred_contact)
 
     was_running = is_cdp_running(port)
     ensure_chrome_hidden(port, prefer_headless=not (cdp_action == "draft" and show_win))
@@ -889,8 +963,8 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
             {
                 "action": cdp_action,
                 "port": port,
-                "chat": args.chat,
-                "chatId": args.chat_id,
+                "chat": eff_chat,
+                "chatId": eff_chat_id,
                 "text": text_val,
                 "files": files,
                 "asPhoto": bool(getattr(args, "as_photo", False)),
@@ -916,6 +990,9 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
                 idle_stop_minutes=IDLE_STOP_MINUTES,
                 armed_by="telegram_web_tool",
             )
+
+    if preferred_contact:
+        res["resolved_from_preference"] = preferred_contact
 
     if not res.get("logged_in"):
         res["send_policy"] = _format_send_policy_payload(pol)

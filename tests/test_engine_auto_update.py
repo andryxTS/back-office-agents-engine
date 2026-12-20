@@ -682,6 +682,60 @@ class EngineAutoUpdateTests(unittest.TestCase):
             self.assertEqual(meta.get("source_main_commit"), head_sha)
             self.assertTrue(bool(meta.get("published_at")))
 
+    def test_11_post_pull_delegation_plugin_error_and_word_server_health(self) -> None:
+        import importlib.util
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("engine_auto_update_mod11", str(ENGINE_UPDATE_PY))
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+
+        # 1. sync_backoffice_suite_plugin failure/warning must be recorded in issue_notes
+        fake_su = mock.Mock()
+        fake_su.sync_backoffice_suite_plugin.return_value = {
+            "status": "WARN_SYNC_FAILED",
+            "warning": "permesso negato su settings_bridge.py",
+        }
+        fake_su.load_updater_config.return_value = {}
+        fake_su.load_blueprint_manifest.return_value = {}
+        fake_su.run_audit_all.return_value = {
+            "all_compliant": True,
+            "procedures_count": 0,
+            "total_auto_fixable": 0,
+            "total_manual": 0,
+        }
+        with (
+            mock.patch.object(mod, "_load_suite_updater_module", return_value=fake_su),
+            mock.patch.object(mod, "_run_deps_hooks", return_value={"executed": False, "errors": []}),
+            mock.patch.object(mod, "_restart_services_if_needed", return_value={"executed": False, "errors": []}),
+            mock.patch("tools.post_update_migrations.run_migrations", return_value={"ok": True, "declarative_migrations": []}),
+        ):
+            out = mod._run_post_pull_hooks(
+                self.client_engine,
+                self.client_user,
+                "aaa1111",
+                "bbb2222",
+                ["tools/other.py"],
+                restart_services=True,
+                install_deps_on_change=True,
+                rebuild_cu_on_change=False,
+            )
+        self.assertTrue(any("backoffice-suite plugin sync" in n for n in out["issue_notes"]), out["issue_notes"])
+
+        # 2. _restart_services_if_needed migrates legacy .vbs task and reports unhealthy :3016
+        with (
+            mock.patch.object(mod.sys, "platform", "win32"),
+            mock.patch.object(mod, "_run_powershell", side_effect=[(0, "EXISTS", ""), (0, "", ""), (0, "", "")]),
+            mock.patch.object(mod, "_ensure_word_server_task_zero_vbs", return_value=(True, "migrato")) as mock_mig,
+            mock.patch.object(mod, "_check_word_server_health", return_value=False),
+        ):
+            svc = mod._restart_services_if_needed(self.client_engine, ["docx_preview_sidecar/server.mjs"])
+        mock_mig.assert_called_once()
+        self.assertFalse(svc["word_server_healthy"])
+        self.assertFalse(svc["word_server_restarted"])
+        self.assertTrue(any(":3016" in e for e in svc["errors"]), svc["errors"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

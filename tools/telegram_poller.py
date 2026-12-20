@@ -843,11 +843,40 @@ def _poll_worker_loop(
     offset_path = resolve_bot_offset_path(data_dir, bot_role=bot_role, single_bot=single_bot)
     offset_data = tb._read_json(offset_path, default={})
     offset: int | None = offset_data.get("offset") if isinstance(offset_data, dict) else None
+    last_offset_mtime: float = -1.0
+    try:
+        if offset_path.is_file():
+            last_offset_mtime = offset_path.stat().st_mtime
+    except OSError:
+        last_offset_mtime = -1.0
     health.set_offset(offset, bot_role=bot_role if not single_bot else None)
 
     last_asset_cleanup = time.monotonic()
 
     while not stop_event.is_set():
+        if offset_path.is_file():
+            try:
+                cur_mtime = offset_path.stat().st_mtime
+            except OSError:
+                cur_mtime = -1.0
+            if offset is None or (cur_mtime != last_offset_mtime and cur_mtime >= 0.0):
+                last_offset_mtime = cur_mtime
+                disk_data = tb._read_json(offset_path, default={})
+                if isinstance(disk_data, dict):
+                    disk_off = disk_data.get("offset")
+                    if isinstance(disk_off, int) and disk_off > 0:
+                        if offset is None or (
+                            disk_data.get("seeded_by") == "telegram_shift_relay" and disk_off > offset
+                        ):
+                            offset = disk_off
+                            health.set_offset(offset, bot_role=bot_role if not single_bot else None)
+                            logger.info(
+                                "[%s] Reloaded late-seeded offset=%d from %s",
+                                bot_role,
+                                offset,
+                                offset_path.name,
+                            )
+
         if manage_asset_cleanup:
             now_mono = time.monotonic()
             if (now_mono - last_asset_cleanup) >= ASSET_CLEANUP_INTERVAL_SECONDS:
@@ -896,6 +925,11 @@ def _poll_worker_loop(
                 )
                 if new_offset is not None:
                     offset = new_offset
+                    try:
+                        if offset_path.is_file():
+                            last_offset_mtime = offset_path.stat().st_mtime
+                    except OSError:
+                        pass
                 if single_bot:
                     rec = health.record_poll_ok(updates_count=written, offset=offset)
                 else:

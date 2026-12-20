@@ -111,23 +111,40 @@ def _last_sunday_of_month(year: int, month: int) -> int:
 class _EuropeRomeFallbackTZ(tzinfo):
     """Pure-stdlib EU CET/CEST timezone (last Sunday Mar 01:00 UTC -> Oct 01:00 UTC)."""
 
-    def _is_dst(self, dt: datetime | None) -> bool:
+    def _is_dst_local(self, dt: datetime | None) -> bool:
         if dt is None:
             return False
-        utc_dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-        year = utc_dt.year
-        dst_start = datetime(year, 3, _last_sunday_of_month(year, 3), 1, 0, tzinfo=timezone.utc)
-        dst_end = datetime(year, 10, _last_sunday_of_month(year, 10), 1, 0, tzinfo=timezone.utc)
-        return dst_start <= utc_dt < dst_end
+        local_naive = dt.replace(tzinfo=None)
+        year = local_naive.year
+        dst_start_local = datetime(year, 3, _last_sunday_of_month(year, 3), 2, 0)
+        dst_end_ambig_start = datetime(year, 10, _last_sunday_of_month(year, 10), 2, 0)
+        dst_end_local = datetime(year, 10, _last_sunday_of_month(year, 10), 3, 0)
+        if local_naive < dst_start_local or local_naive >= dst_end_local:
+            return False
+        if dst_end_ambig_start <= local_naive < dst_end_local:
+            return getattr(dt, "fold", 0) == 0
+        return True
 
     def utcoffset(self, dt: datetime | None) -> timedelta:
-        return timedelta(hours=2 if self._is_dst(dt) else 1)
+        return timedelta(hours=2 if self._is_dst_local(dt) else 1)
 
     def dst(self, dt: datetime | None) -> timedelta:
-        return timedelta(hours=1 if self._is_dst(dt) else 0)
+        return timedelta(hours=1 if self._is_dst_local(dt) else 0)
 
     def tzname(self, dt: datetime | None) -> str:
-        return "CEST" if self._is_dst(dt) else "CET"
+        return "CEST" if self._is_dst_local(dt) else "CET"
+
+    def fromutc(self, dt: datetime) -> datetime:
+        if dt.tzinfo is not self:
+            raise ValueError("fromutc: dt.tzinfo is not self")
+        utc_naive = dt.replace(tzinfo=None)
+        year = utc_naive.year
+        dst_start_utc = datetime(year, 3, _last_sunday_of_month(year, 3), 1, 0)
+        dst_end_utc = datetime(year, 10, _last_sunday_of_month(year, 10), 1, 0)
+        if dst_start_utc <= utc_naive < dst_end_utc:
+            return (utc_naive + timedelta(hours=2)).replace(tzinfo=self, fold=0)
+        fold = 1 if (dst_end_utc <= utc_naive < dst_end_utc + timedelta(hours=1)) else 0
+        return (utc_naive + timedelta(hours=1)).replace(tzinfo=self, fold=fold)
 
 
 def _resolve_timezone(tz_name: str | None) -> tzinfo:
@@ -392,6 +409,108 @@ def _load_handover_from_cf(
         "recent_media": local_state["recent_media"],
         "updated_at": local_updated,
     }
+
+
+def _merge_handover_with_cf(
+    data_dir: Path,
+    *,
+    context_key: str = DEFAULT_CONTEXT_KEY,
+    ttl_sec: int = DEFAULT_CONTEXT_TTL_SEC,
+) -> dict[str, Any]:
+    """Merge remote Cloudflare KV handover context with local state on late promotion."""
+    local_state = tb.load_session_handover(data_dir)
+    local_msgs = [m for m in (local_state.get("messages") or []) if isinstance(m, dict)]
+    local_media = [m for m in (local_state.get("recent_media") or []) if isinstance(m, dict)]
+    local_updated = float(local_state.get("updated_at") or 0.0)
+    local_synced = float(local_state.get("last_synced_at") or 0.0)
+
+    res = _cf_kv_get(context_key)
+    if res.get("ok") and res.get("kv_configured") and res.get("found") and isinstance(res.get("value"), dict):
+        val = res["value"]
+        remote_msgs = [m for m in (val.get("messages") or []) if isinstance(m, dict)]
+        remote_media = [m for m in (val.get("recent_media") or []) if isinstance(m, dict)]
+        try:
+            remote_updated = float(val.get("updated_at") or 0.0)
+        except Exception:
+            remote_updated = 0.0
+
+        if not local_msgs and not local_media:
+            seeded = {
+                "messages": remote_msgs[-tb.HANDOVER_MAX_MESSAGES:],
+                "recent_media": remote_media[-tb.HANDOVER_MAX_MEDIA:],
+                "updated_at": remote_updated,
+                "last_synced_at": remote_updated,
+            }
+            try:
+                tb._atomic_write_json(tb._session_handover_path(data_dir), seeded)
+            except Exception:
+                pass
+            return {
+                "ok": True,
+                "merged": False,
+                "source": "cloudflare_kv",
+                "messages_count": len(seeded["messages"]),
+                "recent_media_count": len(seeded["recent_media"]),
+            }
+
+        seen_msg_keys: set[tuple[Any, ...]] = set()
+        merged_msgs: list[dict[str, Any]] = []
+        for m in remote_msgs + local_msgs:
+            try:
+                ts_val = round(float(m.get("ts") or 0.0), 3)
+            except Exception:
+                ts_val = 0.0
+            key = (
+                m.get("dir") or m.get("direction"),
+                str(m.get("chat_id") or ""),
+                str(m.get("bot_role") or ""),
+                ts_val,
+                str(m.get("text") or "")[:160],
+            )
+            if key in seen_msg_keys:
+                continue
+            seen_msg_keys.add(key)
+            merged_msgs.append(m)
+        merged_msgs.sort(key=lambda m: float(m.get("ts") or 0.0))
+        merged_msgs = merged_msgs[-tb.HANDOVER_MAX_MESSAGES:]
+
+        media_by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
+        media_order: list[tuple[Any, ...]] = []
+        for m in remote_media + local_media:
+            fid = str(m.get("file_id") or "").strip()
+            if fid:
+                mkey: tuple[Any, ...] = ("fid", fid)
+            else:
+                try:
+                    mts = round(float(m.get("ts") or 0.0), 3)
+                except Exception:
+                    mts = 0.0
+                mkey = ("ts", mts, str(m.get("filename") or ""))
+            if mkey not in media_by_key:
+                media_order.append(mkey)
+            media_by_key[mkey] = m
+        merged_media = [media_by_key[k] for k in media_order]
+        merged_media.sort(key=lambda m: float(m.get("ts") or 0.0))
+        merged_media = merged_media[-tb.HANDOVER_MAX_MEDIA:]
+
+        merged_updated = max(local_updated, remote_updated)
+        if merged_updated <= 0.0:
+            merged_updated = time.time()
+        merged_state = {
+            "messages": merged_msgs,
+            "recent_media": merged_media,
+            "updated_at": merged_updated,
+            "last_synced_at": local_synced,
+        }
+        try:
+            tb._atomic_write_json(tb._session_handover_path(data_dir), merged_state)
+        except Exception:
+            pass
+        return _sync_handover_to_cf(data_dir, context_key=context_key, ttl_sec=ttl_sec, force=True)
+
+    if local_msgs or local_media:
+        return _sync_handover_to_cf(data_dir, context_key=context_key, ttl_sec=ttl_sec, force=False)
+    return {"ok": True, "skipped": True, "reason": "empty"}
 
 
 def _record_incoming_event_to_handover(data_dir: Path, event: dict[str, Any]) -> None:
@@ -1154,11 +1273,7 @@ def run_wait(
                     )
                     hb_res = _cf_presence_heartbeat(owner=owner, ttl_sec=ttl_sec, meta=hb_meta)
                     if hb_res.get("ok") and hb_res.get("kv_configured"):
-                        local_ho = tb.load_session_handover(data_dir)
-                        if not (local_ho.get("messages") or local_ho.get("recent_media")):
-                            _load_handover_from_cf(data_dir, use_cf=True)
-                        else:
-                            _sync_handover_to_cf(data_dir, force=False)
+                        _merge_handover_with_cf(data_dir)
                         promoted_at = time.time()
                         shift_state["cf_mode"] = "active"
                         shift_state["cf_enabled"] = True
