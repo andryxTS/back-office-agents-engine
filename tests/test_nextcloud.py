@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,13 @@ from tools.nextcloud import (  # noqa: E402
     NextcloudClient,
     NextcloudConflictError,
     NextcloudNotFoundError,
+    discover_desktop_clients,
+    login_flow_poll,
+    login_flow_start,
+    map_local_to_remote,
+    map_remote_to_local,
     normalize_remote_path,
+    probe_server_status,
 )
 
 
@@ -398,6 +405,164 @@ class TestNextcloudCLI(unittest.TestCase):
         self.assertIn("sidecar://backoffice-suite/docx_preview/?file=", link)
         self.assertIn("contratto%20test.pdf", link)
         self.assertIsNone(nextcloud_tool._sidecar_link(self.user_root / "binario.bin"))
+
+    def test_discover_desktop_clients_redacts_secrets(self) -> None:
+        sync_dir = self.user_root / "NextcloudSync"
+        sync_dir.mkdir(parents=True, exist_ok=True)
+        cfg_file = self.user_root / "nextcloud.cfg"
+        cfg_file.write_text(
+            "\n".join(
+                [
+                    "[General]",
+                    "isVfsEnabled=false",
+                    "[Accounts]",
+                    f"0\\Folders\\1\\localPath={sync_dir.as_posix()}/",
+                    "0\\Folders\\1\\targetPath=/",
+                    "0\\Folders\\1\\paused=false",
+                    "0\\Folders\\1\\virtualFilesMode=off",
+                    "0\\url=https://cloud.example.it/nextcloud/",
+                    "0\\dav_user=MIchele",
+                    "0\\webflow_user=michele",
+                    "0\\displayName=Michele Test",
+                    "0\\serverVersion=25.0.4.1",
+                    "0\\authType=webflow2",
+                    "0\\General\\CaCertificates=@ByteArray(-----BEGIN CERTIFICATE-----)",
+                    "0\\networkProxyNeedsAuth=true",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        res = discover_desktop_clients(cfg_file)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["found"])
+        self.assertEqual(len(res["accounts"]), 1)
+        acc = res["accounts"][0]
+        self.assertEqual(acc["url"], "https://cloud.example.it/nextcloud")
+        self.assertEqual(acc["dav_user"], "MIchele")
+        self.assertEqual(acc["webflow_user"], "michele")
+        self.assertEqual(acc["username"], "MIchele")
+        self.assertEqual(acc["display_name"], "Michele Test")
+        self.assertEqual(acc["server_version"], "25.0.4.1")
+        self.assertEqual(len(acc["folders"]), 1)
+        self.assertTrue(acc["folders"][0]["exists"])
+        self.assertFalse(acc["folders"][0]["paused"])
+        self.assertNotIn("webflow2", json.dumps(res))
+        self.assertNotIn("BEGIN CERTIFICATE", json.dumps(res))
+
+        proc = self._run_cli("discover", "--cfg-path", str(cfg_file), "--apply", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["applied"])
+        saved_cfg = json.loads((self.user_root / "config" / "nextcloud.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved_cfg["base_url"], "https://cloud.example.it/nextcloud")
+        self.assertEqual(saved_cfg["username"], "MIchele")
+        self.assertEqual(Path(saved_cfg["local_sync_dir"]).resolve(), sync_dir.resolve())
+
+    def test_probe_and_login_flow_v2_no_secret_leak(self) -> None:
+        def handler_probe(method, url, **kwargs):
+            self.assertEqual(method, "GET")
+            self.assertEqual(url, "https://cloud.example.it/nextcloud/status.php")
+            return _FakeResponse(
+                200,
+                json_data={"installed": True, "maintenance": False, "version": "25.0.4.1", "versionstring": "25.0.4", "productname": "Nextcloud"},
+            )
+
+        st = probe_server_status("https://cloud.example.it/nextcloud/", session=_FakeSession(handler_probe))
+        self.assertTrue(st["installed"])
+        self.assertEqual(st["version"], "25.0.4.1")
+
+        def handler_start(method, url, **kwargs):
+            self.assertEqual(method, "POST")
+            self.assertEqual(url, "https://cloud.example.it/nextcloud/index.php/login/v2")
+            return _FakeResponse(
+                200,
+                json_data={
+                    "login": "https://cloud.example.it/nextcloud/index.php/login/v2/flow/abc",
+                    "poll": {"endpoint": "https://cloud.example.it/nextcloud/index.php/login/v2/poll", "token": "tok-1"},
+                },
+            )
+
+        started = login_flow_start("https://cloud.example.it/nextcloud", session=_FakeSession(handler_start))
+        self.assertTrue(started["ok"])
+        self.assertEqual(started["poll_token"], "tok-1")
+
+        # Pending (404)
+        pending = login_flow_poll(started["poll_endpoint"], "tok-1", session=_FakeSession(lambda m, u, **k: _FakeResponse(404)))
+        self.assertFalse(pending["ok"])
+        self.assertEqual(pending["status"], "pending")
+
+        # Granted (200)
+        granted = login_flow_poll(
+            started["poll_endpoint"],
+            "tok-1",
+            session=_FakeSession(
+                lambda m, u, **k: _FakeResponse(
+                    200,
+                    json_data={"server": "https://cloud.example.it/nextcloud", "loginName": "MIchele", "appPassword": "super-app-password-999"},
+                )
+            ),
+        )
+        self.assertTrue(granted["ok"])
+        self.assertEqual(granted["status"], "granted")
+
+        # Verifica che _save_login_flow_result non esponga app_password
+        fake_cache = {"env": {}}
+        with (
+            mock.patch.object(credentials_manager, "resolve_passphrase", return_value=None),
+            mock.patch.object(credentials_manager, "load_secrets_cache", side_effect=lambda: dict(fake_cache)),
+            mock.patch.object(credentials_manager, "save_secrets_cache", side_effect=lambda p: (fake_cache.update(p), [self.secrets_cache])[1]),
+        ):
+            out = nextcloud_tool._save_login_flow_result(self.user_root, dict(nextcloud_tool.DEFAULT_CONFIG), granted, False)
+        self.assertTrue(out["ok"])
+        self.assertNotIn("super-app-password-999", json.dumps(out))
+        self.assertEqual(fake_cache["env"]["NEXTCLOUD_APP_PASSWORD"], "super-app-password-999")
+
+    def test_map_local_and_remote_paths_and_subpath_url(self) -> None:
+        sync_dir = self.user_root / "SyncRoot"
+        readme = sync_dir / "Readme.md"
+        sync_dir.mkdir(parents=True, exist_ok=True)
+        readme.write_text("ok", encoding="utf-8")
+
+        self.assertEqual(map_local_to_remote(readme, sync_dir), "/Readme.md")
+        self.assertEqual(map_remote_to_local("/Readme.md", sync_dir), readme.resolve())
+        self.assertIsNone(map_local_to_remote(self.user_root / "outside.txt", sync_dir))
+        with self.assertRaises(ValueError):
+            map_remote_to_local("/../outside.txt", sync_dir)
+
+        # Subpath URL preservation in WebDAV
+        sess = _FakeSession(
+            lambda m, u, **k: _FakeResponse(
+                207,
+                content=_multistatus_xml([{"href": "/nextcloud/remote.php/dav/files/MIchele/Readme.md", "name": "Readme.md", "is_dir": False, "size": 2}]),
+            )
+        )
+        client = NextcloudClient("https://cloud.example.it/nextcloud", "MIchele", "pw", session=sess)
+        st = client.stat("/Readme.md")
+        self.assertEqual(st["path"], "/Readme.md")
+        self.assertEqual(sess.calls[0][1], "https://cloud.example.it/nextcloud/remote.php/dav/files/MIchele/Readme.md")
+
+    def test_nextcloud_recipe_size_and_header(self) -> None:
+        recipe = ENGINE_ROOT / ".agents" / "plugins" / "computer-use" / "recipes" / "nextcloud.md"
+        self.assertTrue(recipe.is_file())
+        raw = recipe.read_bytes()
+        self.assertLessEqual(len(raw), 3500, f"Ricetta troppo grande: {len(raw)} B")
+        txt = raw.decode("utf-8")
+        self.assertIn("RECIPE_META", txt)
+        self.assertIn("STATO: BOZZA", txt)
+        self.assertIn("PROCESSI: nextcloud", txt)
+
+    def test_system_trust_adapter_session(self) -> None:
+        from tools.nextcloud.client import _SystemTrustHTTPAdapter, _create_default_session
+
+        sess_verified = _create_default_session(verify_ssl=True)
+        self.assertTrue(sess_verified.verify)
+        adapter = sess_verified.get_adapter("https://cloud.example.it")
+        self.assertIsInstance(adapter, _SystemTrustHTTPAdapter)
+        self.assertEqual(adapter._ssl_context.verify_mode, ssl.CERT_REQUIRED)
+
+        sess_unverified = _create_default_session(verify_ssl=False)
+        self.assertFalse(sess_unverified.verify)
+        self.assertNotIsInstance(sess_unverified.get_adapter("https://cloud.example.it"), _SystemTrustHTTPAdapter)
 
 
 if __name__ == "__main__":

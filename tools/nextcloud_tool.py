@@ -15,6 +15,7 @@ import json
 import os
 import posixpath
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -39,7 +40,13 @@ from tools import credentials_manager, workspace_paths  # noqa: E402
 from tools.nextcloud import (  # noqa: E402
     NextcloudClient,
     NextcloudConfigError,
+    discover_desktop_clients,
+    login_flow_poll,
+    login_flow_start,
+    map_local_to_remote,
+    map_remote_to_local,
     normalize_remote_path,
+    probe_server_status,
 )
 
 
@@ -48,6 +55,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "base_url": "",
     "username": "",
     "base_path": "/",
+    "local_sync_dir": "",
+    "local_target_path": "/",
     "verify_ssl": True,
     "timeout_sec": 20,
     "default_download_dir": "",
@@ -245,6 +254,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
         cfg["username"] = args.username.strip()
     if args.base_path:
         cfg["base_path"] = normalize_remote_path(args.base_path, base_path="/")
+    if args.local_sync_dir is not None:
+        cfg["local_sync_dir"] = str(Path(args.local_sync_dir).expanduser()) if args.local_sync_dir.strip() else ""
+    if args.local_target_path:
+        cfg["local_target_path"] = normalize_remote_path(args.local_target_path, base_path="/")
     if args.verify_ssl is not None:
         cfg["verify_ssl"] = bool(args.verify_ssl)
     if args.timeout is not None:
@@ -309,12 +322,19 @@ def cmd_status(args: argparse.Namespace) -> int:
         except Exception as exc:
             check_error = str(exc)
 
+    local_sync_dir = str(cfg.get("local_sync_dir") or "")
+    local_target_path = str(cfg.get("local_target_path") or "/")
     out: Dict[str, Any] = {
         "ok": check_error is None,
         "enabled": bool(cfg.get("enabled")),
         "base_url": cfg.get("base_url") or "",
         "username": cfg.get("username") or "",
         "base_path": cfg.get("base_path") or "/",
+        "local_sync": {
+            "dir": local_sync_dir,
+            "target_path": local_target_path,
+            "exists": bool(local_sync_dir and Path(local_sync_dir).expanduser().is_dir()),
+        },
         "verify_ssl": bool(cfg.get("verify_ssl", True)),
         "timeout_sec": int(cfg.get("timeout_sec") or 20),
         "credentials": {
@@ -331,6 +351,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     md_lines = [
         "### Stato Nextcloud",
         f"- **Attivo**: {'Sì' if out['enabled'] else 'No'} | **URL**: `{out['base_url'] or 'non configurato'}` | **Percorso base**: `{out['base_path']}`",
+        f"- **Sync locale**: `{local_sync_dir or 'non configurata'}` (target `{local_target_path}`, presente={'Sì' if out['local_sync']['exists'] else 'No'})",
         f"- **Credenziali**: url={'✓' if creds['url_set'] else '✗'}, "
         f"utente={'✓' if creds['username_set'] else '✗'}, "
         f"app_password={'✓' if creds['app_password_set'] else '✗'}",
@@ -536,6 +557,266 @@ def cmd_share_delete(args: argparse.Namespace) -> int:
     return _emit(res, f"Condivisione `{res['id']}` rimossa.", args.json)
 
 
+def _resolve_sync_info(cfg: Dict[str, Any]) -> Dict[str, str]:
+    sync_dir = str(cfg.get("local_sync_dir") or "").strip()
+    target_path = str(cfg.get("local_target_path") or "/").strip() or "/"
+    if sync_dir:
+        return {"local_sync_dir": sync_dir, "local_target_path": target_path}
+    disc = discover_desktop_clients()
+    for acc in disc.get("accounts") or []:
+        for fld in acc.get("folders") or []:
+            if fld.get("local_path"):
+                return {
+                    "local_sync_dir": str(fld["local_path"]),
+                    "local_target_path": str(fld.get("target_path") or "/"),
+                }
+    return {"local_sync_dir": "", "local_target_path": "/"}
+
+
+def cmd_discover(args: argparse.Namespace) -> int:
+    uroot = _resolve_user_root(args.user_root)
+    cfg = load_nextcloud_config(uroot)
+    disc = discover_desktop_clients(cfg_path=args.cfg_path)
+    accounts = disc.get("accounts") or []
+
+    probes: List[Dict[str, Any]] = []
+    if args.probe:
+        seen_urls = set()
+        for acc in accounts:
+            u = str(acc.get("url") or "").rstrip("/")
+            if not u or u in seen_urls:
+                continue
+            seen_urls.add(u)
+            try:
+                probes.append(
+                    probe_server_status(
+                        u,
+                        verify_ssl=bool(cfg.get("verify_ssl", True)),
+                        timeout=min(15, int(cfg.get("timeout_sec") or 10)),
+                    )
+                )
+            except Exception as exc:
+                probes.append({"ok": False, "base_url": u, "error": str(exc)})
+
+    applied = False
+    cfg_path_str = ""
+    if args.apply and accounts:
+        first = accounts[0]
+        if first.get("url"):
+            cfg["base_url"] = str(first["url"]).rstrip("/")
+        if first.get("username"):
+            cfg["username"] = str(first["username"])
+        folders = first.get("folders") or []
+        if folders:
+            if folders[0].get("local_path"):
+                cfg["local_sync_dir"] = str(folders[0]["local_path"])
+            if folders[0].get("target_path"):
+                cfg["local_target_path"] = normalize_remote_path(str(folders[0]["target_path"]), base_path="/")
+        cfg_path = save_nextcloud_config(cfg, uroot)
+        applied = True
+        cfg_path_str = str(cfg_path)
+
+    out: Dict[str, Any] = {
+        "ok": True,
+        "found": bool(disc.get("found")),
+        "config_path": disc.get("config_path") or "",
+        "accounts": accounts,
+        "applied": applied,
+    }
+    if probes:
+        out["probes"] = probes
+    if cfg_path_str:
+        out["saved_config_path"] = cfg_path_str
+
+    md_lines = [f"### Discovery Client Desktop Nextcloud"]
+    if not disc.get("found"):
+        md_lines.append(f"- Nessun `nextcloud.cfg` trovato (controllato `{disc.get('config_path')}`).")
+    elif not accounts:
+        md_lines.append(f"- Trovato `{disc.get('config_path')}` ma nessun account configurato.")
+    else:
+        for acc in accounts:
+            md_lines.append(
+                f"- **Account #{acc['index']}**: `{acc['url']}` | utente=`{acc['username']}` "
+                f"(dav=`{acc['dav_user'] or '-'}`, webflow=`{acc['webflow_user'] or '-'}`) | "
+                f"server=`{acc['server_version'] or '-'}`"
+            )
+            for fld in acc.get("folders") or []:
+                md_lines.append(
+                    f"  - Cartella `{fld['target_path']}` ↔ `{fld['local_path']}` "
+                    f"(esiste={'Sì' if fld['exists'] else 'No'}, pausa={'Sì' if fld['paused'] else 'No'}, "
+                    f"VFS=`{fld['virtual_files_mode']}`)"
+                )
+    if applied:
+        md_lines.append(f"- Configurazione salvata in `{cfg_path_str}` (Vault credenziali invariato).")
+    return _emit(out, "\n".join(md_lines), args.json)
+
+
+def _save_login_flow_result(uroot: Path, cfg: Dict[str, Any], res: Dict[str, Any], do_verify: bool) -> Dict[str, Any]:
+    server = str(res.get("server") or "").rstrip("/")
+    login_name = str(res.get("login_name") or "")
+    app_password = str(res.get("app_password") or "")
+
+    cfg["base_url"] = server
+    cfg["username"] = login_name
+    cfg["enabled"] = True
+    if not cfg.get("local_sync_dir"):
+        sync_info = _resolve_sync_info(cfg)
+        if sync_info["local_sync_dir"]:
+            cfg["local_sync_dir"] = sync_info["local_sync_dir"]
+            cfg["local_target_path"] = sync_info["local_target_path"]
+
+    cfg_path = save_nextcloud_config(cfg, uroot)
+    sec_res = _save_nextcloud_secrets(
+        {
+            "NEXTCLOUD_URL": server,
+            "NEXTCLOUD_USERNAME": login_name,
+            "NEXTCLOUD_APP_PASSWORD": app_password,
+        },
+        uroot,
+    )
+    verify_result: Optional[Dict[str, Any]] = None
+    if do_verify:
+        client = _build_client(uroot)
+        verify_result = client.test_connection()
+
+    return {
+        "ok": True,
+        "status": "granted",
+        "server": server,
+        "username": login_name,
+        "config_path": str(cfg_path),
+        "secrets_storage": sec_res.get("storage"),
+        "verify": verify_result,
+    }
+
+
+def cmd_login_flow(args: argparse.Namespace) -> int:
+    uroot = _resolve_user_root(args.user_root)
+    cfg = load_nextcloud_config(uroot)
+    verify_ssl = bool(cfg.get("verify_ssl", True))
+    req_timeout = max(5, int(cfg.get("timeout_sec") or 15))
+
+    # Modalità poll esplicito
+    if args.poll_endpoint and args.poll_token:
+        poll_res = login_flow_poll(
+            args.poll_endpoint,
+            args.poll_token,
+            verify_ssl=verify_ssl,
+            timeout=req_timeout,
+        )
+        if poll_res.get("status") != "granted":
+            return _emit(
+                {"ok": False, "status": "pending"},
+                "Autorizzazione Login Flow v2 ancora in attesa nel browser.",
+                args.json,
+            )
+        out = _save_login_flow_result(uroot, cfg, poll_res, bool(args.verify))
+        md = (
+            f"Accesso Nextcloud autorizzato e salvato: `{out['username']}` @ `{out['server']}` "
+            f"(storage=`{out['secrets_storage']}`)."
+        )
+        return _emit(out, md, args.json)
+
+    # Modalità start (non-bloccante di default, o attesa con --wait)
+    base_url = str(args.url or cfg.get("base_url") or "").strip().rstrip("/")
+    if not base_url:
+        disc = discover_desktop_clients()
+        accounts = disc.get("accounts") or []
+        if accounts and accounts[0].get("url"):
+            base_url = str(accounts[0]["url"]).rstrip("/")
+    if not base_url:
+        raise NextcloudConfigError("URL Nextcloud mancante. Passa --url o configura prima `discover --apply`.")
+
+    start_res = login_flow_start(base_url, verify_ssl=verify_ssl, timeout=req_timeout)
+    if not args.wait:
+        md = (
+            "Login Flow v2 avviato. Apri l'URL nel browser e clicca *Concedi accesso*, poi completa con:\n"
+            f"- URL: {start_res['login_url']}\n"
+            f"- Poll: `python tools/nextcloud_tool.py login-flow --poll-endpoint \"{start_res['poll_endpoint']}\" --poll-token \"<TOKEN>\" --verify`"
+        )
+        return _emit(start_res, md, args.json)
+
+    deadline = time.monotonic() + max(5, int(args.timeout))
+    interval = max(1.0, float(args.interval))
+    while time.monotonic() < deadline:
+        poll_res = login_flow_poll(
+            start_res["poll_endpoint"],
+            start_res["poll_token"],
+            verify_ssl=verify_ssl,
+            timeout=req_timeout,
+        )
+        if poll_res.get("status") == "granted":
+            out = _save_login_flow_result(uroot, cfg, poll_res, bool(args.verify))
+            md = (
+                f"Accesso Nextcloud autorizzato e salvato: `{out['username']}` @ `{out['server']}` "
+                f"(storage=`{out['secrets_storage']}`)."
+            )
+            return _emit(out, md, args.json)
+        time.sleep(interval)
+
+    err = {"ok": False, "status": "timeout", "login_url": start_res["login_url"]}
+    _emit(err, f"Timeout in attesa di autorizzazione Login Flow v2 ({args.timeout}s).", args.json)
+    return 1
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    uroot = _resolve_user_root(args.user_root)
+    cfg = load_nextcloud_config(uroot)
+    sync_info = _resolve_sync_info(cfg)
+    sync_dir = sync_info["local_sync_dir"]
+    target_path = sync_info["local_target_path"]
+    base_path = str(cfg.get("base_path") or "/")
+    raw_input = str(args.path or "").strip()
+
+    if not sync_dir:
+        out = {
+            "ok": False,
+            "error": "Nessuna cartella locale sincronizzata Nextcloud trovata. Configura --local-sync-dir o usa WebDAV.",
+        }
+        _emit(out, out["error"], args.json)
+        return 1
+
+    local_candidate = Path(raw_input).expanduser()
+    looks_local = local_candidate.is_absolute() or (len(raw_input) >= 2 and raw_input[1] == ":")
+    mapped_remote = map_local_to_remote(local_candidate, sync_dir, target_path=target_path) if looks_local else None
+
+    if mapped_remote is not None:
+        resolved_local = local_candidate.resolve()
+        exists = resolved_local.exists()
+        link = _sidecar_link(resolved_local) if (args.open_link and exists and resolved_local.is_file()) else None
+        out: Dict[str, Any] = {
+            "ok": True,
+            "direction": "local_to_remote",
+            "local_path": str(resolved_local),
+            "remote_path": mapped_remote,
+            "local_exists": exists,
+        }
+        if link:
+            out["link"] = link
+        md = f"`{resolved_local}` ↔ `{mapped_remote}` (locale presente: {'Sì' if exists else 'No'})"
+        if link:
+            md = f"{link}\n\n{md}"
+        return _emit(out, md, args.json)
+
+    mapped_local = map_remote_to_local(raw_input, sync_dir, target_path=target_path, base_path=base_path)
+    norm_remote = normalize_remote_path(raw_input, base_path=base_path)
+    exists = bool(mapped_local and mapped_local.exists())
+    link = _sidecar_link(mapped_local) if (args.open_link and exists and mapped_local and mapped_local.is_file()) else None
+    out = {
+        "ok": mapped_local is not None,
+        "direction": "remote_to_local",
+        "remote_path": norm_remote,
+        "local_path": str(mapped_local) if mapped_local else "",
+        "local_exists": exists,
+    }
+    if link:
+        out["link"] = link
+    md = f"`{norm_remote}` ↔ `{mapped_local or 'fuori dalla cartella sync'}` (locale presente: {'Sì' if exists else 'No'})"
+    if link:
+        md = f"{link}\n\n{md}"
+    return _emit(out, md, args.json)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Nextcloud Files & Cartelle CLI (WebDAV + OCS)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -551,6 +832,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--app-password", help="App Password generata da Sicurezza Nextcloud")
     p_setup.add_argument("--app-password-stdin", action="store_true", help="Legge la App Password da stdin")
     p_setup.add_argument("--base-path", help="Prefisso cartella remota di lavoro (default /)")
+    p_setup.add_argument("--local-sync-dir", default=None, help="Cartella locale sincronizzata dal client desktop")
+    p_setup.add_argument("--local-target-path", default=None, help="Percorso remoto radice della cartella sync (default /)")
     p_setup.add_argument("--verify-ssl", dest="verify_ssl", action="store_true", default=None)
     p_setup.add_argument("--no-verify-ssl", dest="verify_ssl", action="store_false")
     p_setup.add_argument("--timeout", type=int, default=None)
@@ -643,6 +926,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_sh_del.add_argument("share_id")
     p_sh_del.add_argument("--confirm", action="store_true")
     p_sh_del.set_defaults(func=cmd_share_delete)
+
+    p_disc = sub.add_parser("discover", help="Rileva account e cartelle sync dal client desktop Nextcloud")
+    add_common(p_disc)
+    p_disc.add_argument("--cfg-path", default=None, help="Percorso custom nextcloud.cfg")
+    p_disc.add_argument("--probe", action="store_true", help="Verifica /status.php sugli URL rilevati")
+    p_disc.add_argument("--apply", action="store_true", help="Salva URL, username e cartella sync in config/nextcloud.json")
+    p_disc.set_defaults(func=cmd_discover)
+
+    p_lf = sub.add_parser("login-flow", help="Avvia o completa Nextcloud Login Flow v2 (App Password 1-clic)")
+    add_common(p_lf)
+    p_lf.add_argument("--url", default=None, help="URL base Nextcloud (fallback: config o discover)")
+    p_lf.add_argument("--poll-endpoint", default=None, help="Endpoint di polling restituito dallo start")
+    p_lf.add_argument("--poll-token", default=None, help="Token di polling restituito dallo start")
+    p_lf.add_argument("--wait", action="store_true", help="Attende autorizzazione browser in polling")
+    p_lf.add_argument("--timeout", type=int, default=180, help="Timeout attesa in secondi (default 180)")
+    p_lf.add_argument("--interval", type=float, default=3.0, help="Intervallo polling in secondi (default 3)")
+    p_lf.add_argument("--verify", action="store_true", help="Verifica connessione dopo il salvataggio nel Vault")
+    p_lf.set_defaults(func=cmd_login_flow)
+
+    p_res = sub.add_parser("resolve", help="Mappa un percorso tra cartella sync locale e path remoto Nextcloud")
+    add_common(p_res)
+    p_res.add_argument("path", help="Percorso locale o remoto")
+    p_res.add_argument("--open-link", action="store_true", help="Include link sidecar:// se il file esiste in locale")
+    p_res.set_defaults(func=cmd_resolve)
 
     return parser
 

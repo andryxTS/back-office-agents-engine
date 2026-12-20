@@ -4,21 +4,31 @@ Integrazione opzionale con **Nextcloud** per esplorare, cercare, scaricare, cari
 
 > ⚡ **Quick Reference CLI (esegui dalla root Engine `back-office-agents-suite/`)**
 > ```powershell
-> # 1. Stato configurazione e (opz.) verifica live utente/quota/WebDAV
+> # 1. Rilevamento automatico dal Client Desktop (zero configurazione se installato)
+> python tools/nextcloud_tool.py discover --probe --json
+> python tools/nextcloud_tool.py discover --apply --json
+>
+> # 2. Stato configurazione e (opz.) verifica live utente/quota/WebDAV
 > python tools/nextcloud_tool.py status
 > python tools/nextcloud_tool.py status --check
 >
-> # 2. Configurazione iniziale (App Password salvata nel Vault cifrato)
+> # 3. Configurazione iniziale: Login Flow v2 (1-clic browser) oppure App Password manuale
+> python tools/nextcloud_tool.py login-flow --url "https://cloud.esempio.it" --json
+> python tools/nextcloud_tool.py login-flow --poll-endpoint "<ENDPOINT>" --poll-token "<TOKEN>" --verify --json
 > python tools/nextcloud_tool.py setup --url "https://cloud.esempio.it" --username "<USER>" --app-password "<APP_PASS>" --enable --verify
 > # Variante sicura da stdin (evita la password nella cronologia shell):
 > "<APP_PASS>" | python tools/nextcloud_tool.py setup --url "https://cloud.esempio.it" --username "<USER>" --app-password-stdin --enable --verify
 >
-> # 3. Esplorazione, dettagli e ricerca (aggiungi --json per output strutturato)
+> # 4. Mapping bidirezionale Locale <-> Remoto (apertura 0ms se il client desktop ha già il file)
+> python tools/nextcloud_tool.py resolve "/Documenti/Contratto.pdf" --open-link --json
+> python tools/nextcloud_tool.py resolve "C:\Users\<utente>\Nextcloud\Documenti\Contratto.pdf" --json
+>
+> # 5. Esplorazione, dettagli e ricerca (aggiungi --json per output strutturato)
 > python tools/nextcloud_tool.py ls "/"
 > python tools/nextcloud_tool.py stat "/Documenti/Contratto.pdf"
 > python tools/nextcloud_tool.py search --query "Fattura" --path "/Documenti"
 >
-> # 4. Download / Upload / Organizzazione cartelle
+> # 6. Download / Upload / Organizzazione cartelle
 > python tools/nextcloud_tool.py download "/Documenti/Contratto.pdf" --open-link
 > python tools/nextcloud_tool.py upload "C:\percorso\report.docx" "/Documenti/report.docx"
 > python tools/nextcloud_tool.py upload "C:\percorso\report.docx" "/Documenti/report.docx" --overwrite
@@ -27,7 +37,7 @@ Integrazione opzionale con **Nextcloud** per esplorare, cercare, scaricare, cari
 > python tools/nextcloud_tool.py copy "/Template/base.docx" "/Progetti/nuovo.docx"
 > python tools/nextcloud_tool.py delete "/Vecchi/temp.txt" --confirm
 >
-> # 5. Link di condivisione (OCS Share API)
+> # 7. Link di condivisione (OCS Share API)
 > python tools/nextcloud_tool.py share-list --path "/Documenti"
 > python tools/nextcloud_tool.py share-create "/Documenti/Preventivo.pdf" --permissions read --expire 2026-12-31
 > python tools/nextcloud_tool.py share-delete "<SHARE_ID>" --confirm
@@ -37,15 +47,20 @@ Integrazione opzionale con **Nextcloud** per esplorare, cercare, scaricare, cari
 
 ## 1. Architettura, Credenziali & App Password
 
-1. **App Password obbligatoria (consigliata, anche con 2FA)**:
-   - Su Nextcloud l'utente deve generare una **App Password** dedicata in: *Impostazioni personali → Sicurezza → Dispositivi e sessioni → Crea nuova password applicazione*.
+1. **Scala Decisionale Ibrida (Zero-Peso se non installato)**:
+   - **L0A-1 — Cartella Locale Sincronizzata (0 ms)**: se il client desktop è presente (`discover --probe`), usa `resolve "<path>" --open-link` per aprire i file già sincronizzati senza download. Non aprire mai direttamente `.sync_*.db` (SQLite è bloccato in scrittura esclusiva dal client desktop).
+   - **L0A-2 — WebDAV/OCS CLI (`nextcloud_tool.py`)**: per ricerca remota, upload/download su PC senza client desktop, quota e link pubblici (`share-*`). Su istanze con sottopercorso (es. `https://cloud.esempio.it/nextcloud`) o `dav_user` diverso per maiuscole/minuscole da `webflow_user`, `discover` estrae automaticamente i valori corretti.
+   - **L1 — Ricetta Desktop UI (`computer-use` → `nextcloud.md`)**: caricata in modo lazy solo se serve ispezionare lo stato di pausa o eventuali conflitti di sync nel client desktop.
+2. **App Password / Login Flow v2 (consigliata, anche con 2FA)**:
+   - Preferisci **Login Flow v2** (`login-flow --url ...`, poi `--poll-endpoint` + `--poll-token --verify`): l'utente approva con 1 clic nel browser senza cercare le impostazioni.
+   - In alternativa manuale: *Impostazioni personali → Sicurezza → Dispositivi e sessioni → Crea nuova password applicazione*.
    - Non usare mai la password principale dell'account.
-2. **Isolamento Engine vs Utente**:
-   - Configurazione non sensibile: `<USER_ROOT>/config/nextcloud.json` (`base_url`, `username`, `base_path`, `verify_ssl`, `timeout_sec`, `enabled`). Nessuna password viene mai scritta in questo file.
+3. **Isolamento Engine vs Utente**:
+   - Configurazione non sensibile: `<USER_ROOT>/config/nextcloud.json` (`base_url`, `username`, `base_path`, `local_sync_dir`, `local_target_path`, `verify_ssl`, `timeout_sec`, `enabled`). Nessuna password viene mai scritta in questo file.
    - Credenziale cifrata: `NEXTCLOUD_APP_PASSWORD` (con fallback opzionali `NEXTCLOUD_URL` / `NEXTCLOUD_USERNAME`) nel Vault cifrato `<USER_ROOT>/config/secrets.enc` tramite `credentials_manager.py`.
    - Download temporanei predefiniti: `<USER_ROOT>/runtime/nextcloud_downloads/`.
    - **Immutabilità Engine**: mai salvare file scaricati, config o credenziali dentro `<ENGINE_ROOT>`.
-3. **Cartella base opzionale (`--base-path`)**:
+4. **Cartella base opzionale (`--base-path`)**:
    - Se impostato (es. `/BackOffice`), tutti i percorsi relativi vengono confinati sotto quel prefisso impedendo traversal (`..`).
 
 ---

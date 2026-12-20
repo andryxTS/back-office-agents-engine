@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
+import ssl
+import sys
 import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -18,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape as xml_escape
 
 import requests
+from requests.adapters import HTTPAdapter
 
 
 DAV_NS = "DAV:"
@@ -48,6 +52,58 @@ _PROPFIND_BODY = """<?xml version="1.0" encoding="UTF-8"?>
 """.encode("utf-8")
 
 _DEFAULT_CHUNK_SIZE = 65536
+
+
+def _build_system_ssl_context() -> ssl.SSLContext:
+    """Crea un SSLContext basato sul trust store nativo OS (+ certifi come integrazione)."""
+    ctx = ssl.create_default_context()
+    try:
+        import certifi  # type: ignore
+
+        ctx.load_verify_locations(cafile=certifi.where())
+    except Exception:
+        pass
+    return ctx
+
+
+class _SystemTrustHTTPAdapter(HTTPAdapter):
+    """HTTPAdapter per `requests` che usa il trust store di sistema invece del solo `certifi`."""
+
+    def __init__(self, *args: Any, ssl_context: Optional[ssl.SSLContext] = None, **kwargs: Any) -> None:
+        self._ssl_context = ssl_context or _build_system_ssl_context()
+        super().__init__(*args, **kwargs)
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("ssl_context", self._ssl_context)
+        return super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, *args: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("ssl_context", self._ssl_context)
+        return super().proxy_manager_for(*args, **kwargs)
+
+    def cert_verify(self, conn: Any, url: str, verify: Any, cert: Any) -> None:
+        if verify is True and (url or "").lower().startswith("https://"):
+            conn.cert_reqs = "CERT_REQUIRED"
+            conn.ca_certs = None
+            conn.ca_cert_dir = None
+            return
+        if verify is False and (url or "").lower().startswith("https://"):
+            unverified = ssl._create_unverified_context()
+            if hasattr(conn, "conn_kw") and isinstance(conn.conn_kw, dict):
+                conn.conn_kw["ssl_context"] = unverified
+            else:
+                conn.ssl_context = unverified
+            super().cert_verify(conn, url, verify, cert)
+            return
+        super().cert_verify(conn, url, verify, cert)
+
+
+def _create_default_session(verify_ssl: bool = True) -> requests.Session:
+    sess = requests.Session()
+    sess.verify = bool(verify_ssl)
+    if verify_ssl:
+        sess.mount("https://", _SystemTrustHTTPAdapter())
+    return sess
 
 
 class NextcloudError(Exception):
@@ -242,7 +298,7 @@ class NextcloudClient:
         self.timeout = max(1, int(timeout))
         self.stream_timeout = max(self.timeout, int(stream_timeout))
 
-        self._session = session or requests.Session()
+        self._session = session or _create_default_session(verify_ssl=self.verify_ssl)
         self._session.auth = (self.username, app_password)
         self._session.verify = self.verify_ssl
 
@@ -769,3 +825,368 @@ class NextcloudClient:
         )
         self._parse_ocs_json(resp, "rimozione condivisione")
         return {"ok": True, "id": sid}
+
+
+# ---------------------------------------------------------------------------
+# Auto-discovery Client Desktop, Status Probe, Login Flow v2 & Path Mapping
+# ---------------------------------------------------------------------------
+
+_SENSITIVE_CFG_KEY_RE = re.compile(
+    r"(?i)(password|passwd|pass|token|secret|cookie|authtype|needsauth|cacertificates|credential)"
+)
+_ACCOUNT_KEY_RE = re.compile(r"^(\d+)\\(.+)$")
+_FOLDER_KEY_RE = re.compile(r"^Folders\\([^\\]+)\\(.+)$")
+
+
+def _default_nextcloud_cfg_candidates() -> List[Path]:
+    candidates: List[Path] = []
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            candidates.append(Path(appdata) / "Nextcloud" / "nextcloud.cfg")
+        candidates.append(Path.home() / "AppData" / "Roaming" / "Nextcloud" / "nextcloud.cfg")
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        if xdg:
+            candidates.append(Path(xdg) / "Nextcloud" / "nextcloud.cfg")
+        candidates.append(Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg")
+        if sys.platform == "darwin":
+            candidates.append(Path.home() / "Library" / "Preferences" / "Nextcloud" / "nextcloud.cfg")
+    seen = set()
+    unique: List[Path] = []
+    for p in candidates:
+        key = str(p).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(p)
+    return unique
+
+
+def _parse_bool(value: str) -> bool:
+    return (value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _parse_nextcloud_cfg_accounts(text: str) -> List[Dict[str, Any]]:
+    """Parsa la sezione `[Accounts]` di `nextcloud.cfg` (formato INI Qt) ignorando chiavi sensibili."""
+    in_accounts = False
+    raw_accounts: Dict[int, Dict[str, Any]] = {}
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_accounts = line[1:-1].strip().lower() == "accounts"
+            continue
+        if not in_accounts or "=" not in line:
+            continue
+
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if _SENSITIVE_CFG_KEY_RE.search(key):
+            continue
+
+        m_acc = _ACCOUNT_KEY_RE.match(key)
+        if not m_acc:
+            continue
+        acc_idx = int(m_acc.group(1))
+        subkey = m_acc.group(2)
+
+        acc = raw_accounts.setdefault(
+            acc_idx,
+            {
+                "index": acc_idx,
+                "url": "",
+                "dav_user": "",
+                "webflow_user": "",
+                "username": "",
+                "display_name": "",
+                "server_version": "",
+                "folders": {},
+            },
+        )
+
+        m_fld = _FOLDER_KEY_RE.match(subkey)
+        if m_fld:
+            fid, fkey = m_fld.group(1), m_fld.group(2)
+            fld = acc["folders"].setdefault(
+                fid,
+                {
+                    "id": fid,
+                    "local_path": "",
+                    "target_path": "/",
+                    "paused": False,
+                    "virtual_files_mode": "off",
+                    "exists": False,
+                },
+            )
+            fkey_l = fkey.lower()
+            if fkey_l == "localpath":
+                cleaned = val.rstrip("/\\")
+                norm_local = str(Path(cleaned)) if cleaned else ""
+                fld["local_path"] = norm_local
+                fld["exists"] = bool(norm_local and Path(norm_local).is_dir())
+            elif fkey_l == "targetpath":
+                try:
+                    fld["target_path"] = normalize_remote_path(val or "/", base_path="/")
+                except ValueError:
+                    fld["target_path"] = "/"
+            elif fkey_l == "paused":
+                fld["paused"] = _parse_bool(val)
+            elif fkey_l == "virtualfilesmode":
+                fld["virtual_files_mode"] = val or "off"
+            continue
+
+        sk_l = subkey.lower()
+        if sk_l == "url":
+            acc["url"] = val.rstrip("/")
+        elif sk_l == "dav_user":
+            acc["dav_user"] = val
+        elif sk_l == "webflow_user":
+            acc["webflow_user"] = val
+        elif sk_l == "displayname":
+            acc["display_name"] = val
+        elif sk_l == "serverversion":
+            acc["server_version"] = val
+
+    result: List[Dict[str, Any]] = []
+    for idx in sorted(raw_accounts.keys()):
+        acc = raw_accounts[idx]
+        acc["username"] = acc["dav_user"] or acc["webflow_user"]
+        folders_dict = acc["folders"]
+        acc["folders"] = [folders_dict[k] for k in sorted(folders_dict.keys())]
+        if acc["url"] or acc["username"] or acc["folders"]:
+            result.append(acc)
+    return result
+
+
+def discover_desktop_clients(cfg_path: Optional[str | Path] = None) -> Dict[str, Any]:
+    """Individua gli account e le cartelle sincronizzate dal client desktop Nextcloud (`nextcloud.cfg`)."""
+    resolved: Optional[Path] = None
+    if cfg_path:
+        candidate = Path(cfg_path).expanduser()
+        resolved = candidate if candidate.is_file() else None
+        config_path_str = str(candidate)
+    else:
+        candidates = _default_nextcloud_cfg_candidates()
+        config_path_str = str(candidates[0]) if candidates else ""
+        for cand in candidates:
+            if cand.is_file():
+                resolved = cand
+                config_path_str = str(cand)
+                break
+
+    if not resolved:
+        return {
+            "ok": True,
+            "found": False,
+            "config_path": config_path_str,
+            "accounts": [],
+        }
+
+    text = resolved.read_text(encoding="utf-8", errors="replace")
+    accounts = _parse_nextcloud_cfg_accounts(text)
+    return {
+        "ok": True,
+        "found": True,
+        "config_path": str(resolved),
+        "accounts": accounts,
+    }
+
+
+def probe_server_status(
+    base_url: str,
+    *,
+    verify_ssl: bool = True,
+    timeout: int = 10,
+    session: Optional[requests.Session] = None,
+) -> Dict[str, Any]:
+    """Interroga `<base_url>/status.php` senza autenticazione."""
+    cleaned = (base_url or "").strip().rstrip("/")
+    if not cleaned or not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+        raise NextcloudConfigError("URL Nextcloud non valido (deve iniziare con https:// o http://).")
+
+    sess = session or _create_default_session(verify_ssl=bool(verify_ssl))
+    url = f"{cleaned}/status.php"
+    try:
+        resp = sess.request("GET", url, timeout=max(1, int(timeout)), verify=bool(verify_ssl))
+    except requests.RequestException as exc:
+        raise NextcloudError(f"Errore di rete durante status.php: {type(exc).__name__}") from exc
+
+    if int(resp.status_code) != 200:
+        raise NextcloudError(f"status.php ha risposto HTTP {resp.status_code}.")
+
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise NextcloudError("Risposta JSON non valida da status.php.") from exc
+    if not isinstance(data, dict):
+        raise NextcloudError("Formato risposta status.php inatteso.")
+
+    return {
+        "ok": True,
+        "base_url": cleaned,
+        "installed": bool(data.get("installed", False)),
+        "maintenance": bool(data.get("maintenance", False)),
+        "version": str(data.get("version") or ""),
+        "versionstring": str(data.get("versionstring") or ""),
+        "productname": str(data.get("productname") or "Nextcloud"),
+    }
+
+
+def login_flow_start(
+    base_url: str,
+    *,
+    user_agent: str = "BackOffice-Suite-Nextcloud/1.0",
+    verify_ssl: bool = True,
+    timeout: int = 15,
+    session: Optional[requests.Session] = None,
+) -> Dict[str, Any]:
+    """Avvia Nextcloud Login Flow v2 (`POST /index.php/login/v2`)."""
+    cleaned = (base_url or "").strip().rstrip("/")
+    if not cleaned or not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+        raise NextcloudConfigError("URL Nextcloud non valido (deve iniziare con https:// o http://).")
+
+    sess = session or _create_default_session(verify_ssl=bool(verify_ssl))
+    url = f"{cleaned}/index.php/login/v2"
+    try:
+        resp = sess.request(
+            "POST",
+            url,
+            headers={"User-Agent": user_agent},
+            timeout=max(1, int(timeout)),
+            verify=bool(verify_ssl),
+        )
+    except requests.RequestException as exc:
+        raise NextcloudError(f"Errore di rete durante avvio Login Flow v2: {type(exc).__name__}") from exc
+
+    if int(resp.status_code) != 200:
+        raise NextcloudError(f"Avvio Login Flow v2 fallito: HTTP {resp.status_code}.")
+
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise NextcloudError("Risposta JSON non valida da Login Flow v2.") from exc
+
+    poll = data.get("poll") if isinstance(data, dict) else None
+    login_url = str((data or {}).get("login") or "")
+    poll_endpoint = str((poll or {}).get("endpoint") or "")
+    poll_token = str((poll or {}).get("token") or "")
+    if not (login_url and poll_endpoint and poll_token):
+        raise NextcloudError("Risposta Login Flow v2 incompleta (mancano login/endpoint/token).")
+
+    return {
+        "ok": True,
+        "login_url": login_url,
+        "poll_endpoint": poll_endpoint,
+        "poll_token": poll_token,
+    }
+
+
+def login_flow_poll(
+    poll_endpoint: str,
+    poll_token: str,
+    *,
+    verify_ssl: bool = True,
+    timeout: int = 15,
+    session: Optional[requests.Session] = None,
+) -> Dict[str, Any]:
+    """Esegue un tentativo di polling su Nextcloud Login Flow v2."""
+    endpoint = (poll_endpoint or "").strip()
+    token = (poll_token or "").strip()
+    if not endpoint or not token:
+        raise NextcloudConfigError("poll_endpoint e poll_token sono obbligatori per Login Flow v2.")
+
+    sess = session or _create_default_session(verify_ssl=bool(verify_ssl))
+    try:
+        resp = sess.request(
+            "POST",
+            endpoint,
+            data={"token": token},
+            timeout=max(1, int(timeout)),
+            verify=bool(verify_ssl),
+        )
+    except requests.RequestException as exc:
+        raise NextcloudError(f"Errore di rete durante poll Login Flow v2: {type(exc).__name__}") from exc
+
+    code = int(resp.status_code)
+    if code == 404:
+        return {"ok": False, "status": "pending"}
+    if code != 200:
+        raise NextcloudError(f"Poll Login Flow v2 fallito: HTTP {code}.")
+
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise NextcloudError("Risposta JSON non valida dal poll Login Flow v2.") from exc
+
+    server = str((data or {}).get("server") or "").rstrip("/")
+    login_name = str((data or {}).get("loginName") or "")
+    app_password = str((data or {}).get("appPassword") or "")
+    if not (server and login_name and app_password):
+        raise NextcloudError("Credenziali incomplete nella risposta Login Flow v2.")
+
+    return {
+        "ok": True,
+        "status": "granted",
+        "server": server,
+        "login_name": login_name,
+        "app_password": app_password,
+    }
+
+
+def map_remote_to_local(
+    remote_path: str,
+    local_sync_dir: str | Path,
+    *,
+    target_path: str = "/",
+    base_path: str = "/",
+) -> Optional[Path]:
+    """Mappa un percorso remoto Nextcloud al percorso locale nella cartella sincronizzata."""
+    if not local_sync_dir:
+        return None
+    sync_root = Path(local_sync_dir).expanduser().resolve()
+    norm_remote = normalize_remote_path(remote_path, base_path=base_path)
+    norm_target = normalize_remote_path(target_path or "/", base_path="/")
+
+    remote_segs = _clean_path_segments(norm_remote)
+    target_segs = _clean_path_segments(norm_target)
+    if target_segs:
+        if remote_segs[: len(target_segs)] != target_segs:
+            return None
+        rel_segs = remote_segs[len(target_segs) :]
+    else:
+        rel_segs = remote_segs
+
+    candidate = sync_root.joinpath(*rel_segs).resolve() if rel_segs else sync_root
+    try:
+        candidate.relative_to(sync_root)
+    except ValueError:
+        return None
+    return candidate
+
+
+def map_local_to_remote(
+    local_path: str | Path,
+    local_sync_dir: str | Path,
+    *,
+    target_path: str = "/",
+) -> Optional[str]:
+    """Mappa un percorso locale dentro la cartella sincronizzata al corrispondente percorso remoto."""
+    if not local_sync_dir or not local_path:
+        return None
+    sync_root = Path(local_sync_dir).expanduser().resolve()
+    target = Path(local_path).expanduser().resolve()
+    try:
+        rel = target.relative_to(sync_root)
+    except ValueError:
+        return None
+
+    norm_target = normalize_remote_path(target_path or "/", base_path="/")
+    if str(rel) in ("", "."):
+        return norm_target
+    rel_posix = rel.as_posix().strip("/")
+    if norm_target == "/":
+        return f"/{rel_posix}"
+    return f"{norm_target.rstrip('/')}/{rel_posix}"

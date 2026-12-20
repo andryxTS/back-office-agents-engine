@@ -13,7 +13,13 @@ from tools.nextcloud.client import (
     NextcloudConflictError,
     NextcloudError,
     NextcloudNotFoundError,
+    discover_desktop_clients,
+    login_flow_poll,
+    login_flow_start,
+    map_local_to_remote,
+    map_remote_to_local,
     normalize_remote_path,
+    probe_server_status,
 )
 
 __all__ = [
@@ -23,5 +29,11 @@ __all__ = [
     "NextcloudNotFoundError",
     "NextcloudConflictError",
     "NextcloudConfigError",
+    "discover_desktop_clients",
+    "login_flow_poll",
+    "login_flow_start",
+    "map_local_to_remote",
+    "map_remote_to_local",
     "normalize_remote_path",
+    "probe_server_status",
 ]
