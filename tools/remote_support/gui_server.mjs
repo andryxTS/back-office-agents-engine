@@ -105,8 +105,26 @@ async function tryReuseExistingInstance(opts) {
     if (!res.ok) return false;
     const snap = await res.json();
 
-    if (opts.autoStart && !snap.active && existing.controlToken) {
-      await fetch(`${baseUrl}/api/start`, {
+    if (snap.active && opts.autoStart && snap.mode && snap.mode !== opts.mode && existing.controlToken) {
+      try {
+        await fetch(`${baseUrl}/api/shutdown`, {
+          method: 'POST',
+          headers: { 'X-Control-Token': existing.controlToken },
+          signal: AbortSignal.timeout(4000),
+        });
+      } catch {
+        // ignore shutdown error, proceed to start fresh instance
+      }
+      await new Promise((r) => setTimeout(r, 350));
+      return false;
+    }
+
+    if (snap.active && (opts.headless || opts.autoStart)) {
+      process.stdout.write(
+        `RS_READY code=${snap.code || ''} mode=${snap.mode || opts.mode} expires=${snap.expiresAt || ''} pid=${existing.pid} reused=true\n`
+      );
+    } else if (opts.autoStart && !snap.active && existing.controlToken) {
+      const startRes = await fetch(`${baseUrl}/api/start`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -115,6 +133,12 @@ async function tryReuseExistingInstance(opts) {
         body: JSON.stringify({ mode: opts.mode, relayUrl: opts.relayUrl }),
         signal: AbortSignal.timeout(12000),
       });
+      const started = await startRes.json().catch(() => ({}));
+      if (started?.code) {
+        process.stdout.write(
+          `RS_READY code=${started.code} mode=${started.mode || opts.mode} expires=${started.expiresAt || ''} pid=${existing.pid} reused=true\n`
+        );
+      }
     }
 
     if (!opts.headless && !opts.noBrowser) {
@@ -360,9 +384,14 @@ async function main() {
 
   if (opts.autoStart) {
     try {
-      await session.start({ mode: opts.mode, relayUrl: opts.relayUrl });
-    } catch {
-      // error stored in session.lastError & state file
+      const snap = await session.start({ mode: opts.mode, relayUrl: opts.relayUrl });
+      if (snap?.code) {
+        process.stdout.write(
+          `RS_READY code=${snap.code} mode=${snap.mode} expires=${snap.expiresAt || ''} pid=${process.pid}\n`
+        );
+      }
+    } catch (err) {
+      process.stderr.write(`RS_ERROR error=${err?.message || String(err)}\n`);
     }
   }
 

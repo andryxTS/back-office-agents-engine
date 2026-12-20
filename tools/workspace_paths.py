@@ -505,6 +505,22 @@ def get_kross_exports_dir(
     return get_runtime_dir(user_root=user_root, engine_root=engine_root) / "kross_exports"
 
 
+def get_nextcloud_config_path(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso di `config/nextcloud.json` nella root utente."""
+    return get_user_config_dir(user_root=user_root, engine_root=engine_root) / "nextcloud.json"
+
+
+def get_nextcloud_downloads_dir(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso di `runtime/nextcloud_downloads/` nella root utente."""
+    return get_runtime_dir(user_root=user_root, engine_root=engine_root) / "nextcloud_downloads"
+
+
 def get_studio_agenda_db(
     user_root: Path | str | None = None,
     engine_root: Path | str | None = None,

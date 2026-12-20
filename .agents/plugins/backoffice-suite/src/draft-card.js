@@ -47,8 +47,10 @@ const state = {
   draftSearch: "",
   draftStatusFilter: "all", // "all" | "bozza" | "chiarimenti" | "in_attesa" | "inviato"
   notificationFilter: "unread", // "unread" | "all"
+  notificationAccountFilter: "all",
   includeArchivedNotifications: false,
   todoFilter: "open", // "open" | "completed"
+  availableAccounts: [],
 
   // Selection & Detail
   selectedDraftId: null,
@@ -196,7 +198,7 @@ function normalizeDraft(raw) {
     kindRaw.includes("quote") ||
     kindRaw.includes("proforma") ||
     Boolean(raw.numero && !kindRaw.includes("email") && !kindRaw.includes("pec"));
-  const isPec = kindRaw.includes("pec") || Boolean(raw.is_pec);
+  const isPec = kindRaw.includes("pec") || Boolean(raw.is_pec || raw.isPec);
   const kind = isQuote ? "preventivo" : isPec ? "pec" : raw.kind || "email";
   const apiKind = isQuote ? "preventivo" : "email";
 
@@ -297,6 +299,8 @@ function normalizeDraft(raw) {
     apiKind,
     isQuote,
     isPec,
+    account: String(raw.account || "").trim(),
+    from_email: String(raw.fromEmail || raw.from_email || "").trim(),
     numero: raw.numero || "",
     eml_path: raw.eml_path || raw.emlPath || "",
     status,
@@ -371,6 +375,7 @@ function normalizeNotification(raw) {
     date: raw.createdAt || raw.date || raw.timestamp || raw.created_at || "",
     status: statusNorm,
     statusLabel: sanitizeUserText(raw.statusLabel || (isRead ? "Gestita" : "Da leggere")),
+    account: String(raw.account || "").trim(),
     isRead,
   };
 }
@@ -569,6 +574,7 @@ function initEditorForDraft(draft, force = false) {
   clearTimeout(eagerSaveTimer);
   state.editorDraftKey = key;
   state.editorValues = {
+    account: draft.account || "",
     to: draft.to || "",
     cc: draft.cc || "",
     subject: draft.subject || "",
@@ -628,6 +634,7 @@ async function saveDraftNow() {
     kind: draft.apiKind || (draft.isQuote ? "preventivo" : "email"),
     ...(draft.numero ? { numero: draft.numero } : {}),
     ...(draft.eml_path ? { eml_path: draft.eml_path } : {}),
+    ...(state.editorValues.account ? { account: state.editorValues.account } : {}),
     to: state.editorValues.to,
     cc: state.editorValues.cc,
     subject: state.editorValues.subject,
@@ -747,6 +754,9 @@ async function loadDeskData(options = {}) {
 
 function applyDeskPayload(payload, isDetailOnly = false) {
   state.viewMode = "desk";
+  if (Array.isArray(payload.availableAccounts)) {
+    state.availableAccounts = payload.availableAccounts;
+  }
 
   if (payload.counts && typeof payload.counts === "object") {
     state.counts = {
@@ -860,6 +870,9 @@ function applyInitialToolPayload(payload) {
 
   if (payload.viewMode === "inline_card" || ("draft" in payload && !("drafts" in payload))) {
     state.viewMode = "inline_card";
+    if (Array.isArray(payload.availableAccounts)) {
+      state.availableAccounts = payload.availableAccounts;
+    }
     state.inlineDraft = normalizeDraft(payload.draft);
     state.inlineEmptyReason = sanitizeUserText(payload.emptyReason || "");
     state.inlineCardArchived = false;
@@ -1311,6 +1324,7 @@ async function handleConfirmSend() {
   render();
 
   try {
+    const selectedAccount = String(state.editorValues?.account ?? draft.account ?? "").trim();
     const res = await app.callServerTool({
       name: "bo_app_send_confirmed",
       arguments: {
@@ -1318,6 +1332,7 @@ async function handleConfirmSend() {
         kind: draft.apiKind || (draft.isQuote ? "preventivo" : "email"),
         ...(draft.numero ? { numero: draft.numero } : {}),
         ...(draft.eml_path ? { eml_path: draft.eml_path } : {}),
+        ...(selectedAccount ? { account: selectedAccount } : {}),
         confirmed: true,
         user_confirmed_dialog: true,
         confirm_recipient: recipient,
@@ -1608,6 +1623,54 @@ function renderExtraFieldsSection(draft, vals, isSent) {
   `;
 }
 
+function renderAccountOptionsHtml(selectedAlias) {
+  const accs = Array.isArray(state.availableAccounts) ? state.availableAccounts : [];
+  const stdAccs = accs.filter((a) => a.tipo !== "pec");
+  const pecAccs = accs.filter((a) => a.tipo === "pec");
+  const optHtml = (a) => {
+    const tags = [];
+    if (a.tipo === "pec") tags.push("PEC");
+    if ((a.tipo === "pec" && a.is_default_pec && pecAccs.length > 1) || (a.tipo !== "pec" && a.is_default && stdAccs.length > 1)) {
+      tags.push("predefinita");
+    }
+    const suffix = tags.length ? ` (${tags.join(", ")})` : "";
+    const isSel = selectedAlias && a.alias === selectedAlias;
+    return `<option value="${esc(a.alias)}" ${isSel ? "selected" : ""}>${esc(a.email)}${esc(suffix)}</option>`;
+  };
+  if (stdAccs.length > 0 && pecAccs.length > 0) {
+    return (
+      `<optgroup label="Email ordinarie">${stdAccs.map(optHtml).join("")}</optgroup>` +
+      `<optgroup label="Posta Certificata (PEC)">${pecAccs.map(optHtml).join("")}</optgroup>`
+    );
+  }
+  return accs.map(optHtml).join("");
+}
+
+function renderAccountSelector(selectedAlias, isDisabled, idSuffix) {
+  const accs = Array.isArray(state.availableAccounts) ? state.availableAccounts : [];
+  if (accs.length <= 1) return "";
+  return `
+    <div class="field-group">
+      <label class="field-label" for="fld-account-${esc(idSuffix)}">Invia da</label>
+      <select
+        id="fld-account-${esc(idSuffix)}"
+        class="field-input"
+        data-editor-field="account"
+        ${isDisabled ? "disabled" : ""}
+      >
+        ${renderAccountOptionsHtml(selectedAlias)}
+      </select>
+    </div>
+  `;
+}
+
+function resolveAccountLabel(alias) {
+  if (!alias) return "";
+  const accs = Array.isArray(state.availableAccounts) ? state.availableAccounts : [];
+  const found = accs.find((a) => a.alias === alias);
+  return found ? found.email : alias;
+}
+
 function renderDraftEditor(draft, isInline) {
   if (isInline && state.inlineCardArchived) {
     return `
@@ -1666,6 +1729,11 @@ function renderDraftEditor(draft, isInline) {
         <div>
           <h1 class="inline-card-subject">${esc(vals.subject || "(Senza oggetto)")}</h1>
           <div class="inline-card-client">${esc(draft.client || vals.to || "Destinatario da definire")}</div>
+          ${
+            state.availableAccounts.length > 1 && (draft.from_email || vals.account)
+              ? `<div class="feed-meta">Da: ${esc(resolveAccountLabel(vals.account) || draft.from_email)}</div>`
+              : ""
+          }
         </div>
 
         ${
@@ -1681,6 +1749,7 @@ function renderDraftEditor(draft, isInline) {
           state.inlineEditOpen
             ? `
               <div class="inline-editor-section">
+                ${renderAccountSelector(vals.account || draft.account, isSent, "inline")}
                 <div class="field-group">
                   <label class="field-label" for="fld-to">Destinatario</label>
                   <input
@@ -1856,6 +1925,7 @@ function renderDraftEditor(draft, isInline) {
       ${renderAlertsDisclosure(draft.alerts)}
       ${renderAttachments(draft.attachments, attPrefix)}
 
+      ${renderAccountSelector(vals.account || draft.account, isSent, "detail")}
       <div class="field-group">
         <label class="field-label" for="fld-to">Destinatario</label>
         <input
@@ -2201,9 +2271,13 @@ function renderDraftsTab() {
 }
 
 function renderNotificationsTab() {
+  const hasMultiAcc = Array.isArray(state.availableAccounts) && state.availableAccounts.length > 1;
   const items = state.notifications.filter((n) => {
     if (state.notificationFilter === "unread" && !state.includeArchivedNotifications) {
-      return !n.isRead;
+      if (n.isRead) return false;
+    }
+    if (hasMultiAcc && state.notificationAccountFilter !== "all") {
+      if ((n.account || "") !== state.notificationAccountFilter) return false;
     }
     return true;
   });
@@ -2233,6 +2307,14 @@ function renderNotificationsTab() {
               class="filter-chip ${state.includeArchivedNotifications ? "is-active" : ""}"
               data-action="toggle-archived"
             >${state.includeArchivedNotifications ? "Nascondi archiviate" : "Archiviate"}</button>
+            ${
+              hasMultiAcc
+                ? `<select class="select-inline" data-action="notif-account-filter" aria-label="Filtra per casella">
+                    <option value="all" ${state.notificationAccountFilter === "all" ? "selected" : ""}>Tutte le caselle</option>
+                    ${renderAccountOptionsHtml(state.notificationAccountFilter === "all" ? "" : state.notificationAccountFilter)}
+                  </select>`
+                : ""
+            }
           </div>
           ${
             hasUnread
@@ -2409,6 +2491,18 @@ function renderConfirmModal() {
         <div class="item-meta">Controlla il riepilogo qui sotto. L'invio partirà solo dopo la tua conferma esplicita.</div>
 
         <div class="modal-summary">
+          ${
+            Array.isArray(state.availableAccounts) && state.availableAccounts.length > 1
+              ? `
+                <div class="summary-row">
+                  <span class="summary-key">Invia da</span>
+                  <select class="select-inline" data-action="modal-select-account" ${modal.sending ? "disabled" : ""}>
+                    ${renderAccountOptionsHtml(state.editorValues?.account ?? draft.account ?? "")}
+                  </select>
+                </div>
+              `
+              : ""
+          }
           <div class="summary-row">
             <span class="summary-key">Destinatario</span>
             <strong>${esc(recipient || "Mancante")}</strong>
@@ -2600,10 +2694,45 @@ rootEl.addEventListener(
 
 rootEl.addEventListener("change", (event) => {
   const target = event.target;
-  if (!(target instanceof HTMLInputElement)) return;
-  if (target.dataset.action === "toggle-confirm-check" && state.confirmModal) {
+  if (target instanceof HTMLInputElement && target.dataset.action === "toggle-confirm-check" && state.confirmModal) {
     state.confirmModal.checked = target.checked;
     render();
+    return;
+  }
+  if (target instanceof HTMLSelectElement) {
+    if (target.dataset.editorField === "account" && state.editorValues) {
+      const nextAlias = target.value;
+      state.editorValues.account = nextAlias;
+      const draft = getActiveDraft();
+      const matched = (state.availableAccounts || []).find((a) => a.alias === nextAlias);
+      if (draft && matched) {
+        draft.account = matched.alias;
+        draft.from_email = matched.email;
+        draft.isPec = matched.tipo === "pec";
+      }
+      state.editorDirty = true;
+      saveDraftNow().then(() => render());
+      return;
+    }
+    if (target.dataset.action === "modal-select-account" && state.confirmModal) {
+      const nextAlias = target.value;
+      if (state.editorValues) state.editorValues.account = nextAlias;
+      const draft = state.confirmModal.draft;
+      const matched = (state.availableAccounts || []).find((a) => a.alias === nextAlias);
+      if (draft && matched) {
+        draft.account = matched.alias;
+        draft.from_email = matched.email;
+        draft.isPec = matched.tipo === "pec";
+      }
+      state.editorDirty = true;
+      saveDraftNow().then(() => render());
+      return;
+    }
+    if (target.dataset.action === "notif-account-filter") {
+      state.notificationAccountFilter = target.value || "all";
+      render();
+      return;
+    }
   }
 });
 

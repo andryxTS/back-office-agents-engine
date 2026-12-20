@@ -610,6 +610,8 @@ def get_account_config(account_name: Optional[str] = None) -> Dict[str, Any]:
         "tipo": "pec" if is_pec else "standard",
         "is_pec": is_pec,
         "is_default": is_default,
+        "is_default_pec": bool(cfg.get("is_default_pec", False)),
+        "monitor_in_watcher": bool(cfg.get("monitor_in_watcher", True)),
         "transport": transport_pref,
         "stato": str(cfg.get("stato") or "CONFIGURATO"),
         "email": email_addr,
@@ -659,6 +661,8 @@ def list_accounts(transport_override: Optional[str] = None) -> List[Dict[str, An
                 "tipo": cfg["tipo"],
                 "is_pec": cfg["is_pec"],
                 "is_default": cfg["is_default"],
+                "is_default_pec": cfg["is_default_pec"],
+                "monitor_in_watcher": cfg["monitor_in_watcher"],
                 "stato": cfg["stato"],
                 "email": cfg["email"],
                 "username": cfg["username"],
@@ -679,6 +683,71 @@ def list_accounts(transport_override: Optional[str] = None) -> List[Dict[str, An
         except Exception as e:
             res.append({"name": name, "error": str(e)})
     return res
+
+
+def resolve_pec_account_name(account_or_none: Optional[str] = None, allow_fallback_first: bool = True) -> str:
+    """
+    Risolve l'alias canonico di una casella PEC:
+    - se account_or_none è valorizzato (e != 'default'), delega a `resolve_account_name`.
+    - altrimenti filtra gli account attivi con `is_pec == True`:
+      * 0 PEC -> ValueError
+      * 1 PEC -> restituisce l'unico alias PEC
+      * >=2 PEC -> `is_default_pec`, poi `is_default` (se PEC), poi primo se allow_fallback_first=True
+    """
+    raw_target = (account_or_none or "").strip()
+    if raw_target and raw_target.lower() != "default":
+        return resolve_account_name(raw_target)
+
+    accounts = list_accounts()
+    pec_accounts = [
+        a for a in accounts
+        if isinstance(a, dict)
+        and not a.get("error")
+        and a.get("is_pec")
+        and str(a.get("stato") or "CONFIGURATO").strip().upper() != "DISABILITATO"
+    ]
+    if not pec_accounts:
+        raise ValueError(
+            "Nessun account PEC configurato in profilo_azienda.json. "
+            "Aggiungi una casella PEC tramite Impostazioni Back-Office o SYS-000."
+        )
+    if len(pec_accounts) == 1:
+        return str(pec_accounts[0]["alias"])
+
+    for a in pec_accounts:
+        if bool(a.get("is_default_pec")):
+            return str(a["alias"])
+    for a in pec_accounts:
+        if bool(a.get("is_default")):
+            return str(a["alias"])
+    if allow_fallback_first:
+        return str(pec_accounts[0]["alias"])
+    available = ", ".join(str(a["alias"]) for a in pec_accounts)
+    raise ValueError(f"Più caselle PEC configurate senza predefinita. Specifica una tra: {available}")
+
+
+def get_monitored_accounts() -> List[Dict[str, Any]]:
+    """
+    Restituisce gli account email e PEC attivi da monitorare nel Watcher
+    (`stato != DISABILITATO` e `monitor_in_watcher != False`), ordinati:
+    prima `standard` (`is_default` in testa), poi `pec` (`is_default_pec` in testa).
+    """
+    accounts = list_accounts()
+    monitored = [
+        a for a in accounts
+        if isinstance(a, dict)
+        and not a.get("error")
+        and str(a.get("stato") or "CONFIGURATO").strip().upper() != "DISABILITATO"
+        and a.get("monitor_in_watcher", True) is not False
+    ]
+    monitored.sort(
+        key=lambda a: (
+            1 if a.get("is_pec") else 0,
+            0 if (a.get("is_default_pec") if a.get("is_pec") else a.get("is_default")) else 1,
+            str(a.get("alias") or "").lower(),
+        )
+    )
+    return monitored
 
 
 # ==============================================================================
@@ -939,6 +1008,8 @@ def _build_email_message(
     body_html: Optional[str] = None,
     attachments: Optional[List[str]] = None,
     x_unsent: bool = False,
+    bo_account: Optional[str] = None,
+    bo_account_type: Optional[str] = None,
 ) -> Tuple[EmailMessage, List[Dict[str, Any]]]:
     msg = EmailMessage()
     msg["From"] = email.utils.formataddr((display_name, from_addr)) if display_name else from_addr
@@ -959,6 +1030,10 @@ def _build_email_message(
     msg["Message-ID"] = email.utils.make_msgid(domain=domain)
     if x_unsent:
         msg["X-Unsent"] = "1"
+        if bo_account:
+            msg["X-BackOffice-Account"] = str(bo_account).strip()
+        if bo_account_type:
+            msg["X-BackOffice-Account-Type"] = str(bo_account_type).strip().lower()
 
     msg.set_content(body_text or "")
     if body_html:
@@ -3051,6 +3126,8 @@ def create_draft(
             body_html=body_html,
             attachments=attachments,
             x_unsent=True,
+            bo_account=resolved_name,
+            bo_account_type="pec" if cfg.get("is_pec") else "standard",
         )
         eml_msg.replace_header("Message-ID", msg["Message-ID"])
         eml_msg.replace_header("Date", msg["Date"])
@@ -3675,16 +3752,17 @@ def main() -> None:
                 raise RuntimeError("Modulo tools.pec_engine non disponibile.")
             if args.dir:
                 res = pec_engine.reconcile_eml_folder(args.dir, max_age_hours=args.max_age_hours)
-            elif args.account:
+            else:
+                target_pec_acc = args.account
+                if not target_pec_acc:
+                    target_pec_acc = resolve_pec_account_name(None)
                 res = pec_engine.reconcile_imap(
-                    account_name=args.account,
+                    account_name=target_pec_acc,
                     limit=args.limit,
                     max_age_hours=args.max_age_hours,
                     folder=getattr(args, "folder", None),
                     transport_mode=effective_transport,
                 )
-            else:
-                raise ValueError("Specificare --dir <cartella_eml> oppure --account <nome_account_pec>")
 
             if args.json or args.pretty:
                 indent = 2 if args.pretty else None

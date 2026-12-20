@@ -598,6 +598,19 @@
       'usando il tool MCP nativo chrome-devtools-mcp (o Playwright CDP :9223 come fallback), MAI computer-use sul browser; ' +
       'chiedimi di intervenire a mano solo per login/password, 2FA/Passkey o QR Code.';
 
+    const GCP_AGENT_PROMPT =
+      'Configura in autonomia il progetto Google Cloud (GCP) con app OAuth pubblicata "In Produzione" per Back-Office Agents Suite. ' +
+      'REGOLA OBBLIGATORIA BROWSER: usa esclusivamente il profilo ChromeBackOffice (:9223) con lo script deterministico ' +
+      '`node tools/gcp_oauth_bootstrap.cjs --project-name "Back-Office Agents" --run-oauth --json` ' +
+      '(fallback: Playwright CDP :9223 o MCP chrome-devtools-mcp con timeout: 30000 su SPA pesanti), MAI computer-use sul browser; ' +
+      'chiedimi di intervenire a mano solo per login Google o 2FA/Passkey. ' +
+      'Passaggi coperti dallo script: ' +
+      '1) crea o seleziona un progetto GCP dedicato; ' +
+      '2) abilita le API Google Docs, Google Sheets, Google Drive, Google Slides e Google Calendar; ' +
+      '3) configura la schermata di consenso OAuth e in Pubblico / Audience pubblica l\'app ("In Produzione") per ottenere token permanenti a vita; ' +
+      '4) crea credenziali OAuth con redirect URI http://localhost:8085/oauth/callback e salva client_secret.json in %APPDATA%\\backoffice\\oauth\\client_secret.json; ' +
+      '5) esegue auth_gdocs.py (anteprime live Docs/Sheets/Drive su :3016) e auth_gcalendar.py (Sensore Calendario del Watcher) e ne verifica lo stato finale.';
+
     let lastState = null;
     let lastStepBaseOk = { s1: false, s2: false, s3: false, s4: false };
     let activeJobId = null;
@@ -897,6 +910,9 @@
       const chkState = (k) => localStorage.getItem('bo_chk_' + k) === '1' ? 'checked' : '';
       const gmailSaved = !!v.gmail_app_password_saved;
       const tgSaved = !!v.telegram_bot_token_saved;
+      const tgAllowedCount = Number(v.telegram_allowed_count || 0);
+      const tgAllowedLabels = Array.isArray(v.telegram_allowed_labels) ? v.telegram_allowed_labels : [];
+      const tgReady = tgSaved && tgAllowedCount > 0;
       const mailBridgeSaved = !!v.mail_bridge_saved;
       const mailBridgeUrlVal = escapeHtml(v.mail_bridge_url || '');
       const gmailAddrVal = escapeHtml(localStorage.getItem('bo_gmail_addr') || v.gmail_email || '');
@@ -1010,8 +1026,8 @@
         <div class="guide-item">
           <input type="checkbox" ${chkState('models')} onchange="onGuideCheck('models', this.checked)" />
           <div>
-            <div class="check-title">5e-ter. Settings → Agent → Models &amp; Usage: Orchestratore Neon Low &amp; Esecutore Helium Low</div>
-            <div class="check-meta">In <strong>Orchestrator Settings</strong> imposta i modelli consigliati di Antigravity: <strong>Orchestratore → Neon Low</strong> ed <strong>Esecutore → Helium Low</strong> (miglior equilibrio tra qualità, velocità e consumo).</div>
+            <div class="check-title">5e-ter. Settings → Agent → Models &amp; Usage: Orchestratore Neon Medium &amp; Esecutore Helium Medium</div>
+            <div class="check-meta">In <strong>Orchestrator Settings</strong> imposta i modelli consigliati di Antigravity: <strong>Orchestratore → Neon Medium</strong> ed <strong>Esecutore → Helium Medium</strong> (miglior equilibrio tra qualità, velocità e consumo).</div>
           </div>
         </div>
         <div class="guide-item">
@@ -1071,6 +1087,12 @@
               Sensore Calendario Watcher: <strong>${oaCalOk ? 'OK ✓' : 'Da autorizzare'}</strong>
             </div>
             <div class="actions-bar" style="margin-top:8px;">
+              <button class="btn btn-sm" onclick="runStep('open-chrome-backoffice', {})">Apri ChromeBackOffice (Login Google)</button>
+              <button class="btn btn-sm" onclick="copyGcpAgentPrompt(this)">Copia Prompt GCP per Antigravity</button>
+              <button class="btn btn-sec btn-sm" onclick="runStep('open-antigravity', {})">Apri Antigravity</button>
+            </div>
+            <div id="gcpCopyMsg" class="check-meta" style="margin-top:4px;"></div>
+            <div class="actions-bar" style="margin-top:8px;">
               <span class="btn-pair">
                 <button class="btn btn-sec btn-sm" onclick="runStep('open-gcp-console', { url: 'https://console.cloud.google.com/apis/dashboard' })">Apri Google Cloud Console</button>
                 <button class="btn-copy-url" title="Copia URL" onclick="copyUrlFeedback(this, 'https://console.cloud.google.com/apis/dashboard')">📋</button>
@@ -1096,8 +1118,8 @@
               </div>
             </details>
             <div class="actions-bar" style="margin-top:8px;">
-              <button class="btn btn-sm" onclick="runStep('run-google-oauth', { target: 'workspace' })">Autorizza Anteprime Docs/Sheets/Drive</button>
-              <button class="btn btn-sm" onclick="runStep('run-google-oauth', { target: 'calendar' })">Autorizza Sensore Calendario</button>
+              <button class="btn btn-sm" ${oaCsOk ? '' : 'disabled title="Salva prima client_secret.json qui sopra (o usa il Prompt GCP)"'} onclick="runStep('run-google-oauth', { target: 'workspace' })">Autorizza Anteprime Docs/Sheets/Drive</button>
+              <button class="btn btn-sm" ${oaCsOk ? '' : 'disabled title="Salva prima client_secret.json qui sopra (o usa il Prompt GCP)"'} onclick="runStep('run-google-oauth', { target: 'calendar' })">Autorizza Sensore Calendario</button>
             </div>
           </div>
         </div>
@@ -1140,21 +1162,34 @@
             </div>
           </div>
         </div>
-        <div class="guide-item">
-          <input type="checkbox" ${tgSaved || localStorage.getItem('bo_chk_tgbot') === '1' ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_tgbot', this.checked ? '1' : '0')" />
+        <div class="guide-item" ${tgSaved && !tgReady ? 'style="border-color:#f59e0b;background:#fffbeb;"' : ''}>
+          <input type="checkbox" ${tgReady ? 'checked' : ''} disabled />
           <div style="flex:1;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <div class="check-title">5j. (Opzionale) Bot Telegram su Smartphone</div>
-              <span class="pill ${tgSaved ? 'ok' : 'info'}">${tgSaved ? 'Salvato nel Vault' : 'Opz. Mobile'}</span>
+              <span class="pill ${tgReady ? 'ok' : (tgSaved ? 'warn' : 'info')}">${tgReady ? `Pronto (${tgAllowedCount} utente/i) ✓` : (tgSaved ? 'Manca ID utente abilitato' : 'Opz. Mobile')}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
               1. Su Telegram scrivi a <strong>@BotFather</strong> → invia <code>/newbot</code> → scegli nome e username (che termina con <code>bot</code>) → copia il <strong>token HTTP API</strong> e incollalo qui sotto per cifrarlo nel Vault.<br/>
-              2. <strong>Apri la chat con il tuo nuovo bot</strong> (clicca il link <code>t.me/&lt;tuo_bot&gt;</code> ricevuto da @BotFather) e premi <strong>Avvia</strong> (oppure invia <code>/start</code>): serve per attivare la chat e permettere ad Antigravity di riconoscerti e aggiungerti alla whitelist in Prima Chat.
+              2. <strong>Apri la chat con il tuo nuovo bot</strong> e premi <strong>Avvia</strong> (<code>/start</code>), poi clicca <strong>Rileva mio ID dal Bot</strong> qui sotto (oppure inserisci manualmente il tuo ID numerico Telegram): <strong>senza almeno 1 ID autorizzato in whitelist il bot ignorerà ogni messaggio</strong>.
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
               <input id="tgBotToken" type="password" placeholder="Token @BotFather (es. 123456789:ABC...)" value="${tgSaved ? '********************************' : ''}" data-saved="${tgSaved ? '1' : '0'}" onfocus="if(this.dataset.saved==='1'){this.value='';this.dataset.saved='0';}" autocomplete="off" style="flex:1;min-width:220px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
               <button class="btn" style="padding:7px 12px;font-size:12px;" onclick="saveTelegramBotToken()">Salva Token nel Vault</button>
             </div>
+            <div style="margin-top:10px;padding-top:8px;border-top:1px dashed #cbd5e1;">
+              <div style="font-size:12px;font-weight:600;color:#334155;margin-bottom:6px;">
+                Contatto Telegram autorizzato (obbligatorio perché il bot risponda)
+                ${tgAllowedCount > 0 ? `<span style="font-weight:400;color:#15803d;"> — Attivi: ${escapeHtml(tgAllowedLabels.join(', '))}</span>` : ''}
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <button class="btn btn-sm" ${tgSaved ? '' : 'disabled title="Salva prima il token Bot Telegram"'} onclick="registerTelegramUser(true)">Rileva mio ID dal Bot (dopo /start)</button>
+                <input id="tgUserId" type="text" placeholder="Oppure ID numerico (es. 123456789)" style="width:205px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;" />
+                <input id="tgUserName" type="text" placeholder="Nome (es. Michele)" style="width:150px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;" />
+                <button class="btn btn-sec btn-sm" ${tgSaved ? '' : 'disabled title="Salva prima il token Bot Telegram"'} onclick="registerTelegramUser(false)">Aggiungi ID in Whitelist</button>
+              </div>
+            </div>
+            ${ug.first_push_ok && tgSaved && !tgReady ? `<div class="callout warn" style="margin-top:8px;margin-bottom:0;font-size:12px;">Hai già eseguito il push su GitHub (Step 6.4): dopo aver autorizzato l'ID Telegram qui sopra, riesegui lo <strong>Step 6.4</strong> per sincronizzare <code>config/telegram_users.json</code> verso la VM remota.</div>` : ''}
           </div>
         </div>
         <div class="guide-item" ${tgSaved && !mailBridgeSaved ? 'style="border-color:#f59e0b;background:#fffbeb;"' : ''}>
@@ -1557,9 +1592,29 @@
         return;
       }
       if (tokEl) tokEl.value = '';
-      const res = await executeAsyncStep('save-telegram-bot-token', { token });
+      await executeAsyncStep('save-telegram-bot-token', { token });
+    }
+
+    async function registerTelegramUser(autoDetect) {
+      if (autoDetect) {
+        await executeAsyncStep('register-telegram-user', { auto_detect: true });
+        return;
+      }
+      const idEl = document.getElementById('tgUserId');
+      const nameEl = document.getElementById('tgUserName');
+      const telegramId = (idEl ? idEl.value : '').trim();
+      const nome = (nameEl ? nameEl.value : '').trim() || 'Titolare';
+      if (!/^\d{5,15}$/.test(telegramId)) {
+        alert('Inserisci un ID Telegram numerico valido (5-15 cifre, es. 123456789) oppure usa "Rileva mio ID dal Bot".');
+        return;
+      }
+      const res = await executeAsyncStep('register-telegram-user', {
+        auto_detect: false,
+        telegram_id: telegramId,
+        nome,
+      });
       if (res && res.ok) {
-        localStorage.setItem('bo_chk_tgbot', '1');
+        if (idEl) idEl.value = '';
       }
     }
 
@@ -1758,6 +1813,19 @@
       }
       localStorage.setItem('bo_step7_prompt_copied', '1');
       updateDynamicDots();
+    }
+
+    async function copyGcpAgentPrompt(btn) {
+      await copyText(GCP_AGENT_PROMPT);
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = 'Copiato ✓';
+        setTimeout(() => { btn.textContent = orig; }, 1600);
+      }
+      const msg = document.getElementById('gcpCopyMsg');
+      if (msg) {
+        msg.textContent = 'Prompt GCP copiato! Apri Antigravity, avvia una chat e incollalo: l\'agente agirà su ChromeBackOffice (:9223).';
+      }
     }
 
     async function shutdownWizard() {

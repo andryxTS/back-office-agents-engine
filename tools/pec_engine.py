@@ -1198,20 +1198,25 @@ def reconcile_imap(
 # 4. CREAZIONE BOZZE SICURE PEC (Safe Drafts by Default)
 # ==============================================================================
 
-def _resolve_profile_pec_from() -> Optional[str]:
-    """Risolve l'eventuale indirizzo PEC configurato in `<USER_ROOT>/config/profilo_azienda.json`."""
+def _resolve_profile_pec_account() -> Tuple[Optional[str], Optional[str]]:
+    """
+    Risolve `(alias, indirizzo_pec)` da `<USER_ROOT>/config/profilo_azienda.json`:
+    1. Account attivo `tipo == 'pec'` con `is_default_pec == True`
+    2. Primo account attivo `tipo == 'pec'`
+    3. Fallback `canali_comunicazione.pec.indirizzo` / `account_key` (se non placeholder)
+    """
     try:
         from tools import workspace_paths
         profile_path = workspace_paths.get_profilo_azienda_json()
         if not profile_path.is_file():
-            return None
+            return None, None
         data = json.loads(profile_path.read_text(encoding="utf-8"))
         canali = data.get("canali_comunicazione") if isinstance(data, dict) else None
         if not isinstance(canali, dict):
-            return None
+            return None, None
 
-        # 1. Cerca tra email_accounts configurati con tipo == "pec"
         accounts = canali.get("email_accounts")
+        pec_candidates: List[Dict[str, Any]] = []
         if isinstance(accounts, list):
             for acc in accounts:
                 if not isinstance(acc, dict):
@@ -1219,17 +1224,33 @@ def _resolve_profile_pec_from() -> Optional[str]:
                 if str(acc.get("stato", "")).strip().upper() == "DISABILITATO":
                     continue
                 if str(acc.get("tipo", "")).strip().lower() == "pec" and acc.get("email"):
-                    return str(acc["email"]).strip()
+                    pec_candidates.append(acc)
 
-        # 2. Fallback sezione canali_comunicazione.pec.indirizzo
+        if pec_candidates:
+            chosen = next((a for a in pec_candidates if bool(a.get("is_default_pec"))), None)
+            if chosen is None:
+                chosen = next((a for a in pec_candidates if bool(a.get("is_default"))), None)
+            if chosen is None:
+                chosen = pec_candidates[0]
+            alias = str(chosen.get("alias") or "").strip() or None
+            addr = str(chosen.get("email") or "").strip() or None
+            return alias, addr
+
         pec_sec = canali.get("pec")
         if isinstance(pec_sec, dict):
             addr = str(pec_sec.get("indirizzo") or "").strip()
+            acc_key = str(pec_sec.get("account_key") or "").strip()
             if addr and "@" in addr and not addr.startswith("["):
-                return addr
+                return (acc_key if acc_key and not acc_key.startswith("[") else None), addr
     except Exception:
         pass
-    return None
+    return None, None
+
+
+def _resolve_profile_pec_from() -> Optional[str]:
+    """Risolve l'eventuale indirizzo PEC predefinito configurato in `<USER_ROOT>/config/profilo_azienda.json`."""
+    _alias, addr = _resolve_profile_pec_account()
+    return addr
 
 
 def create_pec_draft(
@@ -1261,15 +1282,20 @@ def create_pec_draft(
         body_text = ""
 
     from_addr = None
+    resolved_alias = None
     if account_name:
         try:
             import email_tool
             acc_cfg = email_tool.get_account_config(account_name)
+            resolved_alias = str(acc_cfg.get("alias") or acc_cfg.get("name") or account_name).strip() or None
             from_addr = acc_cfg.get("email") or None
         except Exception:
-            pass
+            resolved_alias = str(account_name).strip() or None
     if not from_addr:
-        from_addr = _resolve_profile_pec_from()
+        prof_alias, prof_addr = _resolve_profile_pec_account()
+        if not resolved_alias:
+            resolved_alias = prof_alias
+        from_addr = prof_addr
     if not from_addr:
         from_addr = "mittente@pec.azienda.it"
 
@@ -1288,6 +1314,9 @@ def create_pec_draft(
     msg["X-Mailer"] = "Antigravity-PEC-Engine/2.0 (Safe-Draft-Protocol)"
     msg["X-Safe-Draft"] = "true"
     msg["X-Unsent"] = "1"
+    if resolved_alias:
+        msg["X-BackOffice-Account"] = resolved_alias
+    msg["X-BackOffice-Account-Type"] = "pec"
 
     msg.set_content(body_text)
     if body_html:
@@ -1362,6 +1391,7 @@ def create_pec_draft(
         "message": "Bozza PEC creata con successo in modalità sicura (Nessun invio effettuato).",
         "eml_path": final_eml_path,
         "message_id": msg_id,
+        "account": resolved_alias,
         "to": to,
         "from": from_addr,
         "subject": subject,

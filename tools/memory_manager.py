@@ -1946,12 +1946,32 @@ def is_vector_engine_available() -> Tuple[bool, str]:
         return False, f"unavailable:{type(exc).__name__}"
 
 
+def get_fastembed_cache_dir() -> Path:
+    """Restituisce una directory persistente per i modelli ONNX di fastembed (immune da TMPDIR)."""
+    override = os.environ.get("BACKOFFICE_FASTEMBED_CACHE_DIR", "").strip()
+    if override:
+        cache_dir = Path(override).expanduser()
+    elif os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        base = Path(local_app) if local_app else (Path.home() / "AppData" / "Local")
+        cache_dir = base / "backoffice" / "models" / "fastembed_cache"
+    else:
+        cache_dir = Path.home() / ".cache" / "backoffice" / "fastembed_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
 def _get_embedder(model_name: str = DEFAULT_EMBED_MODEL) -> Any:
     if model_name in _EMBEDDER_CACHE:
         return _EMBEDDER_CACHE[model_name]
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+    cache_dir = get_fastembed_cache_dir()
     from fastembed import TextEmbedding  # type: ignore
 
-    emb = TextEmbedding(model_name=model_name)
+    try:
+        emb = TextEmbedding(model_name=model_name, cache_dir=str(cache_dir))
+    except TypeError:
+        emb = TextEmbedding(model_name=model_name)
     _EMBEDDER_CACHE[model_name] = emb
     return emb
 

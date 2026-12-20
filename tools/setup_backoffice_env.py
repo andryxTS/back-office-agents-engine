@@ -846,8 +846,14 @@ def cmd_install_deps(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
 
             vec_ok, vec_info = memory_manager.is_vector_engine_available()
             if vec_ok:
+                cache_dir = str(memory_manager.get_fastembed_cache_dir())
                 memory_manager._get_embedder(memory_manager.DEFAULT_EMBED_MODEL)
-                warmup_res = {"skipped": False, "ok": True, "model": memory_manager.DEFAULT_EMBED_MODEL}
+                warmup_res = {
+                    "skipped": False,
+                    "ok": True,
+                    "model": memory_manager.DEFAULT_EMBED_MODEL,
+                    "cache_dir": cache_dir,
+                }
             else:
                 warmup_res = {"skipped": False, "ok": False, "reason": vec_info}
         except Exception as exc:

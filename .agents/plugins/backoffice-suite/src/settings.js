@@ -39,6 +39,9 @@ const EMAIL_PRESETS = {
   aruba: { imap_host: "imaps.aruba.it", imap_port: 993, smtp_host: "smtps.aruba.it", smtp_port: 465, drafts_folder: "Drafts", tipo: "standard" },
   aruba_pec: { imap_host: "imaps.pec.aruba.it", imap_port: 993, smtp_host: "smtps.pec.aruba.it", smtp_port: 465, drafts_folder: "Drafts", tipo: "pec" },
   legalmail: { imap_host: "mbox.cert.legalmail.it", imap_port: 993, smtp_host: "sendm.cert.legalmail.it", smtp_port: 465, drafts_folder: "Drafts", tipo: "pec" },
+  namirial_pec: { imap_host: "mail.sicurezzapostale.it", imap_port: 993, smtp_host: "smtp.sicurezzapostale.it", smtp_port: 465, drafts_folder: "Drafts", tipo: "pec" },
+  postecert: { imap_host: "mail.postecert.it", imap_port: 993, smtp_host: "mail.postecert.it", smtp_port: 465, drafts_folder: "Drafts", tipo: "pec" },
+  register_pec: { imap_host: "imaps.pec.register.it", imap_port: 993, smtp_host: "smtps.pec.register.it", smtp_port: 465, drafts_folder: "Drafts", tipo: "pec" },
   custom: { imap_host: "", imap_port: 993, smtp_host: "", smtp_port: 465, drafts_folder: "Drafts", tipo: "standard" },
 };
 
@@ -578,6 +581,10 @@ function renderTelegramSection(d) {
 
 function renderProfileSection(d) {
   const p = d.profile || {};
+  const pecAccounts = (Array.isArray(d.email_accounts) ? d.email_accounts : []).filter((a) => a && a.tipo === "pec");
+  const extraPecs = pecAccounts.length > 1
+    ? pecAccounts.filter((a) => a.email && a.email.toLowerCase() !== String(p.pec_indirizzo || "").toLowerCase())
+    : [];
   return `
     <div class="sec-block">
       <div class="sec-head">Anagrafica &amp; Dati Fiscali</div>
@@ -626,7 +633,11 @@ function renderProfileSection(d) {
           <div class="field-grid">
             <div class="field-group"><label class="field-label">Email primaria</label><input id="profEmail1" class="field-input" type="email" value="${esc(p.email_primaria)}" /></div>
             <div class="field-group"><label class="field-label">Email secondaria</label><input id="profEmail2" class="field-input" type="email" value="${esc(p.email_secondaria)}" /></div>
-            <div class="field-group"><label class="field-label">Indirizzo PEC</label><input id="profPec" class="field-input" type="email" value="${esc(p.pec_indirizzo)}" /></div>
+            <div class="field-group">
+              <label class="field-label">${pecAccounts.length > 1 ? "Indirizzo PEC principale" : "Indirizzo PEC"}</label>
+              <input id="profPec" class="field-input" type="email" value="${esc(p.pec_indirizzo)}" />
+              ${extraPecs.length ? `<div class="setting-desc">Altre PEC collegate: ${esc(extraPecs.map((x) => x.email).join(", "))} (gestibili in Email, PEC &amp; Vault).</div>` : ""}
+            </div>
             <div class="field-group"><label class="field-label">Account Google Calendar</label><input id="profCal" class="field-input" type="email" value="${esc(p.calendario_account)}" /></div>
             <div class="field-group"><label class="field-label">Gestionale in uso</label><input id="profGest" class="field-input" type="text" value="${esc(p.gestionale)}" placeholder="Es. Danea, TeamSystem, Fatture in Cloud" /></div>
             <div class="field-group"><label class="field-label">CRM (opzionale)</label><input id="profCrm" class="field-input" type="text" value="${esc(p.crm)}" placeholder="Es. HubSpot, Pipedrive, Zoho" /></div>
@@ -644,11 +655,42 @@ function renderProfileSection(d) {
 
 function renderEmailVaultSection(d) {
   const accounts = Array.isArray(d.email_accounts) ? d.email_accounts : [];
+  const stdAccounts = accounts.filter((a) => a.tipo !== "pec");
+  const pecAccounts = accounts.filter((a) => a.tipo === "pec");
+  const showGrouped = accounts.length > 1;
   const vault = d.vault || {};
   const keys = Array.isArray(vault.keys) ? vault.keys : [];
   const editingAcc = state.editingEmailAlias
     ? accounts.find((a) => a.alias === state.editingEmailAlias) || null
     : null;
+  const isEditingPec = (editingAcc?.tipo || "standard") === "pec";
+  const renderEmailRow = (a) => {
+    const isPec = a.tipo === "pec";
+    const watchOn = a.monitor_in_watcher !== false;
+    const defBadge = isPec
+      ? (pecAccounts.length > 1 && a.is_default_pec ? `<span class="pill is-ok">PEC predefinita</span>` : "")
+      : (a.is_default ? `<span class="pill is-ok">Predefinita</span>` : "");
+    return `
+      <div class="s-row">
+        <div class="s-row-info">
+          <div class="inline-controls">
+            <span class="setting-name">${esc(a.email)}</span>
+            <span class="pill ${isPec ? "is-info" : ""}">${isPec ? "PEC" : "Email"}</span>
+            ${defBadge}
+          </div>
+          <div class="setting-desc">Alias: ${esc(a.alias)} · Provider: ${esc(a.provider)} · Server: ${esc(a.imap_host)}</div>
+        </div>
+        <div class="inline-controls">
+          ${showGrouped ? `
+            <button type="button" class="btn btn-ghost btn-sm" data-action="email-toggle-watcher" data-alias="${esc(a.alias)}" data-val="${!watchOn}" title="Attiva o disattiva le notifiche automatiche per questa casella">${watchOn ? "Notifiche ON" : "Notifiche OFF"}</button>
+          ` : ""}
+          <button type="button" class="btn btn-secondary btn-sm" data-action="email-test" data-alias="${esc(a.alias)}">Verifica</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="email-edit" data-alias="${esc(a.alias)}">Modifica</button>
+          ${renderDeleteOrConfirm("email", a.alias, "Elimina")}
+        </div>
+      </div>
+    `;
+  };
 
   return `
     <div class="sec-block">
@@ -656,23 +698,10 @@ function renderEmailVaultSection(d) {
       <div class="settings-card">
         ${!accounts.length ? `
           <div class="s-row"><div class="setting-desc">Nessuna casella email/PEC configurata.</div></div>
-        ` : accounts.map((a) => `
-          <div class="s-row">
-            <div class="s-row-info">
-              <div class="inline-controls">
-                <span class="setting-name">${esc(a.email)}</span>
-                <span class="pill ${a.tipo === "pec" ? "is-info" : ""}">${a.tipo === "pec" ? "PEC" : "Email"}</span>
-                ${a.is_default ? `<span class="pill is-ok">Predefinita</span>` : ""}
-              </div>
-              <div class="setting-desc">Alias: ${esc(a.alias)} · Provider: ${esc(a.provider)} · Server: ${esc(a.imap_host)}</div>
-            </div>
-            <div class="inline-controls">
-              <button type="button" class="btn btn-secondary btn-sm" data-action="email-test" data-alias="${esc(a.alias)}">Verifica</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-action="email-edit" data-alias="${esc(a.alias)}">Modifica</button>
-              ${renderDeleteOrConfirm("email", a.alias, "Elimina")}
-            </div>
-          </div>
-        `).join("")}
+        ` : showGrouped ? `
+          ${stdAccounts.length ? `<div class="s-row" style="padding-bottom:2px;"><div class="setting-desc" style="font-weight:600;">Email ordinarie (${stdAccounts.length})</div></div>${stdAccounts.map(renderEmailRow).join("")}` : ""}
+          ${pecAccounts.length ? `<div class="s-row" style="padding-bottom:2px;"><div class="setting-desc" style="font-weight:600;">Posta Certificata PEC (${pecAccounts.length})</div></div>${pecAccounts.map(renderEmailRow).join("")}` : ""}
+        ` : accounts.map(renderEmailRow).join("")}
         <div class="s-row" style="justify-content:flex-end;">
           <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-add-email">${state.showAddEmail ? "Chiudi modulo" : "+ Aggiungi casella"}</button>
         </div>
@@ -686,12 +715,15 @@ function renderEmailVaultSection(d) {
                   <option value="aruba" ${editingAcc?.provider === "aruba" ? "selected" : ""}>Aruba Mail</option>
                   <option value="aruba_pec" ${editingAcc?.provider === "aruba_pec" ? "selected" : ""}>Aruba PEC</option>
                   <option value="legalmail" ${editingAcc?.provider === "legalmail" ? "selected" : ""}>Legalmail PEC</option>
+                  <option value="namirial_pec" ${editingAcc?.provider === "namirial_pec" ? "selected" : ""}>Namirial PEC</option>
+                  <option value="postecert" ${editingAcc?.provider === "postecert" ? "selected" : ""}>PosteCert PEC</option>
+                  <option value="register_pec" ${editingAcc?.provider === "register_pec" ? "selected" : ""}>Register PEC</option>
                   <option value="custom" ${editingAcc?.provider === "custom" ? "selected" : ""}>Personalizzato</option>
                 </select>
               </div>
               <div class="field-group">
                 <label class="field-label">Tipo casella</label>
-                <select id="emTipo" class="field-input">
+                <select id="emTipo" class="field-input" data-action="email-tipo-change">
                   <option value="standard" ${(editingAcc?.tipo || "standard") === "standard" ? "selected" : ""}>Email ordinaria</option>
                   <option value="pec" ${editingAcc?.tipo === "pec" ? "selected" : ""}>PEC</option>
                 </select>
@@ -710,11 +742,12 @@ function renderEmailVaultSection(d) {
                 <select id="emTransport" class="field-input">
                   <option value="auto" ${(editingAcc?.transport || "auto") === "auto" ? "selected" : ""}>Automatica (consigliata)</option>
                   <option value="direct" ${editingAcc?.transport === "direct" ? "selected" : ""}>Diretta (IMAP/SMTP)</option>
-                  <option value="bridge" ${editingAcc?.transport === "bridge" ? "selected" : ""}>Bridge remoto</option>
+                  <option value="worker" ${(editingAcc?.transport === "worker" || editingAcc?.transport === "bridge") ? "selected" : ""}>Bridge remoto</option>
                 </select>
               </div>
             </div>
-            <label class="confirm-check"><input id="emDefault" type="checkbox" ${editingAcc?.is_default ? "checked" : ""} /> Imposta come casella predefinita</label>
+            <label class="confirm-check"><input id="emDefault" type="checkbox" ${isEditingPec ? (editingAcc?.is_default_pec ? "checked" : "") : (editingAcc?.is_default ? "checked" : "")} /> <span id="emDefaultLbl">${isEditingPec ? "Imposta come PEC predefinita" : "Imposta come casella predefinita"}</span></label>
+            <label class="confirm-check"><input id="emMonitorWatcher" type="checkbox" ${editingAcc?.monitor_in_watcher !== false ? "checked" : ""} /> Monitora in automatico (notifiche in background)</label>
             <div class="form-footer">
               <button type="button" class="btn btn-primary btn-sm" data-action="email-save-submit">Salva casella</button>
             </div>
@@ -1475,29 +1508,44 @@ function formatRsRemaining(expiresAt) {
   return `${mins} min rimanenti`;
 }
 
-function syncRsPolling() {
-  const rs = state.data?.remote_support;
-  const shouldPoll = state.activeSection === "remote_support" && Boolean(rs?.active && rs?.code);
-  if (shouldPoll && !state.rsPollTimer) {
-    state.rsPollTimer = setInterval(async () => {
-      if (state.busy || state.activeSection !== "remote_support") return;
-      try {
-        const res = await app.callServerTool({
-          name: "bo_app_cfg_remote_support",
-          arguments: { op: "status" },
-        });
-        const sc = res?.structuredContent;
-        if (sc && sc.ok && sc.remote_support && state.data) {
-          state.data.remote_support = sc.remote_support;
-          render();
-          if (!sc.remote_support.active) {
-            clearInterval(state.rsPollTimer);
-            state.rsPollTimer = null;
-          }
-        }
-      } catch {
-        // silent poll
+function _rsSnapshotKey(rs) {
+  if (!rs || typeof rs !== "object") return "";
+  return [
+    rs.active ? "1" : "0",
+    rs.status || "idle",
+    rs.code || "",
+    rs.mode || "read_only",
+    String(rs.commandCount || 0),
+    rs.lastError || "",
+  ].join("|");
+}
+
+async function refreshRemoteSupportStatusSilently() {
+  if (state.busy || state.activeSection !== "remote_support" || !state.data) return;
+  try {
+    const prevKey = _rsSnapshotKey(state.data.remote_support);
+    const res = await app.callServerTool({
+      name: "bo_app_cfg_remote_support",
+      arguments: { op: "status" },
+    });
+    const sc = res?.structuredContent;
+    if (sc && sc.ok && sc.remote_support && state.data) {
+      const nextKey = _rsSnapshotKey(sc.remote_support);
+      state.data.remote_support = sc.remote_support;
+      if (nextKey !== prevKey) {
+        render();
       }
+    }
+  } catch {
+    // silent poll
+  }
+}
+
+function syncRsPolling() {
+  const shouldPoll = state.activeSection === "remote_support";
+  if (shouldPoll && !state.rsPollTimer) {
+    state.rsPollTimer = setInterval(() => {
+      refreshRemoteSupportStatusSilently();
     }, 4000);
   } else if (!shouldPoll && state.rsPollTimer) {
     clearInterval(state.rsPollTimer);
@@ -1920,6 +1968,9 @@ document.addEventListener("click", async (ev) => {
     state.activeSection = btn.getAttribute("data-section") || "general";
     state.pendingConfirm = null;
     render();
+    if (state.activeSection === "remote_support") {
+      refreshRemoteSupportStatusSilently();
+    }
     return;
   }
   if (act === "rs-select-mode") {
@@ -2507,11 +2558,26 @@ document.addEventListener("click", async (ev) => {
     await reloadAll(true);
     return;
   }
+  if (act === "email-toggle-watcher") {
+    const r = await callCfgTool("bo_app_cfg_manage_email_account", {
+      op: "toggle_watcher",
+      alias: btn.getAttribute("data-alias"),
+      monitor_in_watcher: btn.getAttribute("data-val") === "true",
+    });
+    showToast(r.message || r.error || "Aggiornato.", r.ok ? "success" : "error");
+    await reloadAll(true);
+    return;
+  }
   if (act === "email-save-submit") {
+    const tipoVal = document.getElementById("emTipo")?.value || "standard";
+    const defChecked = Boolean(document.getElementById("emDefault")?.checked);
+    const monChecked = document.getElementById("emMonitorWatcher")
+      ? Boolean(document.getElementById("emMonitorWatcher").checked)
+      : true;
     const r = await callCfgTool("bo_app_cfg_manage_email_account", {
       op: "upsert",
       provider: document.getElementById("emPreset")?.value || "custom",
-      tipo: document.getElementById("emTipo")?.value || "standard",
+      tipo: tipoVal,
       alias: document.getElementById("emAlias")?.value || "",
       email: document.getElementById("emEmail")?.value || "",
       display_name: document.getElementById("emDisplay")?.value || "",
@@ -2524,7 +2590,9 @@ document.addEventListener("click", async (ev) => {
       smtp_ssl: true,
       drafts_folder: document.getElementById("emDraftsFolder")?.value || "",
       transport: document.getElementById("emTransport")?.value || "auto",
-      is_default: Boolean(document.getElementById("emDefault")?.checked),
+      is_default: tipoVal === "pec" ? false : defChecked,
+      is_default_pec: tipoVal === "pec" ? defChecked : false,
+      monitor_in_watcher: monChecked,
     });
     showToast(r.message || r.error || "Salvata.", r.ok ? "success" : "error");
     if (r.ok) {
@@ -2789,7 +2857,14 @@ document.addEventListener("change", async (ev) => {
       setV("emSmtpHost", p.smtp_host);
       setV("emSmtpPort", p.smtp_port);
       setV("emDraftsFolder", p.drafts_folder);
+      const lbl = document.getElementById("emDefaultLbl");
+      if (lbl) lbl.textContent = p.tipo === "pec" ? "Imposta come PEC predefinita" : "Imposta come casella predefinita";
     }
+    return;
+  }
+  if (el.getAttribute("data-action") === "email-tipo-change") {
+    const lbl = document.getElementById("emDefaultLbl");
+    if (lbl) lbl.textContent = el.value === "pec" ? "Imposta come PEC predefinita" : "Imposta come casella predefinita";
     return;
   }
   if (el.getAttribute("data-action") === "pro-preset-change") {

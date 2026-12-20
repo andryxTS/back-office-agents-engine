@@ -285,6 +285,8 @@ def _parse_eml_full(eml_path: Path) -> Dict[str, Any]:
     reply_to = _decode_mime_header(msg.get("Reply-To"))
     date_hdr = str(msg.get("Date") or "").strip()
     x_unsent = str(msg.get("X-Unsent") or "").strip()
+    x_bo_account = str(msg.get("X-BackOffice-Account") or "").strip()
+    x_bo_account_type = str(msg.get("X-BackOffice-Account-Type") or "").strip().lower()
 
     plain_parts: List[str] = []
     html_parts: List[str] = []
@@ -355,6 +357,8 @@ def _parse_eml_full(eml_path: Path) -> Dict[str, Any]:
         "reply_to": reply_to,
         "date": date_hdr,
         "x_unsent": x_unsent,
+        "x_bo_account": x_bo_account,
+        "x_bo_account_type": x_bo_account_type,
         "attachments": attachments,
     }
 
@@ -662,6 +666,9 @@ def _write_updated_eml(
     body_text_val: Optional[str] = None,
     extra_attachments: Optional[List[Path]] = None,
     default_from: str = "",
+    from_val: Optional[str] = None,
+    account_alias: Optional[str] = None,
+    account_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Aggiorna un file `.eml` preservando `X-Unsent: 1`, intestazioni di threading
@@ -671,7 +678,9 @@ def _write_updated_eml(
     if eml_path.is_file():
         existing = _parse_eml_full(eml_path)
 
-    final_from = existing.get("from_raw") or default_from
+    final_from = (from_val if from_val is not None else (existing.get("from_raw") or default_from)).strip()
+    final_acc_alias = (account_alias if account_alias is not None else (existing.get("x_bo_account") or "")).strip()
+    final_acc_type = (account_type if account_type is not None else (existing.get("x_bo_account_type") or "")).strip().lower()
     final_to = (to_val if to_val is not None else existing.get("to_raw") or "").strip()
     final_cc = (cc_val if cc_val is not None else existing.get("cc") or "").strip()
     final_subject = (subject_val if subject_val is not None else existing.get("subject") or "").strip()
@@ -681,6 +690,10 @@ def _write_updated_eml(
 
     msg = EmailMessage()
     msg["X-Unsent"] = "1"
+    if final_acc_alias:
+        msg["X-BackOffice-Account"] = final_acc_alias
+    if final_acc_type:
+        msg["X-BackOffice-Account-Type"] = final_acc_type
     if final_from:
         msg["From"] = final_from
     if final_to:
@@ -791,6 +804,136 @@ def _translate_triggers(raw_triggers: Any) -> List[Dict[str, str]]:
 
 
 # ------------------------------------------------------------------------------
+# Risoluzione Caselle Email & PEC Disponibili (Solo Metadati Sicuri)
+# ------------------------------------------------------------------------------
+_PEC_DOMAIN_HINTS = (
+    "pec.it",
+    "legalmail.it",
+    "arubapec.it",
+    "postecert.it",
+    "sicurezzapostale.it",
+    "namirial.it",
+    "telecompost.it",
+    "infocert.it",
+)
+
+
+def _is_pec_recipient_hint(email_addr: str) -> bool:
+    low = (email_addr or "").strip().lower()
+    if not low or "@" not in low:
+        return False
+    if "@pec." in low or ".pec." in low or "@cert." in low or ".cert." in low:
+        return True
+    dom = low.rsplit("@", 1)[-1]
+    return any(dom == h or dom.endswith("." + h) for h in _PEC_DOMAIN_HINTS)
+
+
+def _load_available_email_accounts(user_root: Path) -> List[Dict[str, Any]]:
+    """Carica metadati non sensibili di tutte le caselle attive da profilo_azienda.json."""
+    profile_path = workspace_paths.get_profilo_azienda_json(user_root=user_root)
+    if not profile_path.is_file():
+        return []
+    try:
+        data = json.loads(profile_path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    canali = data.get("canali_comunicazione") if isinstance(data, dict) else None
+    raw_list = canali.get("email_accounts") if isinstance(canali, dict) else None
+    if not isinstance(raw_list, list):
+        return []
+
+    out: List[Dict[str, Any]] = []
+    for entry in raw_list:
+        if not isinstance(entry, dict):
+            continue
+        stato = str(entry.get("stato") or "CONFIGURATO").strip().upper()
+        if stato == "DISABILITATO":
+            continue
+        alias = str(entry.get("alias") or "").strip()
+        email_addr = str(entry.get("email") or "").strip()
+        if not alias or not email_addr:
+            continue
+        tipo_raw = str(entry.get("tipo") or ("pec" if entry.get("is_pec") else "standard")).strip().lower()
+        tipo = "pec" if tipo_raw == "pec" else "standard"
+        out.append({
+            "alias": alias,
+            "email": email_addr,
+            "display_name": str(entry.get("display_name") or "").strip(),
+            "tipo": tipo,
+            "is_default": bool(entry.get("is_default", False)),
+            "is_default_pec": bool(entry.get("is_default_pec", False)),
+        })
+
+    out.sort(
+        key=lambda a: (
+            1 if a["tipo"] == "pec" else 0,
+            0 if (a["is_default_pec"] if a["tipo"] == "pec" else a["is_default"]) else 1,
+            a["alias"].lower(),
+        )
+    )
+    return out
+
+
+def _pick_default_pec_account(accounts: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    pecs = [a for a in accounts if a.get("tipo") == "pec"]
+    if not pecs:
+        return None
+    for a in pecs:
+        if a.get("is_default_pec"):
+            return a
+    for a in pecs:
+        if a.get("is_default"):
+            return a
+    return pecs[0]
+
+
+def _pick_default_standard_account(accounts: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    stds = [a for a in accounts if a.get("tipo") != "pec"]
+    if stds:
+        for a in stds:
+            if a.get("is_default"):
+                return a
+        return stds[0]
+    for a in accounts:
+        if a.get("is_default"):
+            return a
+    return accounts[0] if accounts else None
+
+
+def _resolve_draft_sender_account(
+    parsed_eml: Dict[str, Any],
+    accounts: List[Dict[str, Any]],
+    draft_kind: str = "email",
+) -> Tuple[Optional[str], Optional[str], bool]:
+    """Risolve `(alias, email, is_pec)` della casella mittente di una bozza."""
+    x_acc = str(parsed_eml.get("x_bo_account") or "").strip()
+    x_type = str(parsed_eml.get("x_bo_account_type") or "").strip().lower()
+    from_raw = str(parsed_eml.get("from_raw") or "").strip()
+    _, from_email = _extract_email_address(from_raw)
+    from_email_low = (from_email or "").strip().lower()
+    rec_email = str(parsed_eml.get("recipient_email") or "").strip()
+
+    chosen: Optional[Dict[str, Any]] = None
+    if x_acc and accounts:
+        chosen = next((a for a in accounts if a["alias"].lower() == x_acc.lower()), None)
+    if chosen is None and from_email_low and accounts:
+        chosen = next((a for a in accounts if a["email"].lower() == from_email_low), None)
+
+    wants_pec = (
+        draft_kind == "pec"
+        or x_type == "pec"
+        or (chosen is not None and chosen.get("tipo") == "pec")
+        or _is_pec_recipient_hint(rec_email)
+    )
+    if chosen is None and accounts:
+        chosen = _pick_default_pec_account(accounts) if wants_pec else _pick_default_standard_account(accounts)
+
+    if chosen is not None:
+        return chosen["alias"], chosen["email"], (chosen["tipo"] == "pec")
+    return (x_acc or None), (from_email or None), (x_type == "pec" or draft_kind == "pec")
+
+
+# ------------------------------------------------------------------------------
 # Lettura Bozze (Preventivi SQLite + runtime/bozze_email/*.eml deduplicati)
 # ------------------------------------------------------------------------------
 def _load_preventivi_rows(user_root: Path) -> Tuple[List[Dict[str, Any]], set]:
@@ -829,7 +972,11 @@ def _load_preventivi_rows(user_root: Path) -> Tuple[List[Dict[str, Any]], set]:
     return rows_out, registered_eml_paths
 
 
-def _build_draft_from_preventivo(row: Dict[str, Any], include_detail: bool) -> Dict[str, Any]:
+def _build_draft_from_preventivo(
+    row: Dict[str, Any],
+    include_detail: bool,
+    available_accounts: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     numero = str(row.get("numero") or "").strip()
     revisione = int(row.get("revisione") or 0)
     status = str(row.get("stato") or "BOZZA").strip().upper()
@@ -920,9 +1067,15 @@ def _build_draft_from_preventivo(row: Dict[str, Any], include_detail: bool) -> D
     title_parts = [p for p in (f"{numero}{rev_tag}", recipient_name) if p]
     title = " — ".join(title_parts) if title_parts else (subject or numero)
 
+    sender_alias, sender_email, sender_is_pec = _resolve_draft_sender_account(
+        parsed_eml, available_accounts or [], draft_kind="preventivo"
+    )
     item: Dict[str, Any] = {
         "id": f"prev:{numero}",
         "kind": "preventivo",
+        "isPec": bool(sender_is_pec),
+        "account": sender_alias or "",
+        "fromEmail": sender_email or "",
         "numero": numero,
         "revisione": revisione,
         "status": status,
@@ -959,6 +1112,7 @@ def _build_draft_from_eml(
     eml_path: Path,
     include_detail: bool,
     archived: bool = False,
+    available_accounts: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     try:
         parsed = _parse_eml_full(eml_path)
@@ -979,13 +1133,19 @@ def _build_draft_from_eml(
         for att in (parsed.get("attachments") or [])
     ]
 
+    sender_alias, sender_email, sender_is_pec = _resolve_draft_sender_account(
+        parsed, available_accounts or [], draft_kind="email"
+    )
     item: Dict[str, Any] = {
         "id": f"arch_eml:{eml_path.name}" if archived else f"eml:{eml_path.name}",
-        "kind": "email",
+        "kind": "pec" if sender_is_pec else "email",
+        "isPec": bool(sender_is_pec),
+        "account": sender_alias or "",
+        "fromEmail": sender_email or "",
         "numero": None,
         "revisione": None,
         "status": "ARCHIVIATO" if archived else "BOZZA_EMAIL",
-        "statusLabel": "Archiviata" if archived else "Bozza email",
+        "statusLabel": "Archiviata" if archived else ("Bozza PEC" if sender_is_pec else "Bozza email"),
         "title": subject or eml_path.name,
         "recipientName": rec_name,
         "recipientEmail": rec_email,
@@ -1020,6 +1180,7 @@ def load_archived_drafts(user_root: Path, include_detail: bool = False) -> List[
     - Preventivi con `stato == "ANNULLATO"` da `preventivi.sqlite`
     - File `.eml` top-level dentro `<bozze_dir>/_archivio/` (deduplicati rispetto ai preventivi archiviati).
     """
+    available_accounts = _load_available_email_accounts(user_root)
     bozze_dir = workspace_paths.get_bozze_dir(user_root=user_root)
     archive_dir = bozze_dir / "_archivio"
 
@@ -1044,7 +1205,9 @@ def load_archived_drafts(user_root: Path, include_detail: bool = False) -> List[
                 if cand_arch.is_file() and not cand_arch.is_symlink():
                     row_copy["eml_draft_path"] = str(cand_arch.resolve())
                     linked_path_keys.add(_norm_path_key(str(cand_arch)))
-        built_prev = _build_draft_from_preventivo(row_copy, include_detail=include_detail)
+        built_prev = _build_draft_from_preventivo(
+            row_copy, include_detail=include_detail, available_accounts=available_accounts
+        )
         built_prev["status"] = "ANNULLATO"
         built_prev["statusLabel"] = "Archiviata"
         built_prev["isArchived"] = True
@@ -1068,7 +1231,9 @@ def load_archived_drafts(user_root: Path, include_detail: bool = False) -> List[
             pkey = _norm_path_key(str(eml_p))
             if pkey in linked_path_keys or eml_p.name.lower() in linked_basenames:
                 continue
-            built = _build_draft_from_eml(eml_p, include_detail=include_detail, archived=True)
+            built = _build_draft_from_eml(
+                eml_p, include_detail=include_detail, archived=True, available_accounts=available_accounts
+            )
             if built is not None:
                 archived_drafts.append(built)
 
@@ -1077,6 +1242,7 @@ def load_archived_drafts(user_root: Path, include_detail: bool = False) -> List[
 
 
 def load_all_drafts(user_root: Path, include_detail: bool = False) -> Tuple[List[Dict[str, Any]], set]:
+    available_accounts = _load_available_email_accounts(user_root)
     prev_rows, registered_eml_paths = _load_preventivi_rows(user_root)
     linked_path_keys = set(registered_eml_paths)
     linked_basenames = set()
@@ -1087,7 +1253,9 @@ def load_all_drafts(user_root: Path, include_detail: bool = False) -> Tuple[List
         if eml_s:
             linked_path_keys.add(_norm_path_key(eml_s))
             linked_basenames.add(Path(eml_s).name.lower())
-        drafts.append(_build_draft_from_preventivo(row, include_detail=include_detail))
+        drafts.append(
+            _build_draft_from_preventivo(row, include_detail=include_detail, available_accounts=available_accounts)
+        )
 
     bozze_dir = workspace_paths.get_bozze_dir(user_root=user_root)
     if bozze_dir.is_dir():
@@ -1103,7 +1271,7 @@ def load_all_drafts(user_root: Path, include_detail: bool = False) -> Tuple[List
             pkey = _norm_path_key(str(eml_p))
             if pkey in linked_path_keys or eml_p.name.lower() in linked_basenames:
                 continue
-            built = _build_draft_from_eml(eml_p, include_detail=include_detail)
+            built = _build_draft_from_eml(eml_p, include_detail=include_detail, available_accounts=available_accounts)
             if built is not None:
                 drafts.append(built)
 
@@ -1188,7 +1356,9 @@ def find_draft_detail(
         # Fallback read-only se path punta a un .eml reale dentro <USER_ROOT>
         cand = Path(str(eml_path)).expanduser()
         if cand.is_file() and cand.suffix.lower() == ".eml" and _is_under_dir(cand, user_root):
-            return _build_draft_from_eml(cand, include_detail=True)
+            return _build_draft_from_eml(
+                cand, include_detail=True, available_accounts=_load_available_email_accounts(user_root)
+            )
 
     # Nessun selettore esplicito -> selezione automatica per bo_draft_card
     if not target_id and not target_num and not target_eml_key:
@@ -1300,10 +1470,12 @@ def load_notifications(
             )
             snippet = _truncate(_clean_zero_tech(raw_snippet), MAX_SNIPPET_CHARS)
 
+            acc_alias_n = str(d.get("account") or "").strip()
             item = {
                 "id": int(d["id"]),
                 "source": source,
                 "sourceLabel": _map_source_label(source),
+                "account": acc_alias_n,
                 "title": title,
                 "sender": sender,
                 "snippet": snippet,
@@ -1437,6 +1609,7 @@ def action_draft_card(args: Dict[str, Any], user_root: Path) -> Dict[str, Any]:
     kind = str(args.get("kind") or "auto").strip().lower()
     draft_id = str(args.get("id") or "").strip() or None
     path_arg = str(args.get("path") or "").strip() or None
+    available_accounts = _load_available_email_accounts(user_root)
 
     detail = find_draft_detail(
         user_root=user_root,
@@ -1449,12 +1622,14 @@ def action_draft_card(args: Dict[str, Any], user_root: Path) -> Dict[str, Any]:
             "ok": True,
             "viewMode": "inline_card",
             "draft": None,
+            "availableAccounts": available_accounts,
             "emptyReason": "Nessuna bozza pronta trovata al momento.",
         }
     return {
         "ok": True,
         "viewMode": "inline_card",
         "draft": detail,
+        "availableAccounts": available_accounts,
     }
 
 
@@ -1490,6 +1665,7 @@ def action_open_desk(args: Dict[str, Any], user_root: Path) -> Dict[str, Any]:
         "viewMode": "desk",
         "tab": tab,
         "selected_id": selected_id,
+        "availableAccounts": _load_available_email_accounts(user_root),
         "counts": {
             "drafts": active_drafts_count,
             "unreadNotifications": unread_notif,
@@ -1543,6 +1719,7 @@ def action_load_desk(args: Dict[str, Any], user_root: Path) -> Dict[str, Any]:
 
     result: Dict[str, Any] = {
         "ok": True,
+        "availableAccounts": _load_available_email_accounts(user_root),
         "counts": {
             "drafts": active_drafts_count,
             "unreadNotifications": unread_notif,
@@ -1601,6 +1778,7 @@ def action_save_draft(args: Dict[str, Any], user_root: Path) -> Dict[str, Any]:
     cc_arg = args.get("cc") if "cc" in args else None
     subject_arg = args.get("subject") if "subject" in args else None
     body_text_arg = args.get("body_text") if "body_text" in args else None
+    account_arg = str(args.get("account") or "").strip() or None
     cond_pag_arg = args.get("condizioni_pagamento") if "condizioni_pagamento" in args else None
     validita_arg = args.get("validita_fino") if "validita_fino" in args else None
     note_doc_arg = args.get("note_documento") if "note_documento" in args else None
@@ -1756,6 +1934,20 @@ def action_save_draft(args: Dict[str, Any], user_root: Path) -> Dict[str, Any]:
         allowed, reason = _validate_eml_write_path(target_eml, user_root, registered_eml_paths)
         if not allowed:
             return {"ok": False, "error": reason}
+        from_val_arg: Optional[str] = None
+        acc_alias_arg: Optional[str] = None
+        acc_type_arg: Optional[str] = None
+        if account_arg:
+            avail_accs = _load_available_email_accounts(user_root)
+            matched_acc = next((a for a in avail_accs if a["alias"].lower() == account_arg.lower()), None)
+            if matched_acc is not None:
+                acc_alias_arg = matched_acc["alias"]
+                acc_type_arg = matched_acc["tipo"]
+                from_val_arg = (
+                    email.utils.formataddr((matched_acc["display_name"], matched_acc["email"]))
+                    if matched_acc.get("display_name")
+                    else matched_acc["email"]
+                )
         _write_updated_eml(
             eml_path=target_eml,
             to_val=desired_to if (to_arg is not None or quote_updated) else None,
@@ -1763,6 +1955,9 @@ def action_save_draft(args: Dict[str, Any], user_root: Path) -> Dict[str, Any]:
             subject_val=desired_subject if (subject_arg is not None or quote_updated) else None,
             body_text_val=desired_body if (body_text_arg is not None or quote_updated) else None,
             extra_attachments=[fresh_pdf_path] if fresh_pdf_path else None,
+            from_val=from_val_arg,
+            account_alias=acc_alias_arg,
+            account_type=acc_type_arg,
         )
 
     updated_detail = find_draft_detail(
@@ -2043,6 +2238,21 @@ def action_send_confirmed(args: Dict[str, Any], user_root: Path) -> Dict[str, An
     if not send_body:
         send_body = "(Nessun testo)"
 
+    avail_accounts_send = _load_available_email_accounts(user_root)
+    resolved_send_alias: Optional[str] = None
+    resolved_send_email: Optional[str] = None
+    resolved_send_is_pec = False
+    if account:
+        m_acc = next((a for a in avail_accounts_send if a["alias"].lower() == account.lower()), None)
+        resolved_send_alias = m_acc["alias"] if m_acc else account
+        resolved_send_email = m_acc["email"] if m_acc else None
+        resolved_send_is_pec = bool(m_acc and m_acc["tipo"] == "pec")
+    else:
+        resolved_send_alias, resolved_send_email, resolved_send_is_pec = _resolve_draft_sender_account(
+            parsed, avail_accounts_send, draft_kind=(kind or str(current.get("kind") or "email"))
+        )
+    account = resolved_send_alias
+
     tmp_att_dir = Path(tempfile.mkdtemp(prefix="bo_send_att_"))
     try:
         att_paths = _extract_eml_attachments_to_dir(parsed, tmp_att_dir)
@@ -2113,19 +2323,23 @@ def action_send_confirmed(args: Dict[str, Any], user_root: Path) -> Dict[str, An
         numero=eff_numero,
         eml_path=eff_eml_str,
     )
+    send_label = "PEC" if resolved_send_is_pec else "Email"
+    from_suffix = f" da {resolved_send_email}" if (len(avail_accounts_send) > 1 and resolved_send_email) else ""
     return {
         "ok": True,
         "sent": True,
         "numero": eff_numero,
+        "account": account,
+        "fromEmail": resolved_send_email,
         "to": send_to,
         "subject": actual_subject,
         "sentSaved": bool(res_s.get("sent_saved")) if isinstance(res_s, dict) else False,
         "markSent": mark_sent_res,
         "detail": updated_detail,
         "message": (
-            f"Email inviata a {send_to} e preventivo {eff_numero} aggiornato come inviato."
+            f"{send_label} inviata a {send_to}{from_suffix} e preventivo {eff_numero} aggiornato come inviato."
             if eff_numero
-            else f"Email inviata correttamente a {send_to}."
+            else f"{send_label} inviata correttamente a {send_to}{from_suffix}."
         ),
     }
 

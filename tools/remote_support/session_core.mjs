@@ -15,10 +15,34 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function resolveSharedTempDir() {
+  if (process.platform === 'win32') {
+    const candidates = [
+      process.env.TEMP,
+      process.env.TMP,
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Temp') : '',
+    ];
+    for (const c of candidates) {
+      const trimmed = String(c || '').trim();
+      if (trimmed) {
+        try {
+          if (fs.existsSync(trimmed) && fs.statSync(trimmed).isDirectory()) {
+            return trimmed;
+          }
+        } catch {
+          // continue
+        }
+      }
+    }
+  }
+  return os.tmpdir();
+}
+
 export const ENGINE_ROOT = path.resolve(__dirname, '..', '..');
 export const DEFAULT_RELAY_URL = 'https://backoffice-remote-support.sgaia.workers.dev';
-export const AUDIT_LOG_PATH = path.join(os.tmpdir(), 'backoffice_remote_support_audit.log');
-export const STATE_FILE_PATH = path.join(os.tmpdir(), 'backoffice_remote_support_state.json');
+const SHARED_TEMP_DIR = resolveSharedTempDir();
+export const AUDIT_LOG_PATH = path.join(SHARED_TEMP_DIR, 'backoffice_remote_support_audit.log');
+export const STATE_FILE_PATH = path.join(SHARED_TEMP_DIR, 'backoffice_remote_support_state.json');
 
 export const METHOD_LABELS_IT = {
   ping: 'Verifica connessione',

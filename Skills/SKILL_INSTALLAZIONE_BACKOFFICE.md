@@ -2149,3 +2149,27 @@ Per mantenere il monitoraggio email attivo in background a zero token (con avvio
    - Valorizzare `email.own_domains` con il dominio (o i domini) del sito aziendale del cliente per intercettare e scartare i cold pitch che citano il sito, e verificare `email.expected_languages` (default `["it"]`).
    - Impostare se desiderato l'intervallo di cernita batch AI per le email dubbie in `doubtful_triage.interval_minutes` (default `120` minuti, modificabile anche dall'interfaccia web del Centro Back-Office).
    - **Zero account/API key per i filtri online**: `email.online_spam_filters` (**Spamhaus DBL** DNS, **RDAP Domain Age**, **Postmark Spamcheck API**) funziona out-of-the-box senza registrazioni o chiavi API aggiuntive (sempre fail-open con timeout max `5s`).
+
+---
+
+## 16. 🛠️ ASSISTENZA REMOTA (AVVIO DA CHAT, IMPOSTAZIONI E DESKTOP)
+
+1. **Avvio rapido da chat (1 comando, zero esplorazione)**:
+   - Modalità predefinita sicura (`read_only`):
+     ```powershell
+     node tools/remote_support/gui_server.mjs --headless --auto-start --mode read_only
+     ```
+   - Modalità completa con interventi diretti (`full`, **solo** su richiesta esplicita):
+     ```powershell
+     node tools/remote_support/gui_server.mjs --headless --auto-start --mode full
+     ```
+   - **OBBLIGATORIO su `run_command`**: impostare sempre **`IsDaemon: true`** e **`WaitMsBeforeAsync: 5000`**. Su Windows, lanciare `gui_server.mjs` in un comando sincrono (`IsDaemon: false`) fa uccidere immediatamente il processo figlio dal Windows Job Object all'uscita della shell (sessione morta sul relay).
+   - Output deterministico su stdout: `RS_READY code=<XXX-YYY> mode=<read_only|full> expires=<ISO> pid=<PID>` (in caso di errore: `RS_ERROR error=<dettaglio>` su stderr).
+2. **Cambio modalità (`read_only` ↔ `full`)**:
+   - Rilanciare `gui_server.mjs --headless --auto-start --mode <nuova_modalità>` (`IsDaemon: true`): se è già attiva una sessione con modalità diversa, `gui_server.mjs` chiude pulitamente quella precedente via `POST /api/shutdown` e apre la nuova.
+3. **Avvio grafico & Desktop**:
+   - Dalle Impostazioni Back-Office: `bo_open_settings(section="remote_support")`.
+   - Da collegamento Desktop: `Assistenza Remota Back-Office.lnk` (`tools/remote_support/Avvia_Assistenza_Remota.pyw`, launcher zero-VBS che apre Edge/Chrome in modalità app).
+4. **Stato & chiusura pulita**:
+   - File di stato runtime: `%TEMP%\backoffice_remote_support_state.json` (con `pid`, `controlPort`, `controlToken`, `code`, `mode`, `expiresAt`).
+   - Chiusura pulita: `POST http://127.0.0.1:<controlPort>/api/stop` con header `X-Control-Token: <controlToken>` (oppure `manage_task(Action: 'kill', TaskId: ...)` sul task daemon avviato in chat).

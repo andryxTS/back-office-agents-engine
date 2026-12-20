@@ -92,6 +92,38 @@ def _resolve_real_python() -> Optional[str]:
     return _first_existing(cands)
 
 
+def _find_windowsapps_python_stubs() -> List[Path]:
+    if sys.platform != "win32":
+        return []
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if not local_app:
+        return []
+    wa_dir = Path(local_app) / "Microsoft" / "WindowsApps"
+    stubs: List[Path] = []
+    for name in ("python.exe", "python3.exe"):
+        cand = wa_dir / name
+        try:
+            st = os.lstat(cand)
+            if st.st_size == 0:
+                stubs.append(cand)
+        except OSError:
+            pass
+    return stubs
+
+
+def _get_user_env_var(name: str) -> str:
+    if sys.platform != "win32":
+        return ""
+    try:
+        import winreg  # type: ignore
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment", 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, name)
+            return str(val or "").strip()
+    except OSError:
+        return ""
+
+
 def _resolve_node_npm() -> Tuple[Optional[str], Optional[str]]:
     prog_files = Path(os.environ.get("ProgramFiles", ""))
     local_app = Path(os.environ.get("LOCALAPPDATA", ""))
@@ -163,6 +195,38 @@ def _resolve_real_pythonw() -> Optional[str]:
         cands.append(local_app / "Programs" / "Python" / ver / "pythonw.exe")
         cands.append(prog_files / ver / "pythonw.exe")
     return _first_existing(cands)
+
+
+def _find_windowsapps_python_stubs() -> List[Path]:
+    if sys.platform != "win32":
+        return []
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if not local_app:
+        return []
+    wa_dir = Path(local_app) / "Microsoft" / "WindowsApps"
+    stubs: List[Path] = []
+    for name in ("python.exe", "python3.exe"):
+        cand = wa_dir / name
+        try:
+            st = os.lstat(cand)
+            if st.st_size == 0:
+                stubs.append(cand)
+        except OSError:
+            pass
+    return stubs
+
+
+def _get_user_env_var(name: str) -> str:
+    if sys.platform != "win32":
+        return ""
+    try:
+        import winreg  # type: ignore
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment", 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, name)
+            return str(val or "").strip()
+    except OSError:
+        return ""
 
 
 def _check_word_server_task() -> bool:
@@ -301,6 +365,8 @@ def _check_google_oauth() -> Dict[str, Any]:
 def _check_vault_channels(skip_live_probe: bool = False) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "telegram_bot_configured": False,
+        "telegram_whitelist_count": 0,
+        "telegram_whitelist_missing": False,
         "mail_bridge_configured": False,
         "mail_bridge_url": "",
         "mail_bridge_live_ok": False,
@@ -325,6 +391,23 @@ def _check_vault_channels(skip_live_probe: bool = False) -> Dict[str, Any]:
             out["mail_bridge_configured"] = bridge_ok
             out["mail_bridge_url"] = b_url
             out["presence_bridge_missing"] = bool(tg_ok and not bridge_ok)
+
+            try:
+                from tools import workspace_paths as wp  # type: ignore
+
+                tu_path = wp.get_user_config_dir() / "telegram_users.json"
+                if tu_path.is_file():
+                    tu_data = json.loads(tu_path.read_text(encoding="utf-8"))
+                    allowed = tu_data.get("allowed") if isinstance(tu_data, dict) else []
+                    wl_count = sum(
+                        1
+                        for u in (allowed or [])
+                        if isinstance(u, dict) and str(u.get("id") or "").strip()
+                    )
+                    out["telegram_whitelist_count"] = wl_count
+            except Exception:
+                pass
+            out["telegram_whitelist_missing"] = bool(tg_ok and out["telegram_whitelist_count"] == 0)
 
             if bridge_ok and not skip_live_probe:
                 try:
@@ -427,6 +510,9 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
     word_task_ok = _check_word_server_task()
     autoupdate_task_ok = _check_scheduled_task("AntigravityEngineAutoUpdate")
     sidecar_online = _check_sidecar_3016()
+    py_stubs = _find_windowsapps_python_stubs() if sys.platform == "win32" else []
+    python_alias_clean = len(py_stubs) == 0
+    backoffice_python_env = bool(_get_user_env_var("BACKOFFICE_PYTHON")) if sys.platform == "win32" else True
 
     missing_steps: List[str] = []
     if not git_exe:
@@ -469,12 +555,19 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
         missing_steps.append("context_menu")
     if engine_branch and engine_branch != "main" and not autoupdate_task_ok:
         missing_steps.append("engine_autoupdate_task")
+    if sys.platform == "win32" and py_exe and (not python_alias_clean or not backoffice_python_env):
+        missing_steps.append("python_env_hardening")
 
+    channels_info = _check_vault_channels()
     recommended_commands: List[str] = []
     if missing_steps:
         slug_part = f" --slug {slug}" if slug else ""
         recommended_commands.append(
             f'python "Procedure/_sistema/SYS-008-completamento-installazione-pc/verify_and_complete_setup.py" repair{slug_part} --json'
+        )
+    if channels_info.get("telegram_whitelist_missing"):
+        recommended_commands.append(
+            'python tools/telegram_users_manager.py auto-add-from-bot --json'
         )
 
     return {
@@ -515,11 +608,13 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
                 "win11_context_menu": win11_ctx_ok,
                 "sendto_shortcut": sendto_ok,
                 "context_menu_ok": context_menu_ok,
+                "python_alias_clean": python_alias_clean,
+                "backoffice_python_env": backoffice_python_env,
             },
             "health": {
                 "sidecar_3016_online": sidecar_online,
             },
-            "channels": _check_vault_channels(),
+            "channels": channels_info,
             "google_oauth": _check_google_oauth(),
         },
         "recommended_commands": recommended_commands,
@@ -631,6 +726,46 @@ def run_repair(base_dir: Path, slug: Optional[str], dry_run: bool) -> Dict[str, 
                 actions.append({"action": "sync_suite_plugins", "dry_run": False, "ok": False, "error": str(exc)})
 
     if sys.platform == "win32":
+        if "python_env_hardening" in missing:
+            if dry_run:
+                actions.append(
+                    {
+                        "action": "python_env_hardening",
+                        "dry_run": True,
+                        "ok": True,
+                        "stubs_found": [str(p) for p in _find_windowsapps_python_stubs()],
+                        "target_python": py,
+                    }
+                )
+            else:
+                removed_stubs: List[str] = []
+                for stub in _find_windowsapps_python_stubs():
+                    try:
+                        stub.unlink()
+                        removed_stubs.append(str(stub))
+                    except OSError:
+                        _run_cmd(["cmd.exe", "/c", "del", "/f", "/q", str(stub)], timeout=10)
+                        if not stub.exists():
+                            removed_stubs.append(str(stub))
+                py_esc = str(py).replace("'", "''")
+                rc_env, out_env, err_env = _run_ps(
+                    f"[Environment]::SetEnvironmentVariable('BACKOFFICE_PYTHON', '{py_esc}', 'User')",
+                    timeout=15,
+                )
+                ok_env = rc_env == 0
+                if not ok_env:
+                    all_ok = False
+                actions.append(
+                    {
+                        "action": "python_env_hardening",
+                        "dry_run": False,
+                        "ok": ok_env and len(_find_windowsapps_python_stubs()) == 0,
+                        "removed_stubs": removed_stubs,
+                        "backoffice_python": py,
+                        "stderr": err_env[:300],
+                    }
+                )
+
         if "word_server_task" in missing or "sidecar_3016_offline" in missing:
             pyw_path = ENGINE_ROOT / "docx_preview_sidecar" / "launch_hidden.pyw"
             runner_exe = _resolve_real_pythonw() or _resolve_real_python() or sys.executable

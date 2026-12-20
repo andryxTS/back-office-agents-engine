@@ -140,6 +140,7 @@ DEFAULT_WATCHER_RULES: Dict[str, Any] = {
     },
     "email": {
         "account": None,
+        "accounts": [],
         "folder": "INBOX",
         "max_fetch_per_poll": 25,
         "check_imap_in_reply_to": True,
@@ -720,12 +721,21 @@ def _match_rule_scored(signal: RawSignal, rule: Dict[str, Any]) -> Tuple[bool, L
     if _is_rule_expired(rule):
         return False, [], 0, 0
     rule_source = str(rule.get("source") or "email").lower()
-    if rule_source not in ("*", "any", signal.source.lower()):
-        return False, [], 0, 0
+    sig_source = str(signal.source or "").lower()
+    if rule_source not in ("*", "any", sig_source):
+        if not (rule_source == "email" and sig_source == "pec"):
+            return False, [], 0, 0
 
     cond = rule.get("match") or {}
     if not cond:
         return False, [], 0, 0
+
+    match_accounts = [str(a).strip().lower() for a in (cond.get("accounts") or []) if str(a).strip()]
+    if match_accounts:
+        sig_acc = str(signal.account or "").strip().lower()
+        sig_acc_email = str((signal.metadata or {}).get("account_email") or "").strip().lower()
+        if sig_acc not in match_accounts and sig_acc_email not in match_accounts:
+            return False, [], 0, 0
 
     sender_low = (signal.sender or "").lower()
     sender_blob = f"{(signal.sender_name or '').lower()} {sender_low}".strip()
@@ -1020,6 +1030,71 @@ def evaluate_signal(signal: RawSignal, rules_cfg: Dict[str, Any]) -> Dict[str, A
             "notification_title": notif_title,
             "reasons": [f"proactive:{src_low}"],
             "prompt": prompt,
+        }
+
+    if src_low == "pec":
+        if signal.already_handled_imap:
+            return {
+                "category": "pec",
+                "decision": "discard",
+                "action": "discard",
+                "rule_id": "pec_already_handled",
+                "rule_name": "PEC già gestita",
+                "reasons": ["already_handled_imap"],
+                "prompt": "",
+            }
+        pec_info = (signal.metadata or {}).get("pec_info") if isinstance(signal.metadata, dict) else {}
+        pec_info = pec_info if isinstance(pec_info, dict) else {}
+        pec_type = str(pec_info.get("pec_type") or "").strip().lower()
+
+        if pec_info.get("is_error") or pec_type in (
+            "errore-consegna",
+            "non-accettazione",
+            "rilevazione-virus",
+            "preavviso-errore-consegna",
+        ):
+            return {
+                "category": "pec",
+                "decision": "matched",
+                "action": "notify_only",
+                "priority": "alta",
+                "rule_id": "pec_errore_consegna",
+                "rule_name": "Errore consegna PEC",
+                "notification_title": f"Errore consegna PEC: {signal.subject or '(senza oggetto)'}",
+                "reasons": [f"pec_error:{pec_type or 'errore'}"],
+                "prompt": "",
+            }
+
+        if pec_type in ("accettazione", "avvenuta-consegna", "presa-in-carico"):
+            return {
+                "category": "pec",
+                "decision": "discard",
+                "action": "discard",
+                "rule_id": "pec_receipt_ok",
+                "rule_name": "Ricevuta PEC regolare",
+                "reasons": [f"pec_receipt:{pec_type}"],
+                "prompt": "",
+            }
+
+        pec_rules = list(rules_cfg.get("rules") or [])
+        best_pec = _select_best_matching_rule(signal, pec_rules, require_bypass_automated=False)
+        if best_pec is not None:
+            best_rule, best_reasons, _, _ = best_pec
+            res = _build_matched_result(signal, best_rule, best_reasons + ["pec_priority"])
+            res["category"] = "pec"
+            res.setdefault("priority", "alta")
+            return res
+
+        return {
+            "category": "pec",
+            "decision": "matched",
+            "action": "notify_only",
+            "priority": "alta",
+            "rule_id": "pec_ricevuta",
+            "rule_name": "Nuova PEC ricevuta",
+            "notification_title": f"PEC da {signal.sender_name or signal.sender}: {signal.subject or '(senza oggetto)'}",
+            "reasons": [f"pec_message:{pec_type or 'posta-certificata'}"],
+            "prompt": "",
         }
 
     email_cfg = rules_cfg.get("email") or {}

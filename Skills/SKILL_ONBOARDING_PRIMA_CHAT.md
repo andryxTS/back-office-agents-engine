@@ -16,7 +16,8 @@ Accompagnare l'utente in modo conversazionale (tono chiaro, zero gergo tecnico) 
 > 1. **Agisci tu di default su `ChromeBackOffice :9223`**: NON chiedere mai all'utente di eseguire a mano click, navigazioni, consensi OAuth, selezioni account o apertura di portali/console web. L'utente interviene **SOLO** per inserire password/credenziali, approvare 2FA/Passkey sullo smartphone o scansionare QR Code.
 > 2. **Gerarchia tecnica obbligatoria su `ChromeBackOffice :9223`**:
 >    - Avvia il profilo dedicato con `python tools/chrome_backoffice.py start` (usa `show` solo quando serve login/2FA/QR dell'utente).
->    - **Priorità 1 — MCP nativo `chrome-devtools-mcp`** (già configurato su `--browserUrl=http://127.0.0.1:9223` in `~/.gemini/config/mcp_config.json`): usa `list_pages`, `navigate_page`, `take_snapshot`, `click`, `fill`.
+>    - **SPA pesanti (Google Cloud Console, Cloudflare Dash)**: **NON** eseguire cicli manuali di decine di `navigate_page` / `evaluate_script` via MCP (il timeout default `10s` di `navigate_page` esplode su Angular/React SPA). Usa **sempre** gli script deterministici Playwright CDP `tools/gcp_oauth_bootstrap.cjs` e `infra/cloudflare_mail_bridge/provision_worker.py --cdp-auth --subdomain <nome>`. Se devi comunque usare `navigate_page` su SPA pesanti, passa **sempre** `timeout: 30000`.
+>    - **Priorità 1 — MCP nativo `chrome-devtools-mcp`** (già configurato su `--browserUrl=http://127.0.0.1:9223` in `~/.gemini/config/mcp_config.json`): usa `list_pages`, `navigate_page`, `take_snapshot`, `click`, `fill` per pagine leggere/ispezioni rapide.
 >    - **Priorità 2 (Fallback se l'MCP non è ancora carico nella sessione) — Playwright CDP**: script Node rapido in `scratch/` con `chromium.connectOverCDP("http://127.0.0.1:9223")`.
 > 3. **VIETATO `computer-use` (`cu_*`)** per interagire con `ChromeBackOffice` (lento, invasivo, ruba focus) e **VIETATO** il browser harness `TypeName: "browser"`.
 > 4. **Checklist di Avanzamento Obbligatoria**: mantieni sempre visibile in 3-4 righe lo stato dei blocchi (`[x]`/`[ ]`: Ambiente, Profilo Aziendale, Cartelle/Drive, Google/Email, Extra, Verifica Finale) così da **non dimenticare mai** uno step iniziato a metà (es. `G:\` Google Drive Mirror).
@@ -65,13 +66,13 @@ La sincronizzazione locale tramite **Google Drive for Desktop** è fondamentale 
    - Verifica quali plugin ufficiali Google Workspace (`gmail`, `gcalendar`, `gdrive`, `gdocs`, `gsheets`) sono già installati/attivi. Per quelli mancanti, usa `search_marketplace` e mostra direttamente in chat le `<plugin-card>` (oppure guida l'utente in **Plugins → Marketplace** di Antigravity) così può attivarli con 1 clic e collegare il proprio account con *"Sign in with Google"*.
 2. **Progetto Google Cloud (GCP "In Produzione") — OBBLIGATORIO per Anteprime GDocs/GSheets (`:3016`) & Sensore Calendario Watcher**:
    - **Controllo preliminare**: leggi `checks.google_oauth.gcp_oauth_complete` dall'output `audit --json` di `SYS-008`. Se è già `true` (completato allo Step `5g-ter` dell'Installer GUI), **salta subito** questo blocco!
-   - Se `false`, esegui il **Playbook automatizzato Google Cloud & OAuth** ([`SKILL_INSTALLAZIONE_BACKOFFICE.md`](./SKILL_INSTALLAZIONE_BACKOFFICE.md), Fase 2) su **`ChromeBackOffice :9223`**:
-     1. Crea/seleziona il progetto `back-office-agents` e abilita le API (**Google Docs**, **Google Sheets**, **Google Drive**, **Google Slides**, **Google Calendar**).
-     2. Compila la schermata di consenso (**Branding**) e in **Audience** clicca **Pubblica app ("In produzione")** — passaggio cruciale perché rende i `refresh_token` **permanenti a vita** (zero scadenza a 7 giorni).
-     3. Crea il client OAuth Web App con redirect URI `http://localhost:8085/oauth/callback` e salva `client_secret.json` in **`%APPDATA%\backoffice\oauth\client_secret.json`**.
-     4. Esegui entrambi i flussi OAuth (su `ChromeBackOffice :9223`):
-        - `python -u auth_gdocs.py --timeout 180` → salva `token.json` con scope completi (`documents`, `spreadsheets`, `drive`, `presentations`) per le **anteprime live Google Docs & Google Sheets** dentro `:3016`.
-        - `python -u auth_gcalendar.py --timeout 180` → salva `calendar_token.json` per il **Sensore Calendario del Watcher** (DND riunioni in corso, Pre-Meeting Briefing su contesto locale, avvisi conflitti orari `>= 5 min`, task automatici da eventi `[AI]`/`#ai`).
+   - **Percorso rapido 1-step (RACCOMANDATO — ~90s invece di 15+ min)**: lancia lo script deterministico Playwright CDP su `ChromeBackOffice :9223`:
+     ```powershell
+     node tools/gcp_oauth_bootstrap.cjs --project-name "Back-Office Agents" --run-oauth --json
+     ```
+     - Se restituisce `"needs_user_action": "google_login"`, chiedi all'utente di accedere a Google nella finestra `ChromeBackOffice` appena mostrata, poi rilancia lo stesso comando.
+     - Lo script crea/riusa il progetto GCP, abilita le 5 API (Docs, Sheets, Drive, Slides, Calendar), pubblica l'app **"In produzione"** (token permanenti a vita), salva `client_secret.json` direttamente in `%APPDATA%\backoffice\oauth\client_secret.json` (zero dipendenza dalla cartella `Downloads`) e lancia `auth_gdocs.py` + `auth_gcalendar.py`.
+   - **Fallback manuale guidato** (solo se cambia la UI di Google Cloud Console): segui [`SKILL_INSTALLAZIONE_BACKOFFICE.md`](./SKILL_INSTALLAZIONE_BACKOFFICE.md), Fase 2 (usando `timeout: 30000` su `navigate_page`).
 3. **Per l'Email Watcher a 0 token su `@gmail.com`**: prosegui allo **Step 5** (App Password IMAP, senza scadenza).
 
 ---
@@ -81,7 +82,15 @@ L'Email Watcher a 0 token (`tools/watcher/sensors/email_sensor.py`) monitora in 
 
 ### A) Caselle Aziendali & PEC (Netsons, Aruba, Register, cPanel, Microsoft 365, PEC)
 1. Raccogli indirizzo, server IMAP/SMTP, porte e password/app-password.
-2. Registra i metadati con `quickboot_manager.py add-email-account` e salva la password nel Vault con `tools/credentials_manager.py set --section env --name EMAIL_PASS_<ALIAS> --value "<pass>" --sync-cache` (vedi [`SKILL_EMAIL_COWORKING.md`](./SKILL_EMAIL_COWORKING.md)).
+2. Comandi rapidi inline *(non serve aprire `SKILL_INSTALLAZIONE_BACKOFFICE.md`)*:
+   ```powershell
+   # Solo se config/secrets.key non esiste ancora:
+   python tools/credentials_manager.py init --generate-key --portable
+   # Registra account in profilo_azienda.json:
+   python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py add-email-account --alias <alias> --email <email> --imap-host <host> --imap-port 993 --imap-ssl true --smtp-host <host> --smtp-port 465 --smtp-ssl true --tipo <standard|pec>
+   # Salva password nel Vault cifrato:
+   python tools/credentials_manager.py set --section env --name EMAIL_PASS_<ALIAS_UPPER> --value "<pass>" --sync-cache
+   ```
 3. Verifica la connessione in **sola lettura** con `python email_tool.py doctor <alias> --transport direct`.
 
 ### B) Caselle `@gmail.com` per Email Watcher a 0 Token (App Password IMAP — Zero-GCP, Zero Scadenza)
@@ -110,19 +119,27 @@ L'Email Watcher a 0 token (`tools/watcher/sensors/email_sensor.py`) monitora in 
 
 ## Step 6 — Bot Telegram & Staffetta Remota (4 Automazioni) (Opzionale)
 > [!IMPORTANT]
-> **DIVIETO DI CHIUSURA PREMATURA**: NON marcare `[x] Bot Telegram` come completato dopo la sola verifica del token e l'aggiunta in whitelist! Senza il **listener remoto attivo tramite le 4 Automazioni della Staffetta** (e il backup GitHub / configurazione remota), il bot è solo registrato ma **non ascolterà né risponderà mai** ai messaggi. Segna `[x]` solo quando le 4 Automazioni sono state create (oppure se l'utente chiede esplicitamente di rimandarle, indicandolo come *"Bot collegato, Staffetta 4 Automazioni da attivare"*).
+> **DIVIETO DI CHIUSURA PREMATURA**: NON marcare `[x] Bot Telegram` come verde/completato se: (1) `config/telegram_users.json` ha **0 ID autorizzati** (`allowed_ids` vuoto — il bot ignorerebbe ogni messaggio!), oppure (2) non sono ancora state create le **4 Automazioni della Staffetta**. Segna `[x]` solo quando **sia** almeno 1 ID utente è in whitelist (sincronizzato su GitHub) **sia** le 4 Automazioni sono state create (oppure indica esplicitamente cosa resta pendente).
 
 Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/risposte a PC spento):
 1. **Controllo preliminare Vault**: esegui `python tools/telegram_inbox.py verify-bot --json` (legge automaticamente `TELEGRAM_BOT_TOKEN` anche dal Vault salvato allo Step 5j dell'Installer GUI). Se il bot risulta già verificato, **salta** la creazione su `@BotFather`.
-2. **Whitelist utente**: verifica se l'utente ha già premuto **Avvia** (`/start`) / inviato un messaggio al proprio bot e registralo in whitelist tramite `tools/telegram_users_manager.py add-user`.
+2. **Whitelist utente [OBBLIGATORIO — altrimenti il bot ignora i messaggi]**: controlla `python tools/telegram_users_manager.py status --json`. Se `allowed_ids` è vuoto, fai premere **Avvia** (`/start`) all'utente nella chat del bot e poi esegui:
+   ```powershell
+   python tools/telegram_users_manager.py auto-add-from-bot --json
+   ```
+   *(Fallback manuale se l'utente conosce il proprio ID: `python tools/telegram_users_manager.py add-user --nome "<Nome>" --id <ID_NUMERICO> --role titolare --json`.)* Se il repo utente ha già `origin` su GitHub, sincronizza subito con `python tools/user_repo_git.py sync`.
 2-bis. **Ponte Cloud & Presence Lease (`MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` + KV `BRIDGE_STATE_KV`) [OBBLIGATORIO con Telegram Remoto]**:
    - Verifica prima con un test live reale (NON basta controllare solo che le chiavi esistano nel Vault) se il Ponte è già attivo allo Step `5k` dell'Installer GUI **e** se il KV `BRIDGE_STATE_KV` è effettivamente collegato:
      ```powershell
      python -c "import email_tool, json; r=email_tool.bridge_presence_heartbeat(owner='local_pc', timeout=8); print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'error': r.get('error')}))"
      ```
      Il controllo è **VERDE SOLO** se restituisce sia `"ok": true` **sia** `"kv_configured": true`.
-   - Se manca oppure `ok: false` / `kv_configured: false` (es. Worker senza binding `BRIDGE_STATE_KV` o token non valido), **prima** di eseguire il push GitHub (Step 8), guida/automatizza su `ChromeBackOffice :9223` la creazione dell'account **Cloudflare gratuito del cliente** (`https://dash.cloudflare.com/sign-up` → **Continue with Google** con l'account Google del cliente, conferma email anche via plugin `gmail`, attivazione del sottodominio gratuito `*.workers.dev` su `https://dash.cloudflare.com/?to=/:account/workers/onboarding`), poi esegui `npx --yes wrangler login` (approvazione 1 clic nel browser) seguito da:
-     `python infra/cloudflare_mail_bridge/provision_worker.py --slug <slug> --auto-kv --logout-after` *(aggiungi opzionalmente `--allowed-hosts "imap.gmail.com,smtp.gmail.com,*.aruba.it,*.pec.it"` se vuoi restringere l'allowlist; omesso = tutti gli host pubblici sicuri anti-SSRF)*, e ripeti la verifica `bridge_presence_heartbeat` fino a ottenere `ok: true` e `kv_configured: true`.
+   - Se manca oppure `ok: false` / `kv_configured: false` (es. Worker senza binding `BRIDGE_STATE_KV` o token non valido), **prima** di eseguire il push GitHub (Step 8), assicurati che il cliente abbia creato/loggato l'account **Cloudflare gratuito** in `ChromeBackOffice :9223` (`https://dash.cloudflare.com/sign-up` → **Continue with Google**), poi esegui **un solo comando deterministico** (streaming OAuth + attivazione sottodominio `*.workers.dev` + KV + deploy + Vault):
+     ```powershell
+     python infra/cloudflare_mail_bridge/provision_worker.py --slug <slug> --subdomain <subdominio> --auto-kv --cdp-auth --logout-after
+     ```
+     *(Se il Worker segnala email non verificata, fai cliccare il link di conferma arrivato in Gmail. Aggiungi opzionalmente `--allowed-hosts "imap.gmail.com,smtp.gmail.com,*.aruba.it,*.pec.it"`.)*
+     Ripeti poi la verifica `bridge_presence_heartbeat` fino a ottenere `ok: true` e `kv_configured: true`.
    - **Sincronizzazione Vault su GitHub**: se il repository utente ha già `origin` su GitHub (`git -C "<USER_ROOT>" remote get-url origin`) ed era già stato pushato prima di questo step, esegui subito `python tools/user_repo_git.py sync` così `config/secrets.enc` aggiornato arriva subito anche alla VM remota.
      *(Senza `MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` + `BRIDGE_STATE_KV` nel Vault condiviso, il PC acceso non può inviare il Presence Heartbeat e la VM remota invierebbe notifiche duplicate su Telegram anche mentre l'utente è al PC.)*
 3. **Prerequisito Obbligatorio PRIMA del Remoto — Backup GitHub del repo utente (Step 8)**:
@@ -176,10 +193,13 @@ Se l'utente desidera leggere chat, trascrivere vocali o preparare bozze sicure s
 ---
 
 ## Step 8 — Backup Cloud GitHub Privato & Auto-Sync [OBBLIGATORIO — Prerequisito Antigravity Remote / Telegram]
+> [!WARNING]
+> **Anti-Bot GitHub (INTERVENTO MANUALE NEL BROWSER ABITUALE)**: **NON** automatizzare login, signup, verifica email o creazione repository su `github.com` tramite `chrome-devtools-mcp` o Playwright CDP. GitHub attiva blocchi anti-bot / verifiche account sui browser automatizzati. Fai completare login e creazione repo direttamente all'utente/manutentore nel suo **browser abituale**.
+
 0. **Controllo preliminare (già configurato allo Step 6 dell'Installer GUI?)**: verifica prima `git -C "<USER_ROOT>" remote get-url origin` e la presenza dello Scheduled Task `AntigravityUserGitAutoSync`. Se entrambi risultano già attivi e configurati, **salta subito** lo Step 8 e procedi direttamente allo Step 6!
 L'Installer GUI crea il repository utente `back-office-utente-<slug>` in locale (`git init`). Se non è ancora stato collegato allo Step 6 dell'Installer:
-1. Se l'utente non ha ancora un account GitHub, fallo accedere/registrare su `https://github.com/login` con **"Continue with Google"** usando il suo account Google; poi crea (o fai creare all'utente) un repository **privato** su GitHub (es. `<utente>/back-office-utente-<slug>`).
-2. Genera la Deploy Key RW isolata e aggiorna il remote `origin`:
+1. Chiedi all'utente/manutentore di aprire nel proprio browser abituale **`https://github.com/login`** (*"Continue with Google"* o credenziali esistenti; mai fare guessing su `/signup`) e creare il repository **privato** `<utente>/back-office-utente-<slug>`.
+2. L'agente esegue in autonomia la parte locale — genera la Deploy Key RW isolata e aggiorna il remote `origin`:
    ```powershell
    python tools/setup_backoffice_env.py setup-ssh-key --slug <slug> --repo-ssh <owner>/<repo> --json
    ```
@@ -203,6 +223,6 @@ Prima di chiudere l'onboarding, esegui 3 verifiche rapide:
 1. **Anteprima Documenti**: apri un documento di prova (o il profilo aziendale) nella Finestra di anteprima in Antigravity (`sidecar://backoffice-suite/docx_preview/`).
 2. **Memoria Operativa**: testa `python tools/memory_manager.py recall --prompt "profilo azienda"`.
 3. **Bozza Email Sicura (Safe Drafts)**: se configurata la posta, crea una bozza di prova (senza mai inviarla) per mostrare il flusso di supervisione umana.
-4. **Ponte Cloud & KV Presenza (se Telegram Remoto attivo)**: conferma che `bridge_presence_heartbeat(owner='local_pc')` restituisca `ok: true` e `kv_configured: true`, e che `config/secrets.enc` risulti sincronizzato sul repo GitHub utente.
+4. **Bot Telegram & Ponte Cloud (se Telegram attivo)**: conferma che `python tools/telegram_users_manager.py status --json` mostri **almeno 1 ID in `allowed_ids`**, che `bridge_presence_heartbeat(owner='local_pc')` restituisca `ok: true` e `kv_configured: true`, e che `config/secrets.enc` e `config/telegram_users.json` risultino sincronizzati sul repo GitHub utente.
 
 Concludi con un riepilogo semplice dei canali attivi e suggerisci di aprire una **nuova chat (`+ New Conversation`)** per iniziare il lavoro quotidiano.

@@ -579,10 +579,23 @@ def cmd_add_user(args: argparse.Namespace) -> int:
     git_pull_res = _maybe_git_pull(user_root, args)
 
     config = load_users_config(users_file) or default_users_config(strict_mode=False)
+    if not (args.id or "").strip() and not (args.numero or "").strip():
+        _emit(
+            {
+                "ok": False,
+                "action": "add-user",
+                "error": "missing_id_and_phone",
+                "message": "Specifica --id (Telegram ID) oppure --numero di telefono.",
+                "users_file": str(users_file),
+            },
+            as_json=args.json,
+        )
+        return 1
+
     rec_payload: Dict[str, Any] = {
         "nome": args.nome,
-        "cognome": args.cognome,
-        "numero": args.numero,
+        "cognome": args.cognome or "",
+        "numero": args.numero or "",
         "id": args.id or "",
     }
     if getattr(args, "role", None):
@@ -632,6 +645,173 @@ def cmd_add_user(args: argparse.Namespace) -> int:
             "ok": True,
             "action": "add-user",
             "added": True,
+            "user": candidate,
+            "users_file": str(users_file),
+            **summarize_users_config(saved),
+            "git_pull": git_pull_res,
+            "git_commit": git_push_res,
+        },
+        as_json=args.json,
+    )
+    return 0
+
+
+def cmd_auto_add_from_bot(args: argparse.Namespace) -> int:
+    """Rileva l'ultimo mittente umano che ha scritto /start al bot (getUpdates read-only) e lo autorizza."""
+    import urllib.error
+    import urllib.request
+
+    users_file = resolve_users_file(args.users_file, args.user_root)
+    user_root = resolve_user_root(users_file, args.user_root)
+    git_pull_res = _maybe_git_pull(user_root, args)
+
+    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    if not token:
+        try:
+            import credentials_manager  # noqa: E402
+
+            cache = credentials_manager.load_secrets_cache() or {}
+            env_map = cache.get("env") if isinstance(cache, dict) else {}
+            if isinstance(env_map, dict):
+                token = str(env_map.get("TELEGRAM_BOT_TOKEN") or "").strip()
+        except Exception:
+            token = ""
+
+    if not token:
+        _emit(
+            {
+                "ok": False,
+                "action": "auto-add-from-bot",
+                "error": "missing_bot_token",
+                "message": "TELEGRAM_BOT_TOKEN non trovato nel Vault.",
+            },
+            as_json=args.json,
+        )
+        return 1
+
+    limit = max(1, min(int(getattr(args, "limit", 20) or 20), 100))
+    url = f"https://api.telegram.org/bot{token}/getUpdates?limit={limit}&timeout=0"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        _emit(
+            {
+                "ok": False,
+                "action": "auto-add-from-bot",
+                "error": "telegram_http_error",
+                "message": f"Errore HTTP {exc.code} da Telegram getUpdates.",
+            },
+            as_json=args.json,
+        )
+        return 1
+    except Exception as exc:
+        _emit(
+            {
+                "ok": False,
+                "action": "auto-add-from-bot",
+                "error": "telegram_network_error",
+                "message": str(exc),
+            },
+            as_json=args.json,
+        )
+        return 1
+
+    updates = data.get("result") if isinstance(data, dict) else []
+    if not isinstance(updates, list):
+        updates = []
+
+    latest_sender: Optional[Dict[str, Any]] = None
+    for upd in reversed(updates):
+        if not isinstance(upd, dict):
+            continue
+        msg = upd.get("message") or upd.get("edited_message") or upd.get("callback_query") or {}
+        if not isinstance(msg, dict):
+            continue
+        sender = msg.get("from")
+        if not isinstance(sender, dict) or sender.get("is_bot"):
+            continue
+        uid = sender.get("id")
+        if uid is None or not str(uid).strip().isdigit():
+            continue
+        latest_sender = sender
+        break
+
+    if latest_sender is None:
+        _emit(
+            {
+                "ok": False,
+                "action": "auto-add-from-bot",
+                "error": "no_updates_found",
+                "message": "Nessun messaggio ricevuto dal bot: apri Telegram, cerca il tuo bot e premi Avvia (/start), poi riprova.",
+            },
+            as_json=args.json,
+        )
+        return 2
+
+    uid_str = str(latest_sender["id"]).strip()
+    first_name = str(latest_sender.get("first_name") or "").strip()
+    last_name = str(latest_sender.get("last_name") or "").strip()
+    username = str(latest_sender.get("username") or "").strip()
+    nome = first_name or username or "Titolare"
+    role = normalize_user_role(getattr(args, "role", None) or DEFAULT_USER_ROLE)
+
+    config = load_users_config(users_file) or default_users_config(strict_mode=False)
+    banned_ids = {str(b.get("id", "")).strip() for b in config["banned"]}
+    if uid_str in banned_ids:
+        _emit(
+            {
+                "ok": False,
+                "action": "auto-add-from-bot",
+                "error": "id_is_banned",
+                "id": uid_str,
+                "users_file": str(users_file),
+            },
+            as_json=args.json,
+        )
+        return 1
+
+    candidate = _normalize_allowed_record(
+        {
+            "nome": nome,
+            "cognome": last_name,
+            "numero": "",
+            "id": uid_str,
+            "role": role,
+        }
+    )
+
+    if any(str(ex.get("id", "")).strip() == uid_str for ex in config["allowed"]):
+        _emit(
+            {
+                "ok": True,
+                "action": "auto-add-from-bot",
+                "added": False,
+                "already_allowed": True,
+                "user": candidate,
+                "users_file": str(users_file),
+                **summarize_users_config(config),
+                "git_pull": git_pull_res,
+            },
+            as_json=args.json,
+        )
+        return 0
+
+    config["allowed"].append(candidate)
+    saved = save_users_config(users_file, config)
+    git_push_res = _maybe_git_commit_push(
+        user_root,
+        users_file,
+        f"feat(telegram): auto-add allowed user {candidate['nome']} ({uid_str})".strip(),
+        args,
+    )
+    _emit(
+        {
+            "ok": True,
+            "action": "auto-add-from-bot",
+            "added": True,
+            "already_allowed": False,
             "user": candidate,
             "users_file": str(users_file),
             **summarize_users_config(saved),
@@ -1047,10 +1227,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_add = sub.add_parser("add-user", parents=[sub_common], help="Aggiunge un utente alla whitelist allowed")
     p_add.add_argument("--nome", required=True, help="Nome utente")
-    p_add.add_argument("--cognome", required=True, help="Cognome utente")
-    p_add.add_argument("--numero", required=True, help="Numero di telefono")
+    p_add.add_argument("--cognome", default="", help="Cognome utente (opzionale se --id valorizzato)")
+    p_add.add_argument("--numero", default="", help="Numero di telefono (opzionale se --id valorizzato)")
     p_add.add_argument("--id", default="", help="Telegram user/chat ID (opzionale)")
     p_add.add_argument("--role", choices=list(VALID_USER_ROLES), default=None, help="Ruolo ACL opzionale (default retrocompatibile: titolare)")
+
+    p_auto = sub.add_parser("auto-add-from-bot", parents=[sub_common], help="Rileva l'ultimo mittente umano dal bot (getUpdates read-only) e lo aggiunge alla whitelist")
+    p_auto.add_argument("--role", choices=list(VALID_USER_ROLES), default=DEFAULT_USER_ROLE, help="Ruolo ACL da assegnare (default: titolare)")
+    p_auto.add_argument("--limit", type=int, default=20, help="Numero massimo di update Telegram da ispezionare (default: 20)")
 
     p_match = sub.add_parser("match", parents=[sub_common], help="Verifica corrispondenza in allowed")
     p_match.add_argument("--nome", required=True, help="Nome utente")
@@ -1095,6 +1279,7 @@ def main(argv: list[str] | None = None) -> int:
         "init": cmd_init,
         "status": cmd_status,
         "add-user": cmd_add_user,
+        "auto-add-from-bot": cmd_auto_add_from_bot,
         "match": cmd_match,
         "bind-id": cmd_bind_id,
         "set-role": cmd_set_role,

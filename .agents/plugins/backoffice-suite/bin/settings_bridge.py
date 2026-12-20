@@ -628,13 +628,18 @@ def _sanitize_email_account(acc: Dict[str, Any]) -> Dict[str, Any]:
     provider = str(acc.get("provider") or "custom").strip().lower()
     default_drafts = "INBOX.Drafts" if provider == "netsons" else "Drafts"
     transport = str(acc.get("transport") or "auto").strip().lower()
-    if transport not in ("auto", "direct", "bridge"):
+    if transport == "bridge":
+        transport = "worker"
+    if transport not in ("auto", "direct", "worker"):
         transport = "auto"
+    tipo = str(acc.get("tipo") or "standard").strip().lower()
+    if tipo not in ("standard", "pec"):
+        tipo = "standard"
     out = {
         "alias": str(acc.get("alias") or "").strip(),
         "email": str(acc.get("email") or "").strip(),
         "display_name": str(acc.get("display_name") or "").strip(),
-        "tipo": str(acc.get("tipo") or "standard").strip().lower(),
+        "tipo": tipo,
         "provider": provider,
         "imap_host": str(acc.get("imap_host") or "").strip(),
         "imap_port": int(acc.get("imap_port") or 993),
@@ -645,6 +650,8 @@ def _sanitize_email_account(acc: Dict[str, Any]) -> Dict[str, Any]:
         "drafts_folder": str(acc.get("drafts_folder") or default_drafts).strip() or default_drafts,
         "transport": transport,
         "is_default": bool(acc.get("is_default", False)),
+        "is_default_pec": bool(acc.get("is_default_pec", False)) if tipo == "pec" else False,
+        "monitor_in_watcher": bool(acc.get("monitor_in_watcher", True)),
         "stato": str(acc.get("stato") or "CONFIGURATO").strip(),
     }
     return out
@@ -1570,9 +1577,58 @@ def action_manage_email_account(payload: Dict[str, Any]) -> Dict[str, Any]:
     canali = profilo.setdefault("canali_comunicazione", {})
     accounts = list(canali.get("email_accounts") or [])
 
+    if op == "toggle_watcher":
+        alias = str(payload.get("alias") or "").strip()
+        if not alias:
+            return {"ok": False, "error": "Alias casella mancante."}
+        enabled_val = bool(payload.get("monitor_in_watcher", True))
+        found = False
+        for a in accounts:
+            if isinstance(a, dict) and str(a.get("alias") or "").strip() == alias:
+                a["monitor_in_watcher"] = enabled_val
+                found = True
+                break
+        if not found:
+            return {"ok": False, "error": f"Casella '{alias}' non trovata."}
+        canali["email_accounts"] = accounts
+        _atomic_write_json(profilo_path, profilo)
+        st_lbl = "attivate" if enabled_val else "disattivate"
+        return {"ok": True, "message": f"Notifiche automatiche {st_lbl} per '{alias}'."}
+
     if op == "delete":
         alias = str(payload.get("alias") or "").strip()
+        removed = next(
+            (a for a in accounts if isinstance(a, dict) and str(a.get("alias") or "").strip() == alias),
+            None,
+        )
         new_accounts = [a for a in accounts if not (isinstance(a, dict) and str(a.get("alias") or "").strip() == alias)]
+        if isinstance(removed, dict) and removed.get("is_default") and new_accounts:
+            for a in new_accounts:
+                if isinstance(a, dict) and str(a.get("stato") or "CONFIGURATO").upper() != "DISABILITATO":
+                    a["is_default"] = True
+                    break
+        if isinstance(removed, dict) and removed.get("is_default_pec"):
+            next_pec = next(
+                (
+                    a for a in new_accounts
+                    if isinstance(a, dict)
+                    and str(a.get("tipo") or "").strip().lower() == "pec"
+                    and str(a.get("stato") or "CONFIGURATO").upper() != "DISABILITATO"
+                ),
+                None,
+            )
+            pec_sec = canali.setdefault("pec", {})
+            if next_pec is not None:
+                next_pec["is_default_pec"] = True
+                pec_sec["indirizzo"] = str(next_pec.get("email") or "[NON CONFIGURATO]")
+                pec_sec["provider"] = str(next_pec.get("provider") or "[NON CONFIGURATO]")
+                pec_sec["account_key"] = str(next_pec.get("alias") or "[NON CONFIGURATO]")
+                pec_sec["stato"] = "CONFIGURATO"
+            elif str(pec_sec.get("account_key") or "").strip() == alias:
+                pec_sec["indirizzo"] = "[NON CONFIGURATO]"
+                pec_sec["provider"] = "[NON CONFIGURATO]"
+                pec_sec["account_key"] = "[NON CONFIGURATO]"
+                pec_sec["stato"] = "[NON CONFIGURATO]"
         canali["email_accounts"] = new_accounts
         _atomic_write_json(profilo_path, profilo)
         return {"ok": True, "message": f"Casella '{alias}' rimossa."}
@@ -1592,6 +1648,8 @@ def action_manage_email_account(payload: Dict[str, Any]) -> Dict[str, Any]:
             merged_input["drafts_folder"] = existing_acc["drafts_folder"]
         if not str(payload.get("transport") or "").strip() and existing_acc.get("transport"):
             merged_input["transport"] = existing_acc["transport"]
+        if "monitor_in_watcher" not in payload and "monitor_in_watcher" in existing_acc:
+            merged_input["monitor_in_watcher"] = existing_acc["monitor_in_watcher"]
         sanitized = _sanitize_email_account(
             {
                 **merged_input,
@@ -1604,10 +1662,41 @@ def action_manage_email_account(payload: Dict[str, Any]) -> Dict[str, Any]:
         record = {**existing_acc, **sanitized}
         record.pop("password", None)
         record.pop("smtp_password", None)
-        if record["is_default"]:
-            for a in accounts:
-                if isinstance(a, dict):
-                    a["is_default"] = False
+
+        if record["tipo"] == "pec":
+            other_has_pec_def = any(
+                isinstance(a, dict)
+                and str(a.get("alias") or "").strip() != alias
+                and str(a.get("tipo") or "").strip().lower() == "pec"
+                and str(a.get("stato") or "CONFIGURATO").upper() != "DISABILITATO"
+                and bool(a.get("is_default_pec"))
+                for a in accounts
+            )
+            if record["is_default_pec"] or not other_has_pec_def:
+                record["is_default_pec"] = True
+                for a in accounts:
+                    if isinstance(a, dict) and str(a.get("tipo") or "").strip().lower() == "pec":
+                        a["is_default_pec"] = False
+                pec_sec = canali.setdefault("pec", {})
+                pec_sec["indirizzo"] = email_addr
+                if record.get("provider"):
+                    pec_sec["provider"] = record["provider"]
+                pec_sec["account_key"] = alias
+                pec_sec["stato"] = "CONFIGURATO"
+            if record["is_default"]:
+                for a in accounts:
+                    if isinstance(a, dict):
+                        a["is_default"] = False
+            elif not accounts:
+                record["is_default"] = True
+        else:
+            record["is_default_pec"] = False
+            if record["is_default"] or not accounts:
+                record["is_default"] = True
+                for a in accounts:
+                    if isinstance(a, dict) and str(a.get("tipo") or "standard").strip().lower() != "pec":
+                        a["is_default"] = False
+
         replaced = False
         for i, a in enumerate(accounts):
             if isinstance(a, dict) and str(a.get("alias") or "").strip() == alias:
@@ -2299,8 +2388,37 @@ def action_save_send_policy(payload: Dict[str, Any]) -> Dict[str, Any]:
 # ------------------------------------------------------------------------------
 # Azione 15: remote_support_action (Assistenza Remota — Cliente)
 # ------------------------------------------------------------------------------
+def _rs_shared_temp_dir() -> Path:
+    if sys.platform == "win32":
+        for var in ("TEMP", "TMP"):
+            val = str(os.environ.get(var) or "").strip()
+            if val:
+                p = Path(val)
+                if p.is_dir():
+                    return p
+        local_app = str(os.environ.get("LOCALAPPDATA") or "").strip()
+        if local_app:
+            p = Path(local_app) / "Temp"
+            if p.is_dir():
+                return p
+    return Path(tempfile.gettempdir())
+
+
 def _rs_state_file() -> Path:
-    return Path(tempfile.gettempdir()) / "backoffice_remote_support_state.json"
+    return _rs_shared_temp_dir() / "backoffice_remote_support_state.json"
+
+
+def _rs_candidate_state_files() -> List[Path]:
+    primary = _rs_state_file()
+    candidates = [primary]
+    alt = Path(tempfile.gettempdir()) / "backoffice_remote_support_state.json"
+    try:
+        if os.path.normcase(str(alt)) != os.path.normcase(str(primary)):
+            candidates.append(alt)
+    except Exception:
+        if alt != primary:
+            candidates.append(alt)
+    return candidates
 
 
 def _rs_desktop_shortcut_path() -> Path:
@@ -2319,16 +2437,23 @@ def _rs_pid_alive(pid: Any) -> bool:
             import ctypes
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
             STILL_ACTIVE = 259
-            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int)
+            kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+            kernel32.GetExitCodeProcess.restype = ctypes.c_int
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int)
             if not handle:
                 return False
             try:
                 exit_code = ctypes.c_ulong()
-                if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                     return exit_code.value == STILL_ACTIVE
                 return False
             finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
+                kernel32.CloseHandle(handle)
         except Exception:
             return False
     try:
@@ -2340,7 +2465,6 @@ def _rs_pid_alive(pid: Any) -> bool:
 
 def _get_remote_support_status() -> Dict[str, Any]:
     shortcut_exists = _rs_desktop_shortcut_path().is_file()
-    state_path = _rs_state_file()
     base_idle: Dict[str, Any] = {
         "running": False,
         "active": False,
@@ -2358,8 +2482,15 @@ def _get_remote_support_status() -> Dict[str, Any]:
         "headless": False,
         "desktopShortcutExists": shortcut_exists,
     }
-    raw_state = _read_json(state_path, None)
-    if not isinstance(raw_state, dict):
+    state_path: Optional[Path] = None
+    raw_state: Any = None
+    for cand in _rs_candidate_state_files():
+        loaded = _read_json(cand, None)
+        if isinstance(loaded, dict):
+            state_path = cand
+            raw_state = loaded
+            break
+    if state_path is None or not isinstance(raw_state, dict):
         return base_idle
 
     pid = raw_state.get("pid")
@@ -2400,6 +2531,20 @@ def _get_remote_support_status() -> Dict[str, Any]:
     return base_idle
 
 
+def _resolve_rs_node_exe() -> Optional[str]:
+    node_candidates = [
+        Path(os.environ.get("ProgramFiles", "")) / "nodejs" / "node.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",
+    ]
+    nvm_dir = os.environ.get("NVM_SYMLINK", "").strip()
+    if nvm_dir:
+        node_candidates.append(Path(nvm_dir) / "node.exe")
+    node_exe = next((str(c) for c in node_candidates if str(c) and c.is_file()), None)
+    if not node_exe:
+        node_exe = shutil.which("node.exe") or shutil.which("node")
+    return node_exe
+
+
 def action_remote_support(payload: Dict[str, Any]) -> Dict[str, Any]:
     op = str(payload.get("op") or "status").strip().lower()
 
@@ -2413,17 +2558,21 @@ def action_remote_support(payload: Dict[str, Any]) -> Dict[str, Any]:
 
         cur = _get_remote_support_status()
         if cur.get("active") and cur.get("code"):
-            return {
-                "ok": True,
-                "message": "Sessione di assistenza già attiva.",
-                "remote_support": cur,
-            }
+            if str(cur.get("mode") or "read_only").strip().lower() == mode:
+                return {
+                    "ok": True,
+                    "message": "Sessione di assistenza già attiva.",
+                    "remote_support": cur,
+                }
+            action_remote_support({"op": "stop"})
 
         gui_server = ENGINE_ROOT / "tools" / "remote_support" / "gui_server.mjs"
         if not gui_server.is_file():
             return {"ok": False, "error": "Modulo Assistenza Remota non trovato."}
 
-        node_exe = shutil.which("node") or "node"
+        node_exe = _resolve_rs_node_exe()
+        if not node_exe:
+            return {"ok": False, "error": "Node.js non trovato. Verifica che Node.js sia installato."}
         creationflags = 0
         if sys.platform == "win32":
             creationflags = (
@@ -2469,51 +2618,51 @@ def action_remote_support(payload: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     if op == "stop":
-        state_path = _rs_state_file()
-        raw_state = _read_json(state_path, None)
-        if isinstance(raw_state, dict):
-            port = raw_state.get("controlPort")
-            token = raw_state.get("controlToken") or ""
-            pid = raw_state.get("pid")
-            if port and token:
-                try:
-                    req = urllib.request.Request(
-                        f"http://127.0.0.1:{int(port)}/api/stop",
-                        data=b"{}",
-                        method="POST",
-                        headers={
-                            "Content-Type": "application/json",
-                            "X-Control-Token": str(token),
-                        },
-                    )
-                    with urllib.request.urlopen(req, timeout=4.0) as resp:
-                        resp.read()
-                except Exception:
-                    pass
-            # Attendi chiusura pulita fino a 2.5s
-            deadline = time.time() + 2.5
-            while time.time() < deadline and _rs_pid_alive(pid):
-                time.sleep(0.2)
-            if _rs_pid_alive(pid) and raw_state.get("headless"):
-                try:
-                    if sys.platform == "win32":
-                        subprocess.run(
-                            ["taskkill", "/PID", str(int(pid)), "/F"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                            timeout=4,
+        for state_path in _rs_candidate_state_files():
+            raw_state = _read_json(state_path, None)
+            if isinstance(raw_state, dict):
+                port = raw_state.get("controlPort")
+                token = raw_state.get("controlToken") or ""
+                pid = raw_state.get("pid")
+                if port and token:
+                    try:
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{int(port)}/api/stop",
+                            data=b"{}",
+                            method="POST",
+                            headers={
+                                "Content-Type": "application/json",
+                                "X-Control-Token": str(token),
+                            },
                         )
-                    else:
-                        os.kill(int(pid), 15)
-                except Exception:
-                    pass
-            if not _rs_pid_alive(pid):
-                try:
-                    if state_path.exists():
-                        state_path.unlink()
-                except Exception:
-                    pass
+                        with urllib.request.urlopen(req, timeout=4.0) as resp:
+                            resp.read()
+                    except Exception:
+                        pass
+                # Attendi chiusura pulita fino a 2.5s
+                deadline = time.time() + 2.5
+                while time.time() < deadline and _rs_pid_alive(pid):
+                    time.sleep(0.2)
+                if _rs_pid_alive(pid) and raw_state.get("headless"):
+                    try:
+                        if sys.platform == "win32":
+                            subprocess.run(
+                                ["taskkill", "/PID", str(int(pid)), "/F"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                timeout=4,
+                            )
+                        else:
+                            os.kill(int(pid), 15)
+                    except Exception:
+                        pass
+                if not _rs_pid_alive(pid):
+                    try:
+                        if state_path.exists():
+                            state_path.unlink()
+                    except Exception:
+                        pass
 
         return {
             "ok": True,
@@ -2527,16 +2676,7 @@ def action_remote_support(payload: Dict[str, Any]) -> Dict[str, Any]:
         gui_script = ENGINE_ROOT / "tools" / "remote_support" / "gui_server.mjs"
         if not gui_script.is_file():
             return {"ok": False, "error": "Script finestra Assistenza Remota non trovato."}
-        node_candidates = [
-            Path(os.environ.get("ProgramFiles", "")) / "nodejs" / "node.exe",
-            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",
-        ]
-        nvm_dir = os.environ.get("NVM_SYMLINK", "").strip()
-        if nvm_dir:
-            node_candidates.append(Path(nvm_dir) / "node.exe")
-        node_exe = next((str(c) for c in node_candidates if str(c) and c.is_file()), None)
-        if not node_exe:
-            node_exe = shutil.which("node.exe") or shutil.which("node")
+        node_exe = _resolve_rs_node_exe()
         if not node_exe:
             return {"ok": False, "error": "Node.js non trovato. Verifica che Node.js sia installato."}
         try:

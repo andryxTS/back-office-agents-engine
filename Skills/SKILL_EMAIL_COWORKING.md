@@ -173,18 +173,20 @@ python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py add-ema
   --smtp-host "mail.azienda.it" --smtp-port 465 --smtp-ssl true `
   --tipo standard --provider netsons --default
 
-# Aggiungi/aggiorna account PEC
+# Aggiungi/aggiorna account PEC (usa --default-pec per la PEC predefinita se ne hai più di una; --no-watcher per escluderla dalle notifiche automatiche)
 python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py add-email-account `
   --alias "aruba_pec" `
   --email "amministrazione@pec.azienda.it" `
   --imap-host "imaps.pec.aruba.it" --imap-port 993 --imap-ssl true `
   --smtp-host "smtps.pec.aruba.it" --smtp-port 465 --smtp-ssl true `
-  --tipo pec --provider aruba_pec
+  --tipo pec --provider aruba_pec --default-pec
 
 # Elenca o rimuovi account registrati
 python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py list-email-accounts
 python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py remove-email-account --alias "vecchio_alias"
 ```
+
+> **Regola Multi-Email & Multi-PEC**: i default sono indipendenti (`is_default` per email ordinarie, `is_default_pec` per PEC). Con **1 sola** casella email o PEC usa quella senza chiedere; con **2+** caselle dello stesso tipo, se l'utente non ha specificato quale usare, chiedi conferma o esplicita chiaramente l'indirizzo scelto prima dell'invio. Le bozze `.eml` salvano `X-BackOffice-Account` per preservare il mittente nella Scheda Bozza e nella modale di conferma.
 
 ### 4.2 Segreti nel Credentials Vault (`secrets.enc` → `secrets_cache.json`)
 Password e credenziali del Cloudflare Worker risiedono **esclusivamente** nel Vault cifrato ([`../tools/credentials_manager.py`](../tools/credentials_manager.py)):

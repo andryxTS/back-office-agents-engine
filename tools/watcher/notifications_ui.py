@@ -3354,7 +3354,7 @@ function renderDetail(ev, baseArchiveUrl) {
   const srcPath = sig.source_path || '';
   const normSrc = srcPath.replace(/\\/g, '/');
   const viewerHref = srcPath && baseArchiveUrl ? `${baseArchiveUrl}?file=${encodeURI(normSrc).replace(/#/g, '%23')}` : '';
-  const hasImapUid = Boolean(ev.source === 'email' && (ev.uid || sig.uid));
+  const hasImapUid = Boolean((ev.source === 'email' || ev.source === 'pec') && (ev.uid || sig.uid));
   const openEmailHref = viewerHref || (hasImapUid ? apiUrl(`api/event-email-open?id=${evId}`) : '');
   const emailAccountLbl = ev.account || sig.account || '';
   const emailAttsHtml = attachments.length
@@ -3602,7 +3602,7 @@ function renderDetail(ev, baseArchiveUrl) {
       <section class="ios-card">
         <div class="card-eyebrow">
           <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            <span>${isNotifyOnly ? 'Avviso email' : 'Email ricevuta'}</span>
+            <span>${String(ev.source || '').toLowerCase() === 'pec' ? 'PEC ricevuta' : (isNotifyOnly ? 'Avviso email' : 'Email ricevuta')}</span>
             ${payload.rule_origin === 'custom' && payload.rule_name ? `<span class="pill badge-unread">${esc(payload.rule_name)}</span>` : ''}
             ${payload.one_shot_consumed ? `<span class="pill badge-ok">Una tantum completato</span>` : ''}
           </span>

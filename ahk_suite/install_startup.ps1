@@ -165,36 +165,130 @@ Write-Host "Collegamento Startup installato: $ShortcutPath -> $AhkExe `"$DaemonS
 New-AhkStartupShortcut -LinkPath $DockShortcutPath -TargetExe $AhkExe -ScriptPath $DockScript -WorkDir $ScriptDir -Description 'Antigravity Dock — Gestione Finestre e Split Laterale'
 Write-Host "Collegamento Startup installato: $DockShortcutPath -> $AhkExe `"$DockScript`""
 
-$notifyBase = 'HKCU:\Control Panel\NotifyIconSettings'
+$runningCmds = @()
 try {
-    if (Test-Path -LiteralPath $notifyBase) {
-        Get-ChildItem -LiteralPath $notifyBase -ErrorAction SilentlyContinue | ForEach-Object {
-            try {
-                $props = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
-                if ($null -ne $props) {
-                    $exeProp = $props.PSObject.Properties['ExecutablePath']
-                    $tooltipProp = $props.PSObject.Properties['InitialTooltip']
-                    $uidProp = $props.PSObject.Properties['UID']
+    $runningCmds = @(Get-CimInstance Win32_Process -Filter "Name='AutoHotkey64.exe'" -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.CommandLine })
+} catch {
+}
 
-                    $exeVal = if ($null -ne $exeProp -and $null -ne $exeProp.Value) { [string]$exeProp.Value } else { '' }
-                    $tooltipVal = if ($null -ne $tooltipProp -and $null -ne $tooltipProp.Value) { [string]$tooltipProp.Value } else { '' }
-                    $uidVal = if ($null -ne $uidProp -and $null -ne $uidProp.Value) { [string]$uidProp.Value } else { '' }
+foreach ($entry in @(
+    @{ Name = 'backoffice_daemon.ahk'; Path = $DaemonScript },
+    @{ Name = 'antigravity_dock.ahk';  Path = $DockScript }
+)) {
+    $isRunning = $false
+    foreach ($cmdLine in $runningCmds) {
+        if ($cmdLine -like "*$($entry.Name)*") {
+            $isRunning = $true
+            break
+        }
+    }
+    if (-not $isRunning) {
+        try {
+            Start-Process -FilePath $AhkExe -ArgumentList "`"$($entry.Path)`"" -WorkingDirectory $ScriptDir -ErrorAction Stop
+            Write-Host "Script AHK avviato: $($entry.Path)"
+        } catch {
+            Write-Host "AVVISO: impossibile avviare $($entry.Name): $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+}
 
-                    if ($exeVal -like '*AutoHotkey64.exe*' -and
-                        ($tooltipVal -like '*Back-Office Agents Suite*' -or $uidVal -eq '16975')) {
-                        Set-ItemProperty -LiteralPath $_.PSPath -Name 'IsPromoted' -Value 0 -Type DWord -ErrorAction Stop
-                        Write-Host "Tray icon in overflow (IsPromoted=0): $($_.PSChildName) [$tooltipVal]"
-                    } elseif ($exeVal -like '*AutoHotkey64.exe*' -and
-                        ($tooltipVal -like '*Antigravity Dock*' -or $uidVal -eq '16977')) {
-                        Set-ItemProperty -LiteralPath $_.PSPath -Name 'IsPromoted' -Value 1 -Type DWord -ErrorAction Stop
-                        Write-Host "Tray icon sempre visibile (IsPromoted=1): $($_.PSChildName) [$tooltipVal]"
-                    }
+$osBuild = 0
+try {
+    $cvBuild = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuild
+    if ($cvBuild) { $osBuild = [int]$cvBuild }
+} catch {
+}
+if ($osBuild -le 0) {
+    try { $osBuild = [int][Environment]::OSVersion.Version.Build } catch { $osBuild = 0 }
+}
+
+if ($osBuild -gt 0 -and $osBuild -lt 22621) {
+    $legacyScript = Join-Path (Split-Path -Parent $ScriptDir) 'tools\promote_tray_icons_legacy.py'
+    $pyReal = $null
+    $pyCandidates = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($env:BACKOFFICE_PYTHON)) {
+        $pyCandidates.Add([string]$env:BACKOFFICE_PYTHON)
+    }
+    foreach ($ver in @('Python312', 'Python313', 'Python311', 'Python310')) {
+        if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $pyCandidates.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\$ver\python.exe"))
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $pyCandidates.Add((Join-Path $env:ProgramFiles "$ver\python.exe"))
+        }
+    }
+    foreach ($cand in $pyCandidates) {
+        if ($cand -and ($cand -notmatch 'WindowsApps') -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+            $pyReal = $cand
+            break
+        }
+    }
+    if (-not $pyReal) {
+        $pyCmds = @(Get-Command -Name 'python.exe','python' -All -ErrorAction SilentlyContinue)
+        foreach ($cmd in $pyCmds) {
+            if ($null -ne $cmd -and $null -ne $cmd.PSObject.Properties['Source']) {
+                $src = [string]$cmd.Source
+                if ($src -and ($src -notmatch 'WindowsApps') -and (Test-Path -LiteralPath $src -PathType Leaf)) {
+                    $pyReal = $src
+                    break
                 }
-            } catch {
             }
         }
     }
+    if ($pyReal -and (Test-Path -LiteralPath $legacyScript -PathType Leaf)) {
+        try {
+            $legacyOut = & $pyReal $legacyScript --json 2>&1
+            Write-Host "Tray icons legacy (Build $osBuild): $legacyOut"
+        } catch {
+            Write-Host "INFO: Windows Build $osBuild (< 22621): promozione automatica tray non riuscita ($($_.Exception.Message)). Usa Impostazioni -> Barra delle applicazioni -> Overflow dell'angolo della barra delle applicazioni."
+        }
+    } else {
+        Write-Host "INFO: Windows Build $osBuild (< 22621): NotifyIconSettings non disponibile. Per fissare le icone tray usa Impostazioni -> Barra delle applicazioni -> Overflow dell'angolo della barra delle applicazioni."
+    }
+} else {
+$notifyBase = 'HKCU:\Control Panel\NotifyIconSettings'
+$daemonHandled = $false
+$dockHandled = $false
+try {
+    for ($attempt = 1; $attempt -le 12; $attempt++) {
+        if (Test-Path -LiteralPath $notifyBase) {
+            Get-ChildItem -LiteralPath $notifyBase -ErrorAction SilentlyContinue | ForEach-Object {
+                try {
+                    $props = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
+                    if ($null -ne $props) {
+                        $exeProp = $props.PSObject.Properties['ExecutablePath']
+                        $tooltipProp = $props.PSObject.Properties['InitialTooltip']
+                        $uidProp = $props.PSObject.Properties['UID']
+
+                        $exeVal = if ($null -ne $exeProp -and $null -ne $exeProp.Value) { [string]$exeProp.Value } else { '' }
+                        $tooltipVal = if ($null -ne $tooltipProp -and $null -ne $tooltipProp.Value) { [string]$tooltipProp.Value } else { '' }
+                        $uidVal = if ($null -ne $uidProp -and $null -ne $uidProp.Value) { [string]$uidProp.Value } else { '' }
+
+                        if ($exeVal -like '*AutoHotkey64.exe*' -and
+                            ($tooltipVal -like '*Back-Office Agents Suite*' -or $uidVal -eq '16975')) {
+                            Set-ItemProperty -LiteralPath $_.PSPath -Name 'IsPromoted' -Value 0 -Type DWord -ErrorAction Stop
+                            Write-Host "Tray icon in overflow (IsPromoted=0): $($_.PSChildName) [$tooltipVal]"
+                            $daemonHandled = $true
+                        } elseif ($exeVal -like '*AutoHotkey64.exe*' -and
+                            ($tooltipVal -like '*Antigravity Dock*' -or $uidVal -eq '16977')) {
+                            Set-ItemProperty -LiteralPath $_.PSPath -Name 'IsPromoted' -Value 1 -Type DWord -ErrorAction Stop
+                            Write-Host "Tray icon sempre visibile (IsPromoted=1): $($_.PSChildName) [$tooltipVal]"
+                            $dockHandled = $true
+                        }
+                    }
+                } catch {
+                }
+            }
+        }
+        if ($daemonHandled -and $dockHandled) {
+            break
+        }
+        if ($attempt -lt 12) {
+            Start-Sleep -Milliseconds 500
+        }
+    }
 } catch {
+}
 }
 
 exit 0

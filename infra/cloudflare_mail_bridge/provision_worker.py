@@ -355,6 +355,143 @@ def ensure_kv_namespace(
     return validate_kv_namespace_id(m_id.group(1)) or m_id.group(1)
 
 
+def _resolve_node_executable() -> str:
+    return shutil.which("node.exe") or shutil.which("node") or "node"
+
+
+def run_wrangler_login_cdp(
+    *,
+    bridge_dir: Optional[Path] = None,
+    env: Optional[Dict[str, str]] = None,
+    cdp_port: int = 9223,
+    timeout_sec: int = 120,
+) -> Dict[str, Any]:
+    """
+    Esegue `npx --yes wrangler login --browser=false` leggendo lo stdout in streaming,
+    intercetta subito l'URL OAuth Cloudflare e lo approva via `tools/cloudflare_bootstrap.cjs`.
+    Zero polling, zero file temporanei, zero Start-Sleep.
+    """
+    active_bridge_dir = bridge_dir if bridge_dir is not None else BRIDGE_DIR
+    active_env = dict(env if env is not None else os.environ)
+    npx_bin = _resolve_npx_executable()
+    node_bin = _resolve_node_executable()
+    helper_js = ENGINE_ROOT / "tools" / "cloudflare_bootstrap.cjs"
+    if not helper_js.is_file():
+        return {"ok": False, "error": f"Helper CDP mancante: {helper_js}"}
+
+    oauth_re = re.compile(r"(https://dash\.cloudflare\.com/oauth2/auth\S+)")
+    proc = subprocess.Popen(
+        [npx_bin, "--yes", "wrangler", "login", "--browser=false"],
+        cwd=str(active_bridge_dir),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=active_env,
+    )
+    approved_res: Dict[str, Any] = {}
+    auth_url: Optional[str] = None
+    lines_buf: List[str] = []
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            clean = _ANSI_RE.sub("", raw_line).strip()
+            if clean:
+                lines_buf.append(clean)
+            m = oauth_re.search(clean)
+            if m and not auth_url:
+                auth_url = m.group(1).strip()
+                cdp_proc = subprocess.run(
+                    [
+                        node_bin,
+                        str(helper_js),
+                        "approve-oauth",
+                        "--url",
+                        auth_url,
+                        "--port",
+                        str(cdp_port),
+                        "--json",
+                    ],
+                    cwd=str(ENGINE_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=min(timeout_sec, 75),
+                    check=False,
+                    env=active_env,
+                )
+                try:
+                    approved_res = json.loads((cdp_proc.stdout or "").strip() or "{}")
+                except Exception:
+                    approved_res = {"ok": cdp_proc.returncode == 0}
+                if not approved_res.get("ok"):
+                    proc.terminate()
+                    return {
+                        "ok": False,
+                        "needs_user_action": approved_res.get("needs_user_action"),
+                        "error": approved_res.get("message") or approved_res.get("error") or "Approvazione OAuth Cloudflare fallita.",
+                    }
+                break
+        rc = proc.wait(timeout=timeout_sec)
+        return {
+            "ok": rc == 0,
+            "exit_code": rc,
+            "auth_url_found": bool(auth_url),
+            "detail": "\n".join(lines_buf[-6:]),
+        }
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return {"ok": False, "error": f"Timeout ({timeout_sec}s) durante wrangler login --browser=false."}
+    except Exception as exc:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return {"ok": False, "error": str(exc)}
+    finally:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+
+def ensure_workers_subdomain_cdp(
+    subdomain: str,
+    *,
+    cdp_port: int = 9223,
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Attiva il sottodominio gratuito `<subdomain>.workers.dev` via `tools/cloudflare_bootstrap.cjs`."""
+    node_bin = _resolve_node_executable()
+    helper_js = ENGINE_ROOT / "tools" / "cloudflare_bootstrap.cjs"
+    if not helper_js.is_file():
+        return {"ok": False, "error": f"Helper CDP mancante: {helper_js}"}
+    active_env = dict(env if env is not None else os.environ)
+    proc = subprocess.run(
+        [
+            node_bin,
+            str(helper_js),
+            "ensure-subdomain",
+            "--subdomain",
+            subdomain,
+            "--port",
+            str(cdp_port),
+            "--json",
+        ],
+        cwd=str(ENGINE_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=75,
+        check=False,
+        env=active_env,
+    )
+    try:
+        data = json.loads((proc.stdout or "").strip() or "{}")
+    except Exception:
+        data = {"ok": proc.returncode == 0, "raw": (proc.stdout or proc.stderr or "").strip()[:300]}
+    return data
+
+
 def _resolve_npx_executable() -> str:
     if os.name == "nt":
         return shutil.which("npx.cmd") or shutil.which("npx") or "npx.cmd"
@@ -512,6 +649,9 @@ def provision_worker(
     keep_toml: bool = False,
     dry_run: bool = False,
     skip_auth_check: bool = False,
+    cdp_auth: bool = False,
+    cdp_port: int = 9223,
+    subdomain: Optional[str] = None,
     vault_file: Optional[str] = None,
     key: Optional[str] = None,
     key_file: Optional[str] = None,
@@ -564,6 +704,35 @@ def provision_worker(
             env=active_env,
             runner=active_runner,
         )
+        if not auth_info["authenticated"] and cdp_auth and not dry_run:
+            cdp_res = run_wrangler_login_cdp(
+                bridge_dir=active_bridge_dir,
+                env=active_env,
+                cdp_port=cdp_port,
+            )
+            if cdp_res.get("ok"):
+                auth_info = check_cloudflare_auth(
+                    bridge_dir=active_bridge_dir,
+                    env=active_env,
+                    runner=active_runner,
+                )
+            else:
+                return {
+                    "ok": False,
+                    "exit_code": 2 if cdp_res.get("needs_user_action") else 1,
+                    "needs_user_action": cdp_res.get("needs_user_action"),
+                    "error": cdp_res.get("error") or auth_info["detail"],
+                    "worker_name": worker_name,
+                    "bridge_url": None,
+                    "allowed_hosts": validated_hosts,
+                    "allow_smtp_send": allow_smtp_send,
+                    "auth_method": "cdp_failed",
+                    "account_id_configured": account_id_configured,
+                    "vault_updated": False,
+                    "synced_to_drive": False,
+                    "logged_out": False,
+                    "dry_run": dry_run,
+                }
         if not auth_info["authenticated"]:
             return {
                 "ok": False,
@@ -591,6 +760,8 @@ def provision_worker(
             "allow_smtp_send": allow_smtp_send,
             "kv_namespace_id": validated_kv_id,
             "auto_kv": bool(auto_kv),
+            "subdomain": (subdomain or "").strip() or None,
+            "cdp_auth": bool(cdp_auth),
             "auth_method": auth_info["method"],
             "account_id_configured": account_id_configured,
             "vault_updated": False,
@@ -599,6 +770,9 @@ def provision_worker(
             "dry_run": True,
             "toml_preview": toml_content,
         }
+
+    if subdomain and subdomain.strip() and (cdp_auth or not skip_auth_check):
+        ensure_workers_subdomain_cdp(subdomain.strip(), cdp_port=cdp_port, env=active_env)
 
     if auto_kv and not validated_kv_id:
         validated_kv_id = ensure_kv_namespace(
@@ -854,6 +1028,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Salta la verifica auth Cloudflare (utile per dry-run / test offline)",
     )
+    parser.add_argument(
+        "--cdp-auth",
+        action="store_true",
+        help="Esegue automaticamente wrangler login --browser=false e approvazione OAuth su ChromeBackOffice (:9223)",
+    )
+    parser.add_argument(
+        "--cdp-port",
+        type=int,
+        default=9223,
+        help="Porta CDP ChromeBackOffice per --cdp-auth / --subdomain (default: 9223)",
+    )
+    parser.add_argument(
+        "--subdomain",
+        default=None,
+        help="Attiva automaticamente il sottodominio gratuito <nome>.workers.dev su ChromeBackOffice (:9223) se necessario",
+    )
     parser.add_argument("--vault-file", help="Percorso alternativo del file secrets.enc")
     parser.add_argument("--key", help="Passphrase del Vault (opzionale; preferire env/secrets.key)")
     parser.add_argument("--key-file", help="Percorso file passphrase del Vault")
@@ -910,6 +1100,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             keep_toml=bool(args.keep_toml),
             dry_run=bool(args.dry_run),
             skip_auth_check=bool(args.skip_auth_check),
+            cdp_auth=bool(args.cdp_auth),
+            cdp_port=int(args.cdp_port),
+            subdomain=args.subdomain,
             vault_file=args.vault_file,
             key=args.key,
             key_file=args.key_file,

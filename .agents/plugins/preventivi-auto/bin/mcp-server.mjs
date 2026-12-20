@@ -12,6 +12,7 @@
 
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -394,10 +395,79 @@ const TOOLS = [
 // -----------------------------------------------------------------------------
 // Esecuzione bridge Python
 // -----------------------------------------------------------------------------
+let _cachedPythonCmd = null;
+
+function isRealWindowsPython(candidatePath) {
+  if (!candidatePath) return false;
+  const norm = String(candidatePath).replace(/\//g, '\\').toLowerCase();
+  if (norm.includes('\\microsoft\\windowsapps')) return false;
+  try {
+    const st = fs.statSync(candidatePath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
 function resolvePythonCommand() {
+  if (_cachedPythonCmd) return _cachedPythonCmd;
+
   const envPy = (process.env.BACKOFFICE_PYTHON || '').trim();
-  if (envPy) return { bin: envPy, prefix: [] };
-  return { bin: process.platform === 'win32' ? 'python' : 'python3', prefix: [] };
+  if (envPy) {
+    const looksLikePath = envPy.includes('\\') || envPy.includes('/');
+    if (process.platform !== 'win32' || !looksLikePath || isRealWindowsPython(envPy)) {
+      _cachedPythonCmd = { bin: envPy, prefix: [] };
+      return _cachedPythonCmd;
+    }
+  }
+
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const windir = process.env.WINDIR || 'C:\\Windows';
+
+    for (const ver of ['Python312', 'Python313', 'Python311', 'Python310']) {
+      const cands = [
+        path.join(localAppData, 'Programs', 'Python', ver, 'python.exe'),
+        path.join(programFiles, ver, 'python.exe'),
+      ];
+      for (const c of cands) {
+        if (isRealWindowsPython(c)) {
+          _cachedPythonCmd = { bin: c, prefix: [] };
+          return _cachedPythonCmd;
+        }
+      }
+    }
+
+    const pathDirs = String(process.env.PATH || '').split(';');
+    for (const rawDir of pathDirs) {
+      const dir = rawDir.trim().replace(/^"|"$/g, '');
+      if (!dir) continue;
+      if (dir.replace(/\//g, '\\').toLowerCase().includes('microsoft\\windowsapps')) continue;
+      const cand = path.join(dir, 'python.exe');
+      if (isRealWindowsPython(cand)) {
+        _cachedPythonCmd = { bin: cand, prefix: [] };
+        return _cachedPythonCmd;
+      }
+    }
+
+    const pyLaunchers = [
+      path.join(windir, 'py.exe'),
+      path.join(localAppData, 'Programs', 'Python', 'Launcher', 'py.exe'),
+    ];
+    for (const launcher of pyLaunchers) {
+      if (isRealWindowsPython(launcher)) {
+        _cachedPythonCmd = { bin: launcher, prefix: ['-3'] };
+        return _cachedPythonCmd;
+      }
+    }
+
+    _cachedPythonCmd = { bin: 'python', prefix: [] };
+    return _cachedPythonCmd;
+  }
+
+  _cachedPythonCmd = { bin: 'python3', prefix: [] };
+  return _cachedPythonCmd;
 }
 
 function runBridge(action, payload = {}, timeoutMs = 25000, scriptPath = BRIDGE_PY_PATH) {

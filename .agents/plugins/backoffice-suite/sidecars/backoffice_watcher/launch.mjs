@@ -63,27 +63,82 @@ function resolveEngineRoot() {
   return null;
 }
 
-function resolvePythonExecutable() {
+let _cachedPythonCmd = null;
+
+function isRealWindowsPython(candidatePath) {
+  if (!candidatePath) return false;
+  const norm = String(candidatePath).replace(/\//g, '\\').toLowerCase();
+  if (norm.includes('\\microsoft\\windowsapps')) return false;
+  try {
+    const st = fs.statSync(candidatePath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function resolvePythonCommand() {
+  if (_cachedPythonCmd) return _cachedPythonCmd;
+
   // (a) BACKOFFICE_PYTHON
   const envPy = (process.env.BACKOFFICE_PYTHON || '').trim();
   if (envPy) {
     const looksLikePath = envPy.includes('\\') || envPy.includes('/');
-    if (!looksLikePath || fs.existsSync(envPy)) {
-      return envPy;
+    if (process.platform !== 'win32' || !looksLikePath || isRealWindowsPython(envPy)) {
+      _cachedPythonCmd = { bin: envPy, prefix: [] };
+      return _cachedPythonCmd;
     }
   }
 
-  // (b) %LOCALAPPDATA%\Programs\Python\Python312\python.exe (Windows)
+  // (b) Installazioni standard Windows + PATH (no WindowsApps) + py.exe launcher
   if (process.platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-    const winPython312 = path.join(localAppData, 'Programs', 'Python', 'Python312', 'python.exe');
-    if (fs.existsSync(winPython312)) {
-      return winPython312;
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const windir = process.env.WINDIR || 'C:\\Windows';
+
+    for (const ver of ['Python312', 'Python313', 'Python311', 'Python310']) {
+      const cands = [
+        path.join(localAppData, 'Programs', 'Python', ver, 'python.exe'),
+        path.join(programFiles, ver, 'python.exe'),
+      ];
+      for (const c of cands) {
+        if (isRealWindowsPython(c)) {
+          _cachedPythonCmd = { bin: c, prefix: [] };
+          return _cachedPythonCmd;
+        }
+      }
     }
+
+    const pathDirs = String(process.env.PATH || '').split(';');
+    for (const rawDir of pathDirs) {
+      const dir = rawDir.trim().replace(/^"|"$/g, '');
+      if (!dir) continue;
+      if (dir.replace(/\//g, '\\').toLowerCase().includes('microsoft\\windowsapps')) continue;
+      const cand = path.join(dir, 'python.exe');
+      if (isRealWindowsPython(cand)) {
+        _cachedPythonCmd = { bin: cand, prefix: [] };
+        return _cachedPythonCmd;
+      }
+    }
+
+    const pyLaunchers = [
+      path.join(windir, 'py.exe'),
+      path.join(localAppData, 'Programs', 'Python', 'Launcher', 'py.exe'),
+    ];
+    for (const launcher of pyLaunchers) {
+      if (isRealWindowsPython(launcher)) {
+        _cachedPythonCmd = { bin: launcher, prefix: ['-3'] };
+        return _cachedPythonCmd;
+      }
+    }
+
+    _cachedPythonCmd = { bin: 'python', prefix: [] };
+    return _cachedPythonCmd;
   }
 
-  // (c) Fallback: python in PATH
-  return 'python';
+  // (c) Fallback non-Windows
+  _cachedPythonCmd = { bin: 'python3', prefix: [] };
+  return _cachedPythonCmd;
 }
 
 const engineRoot = resolveEngineRoot();
@@ -96,9 +151,9 @@ if (!engineRoot) {
 }
 
 const watcherScript = path.join(engineRoot, TARGET_RELATIVE_PATH);
-const pythonExe = resolvePythonExecutable();
+const { bin: pythonExe, prefix: pythonPrefix } = resolvePythonCommand();
 
-const child = spawn(pythonExe, ['-u', watcherScript, 'run', '--sidecar', ...process.argv.slice(2)], {
+const child = spawn(pythonExe, [...pythonPrefix, '-u', watcherScript, 'run', '--sidecar', ...process.argv.slice(2)], {
   cwd: engineRoot,
   env: {
     ...process.env,

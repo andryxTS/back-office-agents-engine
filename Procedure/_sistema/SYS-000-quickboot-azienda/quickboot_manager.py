@@ -282,6 +282,8 @@ ALLOWED_EMAIL_ACCOUNT_KEYS = {
     "drafts_folder",
     "sent_folder",
     "is_default",
+    "is_default_pec",
+    "monitor_in_watcher",
     "transport",
     "stato",
 }
@@ -2787,6 +2789,8 @@ def add_email_account(
     drafts_folder: str = "",
     sent_folder: str = "",
     is_default: bool = False,
+    is_default_pec: bool = False,
+    monitor_in_watcher: bool = True,
     transport: str = "auto",
     stato: str = "CONFIGURATO",
     profile_path: Path = DEFAULT_PROFILE_PATH,
@@ -2859,6 +2863,21 @@ def add_email_account(
         )
     )
 
+    if tipo_norm == "pec":
+        other_default_pec = any(
+            isinstance(a, dict)
+            and i != existing_idx
+            and str(a.get("tipo", "")).strip().lower() == "pec"
+            and str(a.get("stato", "CONFIGURATO")).strip().upper() != "DISABILITATO"
+            and bool(a.get("is_default_pec"))
+            for i, a in enumerate(accounts)
+        )
+        make_default_pec = bool(is_default_pec) or (
+            existing_entry is not None and bool(existing_entry.get("is_default_pec")) and not other_default_pec
+        ) or (not other_default_pec and stato_norm != "DISABILITATO")
+    else:
+        make_default_pec = False
+
     entry = {
         "alias": alias_norm,
         "email": email_norm,
@@ -2879,6 +2898,8 @@ def add_email_account(
     if sent_clean:
         entry["sent_folder"] = sent_clean
     entry["is_default"] = make_default
+    entry["is_default_pec"] = make_default_pec
+    entry["monitor_in_watcher"] = bool(monitor_in_watcher)
     entry["transport"] = transport_norm
     entry["stato"] = stato_norm
 
@@ -2886,6 +2907,11 @@ def add_email_account(
         for acc in accounts:
             if isinstance(acc, dict):
                 acc["is_default"] = False
+
+    if make_default_pec and tipo_norm == "pec":
+        for acc in accounts:
+            if isinstance(acc, dict) and str(acc.get("tipo", "")).strip().lower() == "pec":
+                acc["is_default_pec"] = False
 
     if existing_idx is not None:
         accounts[existing_idx] = entry
@@ -2911,12 +2937,11 @@ def add_email_account(
             email_ord["stato"] = "CONFIGURATO"
     elif tipo_norm == "pec":
         pec_cfg = canali.setdefault("pec", {})
-        if _is_placeholder(pec_cfg.get("indirizzo")):
+        if _is_placeholder(pec_cfg.get("indirizzo")) or bool(is_default_pec):
             pec_cfg["indirizzo"] = email_norm
-            if _is_placeholder(pec_cfg.get("provider")) and entry["provider"]:
+            if entry["provider"]:
                 pec_cfg["provider"] = entry["provider"]
-            if _is_placeholder(pec_cfg.get("account_key")):
-                pec_cfg["account_key"] = alias_norm
+            pec_cfg["account_key"] = alias_norm
             pec_cfg["stato"] = "CONFIGURATO"
 
     analysis = analyze_profile_status(profile, user_root=user_root, profile_path=profile_path)
@@ -2976,6 +3001,29 @@ def remove_email_account(
             if isinstance(acc, dict) and acc.get("stato", "CONFIGURATO") == "CONFIGURATO":
                 acc["is_default"] = True
                 break
+
+    if removed.get("is_default_pec"):
+        next_pec = next(
+            (
+                acc for acc in accounts
+                if isinstance(acc, dict)
+                and str(acc.get("tipo", "")).strip().lower() == "pec"
+                and str(acc.get("stato", "CONFIGURATO")).strip().upper() == "CONFIGURATO"
+            ),
+            None,
+        )
+        pec_cfg = canali.setdefault("pec", {})
+        if next_pec is not None:
+            next_pec["is_default_pec"] = True
+            pec_cfg["indirizzo"] = str(next_pec.get("email") or PLACEHOLDER)
+            pec_cfg["provider"] = str(next_pec.get("provider") or PLACEHOLDER)
+            pec_cfg["account_key"] = str(next_pec.get("alias") or PLACEHOLDER)
+            pec_cfg["stato"] = "CONFIGURATO"
+        elif str(pec_cfg.get("account_key") or "").strip().lower() == alias_norm:
+            pec_cfg["indirizzo"] = PLACEHOLDER
+            pec_cfg["provider"] = PLACEHOLDER
+            pec_cfg["account_key"] = PLACEHOLDER
+            pec_cfg["stato"] = PLACEHOLDER
 
     analysis = analyze_profile_status(profile, user_root=user_root, profile_path=profile_path)
     updated_at = _set_profile_meta_timestamps(profile, analysis["overall_status"])
@@ -3141,6 +3189,8 @@ def main():
     p_add_email.add_argument("--drafts-folder", default="", help="Cartella IMAP bozze (es. INBOX.Drafts)")
     p_add_email.add_argument("--sent-folder", default="", help="Cartella IMAP inviata (es. INBOX.Sent)")
     p_add_email.add_argument("--default", dest="is_default", action="store_true", help="Imposta come account predefinito")
+    p_add_email.add_argument("--default-pec", dest="is_default_pec", action="store_true", help="Imposta come casella PEC predefinita")
+    p_add_email.add_argument("--no-watcher", dest="no_watcher", action="store_true", help="Esclude la casella dal monitoraggio automatico del Watcher")
     p_add_email.add_argument("--transport", choices=["auto", "direct", "worker"], default="auto", help="Modalità trasporto")
     p_add_email.add_argument("--stato", choices=["CONFIGURATO", "DISABILITATO"], default="CONFIGURATO", help="Stato operativo")
     p_add_email.add_argument("--json", action="store_true", help="Restituisce l'output in formato JSON")
@@ -3341,6 +3391,8 @@ def main():
                 drafts_folder=args.drafts_folder,
                 sent_folder=args.sent_folder,
                 is_default=args.is_default,
+                is_default_pec=args.is_default_pec,
+                monitor_in_watcher=not args.no_watcher,
                 transport=args.transport,
                 stato=args.stato,
                 profile_path=profile_path,

@@ -2003,53 +2003,119 @@ def _are_signals_correlated(sig_a: Any, sig_b: Any) -> bool:
     return False
 
 
-def _collect_local_cursor_meta(store: WatcherStateStore, rules_cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """Estrae dal DB locale `(account, folder, uidvalidity, last_uid)` per il cursore condiviso KV."""
+def _resolve_monitored_email_accounts(rules_cfg: Dict[str, Any], explicit_account: Optional[str]) -> List[Optional[str]]:
+    """
+    Determina l'elenco ordinato di caselle email/PEC da interrogare nel Watcher:
+    1. `explicit_account` passato da CLI / chiamante -> solo quello.
+    2. `email.accounts` non vuoto in `watcher_rules.json` -> lista esplicita.
+    3. `email.account` valorizzato in `watcher_rules.json` -> singolo account legacy.
+    4. Auto-discovery tramite `email_tool.get_monitored_accounts()` (Email + PEC con `monitor_in_watcher != False`).
+    5. Fallback `[None]` (compatibilità).
+    """
+    if explicit_account and str(explicit_account).strip():
+        return [str(explicit_account).strip()]
     email_cfg = (rules_cfg or {}).get("email") or {}
-    acc = str(email_cfg.get("account") or "").strip()
+    raw_list = email_cfg.get("accounts")
+    if isinstance(raw_list, list):
+        cleaned = [str(a).strip() for a in raw_list if str(a).strip()]
+        if cleaned:
+            return cleaned
+    single_acc = str(email_cfg.get("account") or "").strip()
+    if single_acc:
+        return [single_acc]
+    try:
+        import email_tool as _email_tool  # type: ignore
+        if hasattr(_email_tool, "get_monitored_accounts"):
+            monitored = _email_tool.get_monitored_accounts()
+            aliases = [str(a.get("alias") or "").strip() for a in monitored if isinstance(a, dict) and str(a.get("alias") or "").strip()]
+            if aliases:
+                return aliases
+    except Exception:
+        pass
+    return [None]
+
+
+def _collect_local_cursor_meta(store: WatcherStateStore, rules_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Estrae dal DB locale i cursori condivisi KV (legacy singolo + lista `email_cursors`)."""
+    email_cfg = (rules_cfg or {}).get("email") or {}
     folder = str(email_cfg.get("folder") or "INBOX").strip() or "INBOX"
-    if not acc:
-        try:
-            import email_tool as _email_tool  # type: ignore
-            acc = str(_email_tool.resolve_account_name(None) or "").strip()
-        except Exception:
-            acc = ""
-    if not acc:
+    candidates = _resolve_monitored_email_accounts(rules_cfg, None)
+
+    cursors_list: List[Dict[str, Any]] = []
+    for raw_acc in candidates:
+        acc = str(raw_acc or "").strip()
+        if not acc:
+            try:
+                import email_tool as _email_tool  # type: ignore
+                acc = str(_email_tool.resolve_account_name(None) or "").strip()
+            except Exception:
+                acc = ""
+        if not acc:
+            continue
+        cursor = store.get_cursor(acc, folder)
+        if not cursor:
+            continue
+        uv, last_uid = cursor
+        if not str(uv).strip() or int(last_uid or 0) <= 0:
+            continue
+        cursors_list.append({
+            "account": acc,
+            "folder": folder,
+            "uidvalidity": str(uv),
+            "last_uid": int(last_uid),
+        })
+
+    if not cursors_list:
         return {}
-    cursor = store.get_cursor(acc, folder)
-    if not cursor:
-        return {}
-    uv, last_uid = cursor
-    if not str(uv).strip() or int(last_uid or 0) <= 0:
-        return {}
-    return {
-        "email_account": acc,
-        "email_folder": folder,
-        "email_uidvalidity": str(uv),
-        "email_last_uid": int(last_uid),
+    first = cursors_list[0]
+    out: Dict[str, Any] = {
+        "email_account": first["account"],
+        "email_folder": first["folder"],
+        "email_uidvalidity": first["uidvalidity"],
+        "email_last_uid": first["last_uid"],
     }
+    if len(cursors_list) > 1:
+        out["email_cursors"] = cursors_list
+    return out
 
 
 def _sync_cursor_from_presence_payload(store: WatcherStateStore, p_status: Optional[Dict[str, Any]]) -> bool:
-    """Sincronizza il cursore IMAP locale leggendo `meta` o `last_meta` dalla risposta KV."""
+    """Sincronizza i cursori IMAP locali leggendo `meta` o `last_meta` dalla risposta KV (multi + legacy)."""
     if not isinstance(p_status, dict):
         return False
     meta = p_status.get("meta") if (p_status.get("active") and isinstance(p_status.get("meta"), dict)) else p_status.get("last_meta")
     if not isinstance(meta, dict):
         return False
+
+    updated = False
+    raw_cursors = meta.get("email_cursors")
+    if isinstance(raw_cursors, list):
+        for item in raw_cursors:
+            if not isinstance(item, dict):
+                continue
+            c_acc = str(item.get("account") or "").strip()
+            c_fld = str(item.get("folder") or "INBOX").strip()
+            c_uv = str(item.get("uidvalidity") or "").strip()
+            c_uid = item.get("last_uid")
+            if not (c_acc and c_fld and c_uv):
+                continue
+            if not isinstance(c_uid, int) or isinstance(c_uid, bool) or c_uid <= 0:
+                continue
+            cur = store.get_cursor(c_acc, c_fld)
+            if cur is None or (str(cur[0]) == c_uv and int(c_uid) > int(cur[1])):
+                store.set_cursor(c_acc, c_fld, c_uv, int(c_uid))
+                updated = True
+
     m_acc = str(meta.get("email_account") or "").strip()
     m_fld = str(meta.get("email_folder") or "INBOX").strip()
     m_uv = str(meta.get("email_uidvalidity") or "").strip()
     m_uid = meta.get("email_last_uid")
-    if not (m_acc and m_fld and m_uv):
-        return False
-    if not isinstance(m_uid, int) or isinstance(m_uid, bool) or m_uid <= 0:
-        return False
-    cur = store.get_cursor(m_acc, m_fld)
-    if cur is None or (str(cur[0]) == m_uv and int(m_uid) > int(cur[1])):
-        store.set_cursor(m_acc, m_fld, m_uv, int(m_uid))
-        return True
-    return False
+    if m_acc and m_fld and m_uv and isinstance(m_uid, int) and not isinstance(m_uid, bool) and m_uid > 0:
+        cur = store.get_cursor(m_acc, m_fld)
+        if cur is None or (str(cur[0]) == m_uv and int(m_uid) > int(cur[1])):
+            store.set_cursor(m_acc, m_fld, m_uv, int(m_uid))
+            updated = True
+    return updated
 
 
 def _get_memory_digest_state_path(user_root: Path) -> Path:
@@ -3566,19 +3632,80 @@ def poll_once(
                 dry_run=dry_run,
             )
 
-    sensors = []
+    all_signals = []
+    sensor_diags: Dict[str, Any] = {}
+    email_cfg_live = rules_cfg.get("email") or {}
+
     if not (scadenziario_sources is not None and mock_eml_dir is None and account is None):
-        sensors.append(
-            EmailSensor(
+        if mock_eml_dir is not None:
+            em_s = EmailSensor(
                 user_root=user_root,
                 store=store,
-                email_cfg=rules_cfg.get("email") or {},
+                email_cfg=email_cfg_live,
                 account=account,
                 mock_eml_dir=mock_eml_dir,
             )
-        )
-    sensors.extend([
-        PecSensor(enabled=False),
+            out_em = em_s.poll()
+            sensor_diags["email"] = out_em.get("diagnostics", {})
+            all_signals.extend(out_em.get("signals") or [])
+        else:
+            target_accounts = _resolve_monitored_email_accounts(rules_cfg, account)
+            per_acc_diags: Dict[str, Dict[str, Any]] = {}
+            pec_diags: Dict[str, Dict[str, Any]] = {}
+            total_email_new = 0
+            total_pec_new = 0
+            first_diag: Optional[Dict[str, Any]] = None
+            for idx_acc, acc_alias in enumerate(target_accounts):
+                diag_key = str(acc_alias or f"default_{idx_acc}")
+                try:
+                    em_s = EmailSensor(
+                        user_root=user_root,
+                        store=store,
+                        email_cfg=email_cfg_live,
+                        account=acc_alias,
+                        mock_eml_dir=None,
+                    )
+                    out_em = em_s.poll()
+                    d_em = out_em.get("diagnostics", {}) if isinstance(out_em, dict) else {}
+                    sigs_em = out_em.get("signals") or []
+                    all_signals.extend(sigs_em)
+                    eff_key = str(d_em.get("account") or diag_key)
+                    per_acc_diags[eff_key] = d_em
+                    if first_diag is None:
+                        first_diag = d_em
+                    if d_em.get("is_pec"):
+                        pec_diags[eff_key] = d_em
+                        total_pec_new += int(d_em.get("new_signals") or 0)
+                    else:
+                        total_email_new += int(d_em.get("new_signals") or 0)
+                except Exception as exc_acc:
+                    per_acc_diags[diag_key] = {
+                        "mode": "error",
+                        "account": acc_alias or "default",
+                        "error": str(exc_acc)[:240],
+                        "new_signals": 0,
+                    }
+
+            if len(target_accounts) == 1 and first_diag is not None:
+                sensor_diags["email"] = dict(first_diag)
+            else:
+                sensor_diags["email"] = {
+                    "mode": "multi_account",
+                    "accounts_count": len(target_accounts),
+                    "new_signals": total_email_new,
+                    "accounts": per_acc_diags,
+                }
+
+            if pec_diags:
+                sensor_diags["pec"] = {
+                    "mode": "imap_pec_multi" if len(pec_diags) > 1 else "imap_pec",
+                    "enabled": True,
+                    "accounts_count": len(pec_diags),
+                    "new_signals": total_pec_new,
+                    "accounts": pec_diags,
+                }
+
+    sensors = [
         FolderSensor(enabled=False),
         ScadenziarioSensor(
             user_root=user_root,
@@ -3589,10 +3716,10 @@ def poll_once(
             force=scadenziario_force,
             dry_run=dry_run,
         ),
-    ])
+    ]
+    if "pec" not in sensor_diags:
+        sensors.insert(0, PecSensor(enabled=False))
 
-    all_signals = []
-    sensor_diags: Dict[str, Any] = {}
     for sensor in sensors:
         out = sensor.poll()
         sensor_diags[sensor.sensor_name] = out.get("diagnostics", {})
@@ -3641,22 +3768,23 @@ def poll_once(
         ev = evaluate_signal(sig, rules_cfg)
         if ev["decision"] == "discard":
             discarded_count += 1
-            _handle_discarded_email_signal(
-                user_root,
-                store,
-                sig,
-                ev,
-                rules_cfg,
-                dry_run=dry_run,
-                logger=logging.getLogger("backoffice_watcher"),
-            )
+            if str(sig.source or "").strip().lower() == "email":
+                _handle_discarded_email_signal(
+                    user_root,
+                    store,
+                    sig,
+                    ev,
+                    rules_cfg,
+                    dry_run=dry_run,
+                    logger=logging.getLogger("backoffice_watcher"),
+                )
             store.record_event(
                 source=sig.source,
                 account=sig.account,
                 external_id=sig.external_id,
                 title=sig.title,
                 action="discard",
-                rule_id="level0_discard",
+                rule_id=str(ev.get("rule_id") or "level0_discard"),
                 message_id=sig.message_id,
                 uid=sig.uid,
                 sender=sig.sender,

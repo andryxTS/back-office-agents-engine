@@ -225,6 +225,16 @@
                 "type": "boolean",
                 "default": false
               },
+              "is_default_pec": {
+                "type": "boolean",
+                "default": false,
+                "description": "Casella PEC predefinita quando sono configurate più PEC"
+              },
+              "monitor_in_watcher": {
+                "type": "boolean",
+                "default": true,
+                "description": "Se true (default), la casella viene monitorata automaticamente dal Watcher"
+              },
               "transport": {
                 "type": "string",
                 "enum": ["auto", "direct", "worker"],

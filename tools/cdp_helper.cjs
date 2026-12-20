@@ -14,6 +14,7 @@
 
 "use strict";
 
+const fs = require("fs");
 const http = require("http");
 const os = require("os");
 const path = require("path");
@@ -21,6 +22,35 @@ const { spawnSync } = require("child_process");
 
 const DEFAULT_PORT = 9223;
 const CHROME_TOOL_PY = path.join(__dirname, "chrome_backoffice.py");
+
+function _isRealPythonFile(candidate) {
+  if (!candidate) return false;
+  const low = String(candidate).toLowerCase();
+  if (low.includes("\\microsoft\\windowsapps")) return false;
+  try {
+    const st = fs.statSync(candidate);
+    return st.isFile() && st.size > 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+function resolvePythonExe() {
+  const envPy = (process.env.BACKOFFICE_PYTHON || "").trim();
+  if (envPy && _isRealPythonFile(envPy)) return envPy;
+  if (process.platform === "win32") {
+    const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const progFiles = process.env.ProgramFiles || "C:\\Program Files";
+    const versions = ["Python312", "Python313", "Python311", "Python310"];
+    for (const v of versions) {
+      const c1 = path.join(localApp, "Programs", "Python", v, "python.exe");
+      if (_isRealPythonFile(c1)) return c1;
+      const c2 = path.join(progFiles, v, "python.exe");
+      if (_isRealPythonFile(c2)) return c2;
+    }
+  }
+  return "python";
+}
 
 function loadPlaywright() {
   const candidates = [
@@ -57,7 +87,7 @@ function isCdpReachable(port = DEFAULT_PORT, timeoutMs = 1500) {
 function ensureChromeHidden({ port = DEFAULT_PORT, url = null } = {}) {
   const args = [CHROME_TOOL_PY, "start", "--hidden", "--port", String(port)];
   if (url) args.push("--url", String(url));
-  const res = spawnSync("python", args, {
+  const res = spawnSync(resolvePythonExe(), args, {
     encoding: "utf-8",
     timeout: 20000,
     windowsHide: true,
@@ -70,7 +100,7 @@ function hideChromeIfOffscreen({ port = DEFAULT_PORT, idleStopMinutes = 10, arme
   if (idleStopMinutes && Number(idleStopMinutes) > 0) {
     args.push("--idle-stop", String(idleStopMinutes), "--armed-by", String(armedBy || "cdp_helper"));
   }
-  const res = spawnSync("python", args, {
+  const res = spawnSync(resolvePythonExe(), args, {
     encoding: "utf-8",
     timeout: 15000,
     windowsHide: true,
@@ -177,6 +207,7 @@ async function connectHiddenPage(
 module.exports = {
   DEFAULT_PORT,
   loadPlaywright,
+  resolvePythonExe,
   isCdpReachable,
   ensureChromeHidden,
   hideChromeIfOffscreen,

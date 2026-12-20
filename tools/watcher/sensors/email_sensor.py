@@ -218,6 +218,10 @@ def _parse_message_to_signal(
     source_path: str,
     rubrica: List[Dict[str, Any]],
     replied_ids: Set[str],
+    *,
+    is_pec_account: bool = False,
+    account_email: str = "",
+    account_display: str = "",
 ) -> RawSignal:
     from_raw = _decode_hdr(msg.get("From"))
     from_name, from_email = email.utils.parseaddr(from_raw)
@@ -354,12 +358,63 @@ def _parse_message_to_signal(
     else:
         snippet = ""
 
+    pec_info: Dict[str, Any] = {}
+    sig_source = "email"
+    if is_pec_account:
+        sig_source = "pec"
+        try:
+            import pec_engine as _pec_eng  # type: ignore
+            inspected = _pec_eng.inspect_eml(msg)
+            dcert = inspected.get("daticert") if isinstance(inspected.get("daticert"), dict) else {}
+            pec_info = {
+                "is_pec": bool(inspected.get("is_pec", True)),
+                "pec_type": str(inspected.get("pec_type") or ""),
+                "pec_type_desc": str(inspected.get("pec_type_desc") or ""),
+                "is_receipt": bool(inspected.get("is_receipt", False)),
+                "is_error": bool(dcert.get("is_error", False)),
+                "identificativo": str(dcert.get("identificativo") or ""),
+                "gestore_emittente": str(dcert.get("gestore_emittente") or ""),
+            }
+            orig = inspected.get("original_message") if isinstance(inspected.get("original_message"), dict) else {}
+            if inspected.get("has_postacert_eml") and orig.get("present") and not pec_info["is_receipt"]:
+                orig_from = str(orig.get("from") or "").strip()
+                if orig_from:
+                    o_name, o_email = email.utils.parseaddr(orig_from)
+                    if o_email:
+                        from_name = o_name or o_email
+                        sender_low = o_email.lower()
+                if orig.get("subject"):
+                    subject = str(orig.get("subject")).strip()
+                if orig.get("body_text"):
+                    snippet = _sanitize_snippet(str(orig.get("body_text")))
+                b_atts = inspected.get("business_attachments") or []
+                attachments = [
+                    {
+                        "filename": str(a.get("filename") or "allegato.bin"),
+                        "content_type": str(a.get("mimeType") or "application/octet-stream"),
+                    }
+                    for a in b_atts
+                    if isinstance(a, dict)
+                ]
+        except Exception:
+            pec_info = {"is_pec": True, "pec_type": "posta-certificata", "is_receipt": False, "is_error": False}
+
     in_rub, roles = _match_rubrica(sender_low, rubrica)
     already_imap = bool(message_id and message_id in replied_ids)
     ml_probe = _extract_mailing_list_probe(msg, headers_dict, plain_parts, html_parts)
 
+    meta: Dict[str, Any] = {
+        "mailing_list_probe": ml_probe,
+        "account_email": account_email,
+        "account_display": account_display,
+        "account_tipo": "pec" if is_pec_account else "standard",
+        "is_pec": bool(is_pec_account),
+    }
+    if pec_info:
+        meta["pec_info"] = pec_info
+
     return RawSignal(
-        source="email",
+        source=sig_source,
         account=account,
         external_id=external_id,
         title=f"{from_name or sender_low}: {subject or '(Senza oggetto)'}",
@@ -376,7 +431,7 @@ def _parse_message_to_signal(
         in_rubrica=in_rub,
         rubrica_roles=roles,
         already_handled_imap=already_imap,
-        metadata={"mailing_list_probe": ml_probe},
+        metadata=meta,
     )
 
 
@@ -489,6 +544,10 @@ class EmailSensor(BaseSensor):
         rubrica: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         max_fetch = int(self.email_cfg.get("max_fetch_per_poll") or 25)
+        is_pec_acc = bool(cfg_acc.get("is_pec"))
+        acc_email = str(cfg_acc.get("email") or "")
+        acc_disp = str(cfg_acc.get("display_name") or "")
+        sig_source = "pec" if is_pec_acc else "email"
         replied_ids = self._collect_replied_message_ids_worker(transport, cfg_acc)
 
         cursor = self.store.get_cursor(acc_name, self.folder)
@@ -503,6 +562,8 @@ class EmailSensor(BaseSensor):
                 "diagnostics": {
                     "mode": "imap_worker",
                     "account": acc_name,
+                    "email": acc_email,
+                    "is_pec": is_pec_acc,
                     "folder": self.folder,
                     "uidvalidity": uidvalidity,
                     "baseline_seeded": True,
@@ -527,6 +588,8 @@ class EmailSensor(BaseSensor):
                 "diagnostics": {
                     "mode": "imap_worker",
                     "account": acc_name,
+                    "email": acc_email,
+                    "is_pec": is_pec_acc,
                     "uidvalidity": uidvalidity,
                     "last_uid": last_uid,
                     "new_signals": 0,
@@ -547,7 +610,7 @@ class EmailSensor(BaseSensor):
             msg = email.message_from_bytes(raw_bytes, policy=email.policy.default)
             msg_id = str(msg.get("Message-ID") or "").strip()
             ext_id = f"imap:{uidvalidity}:{uid_num}"
-            if self.store.has_event("email", acc_name, ext_id, msg_id):
+            if self.store.has_event(sig_source, acc_name, ext_id, msg_id):
                 continue
             sig = _parse_message_to_signal(
                 msg=msg,
@@ -558,6 +621,9 @@ class EmailSensor(BaseSensor):
                 source_path="",
                 rubrica=rubrica,
                 replied_ids=replied_ids,
+                is_pec_account=is_pec_acc,
+                account_email=acc_email,
+                account_display=acc_disp,
             )
             signals.append(sig)
 
@@ -567,6 +633,8 @@ class EmailSensor(BaseSensor):
             "diagnostics": {
                 "mode": "imap_worker",
                 "account": acc_name,
+                "email": acc_email,
+                "is_pec": is_pec_acc,
                 "folder": self.folder,
                 "uidvalidity": uidvalidity,
                 "last_uid": max_seen_uid,
@@ -591,6 +659,10 @@ class EmailSensor(BaseSensor):
             acc_name = email_tool.resolve_account_name(self.account)
             cfg_acc = email_tool.get_account_config(acc_name)
         max_fetch = int(self.email_cfg.get("max_fetch_per_poll") or 25)
+        is_pec_acc = bool(cfg_acc.get("is_pec"))
+        acc_email = str(cfg_acc.get("email") or "")
+        acc_disp = str(cfg_acc.get("display_name") or "")
+        sig_source = "pec" if is_pec_acc else "email"
 
         imap_conn, _ = email_tool.connect_imap(acc_name, timeout=20, _cfg_override=cfg_acc)
         signals: List[RawSignal] = []
@@ -619,7 +691,7 @@ class EmailSensor(BaseSensor):
             if st_srch != "OK":
                 return {
                     "signals": [],
-                    "diagnostics": {"mode": "imap_live", "account": acc_name, "uidvalidity": uidvalidity, "new_signals": 0},
+                    "diagnostics": {"mode": "imap_live", "account": acc_name, "email": acc_email, "is_pec": is_pec_acc, "uidvalidity": uidvalidity, "new_signals": 0},
                 }
 
             raw_uids = srch_data[0].split() if (srch_data and srch_data[0]) else []
@@ -634,6 +706,8 @@ class EmailSensor(BaseSensor):
                     "diagnostics": {
                         "mode": "imap_live",
                         "account": acc_name,
+                        "email": acc_email,
+                        "is_pec": is_pec_acc,
                         "folder": self.folder,
                         "uidvalidity": uidvalidity,
                         "baseline_seeded": True,
@@ -645,7 +719,7 @@ class EmailSensor(BaseSensor):
             if not int_uids:
                 return {
                     "signals": [],
-                    "diagnostics": {"mode": "imap_live", "account": acc_name, "uidvalidity": uidvalidity, "last_uid": last_uid, "new_signals": 0},
+                    "diagnostics": {"mode": "imap_live", "account": acc_name, "email": acc_email, "is_pec": is_pec_acc, "uidvalidity": uidvalidity, "last_uid": last_uid, "new_signals": 0},
                 }
 
             target_uids = int_uids[-max_fetch:]
@@ -665,7 +739,7 @@ class EmailSensor(BaseSensor):
                 msg = email.message_from_bytes(raw_bytes, policy=email.policy.default)
                 msg_id = str(msg.get("Message-ID") or "").strip()
                 ext_id = f"imap:{uidvalidity}:{uid_num}"
-                if self.store.has_event("email", acc_name, ext_id, msg_id):
+                if self.store.has_event(sig_source, acc_name, ext_id, msg_id):
                     continue
                 sig = _parse_message_to_signal(
                     msg=msg,
@@ -676,6 +750,9 @@ class EmailSensor(BaseSensor):
                     source_path="",
                     rubrica=rubrica,
                     replied_ids=replied_ids,
+                    is_pec_account=is_pec_acc,
+                    account_email=acc_email,
+                    account_display=acc_disp,
                 )
                 signals.append(sig)
 
@@ -685,6 +762,8 @@ class EmailSensor(BaseSensor):
                 "diagnostics": {
                     "mode": "imap_live",
                     "account": acc_name,
+                    "email": acc_email,
+                    "is_pec": is_pec_acc,
                     "folder": self.folder,
                     "uidvalidity": uidvalidity,
                     "last_uid": max_seen_uid,

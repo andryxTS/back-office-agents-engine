@@ -25,7 +25,7 @@ VM Linux (`/home/antigravity`): **FERMATI QUI** (`global-agent-rules`+`project-a
 
 - **Plugin Core** (`.agents/plugins/backoffice-suite/`): `docx_preview` (`:3016`), `backoffice_watcher` (Centro Notifiche), MCP `bo_open_settings` (Impostazioni, `global`), `bo_open_explorer` (Esplora Documenti, allegato nativo), `bo_file_card` (`Esplora Risorse`/`Apri`/`Download`), `bo_draft_card` (Safe Drafts, invio `app`-only).
 - **Plugin Opzionali (`disabled: true`, *Plugins Manager*)**: `scadenze-ordini` (`bo_reconciliation_card`, `bo_open_reconciliation`), `preventivi-auto` (`bo_open_preventivi`: se chieste risposte auto a preventivi email, proponi abilitazione e guida config), `video-studio` (`vs_open_studio`, `vs_get_project`).
-- [Setup/Sidecar/Vault](./Skills/SKILL_INSTALLAZIONE_BACKOFFICE.md): setup PC, OAuth, `:3016`/`:3055`/`:9223`, `dock_control.py`, deploy PMI, Vault (`secrets.enc`, `credentials_manager.py`).
+- [Setup/Sidecar/Vault](./Skills/SKILL_INSTALLAZIONE_BACKOFFICE.md): setup PC, OAuth, `:3016`/`:3055`/`:9223`, `dock_control.py`, deploy PMI, Vault (`secrets.enc`, `credentials_manager.py`), **Assistenza Remota** ("assistenza remota"/"codice assistenza" -> UI `bo_open_settings(section="remote_support")` oppure avvio headless 1-step `node tools/remote_support/gui_server.mjs --headless --auto-start --mode <read_only|full>` SEMPRE `IsDaemon:true`, `WaitMsBeforeAsync:5000`, mai sincrono -> Windows Job Object killa i figli).
 - [Word/Excel/PDF/Template](./Skills/SKILL_DOCX_COWORKING.md): `:3016` ([`server.mjs`](./docx_preview_sidecar/server.mjs)), OOXML/openpyxl/PyMuPDF, `template_filler.py`, `pdf_vision_prep.py`.
 - [Google Docs/Slides](./Skills/SKILL_GDOCS_COWORKING.md): CLI `/gdocs`, Cloud A4 `:3016` (`<10` char guard), 3-way merge, sync, `invalid_grant` (R4).
 - [Google Sheets](./Skills/SKILL_GSHEETS_COWORKING.md): CLI `/gsheets` (`FORMULA`, `--markdown-links`), Cloud Grid `:3016`, Detached OAuth (R5).
@@ -45,6 +45,7 @@ VM Linux (`/home/antigravity`): **FERMATI QUI** (`global-agent-rules`+`project-a
 - [MIDI Editing & Montaggio](./Skills/SKILL_MIDI_COWORKING.md): `tools/midi_studio_tool.py`: analisi armonica, tempo map dinamica, giunzioni, pedale CC64/baked, verifica WAV `read_file`.
 - [Audio Editing & Montaggio](./Skills/SKILL_AUDIO_COWORKING.md): `tools/audio_studio_tool.py`: allineamento Chroma, giunzioni equal-power, verifica WAV `read_file`.
 - [Kross Booking (PMS, Opt-in)](./Skills/SKILL_KROSS_BOOKING.md): `kross_booking_tool.py` (RO, SQLite+FTS5): arrivi/partenze, prenotazioni, addebiti, rendiconti, Watcher 0-token.
+- [Nextcloud (Files/WebDAV, Opt-in)](./Skills/SKILL_NEXTCLOUD_COWORKING.md): `nextcloud_tool.py` (WebDAV+OCS, App Password Vault): esplora, cerca, download/upload, mkdir/move/copy, link condivisione, anteprima `:3016`.
 - [Studio/Pazienti & MioDottore (Opt-in)](./Skills/SKILL_STUDIO_AGENDA.md): `studio_agenda_tool.py` (RO CDP `:9223`+override `<USER_ROOT>`, SQLite+FTS5): agenda, pazienti, backup, GCalendar.
 - Governance ([Manutentore](./Manutentore/INDICE.md) · [Procedure](./Procedure/README.md)): `manutentore_telemetry.py`, `<USER_ROOT>/manutentore/`, `_blueprint/`, `_sistema/`.
 

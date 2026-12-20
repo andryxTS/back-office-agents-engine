@@ -206,6 +206,52 @@ function Resolve-PythonwExe {
     return $null
 }
 
+function Repair-PythonEnvironment {
+    param(
+        [string]$PythonExe,
+        [object]$LogList = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($PythonExe) -or $PythonExe -like '*\Microsoft\WindowsApps\*') {
+        return
+    }
+    if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+        return
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        foreach ($stubName in @('python.exe', 'python3.exe')) {
+            $stubPath = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\$stubName"
+            if (Test-Path -LiteralPath $stubPath) {
+                try {
+                    $item = Get-Item -LiteralPath $stubPath -Force -ErrorAction Stop
+                    if ($item.Length -eq 0) {
+                        cmd /c "del /f /q `"$stubPath`"" 2>$null | Out-Null
+                        if (Test-Path -LiteralPath $stubPath) {
+                            Remove-Item -LiteralPath $stubPath -Force -ErrorAction SilentlyContinue
+                        }
+                        if (-not (Test-Path -LiteralPath $stubPath)) {
+                            if ($null -ne $LogList) {
+                                Add-JobLog -LogList $LogList -Message "OK: Rimosso alias Microsoft Store Python: $stubName"
+                            }
+                        }
+                    }
+                } catch {
+                }
+            }
+        }
+    }
+    try {
+        [Environment]::SetEnvironmentVariable('BACKOFFICE_PYTHON', $PythonExe, 'User')
+        $env:BACKOFFICE_PYTHON = $PythonExe
+        if ($null -ne $LogList) {
+            Add-JobLog -LogList $LogList -Message "OK: BACKOFFICE_PYTHON impostato -> $PythonExe"
+        }
+    } catch {
+        if ($null -ne $LogList) {
+            Add-JobLog -LogList $LogList -Message "AVVISO: impossibile impostare BACKOFFICE_PYTHON: $($_.Exception.Message)"
+        }
+    }
+}
+
 function Resolve-NodeAndNpm {
     $nodeCands = New-Object System.Collections.Generic.List[string]
     if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
@@ -368,6 +414,63 @@ function Find-LocalPackageInstaller {
     return $null
 }
 
+function Invoke-ElevatedInstaller {
+    param(
+        [string]$FilePath,
+        [string[]]$Arguments = @(),
+        [int]$TimeoutSec = 600,
+        [object]$LiveLogs = $null
+    )
+    $escapedArgs = @()
+    foreach ($a in $Arguments) {
+        if ($null -eq $a -or $a.Length -eq 0) {
+            $escapedArgs += '""'
+        } elseif ($a -match '[\s"]') {
+            $escapedArgs += ('"' + ($a -replace '"', '\"') + '"')
+        } else {
+            $escapedArgs += $a
+        }
+    }
+    $argString = ($escapedArgs -join ' ')
+    try {
+        $spArgs = @{
+            FilePath    = $FilePath
+            Verb        = 'RunAs'
+            Wait        = $true
+            PassThru    = $true
+            ErrorAction = 'Stop'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($argString)) {
+            $spArgs['ArgumentList'] = $argString
+        }
+        $proc = Start-Process @spArgs
+        $code = if ($null -ne $proc) { [int]$proc.ExitCode } else { 0 }
+        $isOk = ($code -eq 0 -or $code -eq 3010)
+        if ($code -eq 3010 -and $null -ne $LiveLogs) {
+            Add-JobLog -LogList $LiveLogs -Message 'INFO: installazione completata (exit 3010 - riavvio consigliato al termine).'
+        }
+        return @{
+            ok        = $isOk
+            exit_code = $code
+            stdout    = ''
+            stderr    = ''
+        }
+    } catch {
+        $msg = $_.Exception.Message
+        $isCanceled = ($msg -match '(?i)cancel|annullat|1223')
+        $code = if ($isCanceled) { 1223 } else { 1 }
+        if ($null -ne $LiveLogs) {
+            Add-JobLog -LogList $LiveLogs -Message "AVVISO: avvio elevato UAC non riuscito ($msg)."
+        }
+        return @{
+            ok        = $false
+            exit_code = $code
+            stdout    = ''
+            stderr    = if ($isCanceled) { "UAC annullato dall'utente" } else { $msg }
+        }
+    }
+}
+
 function Install-LocalPackage {
     param(
         [string]$Key,
@@ -375,11 +478,16 @@ function Install-LocalPackage {
         [object]$LiveLogs = $null
     )
     $ext = [System.IO.Path]::GetExtension($PackagePath).ToLowerInvariant()
+    $fileName = [System.IO.Path]::GetFileName($PackagePath)
+    $isMachinePkg = ($ext -eq '.msi') -or ($fileName -match '(?i)_Machine_|Google\s*Drive|Node\.js') -or ($Key -in @('node', 'gdrive'))
+
     if ($ext -eq '.msi') {
         $msiExe = Join-Path $env:WINDIR 'System32\msiexec.exe'
-        Add-JobLog -LogList $LiveLogs -Message "> [OFFLINE] msiexec /i `"$PackagePath`" /qn /norestart"
-        return (Invoke-ProcessCapture -FilePath $msiExe -Arguments @('/i', $PackagePath, '/qn', '/norestart') -TimeoutSec 600 -LiveLogs $LiveLogs)
+        $msiArgs = @('/i', $PackagePath, '/qn', '/norestart')
+        Add-JobLog -LogList $LiveLogs -Message "> [OFFLINE/UAC] msiexec /i `"$PackagePath`" /qn /norestart"
+        return (Invoke-ElevatedInstaller -FilePath $msiExe -Arguments $msiArgs -TimeoutSec 600 -LiveLogs $LiveLogs)
     }
+
     $silentArgs = switch ($Key) {
         'git'         { @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS') }
         'python'      { @('/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0') }
@@ -389,8 +497,40 @@ function Install-LocalPackage {
         'antigravity' { @('/VERYSILENT', '/NORESTART') }
         default       { @('/SILENT', '/NORESTART') }
     }
+
+    if ($isMachinePkg) {
+        Add-JobLog -LogList $LiveLogs -Message "> [OFFLINE/UAC] `"$PackagePath`" $($silentArgs -join ' ')"
+        return (Invoke-ElevatedInstaller -FilePath $PackagePath -Arguments $silentArgs -TimeoutSec 600 -LiveLogs $LiveLogs)
+    }
+
     Add-JobLog -LogList $LiveLogs -Message "> [OFFLINE] `"$PackagePath`" $($silentArgs -join ' ')"
-    return (Invoke-ProcessCapture -FilePath $PackagePath -Arguments $silentArgs -TimeoutSec 600 -LiveLogs $LiveLogs)
+    try {
+        $r = Invoke-ProcessCapture -FilePath $PackagePath -Arguments $silentArgs -TimeoutSec 600 -LiveLogs $LiveLogs
+        if (-not $r.ok -and $r.exit_code -eq 1603) {
+            Add-JobLog -LogList $LiveLogs -Message "AVVISO: richiesta elevazione UAC per $Key (exit 1603), rilancio con RunAs..."
+            return (Invoke-ElevatedInstaller -FilePath $PackagePath -Arguments $silentArgs -TimeoutSec 600 -LiveLogs $LiveLogs)
+        }
+        if (-not $r.ok -and $r.exit_code -eq 3010) {
+            return @{ ok = $true; exit_code = 3010; stdout = $r.stdout; stderr = $r.stderr }
+        }
+        return $r
+    } catch {
+        $errMsg = $_.Exception.Message
+        $needsElev = ($errMsg -match '(?i)elevat|privilegi elevati|740')
+        if (-not $needsElev -and $null -ne $_.Exception.InnerException) {
+            $needsElev = ($_.Exception.InnerException.Message -match '(?i)elevat|privilegi elevati|740')
+        }
+        if ($needsElev) {
+            Add-JobLog -LogList $LiveLogs -Message "AVVISO: richiesta elevazione UAC per $Key, rilancio con RunAs..."
+            return (Invoke-ElevatedInstaller -FilePath $PackagePath -Arguments $silentArgs -TimeoutSec 600 -LiveLogs $LiveLogs)
+        }
+        return @{
+            ok        = $false
+            exit_code = 1
+            stdout    = ''
+            stderr    = $errMsg
+        }
+    }
 }
 
 function Test-Win11ContextMenuInstalled {
@@ -669,6 +809,8 @@ function Get-InstallerState {
     $vaultGmailPass = $false
     $vaultGmailEmail = ''
     $vaultTgToken = $false
+    $vaultTgAllowedCount = 0
+    $vaultTgAllowedLabels = @()
     $vaultBridgeSaved = $false
     $vaultBridgeUrl = ''
     $oauthClientSecretOk = $false
@@ -679,7 +821,7 @@ function Get-InstallerState {
     $oauthGcalOk = $false
     if ($pyExe -and $enginePresent) {
         try {
-            $vCode = "import json; from tools import credentials_manager as cm, workspace_paths as wp; c = cm.load_secrets_cache() or {}; env = c.get('env') or {}; prof_p = wp.get_user_config_dir() / 'profilo_azienda.json'; prof = json.loads(prof_p.read_text(encoding='utf-8')) if prof_p.exists() else {}; accs = (prof.get('canali') or {}).get('email') or (prof.get('canali_comunicazione') or {}).get('email_accounts') or prof.get('email_accounts') or []; gm = next((a.get('email','') for a in accs if isinstance(a, dict) and (a.get('alias')=='gmail_principale' or a.get('provider')=='gmail')), ''); b_url = str(env.get('MAIL_BRIDGE_URL','')).strip(); b_tok = str(env.get('MAIL_BRIDGE_TOKEN','')).strip(); print(json.dumps({'gmail_pass': bool(str(env.get('EMAIL_PASS_GMAIL_PRINCIPALE','')).strip()), 'gmail_email': gm, 'tg_token': bool(str(env.get('TELEGRAM_BOT_TOKEN','')).strip()), 'mail_bridge_saved': bool(b_url and b_tok), 'mail_bridge_url': b_url}))"
+            $vCode = "import json; from tools import credentials_manager as cm, workspace_paths as wp; c = cm.load_secrets_cache() or {}; env = c.get('env') or {}; cfg_d = wp.get_user_config_dir(); prof_p = cfg_d / 'profilo_azienda.json'; prof = json.loads(prof_p.read_text(encoding='utf-8')) if prof_p.exists() else {}; accs = (prof.get('canali') or {}).get('email') or (prof.get('canali_comunicazione') or {}).get('email_accounts') or prof.get('email_accounts') or []; gm = next((a.get('email','') for a in accs if isinstance(a, dict) and (a.get('alias')=='gmail_principale' or a.get('provider')=='gmail')), ''); b_url = str(env.get('MAIL_BRIDGE_URL','')).strip(); b_tok = str(env.get('MAIL_BRIDGE_TOKEN','')).strip(); tu_p = cfg_d / 'telegram_users.json'; tu = json.loads(tu_p.read_text(encoding='utf-8')) if tu_p.exists() else {}; al = [u for u in (tu.get('allowed') or []) if isinstance(u, dict) and str(u.get('id') or '').strip()]; labels = [((str(u.get('nome') or '').strip() + ' (' + str(u.get('id')).strip() + ')').strip()) for u in al[:5]]; print(json.dumps({'gmail_pass': bool(str(env.get('EMAIL_PASS_GMAIL_PRINCIPALE','')).strip()), 'gmail_email': gm, 'tg_token': bool(str(env.get('TELEGRAM_BOT_TOKEN','')).strip()), 'tg_allowed_count': len(al), 'tg_allowed_labels': labels, 'mail_bridge_saved': bool(b_url and b_tok), 'mail_bridge_url': b_url}))"
             $rV = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $vCode) -WorkingDirectory $effEngine -TimeoutSec 6
             if ($rV.ok -and -not [string]::IsNullOrWhiteSpace($rV.stdout)) {
                 $vObj = $rV.stdout | ConvertFrom-Json
@@ -687,6 +829,8 @@ function Get-InstallerState {
                     $vaultGmailPass = [bool]$vObj.gmail_pass
                     if ($null -ne $vObj.gmail_email) { $vaultGmailEmail = [string]$vObj.gmail_email }
                     $vaultTgToken = [bool]$vObj.tg_token
+                    if ($null -ne $vObj.tg_allowed_count) { $vaultTgAllowedCount = [int]$vObj.tg_allowed_count }
+                    if ($null -ne $vObj.tg_allowed_labels) { $vaultTgAllowedLabels = @($vObj.tg_allowed_labels) }
                     $vaultBridgeSaved = [bool]$vObj.mail_bridge_saved
                     if ($null -ne $vObj.mail_bridge_url) { $vaultBridgeUrl = [string]$vObj.mail_bridge_url }
                 }
@@ -837,6 +981,8 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
             gmail_app_password_saved = $vaultGmailPass
             gmail_email              = $vaultGmailEmail
             telegram_bot_token_saved = $vaultTgToken
+            telegram_allowed_count   = $vaultTgAllowedCount
+            telegram_allowed_labels  = @($vaultTgAllowedLabels)
             mail_bridge_saved        = $vaultBridgeSaved
             mail_bridge_url          = $vaultBridgeUrl
         }
@@ -928,6 +1074,10 @@ function Invoke-WizardStep {
                     $r = Install-LocalPackage -Key $pkgKey -PackagePath $localPkg -LiveLogs $logs
                     $ok = $r.ok; $exitCode = $r.exit_code
                     Refresh-ProcessPath
+                    if ($pkgKey -eq 'python') {
+                        $pyAfter = Resolve-PythonExe
+                        Repair-PythonEnvironment -PythonExe $pyAfter -LogList $logs
+                    }
                 }
                 Set-JobProgress -JobRef $JobRef -BumpState
             } elseif ($pkgKey -eq 'antigravity') {
@@ -961,6 +1111,10 @@ function Invoke-WizardStep {
                             $ok = $false; $exitCode = $r.exit_code
                         }
                         Refresh-ProcessPath
+                        if ($pkgKey -eq 'python') {
+                            $pyAfter = Resolve-PythonExe
+                            Repair-PythonEnvironment -PythonExe $pyAfter -LogList $logs
+                        }
                     }
                 }
                 Set-JobProgress -JobRef $JobRef -BumpState
@@ -992,37 +1146,63 @@ function Invoke-WizardStep {
                     $pKey = [string]$m.key
                     $wid = if ($null -ne $m.winget_id) { [string]$m.winget_id } else { '' }
                     $localPkg = Find-LocalPackageInstaller $pKey
-                    if ($localPkg) {
-                        Set-JobProgress -JobRef $JobRef -TaskLabel "Installazione offline $pKey ($idxPkg/$totPkg)..."
-                        if ($IsDryRun) {
-                            Add-JobLog -LogList $logs -Message "[DRY-RUN] Installazione offline simulata per $pKey da $localPkg."
-                        } else {
-                            $r = Install-LocalPackage -Key $pKey -PackagePath $localPkg -LiveLogs $logs
-                            if (-not $r.ok) {
-                                $ok = $false; $exitCode = $r.exit_code
-                                Add-JobLog -LogList $logs -Message "AVVISO: installazione offline $pKey terminata con codice $($r.exit_code)."
+                    try {
+                        if ($localPkg) {
+                            Set-JobProgress -JobRef $JobRef -TaskLabel "Installazione offline $pKey ($idxPkg/$totPkg)..."
+                            if ($IsDryRun) {
+                                Add-JobLog -LogList $logs -Message "[DRY-RUN] Installazione offline simulata per $pKey da $localPkg."
+                            } else {
+                                $r = Install-LocalPackage -Key $pKey -PackagePath $localPkg -LiveLogs $logs
+                                $pkgOk = [bool]$r.ok
+                                if (-not $pkgOk -and (-not [string]::IsNullOrWhiteSpace($wid)) -and $wingetExe) {
+                                    Add-JobLog -LogList $logs -Message "AVVISO: installazione offline $pKey terminata con codice $($r.exit_code). Tento fallback winget..."
+                                    $wArgsFb = @('install', '--id', $wid, '-e', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+                                    Add-JobLog -LogList $logs -Message "> [FALLBACK WINGET] winget $($wArgsFb -join ' ')"
+                                    $rFb = Invoke-ProcessCapture -FilePath $wingetExe -Arguments $wArgsFb -TimeoutSec 600 -LiveLogs $logs
+                                    if ($rFb.ok -or $rFb.exit_code -eq $WINGET_ALREADY_INSTALLED) {
+                                        $pkgOk = $true
+                                    } else {
+                                        $r = $rFb
+                                    }
+                                }
+                                if (-not $pkgOk) {
+                                    $ok = $false; $exitCode = $r.exit_code
+                                    Add-JobLog -LogList $logs -Message "AVVISO: installazione $pKey terminata con codice $($r.exit_code) — proseguo con i pacchetti successivi."
+                                }
+                                Refresh-ProcessPath
+                                if ($pKey -eq 'python') {
+                                    $pyAfter = Resolve-PythonExe
+                                    Repair-PythonEnvironment -PythonExe $pyAfter -LogList $logs
+                                }
                             }
-                            Refresh-ProcessPath
-                        }
-                    } elseif (-not [string]::IsNullOrWhiteSpace($wid)) {
-                        Set-JobProgress -JobRef $JobRef -TaskLabel "Installazione $wid ($idxPkg/$totPkg)..."
-                        $wArgs = @('install', '--id', $wid, '-e', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-                        Add-JobLog -LogList $logs -Message "> winget $($wArgs -join ' ')"
-                        if ($IsDryRun) {
-                            Add-JobLog -LogList $logs -Message "[DRY-RUN] Installazione simulata per $wid."
-                        } elseif (-not $wingetExe) {
-                            $ok = $false; $exitCode = 1; Add-JobLog -LogList $logs -Message 'ERRORE: winget non trovato su questo PC.'
-                        } else {
-                            $r = Invoke-ProcessCapture -FilePath $wingetExe -Arguments $wArgs -TimeoutSec 600 -LiveLogs $logs
-                            if ($r.exit_code -eq $WINGET_ALREADY_INSTALLED) {
-                                Add-JobLog -LogList $logs -Message "OK: $wid risulta gia' installato/aggiornato."
-                            } elseif (-not $r.ok) {
-                                $ok = $false
-                                $exitCode = $r.exit_code
-                                Add-JobLog -LogList $logs -Message "AVVISO: installazione $wid terminata con codice $($r.exit_code)."
+                        } elseif (-not [string]::IsNullOrWhiteSpace($wid)) {
+                            Set-JobProgress -JobRef $JobRef -TaskLabel "Installazione $wid ($idxPkg/$totPkg)..."
+                            $wArgs = @('install', '--id', $wid, '-e', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+                            Add-JobLog -LogList $logs -Message "> winget $($wArgs -join ' ')"
+                            if ($IsDryRun) {
+                                Add-JobLog -LogList $logs -Message "[DRY-RUN] Installazione simulata per $wid."
+                            } elseif (-not $wingetExe) {
+                                $ok = $false; $exitCode = 1; Add-JobLog -LogList $logs -Message 'ERRORE: winget non trovato su questo PC.'
+                            } else {
+                                $r = Invoke-ProcessCapture -FilePath $wingetExe -Arguments $wArgs -TimeoutSec 600 -LiveLogs $logs
+                                if ($r.exit_code -eq $WINGET_ALREADY_INSTALLED) {
+                                    Add-JobLog -LogList $logs -Message "OK: $wid risulta gia' installato/aggiornato."
+                                } elseif (-not $r.ok) {
+                                    $ok = $false
+                                    $exitCode = $r.exit_code
+                                    Add-JobLog -LogList $logs -Message "AVVISO: installazione $wid terminata con codice $($r.exit_code)."
+                                }
+                                Refresh-ProcessPath
+                                if ($pKey -eq 'python') {
+                                    $pyAfter = Resolve-PythonExe
+                                    Repair-PythonEnvironment -PythonExe $pyAfter -LogList $logs
+                                }
                             }
-                            Refresh-ProcessPath
                         }
+                    } catch {
+                        $ok = $false
+                        $exitCode = 1
+                        Add-JobLog -LogList $logs -Message "AVVISO: errore su $pKey ($($_.Exception.Message)) — proseguo con i pacchetti successivi."
                     }
                     Set-JobProgress -JobRef $JobRef -BumpState
                 }
@@ -1309,6 +1489,10 @@ function Invoke-WizardStep {
             $w11Script = Join-Path $effEngine 'docx_preview_sidecar\win11_context_menu\install_win11_context_menu.ps1'
             $sndScript = Join-Path $effEngine 'docx_preview_sidecar\install_sendto.ps1'
 
+            if (-not $IsDryRun -and $pyExe) {
+                Repair-PythonEnvironment -PythonExe $pyExe -LogList $logs
+            }
+
             if ($pyExe -and (Test-Path -LiteralPath $setupScript -PathType Leaf)) {
                 Set-JobProgress -JobRef $JobRef -TaskLabel 'Installazione regole globali AGENTS.md...'
                 [void]$logs.Add("> python $($gaArgs -join ' ')")
@@ -1445,7 +1629,16 @@ function Invoke-WizardStep {
                 }
 
                 $win11Ok = $false
-                if (Test-Path -LiteralPath $w11Script -PathType Leaf) {
+                $devModeOn = $false
+                try {
+                    $devVal = Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name 'AllowDevelopmentWithoutDevLicense' -ErrorAction SilentlyContinue
+                    if ($null -ne $devVal -and [int]$devVal -eq 1) { $devModeOn = $true }
+                } catch {
+                    $devModeOn = $false
+                }
+                if (-not $devModeOn) {
+                    [void]$logs.Add("[INFO] Modalita Sviluppatore Windows 11 non attiva: salto Sparse Package e attivo direttamente 'Invia a > Aprilo in Antigravity' (SendTo).")
+                } elseif (Test-Path -LiteralPath $w11Script -PathType Leaf) {
                     [void]$logs.Add("> powershell -File `"$w11Script`"")
                     $rW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w11Script) -TimeoutSec 60 -LiveLogs $logs
                     $win11Ok = $rW11.ok
@@ -1477,6 +1670,10 @@ function Invoke-WizardStep {
             }
         }
         'health-check' {
+            if (-not $IsDryRun -and $pyExe) {
+                Repair-PythonEnvironment -PythonExe $pyExe -LogList $logs
+            }
+
             if ($pyExe -and (Test-Path -LiteralPath $setupScript -PathType Leaf)) {
                 [void]$logs.Add("> python `"$setupScript`" status --json")
                 $rSt = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($setupScript, 'status', '--json') -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
@@ -1638,6 +1835,54 @@ function Invoke-WizardStep {
                         Add-JobLog -LogList $logs -Message 'Token Bot Telegram salvato nel Vault cifrato!'
                     }
                 }
+            }
+        }
+        'register-telegram-user' {
+            $autoDetect = $false
+            $tgUid = ''
+            $tgNome = 'Titolare'
+            $tgCognome = ''
+            $tgNumero = ''
+            if ($null -ne $Params) {
+                if ($null -ne $Params.PSObject.Properties['auto_detect']) { $autoDetect = [bool]$Params.auto_detect }
+                if ($null -ne $Params.PSObject.Properties['telegram_id']) { $tgUid = ([string]$Params.telegram_id).Trim() }
+                if ($null -ne $Params.PSObject.Properties['nome'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.nome)) { $tgNome = ([string]$Params.nome).Trim() }
+                if ($null -ne $Params.PSObject.Properties['cognome']) { $tgCognome = ([string]$Params.cognome).Trim() }
+                if ($null -ne $Params.PSObject.Properties['numero']) { $tgNumero = ([string]$Params.numero).Trim() }
+            }
+            if (-not $pyExe -or -not (Test-Path -LiteralPath $effEngine -PathType Container)) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'Python o cartella Engine non trovati: completa prima gli Step 1-3.'
+            } elseif ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message '[DRY-RUN] Registrazione simulata contatto autorizzato in telegram_users.json.'
+            } else {
+                $tuScript = Join-Path $effEngine 'tools\telegram_users_manager.py'
+                if ($autoDetect -or [string]::IsNullOrWhiteSpace($tgUid)) {
+                    [void]$logs.Add('> python tools/telegram_users_manager.py auto-add-from-bot --role titolare --no-git-pull --no-push --json')
+                    $rTu = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($tuScript, 'auto-add-from-bot', '--role', 'titolare', '--no-git-pull', '--no-push', '--json') -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
+                    if (-not $rTu.ok) {
+                        $ok = $false; $exitCode = $rTu.exit_code
+                        if ($rTu.exit_code -eq 2) {
+                            Add-JobLog -LogList $logs -Message 'Nessun messaggio trovato sul bot: apri Telegram, cerca il tuo bot, premi Avvia (/start) e riprova.'
+                        }
+                    } else {
+                        Add-JobLog -LogList $logs -Message 'OK: contatto Telegram rilevato e autorizzato nella whitelist!'
+                    }
+                } elseif (-not ($tgUid -match '^\d{5,15}$')) {
+                    $ok = $false; $exitCode = 1
+                    Add-JobLog -LogList $logs -Message 'ID Telegram non valido: inserisci solo cifre (es. 123456789, ottenibile da @userinfobot).'
+                } else {
+                    [void]$logs.Add("> python tools/telegram_users_manager.py add-user --nome `"$tgNome`" --id $tgUid --role titolare --no-git-pull --no-push --json")
+                    $rTu = Invoke-ProcessCapture -FilePath $pyExe -Arguments @(
+                        $tuScript, 'add-user', '--nome', $tgNome, '--cognome', $tgCognome, '--numero', $tgNumero, '--id', $tgUid, '--role', 'titolare', '--no-git-pull', '--no-push', '--json'
+                    ) -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
+                    if (-not $rTu.ok) {
+                        $ok = $false; $exitCode = $rTu.exit_code
+                    } else {
+                        Add-JobLog -LogList $logs -Message "OK: contatto $tgNome ($tgUid) aggiunto alla whitelist Telegram!"
+                    }
+                }
+                Set-JobProgress -JobRef $JobRef -BumpState
             }
         }
         'save-mail-bridge' {
@@ -2267,6 +2512,8 @@ $WorkerFunctionNames = @(
     'Resolve-ExePath',
     'Test-RealPythonExe',
     'Resolve-PythonExe',
+    'Resolve-PythonwExe',
+    'Repair-PythonEnvironment',
     'Resolve-NodeAndNpm',
     'Add-DirToProcessPath',
     'Resolve-EffectiveEngineRoot',
@@ -2275,6 +2522,7 @@ $WorkerFunctionNames = @(
     'Test-ChromeDevToolsMcpConfigured',
     'Test-SuitePluginsEnabled',
     'Find-LocalPackageInstaller',
+    'Invoke-ElevatedInstaller',
     'Install-LocalPackage',
     'Test-Win11ContextMenuInstalled',
     'Invoke-ProcessCapture',
@@ -2282,6 +2530,25 @@ $WorkerFunctionNames = @(
     'Get-InstallerState',
     'Invoke-WizardStep'
 )
+
+$script:AllScriptFunctionNames = @()
+if (-not [string]::IsNullOrWhiteSpace($PSCommandPath) -and (Test-Path -LiteralPath $PSCommandPath -PathType Leaf)) {
+    try {
+        $astTokens = $null
+        $astErrors = $null
+        $astRoot = [System.Management.Automation.Language.Parser]::ParseFile($PSCommandPath, [ref]$astTokens, [ref]$astErrors)
+        if ($null -ne $astRoot) {
+            $script:AllScriptFunctionNames = @(
+                $astRoot.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) |
+                    ForEach-Object { $_.Name } |
+                    Where-Object { $_ -and $_ -notin @('Start-AsyncWizardJob') } |
+                    Select-Object -Unique
+            )
+        }
+    } catch {
+        $script:AllScriptFunctionNames = @()
+    }
+}
 
 function Start-AsyncWizardJob {
     param(
@@ -2306,10 +2573,13 @@ function Start-AsyncWizardJob {
     $script:Jobs[$jobId] = $job
 
     $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-    foreach ($fnName in $WorkerFunctionNames) {
-        $cmdInfo = Get-Command -Name $fnName -CommandType Function -ErrorAction Stop
-        $entry = New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fnName, $cmdInfo.Definition)
-        $iss.Commands.Add($entry)
+    $exportNames = @($WorkerFunctionNames + $script:AllScriptFunctionNames | Where-Object { $_ } | Select-Object -Unique)
+    foreach ($fnName in $exportNames) {
+        $cmdInfo = Get-Command -Name $fnName -CommandType Function -ErrorAction SilentlyContinue
+        if ($null -ne $cmdInfo) {
+            $entry = New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fnName, $cmdInfo.Definition)
+            $iss.Commands.Add($entry)
+        }
     }
     $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
     $rs.ApartmentState = [System.Threading.ApartmentState]::STA
