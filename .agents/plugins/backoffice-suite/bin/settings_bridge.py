@@ -2818,6 +2818,7 @@ _INSTALLER_PKG_SLOTS: Tuple[Tuple[str, str], ...] = (
     ("chrome", "Google Chrome"),
     ("gdrive", "Google Drive"),
     ("antigravity", "Antigravity 2.0"),
+    ("node_portable", "Node.js portabile (Bootstrap)"),
 )
 _INSTALLER_SKIP_NAMES = {".ds_store", "thumbs.db", "desktop.ini", "optimizer_seed.json"}
 _INSTALLER_SKIP_EXTS = {".tmp", ".bak"}
@@ -2873,6 +2874,10 @@ def _iter_installer_core_files() -> List[Tuple[Path, Path]]:
     cmd_file = ENGINE_ROOT / "Installa_BackOffice.cmd"
     if cmd_file.is_file():
         items.append((cmd_file, Path("Installa_BackOffice.cmd")))
+
+    bootstrap_cmd = ENGINE_ROOT / "Avvia_Assistenza_Bootstrap.cmd"
+    if bootstrap_cmd.is_file():
+        items.append((bootstrap_cmd, Path("Avvia_Assistenza_Bootstrap.cmd")))
 
     inst_dir = ENGINE_ROOT / "installer"
     if inst_dir.is_dir():
@@ -3344,7 +3349,13 @@ def action_installer_export(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not core_files:
             return {"ok": False, "error": "File core dell'installer non trovati nel repository."}
 
-        pkg_files = _iter_installer_package_files() if include_packages else []
+        if include_packages:
+            pkg_files = _iter_installer_package_files()
+        else:
+            pkg_files = []
+            portable_node = ENGINE_ROOT / "installer" / "packages" / "node_portable" / "node.exe"
+            if portable_node.is_file():
+                pkg_files.append((portable_node, Path("installer") / "packages" / "node_portable" / "node.exe"))
 
         # Pianifica copia (core sempre aggiornati; packages con sync incrementale size + mtime <= 2.5s)
         to_copy: List[Tuple[Path, Path, int]] = []

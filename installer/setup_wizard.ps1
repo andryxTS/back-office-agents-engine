@@ -33,6 +33,10 @@ try {
 $InstallerDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $EngineRoot   = Split-Path -Parent $InstallerDir
 $UiHtmlPath   = Join-Path $InstallerDir 'ui\index.html'
+$InstallerIcoPath = Join-Path $InstallerDir 'ui\icon_installer.ico'
+$InstallerPngPath = Join-Path $InstallerDir 'ui\icon_installer.png'
+$BootstrapIcoPath = Join-Path $InstallerDir 'ui\icon_bootstrap.ico'
+$IdentityScriptPath = Join-Path $InstallerDir 'set_window_identity.ps1'
 $LogFilePath  = Join-Path $env:TEMP 'BackOfficeInstaller.log'
 
 if ([string]::IsNullOrWhiteSpace($BaseDir)) {
@@ -2469,7 +2473,7 @@ function Invoke-WizardStep {
                     $promptTxt = $m.Groups[1].Value.Trim()
                     try {
                         Set-ClipboardTextSafe -Text $promptTxt
-                        Add-JobLog -LogList $logs -Message 'Prompt Ufficiale Staffetta Telegram copiato negli appunti! Incollalo nelle 4 Automazioni (08:00, 12:00, 16:00, 20:00 — Remote — Back-Office Remoto — Flash).'
+                        Add-JobLog -LogList $logs -Message 'Prompt Ufficiale Staffetta Telegram copiato negli appunti! Incollalo nelle 4 Automazioni (08:00, 12:00, 16:00, 20:00 — Remote — Back-Office Remoto — Flash), poi clicca il pulsante in alto nella schermata Automations per connettere l''account (credenziali per avvio autonomo remoto).'
                     } catch {
                         $ok = $false; $exitCode = 1
                         Add-JobLog -LogList $logs -Message "Errore copia negli appunti: $($_.Exception.Message)"
@@ -2656,9 +2660,19 @@ function Send-JsonResponse {
 }
 
 function Launch-WizardBrowser {
-    param([string]$Url)
+    param(
+        [string]$Url,
+        [string]$ProfileName = 'BackOfficeInstallerEdge',
+        [string]$AppId = 'BackOffice.Installer',
+        [string]$DisplayName = 'Back-Office Installer',
+        [string]$IconPath = '',
+        [string]$TitleMatch = 'Installer & Diagnostica'
+    )
     $winW = 1040
     $winH = 700
+    if ([string]::IsNullOrWhiteSpace($IconPath)) {
+        $IconPath = $InstallerIcoPath
+    }
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
         $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -2672,20 +2686,37 @@ function Launch-WizardBrowser {
         (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),
         (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe')
     )
-    $profileDir = Join-Path $env:TEMP 'BackOfficeInstallerEdge'
+    $profileDir = Join-Path $env:TEMP $ProfileName
+    $launchedProc = $null
     if ($edgeExe) {
-        Start-Process -FilePath $edgeExe -ArgumentList @("--app=$Url", "--window-size=$winW,$winH", '--window-position=40,16', "--user-data-dir=$profileDir")
-        return
+        $launchedProc = Start-Process -PassThru -FilePath $edgeExe -ArgumentList @("--app=$Url", "--window-size=$winW,$winH", '--window-position=40,16', "--user-data-dir=$profileDir", '--no-first-run', '--disable-default-apps')
+    } else {
+        $chromeExe = Resolve-ExePath -Names @('chrome.exe') -Candidates @(
+            (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe')
+        )
+        if ($chromeExe) {
+            $chromeProfileDir = Join-Path $env:TEMP ($ProfileName + '_Chrome')
+            $launchedProc = Start-Process -PassThru -FilePath $chromeExe -ArgumentList @("--app=$Url", "--window-size=$winW,$winH", '--window-position=40,16', "--user-data-dir=$chromeProfileDir", '--no-first-run', '--disable-default-apps')
+        } else {
+            Start-Process $Url
+        }
     }
-    $chromeExe = Resolve-ExePath -Names @('chrome.exe') -Candidates @(
-        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
-        (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe')
-    )
-    if ($chromeExe) {
-        Start-Process -FilePath $chromeExe -ArgumentList @("--app=$Url", "--window-size=$winW,$winH", '--window-position=40,16')
-        return
+    if ($null -ne $launchedProc -and (Test-Path -LiteralPath $IdentityScriptPath -PathType Leaf)) {
+        try {
+            $idArgs = @(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                '-File', "`"$IdentityScriptPath`"",
+                '-TargetPid', "$($launchedProc.Id)",
+                '-TitleMatch', "`"$TitleMatch`"",
+                '-AppId', "`"$AppId`"",
+                '-DisplayName', "`"$DisplayName`"",
+                '-IconPath', "`"$IconPath`""
+            )
+            Start-Process -FilePath 'powershell.exe' -ArgumentList $idArgs -WindowStyle Hidden | Out-Null
+        } catch {
+        }
     }
-    Start-Process $Url
 }
 
 $SelectedPort = Find-FreePort -Preferred $Port
@@ -2710,8 +2741,37 @@ try {
         $path = $req.Url.AbsolutePath
 
         try {
-            if ($req.HttpMethod -eq 'OPTIONS' -or $path -eq '/favicon.ico') {
+            if ($req.HttpMethod -eq 'OPTIONS') {
                 Send-HttpBytes -Response $res -StatusCode 204 -ContentType '' -Bytes ([byte[]]@())
+            } elseif ($req.HttpMethod -eq 'GET' -and $path -eq '/favicon.ico') {
+                if (Test-Path -LiteralPath $InstallerIcoPath -PathType Leaf) {
+                    $res.Headers['Cache-Control'] = 'no-store'
+                    $icoBytes = [System.IO.File]::ReadAllBytes($InstallerIcoPath)
+                    Send-HttpBytes -Response $res -StatusCode 200 -ContentType 'image/x-icon' -Bytes $icoBytes
+                } else {
+                    Send-HttpBytes -Response $res -StatusCode 204 -ContentType '' -Bytes ([byte[]]@())
+                }
+            } elseif ($req.HttpMethod -eq 'GET' -and $path -eq '/favicon.png') {
+                if (Test-Path -LiteralPath $InstallerPngPath -PathType Leaf) {
+                    $res.Headers['Cache-Control'] = 'no-store'
+                    $pngBytes = [System.IO.File]::ReadAllBytes($InstallerPngPath)
+                    Send-HttpBytes -Response $res -StatusCode 200 -ContentType 'image/png' -Bytes $pngBytes
+                } else {
+                    Send-HttpBytes -Response $res -StatusCode 404 -ContentType 'text/plain' -Bytes ([byte[]]@())
+                }
+            } elseif ($req.HttpMethod -eq 'GET' -and $path -eq '/manifest.webmanifest') {
+                $manifestObj = @{
+                    name       = 'Back-Office Installer'
+                    short_name = 'BO Installer'
+                    display    = 'standalone'
+                    start_url  = '/'
+                    icons      = @(
+                        @{ src = '/favicon.png'; sizes = '128x128'; type = 'image/png' }
+                    )
+                }
+                $manifestBytes = [System.Text.Encoding]::UTF8.GetBytes(($manifestObj | ConvertTo-Json -Depth 5 -Compress))
+                $res.Headers['Cache-Control'] = 'no-store'
+                Send-HttpBytes -Response $res -StatusCode 200 -ContentType 'application/manifest+json; charset=utf-8' -Bytes $manifestBytes
             } elseif ($req.HttpMethod -eq 'GET' -and ($path -eq '/' -or $path -eq '/index.html')) {
                 $htmlBytes = [System.IO.File]::ReadAllBytes($UiHtmlPath)
                 Send-HttpBytes -Response $res -StatusCode 200 -ContentType 'text/html; charset=utf-8' -Bytes $htmlBytes
@@ -2796,6 +2856,114 @@ try {
                     Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit', '-NoProfile', '-Command', $tailCmd)
                 }
                 Send-JsonResponse -Response $res -StatusCode 200 -Payload @{ ok = $true; log_file = $LogFilePath }
+            } elseif ($req.HttpMethod -eq 'GET' -and $path -eq '/api/remote-support-status') {
+                $bsStateFile = Join-Path $env:TEMP 'backoffice_remote_bootstrap_state.json'
+                $bsRunning = $false
+                $bsPayload = @{ ok = $true; running = $false; status = 'idle'; code = $null; mode = $null; url = $null; port = 0; log_file = $LogFilePath }
+                if (Test-Path -LiteralPath $bsStateFile -PathType Leaf) {
+                    try {
+                        $bsRaw = [System.IO.File]::ReadAllText($bsStateFile, [System.Text.Encoding]::UTF8)
+                        $bsObj = $bsRaw | ConvertFrom-Json
+                        if ($null -ne $bsObj -and $null -ne $bsObj.pid) {
+                            $bsProc = Get-Process -Id ([int]$bsObj.pid) -ErrorAction SilentlyContinue
+                            if ($null -ne $bsProc) {
+                                $bsRunning = $true
+                                $bsPayload = @{
+                                    ok       = $true
+                                    running  = $true
+                                    status   = [string]$bsObj.status
+                                    code     = $bsObj.code
+                                    mode     = [string]$bsObj.mode
+                                    url      = [string]$bsObj.url
+                                    port     = [int]$bsObj.port
+                                    log_file = $LogFilePath
+                                }
+                            }
+                        }
+                    } catch {}
+                }
+                Send-JsonResponse -Response $res -StatusCode 200 -Payload $bsPayload
+            } elseif ($req.HttpMethod -eq 'POST' -and $path -eq '/api/remote-support-open') {
+                $bsStateFile = Join-Path $env:TEMP 'backoffice_remote_bootstrap_state.json'
+                $bsScript = Join-Path $InstallerDir 'bootstrap_remote_support.mjs'
+                $existing = $null
+                if (Test-Path -LiteralPath $bsStateFile -PathType Leaf) {
+                    try {
+                        $bsRaw = [System.IO.File]::ReadAllText($bsStateFile, [System.Text.Encoding]::UTF8)
+                        $bsObj = $bsRaw | ConvertFrom-Json
+                        if ($null -ne $bsObj -and $null -ne $bsObj.pid) {
+                            $bsProc = Get-Process -Id ([int]$bsObj.pid) -ErrorAction SilentlyContinue
+                            if ($null -ne $bsProc -and -not [string]::IsNullOrWhiteSpace([string]$bsObj.url)) {
+                                $existing = $bsObj
+                            }
+                        }
+                    } catch {}
+                }
+                if ($null -ne $existing) {
+                    if (-not $DryRun) {
+                        Launch-WizardBrowser -Url ([string]$existing.url) -ProfileName 'BackOfficeBootstrapEdge' -AppId 'BackOffice.RemoteBootstrap' -DisplayName 'Assistenza Remota' -IconPath $BootstrapIcoPath -TitleMatch 'Assistenza Remota Bootstrap'
+                    }
+                    Send-JsonResponse -Response $res -StatusCode 200 -Payload @{
+                        ok              = $true
+                        running         = $true
+                        already_running = $true
+                        status          = [string]$existing.status
+                        code            = $existing.code
+                        mode            = [string]$existing.mode
+                        url             = [string]$existing.url
+                        port            = [int]$existing.port
+                    }
+                } elseif (-not (Test-Path -LiteralPath $bsScript -PathType Leaf)) {
+                    Send-JsonResponse -Response $res -StatusCode 404 -Payload @{ ok = $false; error = "Script bootstrap non trovato: $bsScript" }
+                } else {
+                    $portableNode = Join-Path $InstallerDir 'packages\node_portable\node.exe'
+                    $nodeExe = if (Test-Path -LiteralPath $portableNode -PathType Leaf) { $portableNode } else { (Resolve-NodeAndNpm).node }
+                    if (-not $nodeExe) {
+                        Send-JsonResponse -Response $res -StatusCode 500 -Payload @{ ok = $false; error = 'node.exe non trovato (né portabile in installer\packages\node_portable\node.exe né di sistema).' }
+                    } else {
+                        $extraArgs = if ($DryRun) { ' --auto-start --mode full --no-browser' } else { ' --auto-start --mode full' }
+                        $psi = New-Object System.Diagnostics.ProcessStartInfo
+                        $psi.FileName = $nodeExe
+                        $psi.WorkingDirectory = $EngineRoot
+                        $psi.UseShellExecute = $false
+                        $psi.CreateNoWindow = $true
+                        $psi.Arguments = "`"$bsScript`"$extraArgs"
+                        [void][System.Diagnostics.Process]::Start($psi)
+                        $startedObj = $null
+                        for ($i = 0; $i -lt 20; $i++) {
+                            Start-Sleep -Milliseconds 250
+                            if (Test-Path -LiteralPath $bsStateFile -PathType Leaf) {
+                                try {
+                                    $bsRaw = [System.IO.File]::ReadAllText($bsStateFile, [System.Text.Encoding]::UTF8)
+                                    $cand = $bsRaw | ConvertFrom-Json
+                                    if ($null -ne $cand -and $cand.port -gt 0 -and $cand.code) {
+                                        $startedObj = $cand
+                                        break
+                                    }
+                                } catch {}
+                            }
+                        }
+                        if ($null -ne $startedObj) {
+                            Send-JsonResponse -Response $res -StatusCode 200 -Payload @{
+                                ok              = $true
+                                running         = $true
+                                already_running = $false
+                                status          = [string]$startedObj.status
+                                code            = $startedObj.code
+                                mode            = [string]$startedObj.mode
+                                url             = [string]$startedObj.url
+                                port            = [int]$startedObj.port
+                            }
+                        } else {
+                            Send-JsonResponse -Response $res -StatusCode 200 -Payload @{
+                                ok      = $true
+                                running = $true
+                                status  = 'starting'
+                                code    = $null
+                            }
+                        }
+                    }
+                }
             } elseif ($req.HttpMethod -eq 'POST' -and $path -eq '/api/shutdown') {
                 $Running = $false
                 Send-JsonResponse -Response $res -StatusCode 200 -Payload @{ ok = $true; message = 'Chiusura installer in corso.' }

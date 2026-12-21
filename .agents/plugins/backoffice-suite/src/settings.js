@@ -1707,7 +1707,7 @@ function renderInstallerSection(d) {
               <span class="pill">${esc(inv.core_size_label || "0 KB")}</span>
             </div>
             <div class="setting-desc">
-              <code>Installa_BackOffice.cmd</code> + cartella <code>installer/</code> (${Number(inv.core_files_count || 0)} file${inv.latest_mtime_label ? ` · ultimo agg. ${esc(inv.latest_mtime_label)}` : ""}).
+              <code>Installa_BackOffice.cmd</code> + <code>Avvia_Assistenza_Bootstrap.cmd</code> + cartella <code>installer/</code> (${Number(inv.core_files_count || 0)} file${inv.latest_mtime_label ? ` · ultimo agg. ${esc(inv.latest_mtime_label)}` : ""}).
             </div>
           </div>
           <div class="inline-controls">
@@ -1718,8 +1718,8 @@ function renderInstallerSection(d) {
         <div class="s-row-col">
           <div class="inline-controls">
             <span class="setting-name">Pacchetti offline pre-scaricati</span>
-            <span class="pill ${Number(inv.packages_present_count || 0) >= Number(inv.packages_total_slots || 7) ? "is-ok" : (hasPackages ? "is-info" : "is-warn")}">
-              ${Number(inv.packages_present_count || 0)}/${Number(inv.packages_total_slots || 7)} pronti · ${esc(inv.packages_size_label || "0 B")}
+            <span class="pill ${Number(inv.packages_present_count || 0) >= Number(inv.packages_total_slots || 8) ? "is-ok" : (hasPackages ? "is-info" : "is-warn")}">
+              ${Number(inv.packages_present_count || 0)}/${Number(inv.packages_total_slots || 8)} pronti · ${esc(inv.packages_size_label || "0 B")}
             </span>
           </div>
           <div class="inst-pkg-grid">

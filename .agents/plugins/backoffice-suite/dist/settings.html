@@ -2537,7 +2537,7 @@ container holding the app. Specify either width or maxWidth, and either height o
               <span class="pill">${k(r.core_size_label||"0 KB")}</span>
             </div>
             <div class="setting-desc">
-              <code>Installa_BackOffice.cmd</code> + cartella <code>installer/</code> (${Number(r.core_files_count||0)} file${r.latest_mtime_label?` \xB7 ultimo agg. ${k(r.latest_mtime_label)}`:""}).
+              <code>Installa_BackOffice.cmd</code> + <code>Avvia_Assistenza_Bootstrap.cmd</code> + cartella <code>installer/</code> (${Number(r.core_files_count||0)} file${r.latest_mtime_label?` \xB7 ultimo agg. ${k(r.latest_mtime_label)}`:""}).
             </div>
           </div>
           <div class="inline-controls">
@@ -2548,8 +2548,8 @@ container holding the app. Specify either width or maxWidth, and either height o
         <div class="s-row-col">
           <div class="inline-controls">
             <span class="setting-name">Pacchetti offline pre-scaricati</span>
-            <span class="pill ${Number(r.packages_present_count||0)>=Number(r.packages_total_slots||7)?"is-ok":s?"is-info":"is-warn"}">
-              ${Number(r.packages_present_count||0)}/${Number(r.packages_total_slots||7)} pronti \xB7 ${k(r.packages_size_label||"0 B")}
+            <span class="pill ${Number(r.packages_present_count||0)>=Number(r.packages_total_slots||8)?"is-ok":s?"is-info":"is-warn"}">
+              ${Number(r.packages_present_count||0)}/${Number(r.packages_total_slots||8)} pronti \xB7 ${k(r.packages_size_label||"0 B")}
             </span>
           </div>
           <div class="inst-pkg-grid">

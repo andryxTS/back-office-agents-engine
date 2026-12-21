@@ -14,8 +14,8 @@
 [CmdletBinding()]
 param(
     [switch]$DryRun,
-    [int]$StartupDelaySec = 6,
-    [int]$WaitWindowTimeoutSec = 45,
+    [int]$StartupDelaySec = 10,
+    [int]$WaitWindowTimeoutSec = 90,
     [int]$PostWindowSettleSec = 4
 )
 

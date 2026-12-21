@@ -71,5 +71,21 @@ if ($agyExisting.Count -gt 0 -and -not $Force) {
     }
 }
 
+# Node.js portabile (per Assistenza Remota Bootstrap pre-install zero-dipendenze, firmato OpenJS)
+$portableNodeDir = Join-Path $TargetDir 'node_portable'
+New-Item -ItemType Directory -Path $portableNodeDir -Force | Out-Null
+$portableNodeExe = Join-Path $portableNodeDir 'node.exe'
+if ((Test-Path -LiteralPath $portableNodeExe -PathType Leaf) -and -not $Force) {
+    Write-Host "[SKIP] Node.js portabile: gia' presente ($portableNodeExe)" -ForegroundColor Green
+} else {
+    $sysNode = Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $sysNode -and $sysNode.Source -and (Test-Path -LiteralPath $sysNode.Source -PathType Leaf)) {
+        Copy-Item -LiteralPath $sysNode.Source -Destination $portableNodeExe -Force
+        Write-Host "[COPIATO] Node.js portabile copiato in: $portableNodeExe" -ForegroundColor Green
+    } else {
+        Write-Warning "node.exe non trovato su questo PC: copialo manualmente in $portableNodeExe per l'Assistenza Remota Bootstrap."
+    }
+}
+
 Write-Host "`nCompletato! Cache offline pronta in: $TargetDir" -ForegroundColor Cyan
 exit 0

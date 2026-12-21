@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Back-Office Agents — Installer &amp; Diagnostica</title>
+  <link rel="icon" type="image/png" sizes="128x128" href="/favicon.png?v=1" />
+  <link rel="shortcut icon" href="/favicon.ico?v=1" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <style>
     :root {
       --bg: #f5f7fb;
@@ -300,6 +303,7 @@
       <span>7. Prima Chat &amp; Onboarding</span><span id="dot7" class="dot"></span>
     </button>
     <div class="sidebar-footer">
+      <button id="btnRemoteSupport" class="btn btn-sec" onclick="openRemoteSupport()" style="border-color:#bfdbfe;background:#eff6ff;color:#1d4ed8;">🆘 Assistenza Remota</button>
       <button class="btn btn-sec" onclick="refreshState()">Aggiorna Stato</button>
       <button class="btn btn-sec" onclick="shutdownWizard()">Chiudi Installer</button>
     </div>
@@ -311,6 +315,7 @@
         <h1 id="stepTitle">0. Panoramica &amp; Account</h1>
         <p id="stepSub" class="subtitle">Cosa verrà creato a nome del cliente, a quali canali si connette la suite e come funzionano i permessi di sicurezza.</p>
       </div>
+      <button id="rsHeaderPill" class="pill ok" onclick="openRemoteSupport()" style="display:none;border:none;cursor:pointer;padding:6px 12px;" title="Clicca per aprire la finestra Assistenza Remota e Chat/Appunti"></button>
     </div>
 
     <section id="step0" class="step-panel active" data-step="0">
@@ -1399,7 +1404,8 @@
               3. Crea <strong>4 automazioni giornaliere</strong> impostate TASSATIVAMENTE così:<br/>
               &nbsp;&nbsp;• <strong>Orari</strong>: <strong><code>08:00</code></strong>, <strong><code>12:00</code></strong>, <strong><code>16:00</code></strong>, <strong><code>20:00</code></strong> (ogni giorno, fuso <code>Europe/Rome</code> — copertura <code>08:00 → 22:58</code>).<br/>
               &nbsp;&nbsp;• <strong>Ambiente</strong>: <strong><code>Remote</code></strong> <em>(MAI This Computer)</em> · <strong>Progetto</strong>: <strong><code>Back-Office Remoto</code></strong> · <strong>Modello</strong>: <strong><code>Flash</code></strong>.<br/>
-              &nbsp;&nbsp;• <strong>Prompt</strong>: incolla (<code>Ctrl+V</code>) lo stesso identico prompt ufficiale in tutte e 4, poi spunta la casella a sinistra.
+              &nbsp;&nbsp;• <strong>Prompt</strong>: incolla (<code>Ctrl+V</code>) lo stesso identico prompt ufficiale in tutte e 4.<br/>
+              4. <strong>OBBLIGATORIO — Connetti l'account per l'avvio autonomo remoto</strong>: nella parte alta della stessa schermata <strong>Automations</strong>, clicca l'apposito pulsante per <strong>connettere l'account</strong> (installa le credenziali necessarie affinché le automazioni partano in autonomia da remoto), poi spunta la casella a sinistra.
             </div>
             <div class="actions-bar" style="margin-top:8px;">
               <button id="btnCopyTgAutomationsPrompt" class="btn btn-sec btn-sm" onclick="copyTelegramAutomationsPrompt(this)">Copia Prompt Ufficiale Staffetta Telegram</button>
@@ -1425,6 +1431,57 @@
       updateDynamicDots();
     }
 
+    let rsPollTimer = null;
+
+    function updateRemoteSupportUi(rs) {
+      const pill = document.getElementById('rsHeaderPill');
+      const btn = document.getElementById('btnRemoteSupport');
+      if (rs && rs.running && rs.code) {
+        if (pill) {
+          pill.textContent = '🟢 Assistenza: ' + rs.code;
+          pill.style.display = 'inline-flex';
+        }
+        if (btn) btn.textContent = '🟢 Assistenza: ' + rs.code;
+        if (!rsPollTimer) {
+          rsPollTimer = setInterval(refreshRemoteSupportStatus, 6000);
+        }
+      } else {
+        if (pill) pill.style.display = 'none';
+        if (btn) btn.textContent = '🆘 Assistenza Remota';
+        if (rsPollTimer) {
+          clearInterval(rsPollTimer);
+          rsPollTimer = null;
+        }
+      }
+    }
+
+    async function refreshRemoteSupportStatus() {
+      try {
+        const res = await fetch('/api/remote-support-status');
+        const data = await res.json();
+        updateRemoteSupportUi(data);
+      } catch (e) {}
+    }
+
+    async function openRemoteSupport() {
+      const btn = document.getElementById('btnRemoteSupport');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/remote-support-open', { method: 'POST' });
+        const data = await res.json();
+        if (data && data.ok) {
+          updateRemoteSupportUi(data);
+          appendLog(data.code ? `Assistenza Remota attiva — Codice: ${data.code}` : 'Avvio Assistenza Remota Bootstrap in corso...');
+        } else {
+          appendLog('Errore avvio Assistenza Remota: ' + ((data && data.error) || 'sconosciuto'));
+        }
+      } catch (e) {
+        appendLog('Errore avvio Assistenza Remota: ' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     async function refreshState() {
       try {
         const res = await fetch('/api/state');
@@ -1433,6 +1490,7 @@
       } catch (e) {
         appendLog('Errore lettura stato: ' + e.message);
       }
+      refreshRemoteSupportStatus();
     }
 
     async function executeAsyncStep(step, params) {

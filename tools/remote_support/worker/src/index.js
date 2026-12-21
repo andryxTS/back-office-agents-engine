@@ -9,6 +9,9 @@ const SESSION_TTL_MS = 60 * 60 * 1000; // 60 minutes sliding
 const MAX_SESSION_LIFETIME_MS = 4 * 60 * 60 * 1000; // 4 hours hard cap
 const POLL_TIMEOUT_MS = 25 * 1000;
 const CLIENT_ONLINE_WINDOW_MS = 35 * 1000;
+const MAX_CHAT_MESSAGES = 120;
+const MAX_CHAT_TEXT_BYTES = 100000;
+const VALID_CHAT_KINDS = new Set(['text', 'code', 'powershell', 'log']);
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -81,8 +84,8 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'backoffice-remote-support',
-        version: '1.1.0',
-        features: ['remote-support', 'proposals-dropbox']
+        version: '1.2.0',
+        features: ['remote-support', 'proposals-dropbox', 'session-chat']
       });
     }
 
@@ -157,7 +160,7 @@ export default {
       });
     }
 
-    const match = pathname.match(/^\/api\/session\/([^/]+)\/(poll|reply|close|status|rpc)$/);
+    const match = pathname.match(/^\/api\/session\/([^/]+)\/(poll|reply|close|status|rpc|chat)$/);
     if (!match) {
       return jsonResponse({ ok: false, error: 'not_found' }, 404);
     }
@@ -186,7 +189,7 @@ export default {
     if (clientToken) headers.set('X-Client-Token', clientToken);
     if (maintainerAuth) headers.set('X-Maintainer-Verified', '1');
 
-    return stub.fetch(`https://do/${action}`, {
+    return stub.fetch(`https://do/${action}${url.search}`, {
       method: request.method,
       headers,
       body: request.method === 'GET' ? undefined : request.body
@@ -211,6 +214,8 @@ export class SupportSessionDO {
     this.expiresAt = 0;
     this.lastSeenAt = 0;
     this.auditCount = 0;
+    this.chatMessages = [];
+    this.chatSeq = 0;
     this.commandQueue = [];
     this.pollWaiter = null; // { resolve, timer }
     this.pendingRpcs = new Map(); // id -> { resolve, timer }
@@ -245,6 +250,7 @@ export class SupportSessionDO {
     }
     this.pendingRpcs.clear();
     this.commandQueue = [];
+    this.chatMessages = [];
     this.active = false;
   }
 
@@ -313,7 +319,9 @@ export class SupportSessionDO {
         createdAt: this.createdAt ? new Date(this.createdAt).toISOString() : null,
         expiresAt: this.expiresAt ? new Date(this.expiresAt).toISOString() : null,
         lastSeenMsAgo,
-        auditCount: this.auditCount
+        auditCount: this.auditCount,
+        chatCount: this.chatMessages.length,
+        latestChatSeq: this.chatSeq
       });
     }
 
@@ -379,6 +387,75 @@ export class SupportSessionDO {
         );
       }
       return jsonResponse({ ok: true });
+    }
+
+    if (action === 'chat') {
+      const isMaintainer = request.headers.get('X-Maintainer-Verified') === '1';
+      const isClient = this.verifyClient(request);
+      if (!isMaintainer && !isClient) {
+        return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+      }
+
+      if (request.method === 'GET') {
+        const after = Math.max(Number(url.searchParams.get('after')) || 0, 0);
+        this.touchExpiry();
+        const messages = this.chatMessages.filter((m) => m.seq > after);
+        return jsonResponse({
+          ok: true,
+          code: this.code,
+          latestSeq: this.chatSeq,
+          messages
+        });
+      }
+
+      if (request.method === 'POST') {
+        const raw = await request.text();
+        const sizeBytes = new TextEncoder().encode(raw).length;
+        if (sizeBytes > MAX_CHAT_TEXT_BYTES) {
+          return jsonResponse(
+            { ok: false, error: 'payload_too_large', max_bytes: MAX_CHAT_TEXT_BYTES, size_bytes: sizeBytes },
+            413
+          );
+        }
+        let payload;
+        try {
+          payload = JSON.parse(raw);
+        } catch {
+          return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
+        }
+
+        const text = String(payload?.text ?? '');
+        if (!text.trim()) {
+          return jsonResponse({ ok: false, error: 'missing_text' }, 400);
+        }
+        const rawKind = String(payload?.kind || 'text').trim().toLowerCase();
+        const kind = VALID_CHAT_KINDS.has(rawKind) ? rawKind : 'text';
+        const label = String(payload?.label || '').trim().slice(0, 120);
+        const sender = isMaintainer ? 'maintainer' : 'client';
+
+        this.chatSeq += 1;
+        const entry = {
+          id: this.chatSeq,
+          seq: this.chatSeq,
+          sender,
+          kind,
+          label,
+          text,
+          ts: new Date().toISOString()
+        };
+        this.chatMessages.push(entry);
+        if (this.chatMessages.length > MAX_CHAT_MESSAGES) {
+          this.chatMessages.splice(0, this.chatMessages.length - MAX_CHAT_MESSAGES);
+        }
+        this.touchExpiry();
+        return jsonResponse({
+          ok: true,
+          message: entry,
+          latestSeq: this.chatSeq
+        });
+      }
+
+      return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405);
     }
 
     if (action === 'rpc' && request.method === 'POST') {

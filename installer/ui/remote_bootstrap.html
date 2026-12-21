@@ -1,0 +1,728 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Assistenza Remota Bootstrap — Back-Office Agents</title>
+  <link rel="icon" type="image/png" sizes="128x128" href="/favicon.png?v=1" />
+  <link rel="shortcut icon" href="/favicon.ico?v=1" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --ok: #16a34a;
+      --ok-bg: #dcfce7;
+      --warn: #d97706;
+      --warn-bg: #fef3c7;
+      --err: #dc2626;
+      --err-bg: #fee2e2;
+      --code-bg: #0f172a;
+      --code-fg: #e2e8f0;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 14px;
+      font-size: 13.5px;
+    }
+    .shell {
+      max-width: 720px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .topbar h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+    }
+    .topbar-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .card-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: #334155;
+      white-space: nowrap;
+    }
+    .pill.ok { background: var(--ok-bg); color: var(--ok); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn); }
+    .pill.err { background: var(--err-bg); color: var(--err); }
+    .pill.info { background: #e0f2fe; color: #0369a1; }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .code-box {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 10px;
+      padding: 10px 14px;
+    }
+    .code-val {
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      color: #1e3a8a;
+      user-select: all;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 8px 13px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: var(--accent);
+      color: #ffffff;
+    }
+    .btn:hover { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-sec {
+      background: #f8fafc;
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-sec:hover { background: #e2e8f0; }
+    .btn-danger {
+      background: var(--err-bg);
+      color: var(--err);
+      border-color: #fecaca;
+    }
+    .btn-danger:hover { background: #fecaca; }
+    .btn-run {
+      background: #dcfce7;
+      color: #166534;
+      border-color: #86efac;
+    }
+    .btn-run:hover { background: #bbf7d0; }
+    .btn-sm {
+      padding: 4px 9px;
+      font-size: 11.5px;
+    }
+    select, textarea, input[type="text"] {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-family: inherit;
+      font-size: 12.5px;
+      background: #ffffff;
+      color: var(--text);
+    }
+    textarea {
+      width: 100%;
+      min-height: 76px;
+      resize: vertical;
+      font-family: Consolas, "Cascadia Code", monospace;
+      line-height: 1.4;
+    }
+    .chat-feed {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      max-height: 360px;
+      min-height: 140px;
+      overflow-y: auto;
+      background: #ffffff;
+      border: 1px solid #eef2f6;
+      border-radius: 10px;
+      padding: 4px 8px;
+    }
+    .chat-empty {
+      color: var(--muted);
+      font-size: 12.5px;
+      text-align: center;
+      padding: 24px 8px;
+    }
+    .msg {
+      border: none;
+      border-bottom: 1px solid #eef2f6;
+      border-left: 3px solid transparent;
+      border-radius: 0;
+      padding: 9px 10px;
+      background: transparent;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .msg:last-child {
+      border-bottom: none;
+    }
+    .msg.client {
+      border-left-color: #2563eb;
+    }
+    .msg.maintainer {
+      border-left-color: #16a34a;
+    }
+    .msg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+    }
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .msg-sender { font-weight: 700; }
+    .msg-time { color: var(--muted); }
+    .msg-body {
+      margin: 2px 0 0;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: #f8fafc;
+      color: #0f172a;
+      border: 1px solid #e2e8f0;
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 240px;
+      overflow: auto;
+    }
+    .msg-body.plain {
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+    }
+    .event-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 180px;
+      overflow-y: auto;
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+    }
+    .event-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 8px;
+      background: #f8fafc;
+      border-radius: 6px;
+      border: 1px solid #f1f5f9;
+    }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%);
+      background: #0f172a;
+      color: #ffffff;
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      z-index: 99;
+      display: none;
+    }
+    .toast.err { background: var(--err); }
+    .error-banner {
+      background: var(--err-bg);
+      color: var(--err);
+      border: 1px solid #fecaca;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12.5px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div>
+        <h1>Assistenza Remota Bootstrap</h1>
+        <div class="topbar-sub">Pre-Install Zero-Dipendenze (Node.js portabile — Zero-Dipendenze)</div>
+      </div>
+      <div class="row">
+        <span id="statusPill" class="pill">Non connesso</span>
+        <button class="btn btn-sec btn-sm" onclick="closeWindow()">Chiudi</button>
+      </div>
+    </header>
+
+    <div id="errBanner" class="error-banner"></div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Sessione remota</h2>
+        <span id="hostInfo" style="font-size:11.5px;color:var(--muted);"></span>
+      </div>
+
+      <div id="codeArea" style="display:none;" class="row">
+        <div class="code-box">
+          <span id="sessionCode" class="code-val">---</span>
+        </div>
+        <button class="btn btn-sec" onclick="copyCode()">📋 Copia codice</button>
+        <span id="modeBadge" class="pill info"></span>
+        <button id="btnStop" class="btn btn-danger" onclick="stopSession()">Disconnetti</button>
+      </div>
+
+      <div id="startArea" class="row">
+        <select id="modeSelect">
+          <option value="full" selected>Controllo completo (Manutentore può eseguire PowerShell)</option>
+          <option value="read_only">Sola lettura (solo log, file e screenshot)</option>
+        </select>
+        <button id="btnStart" class="btn" onclick="startSession()">Avvia assistenza</button>
+      </div>
+
+      <div id="metaHint" style="font-size:11.5px;color:var(--muted);">
+        Comunica il codice a 6 caratteri al PC Manutentore per condividere log dell'installer, schermata e chat/appunti senza Telegram o email.
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Chat / Ponte Appunti &amp; PowerShell</h2>
+        <div class="row">
+          <button id="btnSendLog" class="btn btn-sec btn-sm" onclick="sendInstallerLog()" disabled>📄 Invia Log Installer</button>
+          <button class="btn btn-sec btn-sm" onclick="pollChat(true)">Aggiorna</button>
+        </div>
+      </div>
+
+      <div id="chatFeed" class="chat-feed">
+        <div class="chat-empty">Avvia la sessione per inviare errori, frammenti di codice o log direttamente al PC Manutentore.</div>
+      </div>
+
+      <div class="row" style="align-items:center;">
+        <select id="chatKind">
+          <option value="text">Testo libero / Appunti</option>
+          <option value="code">Codice</option>
+          <option value="powershell">PowerShell</option>
+          <option value="log">Log / Errore</option>
+        </select>
+        <input id="chatLabel" type="text" placeholder="Etichetta opzionale (es. Errore Step 3)" style="flex:1;min-width:180px;" />
+      </div>
+
+      <textarea id="chatDraft" placeholder="Scrivi testo libero o incolla log, errori o codice da mandare al PC Manutentore (Ctrl+Invio per inviare)..."></textarea>
+
+      <div class="row" style="justify-content:space-between;">
+        <span style="font-size:11.5px;color:var(--muted);">Gli script PowerShell ricevuti dal Manutentore hanno il pulsante <strong>▶ Esegui PowerShell</strong>.</span>
+        <button id="btnSendChat" class="btn" onclick="sendChat()" disabled>Invia</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary style="cursor:pointer;font-weight:600;font-size:13px;">Registro operazioni remote (<span id="cmdCount">0</span>)</summary>
+        <div id="eventList" class="event-list" style="margin-top:8px;">
+          <div style="color:var(--muted);padding:6px;">Nessuna operazione ancora ricevuta.</div>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let currentState = null;
+    let chatMessages = [];
+    let chatLatestSeq = 0;
+    let chatTimer = null;
+    let toastTimer = null;
+    let busy = false;
+
+    function esc(v) {
+      return String(v == null ? '' : v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showToast(msg, isErr) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'toast' + (isErr ? ' err' : '');
+      el.style.display = 'block';
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2800);
+    }
+
+    function showErr(msg) {
+      const el = document.getElementById('errBanner');
+      if (!msg) {
+        el.style.display = 'none';
+        el.textContent = '';
+        return;
+      }
+      el.textContent = msg;
+      el.style.display = 'block';
+    }
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('Copiato negli appunti!');
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast('Copiato negli appunti!');
+      }
+    }
+
+    function copyCode() {
+      if (currentState && currentState.code) copyText(currentState.code);
+    }
+
+    function renderState(st) {
+      currentState = st;
+      const pill = document.getElementById('statusPill');
+      const codeArea = document.getElementById('codeArea');
+      const startArea = document.getElementById('startArea');
+      const btnSend = document.getElementById('btnSendChat');
+      const btnSendLog = document.getElementById('btnSendLog');
+      const hostInfo = document.getElementById('hostInfo');
+
+      hostInfo.textContent = [st.hostname, st.username, st.psVersion ? 'PS ' + st.psVersion : ''].filter(Boolean).join(' · ');
+
+      const connected = st.status === 'connected' && Boolean(st.code);
+      if (connected) {
+        pill.textContent = st.connectionState === 'offline' ? 'Offline — riconnessione…' : (st.connectionState === 'reconnecting' ? 'Riconnessione…' : 'Connesso');
+        pill.className = 'pill ' + (st.connectionState === 'offline' ? 'err' : (st.connectionState === 'reconnecting' ? 'warn' : 'ok'));
+        codeArea.style.display = 'flex';
+        startArea.style.display = 'none';
+        document.getElementById('sessionCode').textContent = st.code;
+        const mb = document.getElementById('modeBadge');
+        mb.textContent = st.mode === 'full' ? 'Controllo completo' : 'Sola lettura';
+        mb.className = 'pill ' + (st.mode === 'full' ? 'warn' : 'info');
+        btnSend.disabled = false;
+        btnSendLog.disabled = false;
+      } else if (st.status === 'connecting') {
+        pill.textContent = 'Connessione…';
+        pill.className = 'pill warn';
+        codeArea.style.display = 'none';
+        startArea.style.display = 'flex';
+        btnSend.disabled = true;
+        btnSendLog.disabled = true;
+      } else {
+        pill.textContent = st.status === 'error' ? 'Errore' : 'Non connesso';
+        pill.className = 'pill ' + (st.status === 'error' ? 'err' : '');
+        codeArea.style.display = 'none';
+        startArea.style.display = 'flex';
+        btnSend.disabled = true;
+        btnSendLog.disabled = true;
+      }
+
+      if (st.lastError) showErr(st.lastError); else showErr('');
+
+      const evs = Array.isArray(st.events) ? st.events : [];
+      document.getElementById('cmdCount').textContent = String(st.commandCount || evs.length);
+      const evHost = document.getElementById('eventList');
+      if (evs.length === 0) {
+        evHost.innerHTML = '<div style="color:var(--muted);padding:6px;">Nessuna operazione ancora ricevuta.</div>';
+      } else {
+        evHost.innerHTML = evs.slice().reverse().map((e) =>
+          `<div class="event-row"><span><strong>${esc(e.timeLabel || '')}</strong> — ${esc(e.label || e.method)}</span><span class="pill ${e.ok ? 'ok' : 'err'}">${e.ok ? 'OK' : 'ERR'}</span></div>`
+        ).join('');
+      }
+    }
+
+    function formatTime(iso) {
+      try {
+        return new Date(iso).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      } catch {
+        return '';
+      }
+    }
+
+    function renderChat() {
+      const feed = document.getElementById('chatFeed');
+      if (!currentState || currentState.status !== 'connected') {
+        feed.innerHTML = '<div class="chat-empty">Avvia la sessione per inviare errori, frammenti di codice o log direttamente al PC Manutentore.</div>';
+        return;
+      }
+      if (chatMessages.length === 0) {
+        feed.innerHTML = '<div class="chat-empty">Nessun messaggio ancora. Incolla qui sotto un errore o clicca "Invia Log Installer".</div>';
+        return;
+      }
+      const wasAtTop = feed.scrollTop < 40;
+      const ordered = chatMessages.slice().sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0));
+      feed.innerHTML = ordered.map((m) => {
+        const isClient = m.sender === 'client';
+        const isCode = m.kind === 'code' || m.kind === 'powershell' || m.kind === 'log';
+        const canRun = m.kind === 'powershell' || (m.sender === 'maintainer' && m.kind === 'code');
+        const kindLabel = m.kind === 'powershell' ? 'PowerShell' : (m.kind === 'code' ? 'Codice' : (m.kind === 'log' ? 'Log' : ''));
+        return `
+          <div class="msg ${isClient ? 'client' : 'maintainer'}">
+            <div class="msg-head">
+              <div class="msg-meta">
+                <span class="msg-sender">${isClient ? 'Questo PC' : 'PC Manutentore'}</span>
+                ${isCode && kindLabel ? `<span class="pill ${m.kind === 'powershell' ? 'warn' : (m.kind === 'log' ? 'info' : '')}">${esc(kindLabel)}</span>` : ''}
+                ${m.label ? `<span style="color:var(--muted);font-weight:600;">${esc(m.label)}</span>` : ''}
+                <span class="msg-time">${esc(formatTime(m.ts))}</span>
+              </div>
+              <div class="row">
+                ${canRun ? `<button class="btn btn-run btn-sm" onclick="runLocalMsg(${Number(m.seq)})">▶ Esegui PowerShell</button>` : ''}
+                <button class="btn btn-sec btn-sm" onclick="copyMsg(${Number(m.seq)})">Copia</button>
+              </div>
+            </div>
+            <pre class="msg-body ${isCode ? '' : 'plain'}">${esc(m.text)}</pre>
+          </div>
+        `;
+      }).join('');
+      if (wasAtTop) feed.scrollTop = 0;
+    }
+
+    function copyMsg(seq) {
+      const m = chatMessages.find((x) => Number(x.seq) === Number(seq));
+      if (m) copyText(m.text);
+    }
+
+    async function runLocalMsg(seq) {
+      const m = chatMessages.find((x) => Number(x.seq) === Number(seq));
+      if (!m || busy) return;
+      if (!confirm('Vuoi eseguire questo comando PowerShell su questo PC e inviare l\'output in chat al Manutentore?')) return;
+      busy = true;
+      showToast('Esecuzione PowerShell locale…');
+      try {
+        const res = await fetch('/api/exec-local', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: m.text, postToChat: true })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast(data.error || 'Errore esecuzione PowerShell', true);
+        } else {
+          showToast('Completato (exit ' + data.exitCode + ') — output inviato in chat.');
+          await pollChat(true);
+        }
+      } catch (e) {
+        showToast('Errore: ' + e.message, true);
+      } finally {
+        busy = false;
+      }
+    }
+
+    async function pollStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        if (data.ok) renderState(data);
+      } catch {}
+    }
+
+    async function pollChat(forceScroll) {
+      if (!currentState || currentState.status !== 'connected') return;
+      try {
+        const res = await fetch('/api/chat?after=' + encodeURIComponent(chatLatestSeq));
+        const data = await res.json();
+        if (!data.ok) return;
+        const incoming = Array.isArray(data.messages) ? data.messages : [];
+        if (incoming.length > 0) {
+          const seen = new Set(chatMessages.map((x) => x.seq));
+          for (const m of incoming) {
+            if (!seen.has(m.seq)) chatMessages.push(m);
+          }
+          chatMessages.sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0));
+          chatLatestSeq = Number(data.latestSeq || chatLatestSeq);
+          renderChat();
+          if (forceScroll) {
+            const feed = document.getElementById('chatFeed');
+            feed.scrollTop = 0;
+          }
+        }
+      } catch {}
+    }
+
+    async function startSession() {
+      const mode = document.getElementById('modeSelect').value || 'full';
+      document.getElementById('btnStart').disabled = true;
+      showErr('');
+      try {
+        const res = await fetch('/api/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          showErr(data.error || 'Impossibile aprire la sessione.');
+        } else {
+          chatMessages = [];
+          chatLatestSeq = 0;
+          renderState(data);
+          renderChat();
+          showToast('Sessione aperta: ' + data.code);
+          await pollChat(true);
+        }
+      } catch (e) {
+        showErr('Errore di rete: ' + e.message);
+      } finally {
+        document.getElementById('btnStart').disabled = false;
+      }
+    }
+
+    async function stopSession() {
+      try {
+        const res = await fetch('/api/stop', { method: 'POST' });
+        const data = await res.json();
+        chatMessages = [];
+        chatLatestSeq = 0;
+        renderState(data);
+        renderChat();
+        showToast('Sessione disconnessa.');
+      } catch (e) {
+        showErr('Errore chiusura: ' + e.message);
+      }
+    }
+
+    async function sendChat() {
+      const draftEl = document.getElementById('chatDraft');
+      const labelEl = document.getElementById('chatLabel');
+      const kindEl = document.getElementById('chatKind');
+      const text = (draftEl.value || '').trim();
+      if (!text) return;
+      document.getElementById('btnSendChat').disabled = true;
+      try {
+        const res = await fetch('/api/chat/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, kind: kindEl.value || 'text', label: (labelEl.value || '').trim() })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast(data.error || 'Errore invio', true);
+        } else {
+          draftEl.value = '';
+          labelEl.value = '';
+          showToast('Inviato!');
+          await pollChat(true);
+        }
+      } catch (e) {
+        showToast('Errore invio: ' + e.message, true);
+      } finally {
+        document.getElementById('btnSendChat').disabled = !(currentState && currentState.status === 'connected');
+      }
+    }
+
+    async function sendInstallerLog() {
+      const btn = document.getElementById('btnSendLog');
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/chat/send-installer-log', { method: 'POST' });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast(data.error || 'Errore invio log', true);
+        } else {
+          showToast('Log installer inviato in chat!');
+          await pollChat(true);
+        }
+      } catch (e) {
+        showToast('Errore invio log: ' + e.message, true);
+      } finally {
+        btn.disabled = !(currentState && currentState.status === 'connected');
+      }
+    }
+
+    async function closeWindow() {
+      if (currentState && currentState.status === 'connected') {
+        const ok = confirm('Chiudendo questa finestra verrà interrotta la sessione di assistenza remota. Continuare?');
+        if (!ok) return;
+      }
+      try { await fetch('/api/shutdown', { method: 'POST' }); } catch {}
+      window.close();
+    }
+
+    function syncDraftFont() {
+      const kind = document.getElementById('chatKind').value;
+      const draft = document.getElementById('chatDraft');
+      draft.style.fontFamily = kind === 'text' ? 'inherit' : 'Consolas, "Cascadia Code", monospace';
+    }
+
+    document.getElementById('chatKind').addEventListener('change', syncDraftFont);
+
+    document.getElementById('chatDraft').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+        ev.preventDefault();
+        sendChat();
+      }
+    });
+
+    (async function init() {
+      syncDraftFont();
+      await pollStatus();
+      renderChat();
+      await pollChat(true);
+      setInterval(pollStatus, 4000);
+      chatTimer = setInterval(() => pollChat(false), 2500);
+    })();
+  </script>
+</body>
+</html>
