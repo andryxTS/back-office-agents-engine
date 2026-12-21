@@ -1921,6 +1921,96 @@ class TestProactiveWatcherSuite(unittest.TestCase):
             self.assertGreater(sp_txt.rfind("mark-analyzed"), sp_txt.find("git push origin main"))
             self.assertGreater(sp_txt.rfind("mark-analyzed"), sp_txt.find("engine_auto_update.py publish"))
 
+    def test_deferred_toasts_cancelled_on_read_dismiss_and_filtered_on_flush(self) -> None:
+        from unittest import mock
+
+        logger = logging.getLogger("test_deferred_toasts_fix")
+
+        def _mk_event(ext_id: str, title: str, action: str = "notify_only") -> int:
+            eid, _ = self.store.record_event(
+                source="mailing_list_digest",
+                account="local",
+                external_id=ext_id,
+                title=title,
+                action=action,
+                rule_id="proactive_mailing_list_digest",
+            )
+            return eid
+
+        # 1. mark_read cancella deferred_toast e _flush_deferred_toasts non invia nulla
+        ev_read = _mk_event("def:read", "Newsletter letta")
+        self.store.enqueue_deferred_toast(event_id=ev_read, title="Newsletter letta", body="body")
+        self.assertEqual(len(self.store.pending_deferred_toasts()), 1)
+        self.assertTrue(self.store.mark_read(ev_read))
+        self.assertEqual(len(self.store.pending_deferred_toasts()), 0)
+        with mock.patch.object(bw.win_notify, "send_windows_toast", return_value={"ok": True}) as m_toast:
+            flushed = bw._flush_deferred_toasts(self.store, logger, "http://127.0.0.1:1234/")
+        self.assertEqual(flushed, 0)
+        m_toast.assert_not_called()
+
+        # 2. dismiss_event, dismiss_event_ai, merge_related_events e mark_all_read puliscono deferred_toasts
+        ev_dis = _mk_event("def:dis", "Da scartare")
+        self.store.enqueue_deferred_toast(event_id=ev_dis, title="Da scartare")
+        self.assertTrue(self.store.dismiss_event(ev_dis))
+        self.assertEqual(len(self.store.pending_deferred_toasts()), 0)
+
+        ev_ai = _mk_event("def:ai", "Falso positivo AI")
+        self.store.enqueue_deferred_toast(event_id=ev_ai, title="Falso positivo AI")
+        self.assertTrue(self.store.dismiss_event_ai(ev_ai, kind="false_positive", reason="test"))
+        self.assertEqual(len(self.store.pending_deferred_toasts()), 0)
+
+        ev_prim = _mk_event("def:prim", "Principale")
+        ev_sec = _mk_event("def:sec", "Secondario")
+        self.store.enqueue_deferred_toast(event_id=ev_sec, title="Secondario")
+        self.assertEqual(self.store.merge_related_events(ev_prim, [ev_sec]), [ev_sec])
+        self.assertEqual(len(self.store.pending_deferred_toasts()), 0)
+
+        ev_all1 = _mk_event("def:all1", "All 1")
+        ev_all2 = _mk_event("def:all2", "All 2")
+        self.store.enqueue_deferred_toast(event_id=ev_all1, title="All 1")
+        self.store.enqueue_deferred_toast(event_id=ev_all2, title="All 2")
+        self.assertEqual(self.store.mark_all_read(), 3)  # ev_prim, ev_all1, ev_all2
+        self.assertEqual(len(self.store.pending_deferred_toasts()), 0)
+
+        # 3. Difesa in profondità: righe flushed=0 per eventi già read/discard/inesistenti vengono saltate
+        ev_stale_read = _mk_event("def:stale_read", "Già letto legacy")
+        ev_stale_disc = _mk_event("def:stale_disc", "Già scartato legacy")
+        ev_active = _mk_event("def:active", "Unico attivo")
+        self.store.enqueue_deferred_toast(event_id=ev_stale_read, title="Già letto legacy")
+        self.store.enqueue_deferred_toast(event_id=ev_stale_disc, title="Già scartato legacy")
+        self.store.enqueue_deferred_toast(event_id=999999, title="Evento inesistente")
+        self.store.enqueue_deferred_toast(event_id=ev_active, title="Unico attivo", body="Dettaglio attivo")
+        self.store.enqueue_deferred_toast(event_id=ev_active, title="Unico attivo aggiornato", body="Dettaglio nuovo")
+        # Simula update diretto legacy senza pulizia della coda
+        conn = sqlite3.connect(str(self.state_db))
+        try:
+            conn.execute("UPDATE events SET status = 'read' WHERE id = ?", (ev_stale_read,))
+            conn.execute("UPDATE events SET action = 'discard' WHERE id = ?", (ev_stale_disc,))
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(bw.win_notify, "send_windows_toast", return_value={"ok": True}) as m_toast:
+            flushed = bw._flush_deferred_toasts(self.store, logger, "http://127.0.0.1:1234/")
+        self.assertEqual(flushed, 1)
+        m_toast.assert_called_once()
+        self.assertEqual(m_toast.call_args.kwargs["title"], "Unico attivo aggiornato")
+        self.assertEqual(len(self.store.pending_deferred_toasts()), 0)
+
+        # 4. Se tutte le righe residue sono stale, nessun Toast viene inviato
+        ev_only_stale = _mk_event("def:only_stale", "Solo stale")
+        self.store.enqueue_deferred_toast(event_id=ev_only_stale, title="Solo stale")
+        conn = sqlite3.connect(str(self.state_db))
+        try:
+            conn.execute("UPDATE events SET status = 'read' WHERE id = ?", (ev_only_stale,))
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(bw.win_notify, "send_windows_toast", return_value={"ok": True}) as m_toast:
+            flushed = bw._flush_deferred_toasts(self.store, logger, "http://127.0.0.1:1234/")
+        self.assertEqual(flushed, 0)
+        m_toast.assert_not_called()
+        self.assertEqual(len(self.store.pending_deferred_toasts()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

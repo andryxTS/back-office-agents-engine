@@ -1370,8 +1370,38 @@ def _flush_deferred_toasts(
     pending = store.pending_deferred_toasts()
     if not pending:
         return 0
-    if len(pending) == 1:
-        p = pending[0]
+    active: List[Dict[str, Any]] = []
+    stale_ids: List[int] = []
+    for p in pending:
+        ev_id = p.get("event_id")
+        if ev_id is not None:
+            ev = store.get_event(int(ev_id))
+            if (
+                not ev
+                or str(ev.get("status") or "").strip().lower() != "unread"
+                or str(ev.get("action") or "").strip().lower() in ("discard", "merged", "triage_queue")
+            ):
+                stale_ids.append(int(p["id"]))
+                continue
+        active.append(p)
+    if stale_ids:
+        store.mark_deferred_toasts_flushed(stale_ids)
+        logger.info("Toast differiti saltati perché già letti/archiviati: count=%d ids=%s", len(stale_ids), stale_ids)
+    if not active:
+        return 0
+    # Deduplica per event_id tenendo l'ultimo record; preserva quelli con event_id is None
+    last_idx_by_ev: Dict[int, int] = {}
+    for idx, p in enumerate(active):
+        ev_id = p.get("event_id")
+        if ev_id is not None:
+            last_idx_by_ev[int(ev_id)] = idx
+    to_send = [
+        p
+        for idx, p in enumerate(active)
+        if p.get("event_id") is None or last_idx_by_ev.get(int(p["event_id"])) == idx
+    ]
+    if len(to_send) == 1:
+        p = to_send[0]
         t_res = win_notify.send_windows_toast(
             title=str(p.get("title") or "Aggiornamento Back-Office"),
             body=str(p.get("body") or ""),
@@ -1381,8 +1411,8 @@ def _flush_deferred_toasts(
         )
         _log_toast_result(logger, t_res, event_id=p.get("event_id"), rule_id=p.get("rule_id"), title=str(p.get("title") or ""))
     else:
-        c_title = f"Fine riunione: {len(pending)} aggiornamenti pronti"
-        c_body = " · ".join(str(p.get("title") or "") for p in pending[:3] if p.get("title"))
+        c_title = f"Fine riunione: {len(to_send)} aggiornamenti pronti"
+        c_body = " · ".join(str(p.get("title") or "") for p in to_send[:3] if p.get("title"))
         t_res = win_notify.send_windows_toast(
             title=c_title,
             body=c_body,
@@ -1390,8 +1420,8 @@ def _flush_deferred_toasts(
             buttons=[{"label": "Apri Centro Back-Office", "url": center_url}],
         )
         _log_toast_result(logger, t_res, event_id=None, rule_id="deferred_flush", title=c_title)
-    store.mark_deferred_toasts_flushed([int(p["id"]) for p in pending])
-    return len(pending)
+    store.mark_deferred_toasts_flushed([int(p["id"]) for p in active])
+    return len(to_send)
 
 
 def _update_todo_on_task_complete(

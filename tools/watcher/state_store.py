@@ -303,6 +303,10 @@ class WatcherStateStore:
                 "UPDATE snoozed_toasts SET status = 'cancelled', fired_at = ? WHERE event_id = ? AND status = 'pending'",
                 (ts, int(event_id)),
             )
+            conn.execute(
+                "UPDATE deferred_toasts SET flushed = 1, flushed_at = ? WHERE event_id = ? AND flushed = 0",
+                (ts, int(event_id)),
+            )
             conn.commit()
             return cur.rowcount > 0
 
@@ -315,6 +319,10 @@ class WatcherStateStore:
             )
             conn.execute(
                 "UPDATE snoozed_toasts SET status = 'cancelled', fired_at = ? WHERE status = 'pending'",
+                (ts,),
+            )
+            conn.execute(
+                "UPDATE deferred_toasts SET flushed = 1, flushed_at = ? WHERE flushed = 0",
                 (ts,),
             )
             conn.commit()
@@ -432,6 +440,14 @@ class WatcherStateStore:
                     "UPDATE events SET action = 'merged', status = 'read', wakeup_status = 'merged', payload_json = ?, updated_at = ? WHERE id = ?",
                     (json.dumps(s_payload, ensure_ascii=False), ts, sid),
                 )
+                conn.execute(
+                    "UPDATE deferred_toasts SET flushed = 1, flushed_at = ? WHERE event_id = ? AND flushed = 0",
+                    (ts, sid),
+                )
+                conn.execute(
+                    "UPDATE snoozed_toasts SET status = 'cancelled', fired_at = ? WHERE event_id = ? AND status = 'pending'",
+                    (ts, sid),
+                )
                 merged_ids.append(sid)
 
             if merged_ids:
@@ -454,6 +470,10 @@ class WatcherStateStore:
             )
             conn.execute(
                 "UPDATE snoozed_toasts SET status = 'cancelled', fired_at = ? WHERE event_id = ? AND status = 'pending'",
+                (ts, int(event_id)),
+            )
+            conn.execute(
+                "UPDATE deferred_toasts SET flushed = 1, flushed_at = ? WHERE event_id = ? AND flushed = 0",
                 (ts, int(event_id)),
             )
             conn.commit()
@@ -694,6 +714,10 @@ class WatcherStateStore:
                 "UPDATE snoozed_toasts SET status = 'cancelled', fired_at = ? WHERE event_id = ? AND status = 'pending'",
                 (ts, int(event_id)),
             )
+            conn.execute(
+                "UPDATE deferred_toasts SET flushed = 1, flushed_at = ? WHERE event_id = ? AND flushed = 0",
+                (ts, int(event_id)),
+            )
             conn.commit()
             return cur.rowcount > 0
 
@@ -923,6 +947,24 @@ class WatcherStateStore:
             cur = conn.execute(
                 f"UPDATE deferred_toasts SET flushed = 1, flushed_at = ? WHERE id IN ({placeholders}) AND flushed = 0",
                 [ts] + clean_ids,
+            )
+            conn.commit()
+            return int(cur.rowcount)
+
+    def cancel_deferred_toasts_for_event(self, event_id: int) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE deferred_toasts SET flushed = 1, flushed_at = ? WHERE event_id = ? AND flushed = 0",
+                (now_iso(), int(event_id)),
+            )
+            conn.commit()
+            return int(cur.rowcount)
+
+    def cancel_all_pending_deferred_toasts(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE deferred_toasts SET flushed = 1, flushed_at = ? WHERE flushed = 0",
+                (now_iso(),),
             )
             conn.commit()
             return int(cur.rowcount)
