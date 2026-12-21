@@ -84,7 +84,28 @@ class TestZeroVbsLaunchers(unittest.TestCase):
         self.assertIn("-DryRun", cmd)
         if sys.platform == "win32":
             self.assertTrue(kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
+            self.assertFalse(kwargs["creationflags"] & subprocess.DETACHED_PROCESS)
 
+    def test_powershell_executes_with_launcher_creation_flags(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("Windows-only PowerShell ConsoleHost regression test")
+        path = _ENGINE_ROOT / "tools" / "watcher" / "launch_antigravity_tray_hidden.pyw"
+        mod = _load_pyw("launch_tray_pyw_real_ps_test", path)
+        proc = subprocess.Popen(
+            [
+                mod._resolve_powershell_exe(),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "exit 7",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=mod._creation_flags(),
+        )
+        self.assertEqual(proc.wait(timeout=15), 7)
     def test_send_to_chat_pyw(self) -> None:
         path = _ENGINE_ROOT / "ahk_suite" / "send_to_chat.pyw"
         mod = _load_pyw("send_to_chat_pyw_test", path)
@@ -116,6 +137,7 @@ class TestZeroVbsLaunchers(unittest.TestCase):
             self.assertIn(r"C:\tmp\test.docx", cmd)
             if sys.platform == "win32":
                 self.assertTrue(kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
+                self.assertFalse(kwargs["creationflags"] & subprocess.DETACHED_PROCESS)
 
     def test_migrate_vbs_launchers_dry_run(self) -> None:
         script = _ENGINE_ROOT / "tools" / "migrate_vbs_launchers.py"

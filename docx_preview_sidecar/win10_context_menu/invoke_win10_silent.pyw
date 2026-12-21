@@ -17,9 +17,12 @@ from typing import List, Optional
 def _creation_flags() -> int:
     if sys.platform != "win32":
         return 0
+    # NOTE: Do NOT combine DETACHED_PROCESS with CREATE_NO_WINDOW on Windows:
+    # CreateProcessW ignores CREATE_NO_WINDOW when DETACHED_PROCESS is set, and
+    # Windows PowerShell 5.1 ConsoleHost exits immediately with code 0 without
+    # running the script when launched with DETACHED_PROCESS.
     return (
         getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        | getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     )
 
