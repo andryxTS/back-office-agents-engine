@@ -6,7 +6,8 @@ param(
     [string]$AppId,
     [string]$DisplayName = '',
     [string]$IconPath = '',
-    [int]$TimeoutSec = 12
+    [int]$TimeoutSec = 12,
+    [switch]$NoClamp
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,6 +45,46 @@ public static class BackOfficeWindowIdentity
 
     [DllImport("ole32.dll")]
     private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr hWnd);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct PROPERTYKEY
@@ -201,6 +242,50 @@ public static class BackOfficeWindowIdentity
             Marshal.ReleaseComObject(store);
         }
     }
+
+    public static bool ClampToWorkArea(IntPtr hwnd, int margin)
+    {
+        if (IsIconic(hwnd) || IsZoomed(hwnd))
+        {
+            return false;
+        }
+        RECT r;
+        if (!GetWindowRect(hwnd, out r))
+        {
+            return false;
+        }
+        IntPtr hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (hMon == IntPtr.Zero)
+        {
+            return false;
+        }
+        MONITORINFO mi = new MONITORINFO();
+        mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+        if (!GetMonitorInfoW(hMon, ref mi))
+        {
+            return false;
+        }
+        int workW = mi.rcWork.Right - mi.rcWork.Left;
+        int workH = mi.rcWork.Bottom - mi.rcWork.Top;
+        int curW = r.Right - r.Left;
+        int curH = r.Bottom - r.Top;
+        if (workW <= 0 || workH <= 0 || curW <= 0 || curH <= 0)
+        {
+            return false;
+        }
+        int maxW = Math.Max(420, workW - margin * 2);
+        int maxH = Math.Max(420, workH - margin * 2);
+        int newW = Math.Min(curW, maxW);
+        int newH = Math.Min(curH, maxH);
+        int newX = Math.Max(mi.rcWork.Left + margin, Math.Min(r.Left, mi.rcWork.Right - newW - margin));
+        int newY = Math.Max(mi.rcWork.Top + margin, Math.Min(r.Top, mi.rcWork.Bottom - newH - margin));
+        if (newX != r.Left || newY != r.Top || newW != curW || newH != curH)
+        {
+            SetWindowPos(hwnd, IntPtr.Zero, newX, newY, newW, newH, SWP_NOZORDER | SWP_NOACTIVATE);
+            return true;
+        }
+        return false;
+    }
 }
 '@
 
@@ -220,7 +305,11 @@ while ((Get-Date) -lt $deadline) {
     if ($matches.Count -gt 0) {
         foreach ($m in $matches) {
             [BackOfficeWindowIdentity]::Apply($m.Hwnd, $AppId, $DisplayName, $iconResource)
-            Write-Output ("WINDOW_IDENTITY_APPLIED hwnd={0} pid={1} appId={2} title={3}" -f $m.Hwnd, $m.Pid, $AppId, $m.Title)
+            $clamped = $false
+            if (-not $appliedOnce -and -not $NoClamp) {
+                $clamped = [BackOfficeWindowIdentity]::ClampToWorkArea($m.Hwnd, 12)
+            }
+            Write-Output ("WINDOW_IDENTITY_APPLIED hwnd={0} pid={1} appId={2} clamped={3} title={4}" -f $m.Hwnd, $m.Pid, $AppId, $clamped, $m.Title)
         }
         if ($appliedOnce) {
             break
