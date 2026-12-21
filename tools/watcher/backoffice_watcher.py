@@ -5994,20 +5994,27 @@ def cmd_run(
 
         full_prompt = "\n".join(line for line in ctx_lines if line is not None).strip()
 
+        cfg_open = load_watcher_rules(get_rules_path(user_root))
+        w_cfg = cfg_open.get("wakeup") or {}
+        target_pid, target_pname = wakeup_adapter.resolve_primary_backoffice_project(
+            user_root=user_root,
+            engine_root=ENGINE_ROOT,
+            preferred_project=str(w_cfg.get("project") or ""),
+        )
+
         if dry_run:
             return {
                 "ok": True,
                 "dry_run": True,
                 "conversation_id": "dry_run",
                 "title": conv_title,
-                "project_name": wakeup_adapter.WATCHER_PROJECT_DISPLAY_NAME,
+                "project_id": target_pid,
+                "project_name": target_pname or wakeup_adapter.WATCHER_PROJECT_DISPLAY_NAME,
                 "backend": "dry_run",
                 "focused": False,
                 "message": f'Simulazione: chat "{conv_title}" pronta.',
             }
 
-        cfg_open = load_watcher_rules(get_rules_path(user_root))
-        w_cfg = cfg_open.get("wakeup") or {}
         if is_auto_opt and not str(model or "").strip():
             opt_cfg_open = cfg_open.get("auto_optimizer") if isinstance(cfg_open.get("auto_optimizer"), dict) else {}
             resolved_model = _resolve_auto_optimizer_model(opt_cfg_open, "maintainer")
@@ -6024,13 +6031,16 @@ def cmd_run(
             model=resolved_model,
             tags=tags,
             timeout=12,
-            project=str(w_cfg.get("project") or ""),
+            project=target_pid or str(w_cfg.get("project") or ""),
+            project_id=target_pid,
             cwd=str(ENGINE_ROOT),
             add_dirs=[str(user_root)],
         )
         ok_flag = bool(res.get("ok"))
         cid = str(res.get("conversation_id") or "").strip()
         backend = str(res.get("backend") or "")
+        resolved_pid = str(res.get("project_id") or target_pid or "")
+        resolved_pname = str(res.get("project_name") or target_pname or wakeup_adapter.WATCHER_PROJECT_DISPLAY_NAME)
 
         if ok_flag and ev is not None:
             ev_id_num = int(ev["id"])
@@ -6042,6 +6052,8 @@ def cmd_run(
                     "anomaly_idx": int(anomaly_idx) if anomaly_idx is not None else None,
                     "mode": mode_clean,
                     "backend": backend,
+                    "project_id": resolved_pid,
+                    "project_name": resolved_pname,
                     "created_at": _dt.datetime.now().isoformat(timespec="seconds"),
                 }
             )
@@ -6050,8 +6062,8 @@ def cmd_run(
         focused = False
         if ok_flag:
             if focus:
-                f_res = win_notify.focus_antigravity_window()
-                focused = bool(f_res.get("focused"))
+                f_res = win_notify.launch_or_focus_antigravity()
+                focused = bool(f_res.get("ok") and (f_res.get("focused") or f_res.get("action") in ("focused", "restored", "launched")))
             else:
                 try:
                     win_notify.ensure_antigravity_running_background()
@@ -6059,7 +6071,7 @@ def cmd_run(
                     pass
 
         logger.info(
-            "Open in Antigravity: event=%s anom=%s mode=%s model=%s ok=%s backend=%s cid=%s focused=%s",
+            "Open in Antigravity: event=%s anom=%s mode=%s model=%s ok=%s backend=%s cid=%s project_id=%s project_name=%s focused=%s",
             event_id,
             anomaly_idx,
             mode_clean,
@@ -6067,13 +6079,16 @@ def cmd_run(
             ok_flag,
             backend,
             cid,
+            resolved_pid,
+            resolved_pname,
             focused,
         )
         return {
             "ok": ok_flag,
             "conversation_id": cid,
             "title": conv_title,
-            "project_name": str(res.get("project_name") or wakeup_adapter.WATCHER_PROJECT_DISPLAY_NAME),
+            "project_id": resolved_pid,
+            "project_name": resolved_pname,
             "backend": backend,
             "focused": focused,
             "message": (
@@ -7012,6 +7027,16 @@ def cmd_run(
                     logger=logger,
                 )
 
+            def _launch_antigravity() -> Dict[str, Any]:
+                l_res = win_notify.launch_or_focus_antigravity()
+                logger.info(
+                    "Launch/Focus Antigravity: ok=%s action=%s focused=%s",
+                    bool(l_res.get("ok")),
+                    str(l_res.get("action") or ""),
+                    bool(l_res.get("focused")),
+                )
+                return l_res
+
             def _make_ui_server(target_port: int) -> NotificationsUIServer:
                 return NotificationsUIServer(
                     store=store,
@@ -7036,7 +7061,7 @@ def cmd_run(
                     on_toggle_presence=_toggle_presence_handoff,
                     get_presence_state=_get_presence_state,
                     on_open_in_antigravity=_open_in_antigravity,
-                    on_launch_antigravity=win_notify.launch_or_focus_antigravity,
+                    on_launch_antigravity=_launch_antigravity,
                     on_run_memory_digest=_run_memory_digest_from_ui,
                     on_snooze_toast=lambda ev_id, mins=None: _snooze_event_toast(user_root, store, ev_id, minutes=mins, logger=logger, sync_kv=not dry_run),
                     on_mailing_list_confirm_digest=_on_mailing_list_confirm_digest,

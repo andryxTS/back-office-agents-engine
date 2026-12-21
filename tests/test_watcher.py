@@ -1803,6 +1803,156 @@ class TestWatcherSuite(unittest.TestCase):
         ):
             self.assertIsNotNone(rule_engine._AUTOMATED_NOREPLY_BODY_RE.search(sample))
 
+    def test_clean_antigravity_gui_env_strips_node_vars(self) -> None:
+        raw = {
+            "PATH": r"C:\Windows\System32",
+            "ELECTRON_RUN_AS_NODE": "1",
+            "Electron_Run_As_Node": "1",
+            "NODE_OPTIONS": "--import=foo",
+            "NODE_CHANNEL_FD": "3",
+            "NODE_CHANNEL_SERIALIZATION_MODE": "json",
+            "KEEP_ME": "ok",
+        }
+        cleaned = win_notify._clean_antigravity_gui_env(raw)
+        self.assertEqual(cleaned, {"PATH": r"C:\Windows\System32", "KEEP_ME": "ok"})
+
+    def test_launch_or_focus_antigravity_strips_electron_run_as_node_and_restores_tray(self) -> None:
+        fake_exe = r"C:\Fake\Antigravity.exe"
+        captured_calls = []
+
+        def _fake_popen(cmd, **kwargs):
+            captured_calls.append((cmd, kwargs))
+            return mock.MagicMock()
+
+        with mock.patch.dict(os.environ, {"ELECTRON_RUN_AS_NODE": "1", "NODE_OPTIONS": "--loader=x"}, clear=False), \
+             mock.patch.object(win_notify, "focus_antigravity_window", return_value={"ok": False, "focused": False}), \
+             mock.patch.object(win_notify, "find_antigravity_exe", return_value=fake_exe), \
+             mock.patch.object(win_notify, "is_antigravity_process_running", return_value=True), \
+             mock.patch.object(win_notify.subprocess, "Popen", side_effect=_fake_popen):
+            res = win_notify.launch_or_focus_antigravity()
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "restored")
+        self.assertTrue(res["focused"])
+        self.assertEqual(len(captured_calls), 1)
+        cmd, kwargs = captured_calls[0]
+        self.assertEqual(cmd, [fake_exe])
+        self.assertNotIn("ELECTRON_RUN_AS_NODE", kwargs["env"])
+        self.assertNotIn("NODE_OPTIONS", kwargs["env"])
+        no_win = getattr(win_notify.subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        if os.name == "nt":
+            self.assertEqual(kwargs["creationflags"] & no_win, 0)
+
+        captured_calls.clear()
+        with mock.patch.dict(os.environ, {"ELECTRON_RUN_AS_NODE": "1"}, clear=False), \
+             mock.patch.object(win_notify, "focus_antigravity_window", return_value={"ok": False, "focused": False}), \
+             mock.patch.object(win_notify, "find_antigravity_exe", return_value=fake_exe), \
+             mock.patch.object(win_notify, "is_antigravity_process_running", return_value=False), \
+             mock.patch.object(win_notify.subprocess, "Popen", side_effect=_fake_popen):
+            res2 = win_notify.launch_or_focus_antigravity()
+
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["action"], "launched")
+        self.assertTrue(res2["focused"])
+        self.assertEqual(len(captured_calls), 1)
+
+    def test_ensure_antigravity_running_background_respects_tray_process(self) -> None:
+        fake_exe = r"C:\Fake\Antigravity.exe"
+        with mock.patch.object(win_notify, "find_antigravity_window", return_value=None), \
+             mock.patch.object(win_notify, "is_antigravity_process_running", return_value=True), \
+             mock.patch.object(win_notify.subprocess, "Popen") as mock_popen:
+            res = win_notify.ensure_antigravity_running_background()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "already_running")
+        mock_popen.assert_not_called()
+
+        captured = {}
+
+        def _fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return mock.MagicMock()
+
+        with mock.patch.dict(os.environ, {"ELECTRON_RUN_AS_NODE": "1"}, clear=False), \
+             mock.patch.object(win_notify, "find_antigravity_window", return_value=None), \
+             mock.patch.object(win_notify, "is_antigravity_process_running", return_value=False), \
+             mock.patch.object(win_notify, "find_antigravity_exe", return_value=fake_exe), \
+             mock.patch.object(win_notify.subprocess, "Popen", side_effect=_fake_popen):
+            res2 = win_notify.ensure_antigravity_running_background()
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["action"], "launched_background")
+        self.assertEqual(captured["cmd"], [fake_exe])
+        self.assertNotIn("ELECTRON_RUN_AS_NODE", captured["kwargs"]["env"])
+
+    def test_resolve_primary_backoffice_project_excludes_watcher(self) -> None:
+        base_dir = Path(self.tmp_dir.name)
+        eng_dir = base_dir / "engine"
+        usr_dir = base_dir / "user"
+        pdir = base_dir / "projects"
+        eng_dir.mkdir(parents=True, exist_ok=True)
+        usr_dir.mkdir(parents=True, exist_ok=True)
+        pdir.mkdir(parents=True, exist_ok=True)
+
+        eng_uri = wakeup_adapter._path_to_antigravity_folder_uri(eng_dir)
+        usr_uri = wakeup_adapter._path_to_antigravity_folder_uri(usr_dir)
+
+        # Watcher sidecar project
+        (pdir / "watcher-id.json").write_text(
+            json.dumps({
+                "id": "watcher-id",
+                "name": "Centro Notifiche Back-Office",
+                "sidecar": {"sidecarId": "backoffice-suite/backoffice_watcher"},
+                "projectResources": {"resources": [{"folderUri": eng_uri}, {"folderUri": usr_uri}]},
+            }),
+            encoding="utf-8",
+        )
+        # Main Back-Office project with a stale non-watcher sidecar field + real resources
+        (pdir / "main-id.json").write_text(
+            json.dumps({
+                "id": "main-id",
+                "name": "Back-Office agents suite",
+                "sidecar": {"sidecarId": "test_event_trigger"},
+                "projectResources": {"resources": [{"gitFolder": {"folderUri": eng_uri}}, {"folderUri": usr_uri}]},
+            }),
+            encoding="utf-8",
+        )
+        # Utility sidecar with no resources
+        (pdir / "util-id.json").write_text(
+            json.dumps({
+                "id": "util-id",
+                "name": "docx_preview",
+                "sidecar": {"sidecarId": "backoffice-suite/docx_preview"},
+            }),
+            encoding="utf-8",
+        )
+
+        # Preferred pointing to watcher is ignored -> auto-discovers main-id
+        pid, pname = wakeup_adapter.resolve_primary_backoffice_project(
+            user_root=usr_dir,
+            engine_root=eng_dir,
+            preferred_project="watcher-id",
+            projects_dir=pdir,
+        )
+        self.assertEqual((pid, pname), ("main-id", "Back-Office agents suite"))
+
+        # Preferred pointing to main-id is respected
+        pid2, pname2 = wakeup_adapter.resolve_primary_backoffice_project(
+            user_root=usr_dir,
+            engine_root=eng_dir,
+            preferred_project="main-id",
+            projects_dir=pdir,
+        )
+        self.assertEqual((pid2, pname2), ("main-id", "Back-Office agents suite"))
+
+        # Empty preferred auto-discovers main-id
+        pid3, pname3 = wakeup_adapter.resolve_primary_backoffice_project(
+            user_root=usr_dir,
+            engine_root=eng_dir,
+            preferred_project="",
+            projects_dir=pdir,
+        )
+        self.assertEqual((pid3, pname3), ("main-id", "Back-Office agents suite"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1808,7 +1808,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </li>
       <li class="guide-step">
         <span class="guide-step-num">2</span>
-        <span class="guide-step-text">Vai sulla cartella <strong>&ldquo;<span id="agGuideProjectName">Centro Notifiche Back-Office</span>&rdquo;</strong></span>
+        <span class="guide-step-text">Vai sulla cartella <strong>&ldquo;<span id="agGuideProjectName">Back-Office</span>&rdquo;</strong></span>
       </li>
       <li class="guide-step">
         <span class="guide-step-num">3</span>
@@ -2127,7 +2127,7 @@ async function launchAntigravityFromGuide() {
   } finally {
     if (launchBtn) {
       launchBtn.disabled = false;
-      launchBtn.textContent = 'Avvia Antigravity';
+      launchBtn.textContent = 'Vai su Antigravity';
     }
   }
 }
@@ -4120,7 +4120,7 @@ async function openAnomalyInAntigravity(id, idx, mode, explicitPrompt) {
 
   if (res && res.ok) {
     const titleStr = res.title || 'Scadenziario';
-    const projName = res.project_name || 'Centro Notifiche Back-Office';
+    const projName = res.project_name || 'Back-Office';
     const fbTxt = `✓ Chat pronta in Antigravity: "${titleStr}"`;
     scadAnomalyFeedback[inputKey] = { ok: true, text: fbTxt };
     openAntigravityGuideModal(titleStr, projName);
@@ -4148,7 +4148,7 @@ async function openScadSummaryInAntigravity(id) {
 
   if (res && res.ok) {
     const titleStr = res.title || 'Scadenziario';
-    const projName = res.project_name || 'Centro Notifiche Back-Office';
+    const projName = res.project_name || 'Back-Office';
     const fbTxt = `✓ Chat pronta in Antigravity: "${titleStr}"`;
     scadSummaryFeedback[evId] = { ok: true, text: fbTxt };
     openAntigravityGuideModal(titleStr, projName);
@@ -5197,7 +5197,7 @@ async function openEmailInAntigravity(evId) {
   if (res && res.ok) {
     showMsg(res.message || 'Chat avviata in Antigravity.');
     if (res.title) {
-      openAntigravityGuideModal(res.title, res.project_name || 'Centro Notifiche Back-Office', 2);
+      openAntigravityGuideModal(res.title, res.project_name || 'Back-Office', 2);
     }
   } else {
     showMsg((res && (res.message || res.error)) || 'Impossibile aprire la chat in Antigravity.');
@@ -5226,7 +5226,7 @@ async function sendEmailInstructionToAntigravity(evId) {
     if (inp) inp.value = '';
     showMsg(res.message || 'Nuova chat avviata in Antigravity.');
     if (res.title) {
-      openAntigravityGuideModal(res.title, res.project_name || 'Centro Notifiche Back-Office', 2);
+      openAntigravityGuideModal(res.title, res.project_name || 'Back-Office', 2);
     }
   } else {
     showMsg((res && (res.message || res.error)) || 'Impossibile avviare la nuova chat.');
@@ -6055,7 +6055,7 @@ class NotificationsUIServer:
         if res.get("ok"):
             if focus_flag:
                 try:
-                    win_notify.focus_antigravity_window()
+                    win_notify.launch_or_focus_antigravity()
                 except Exception:
                     pass
             else:

@@ -249,12 +249,13 @@ def _try_agentapi(prompt: str, title: str, model: str, timeout: int = 10) -> Dic
         return {"ok": False, "backend": "agentapi", "error": str(exc)}
 
 
-def _read_project_name_by_id(project_id: str) -> str:
+def _read_project_name_by_id(project_id: str, projects_dir: Optional[Path] = None) -> str:
     clean_id = str(project_id or "").strip()
     if not clean_id:
         return ""
     try:
-        cfg_path = Path.home() / ".gemini" / "config" / "projects" / f"{clean_id}.json"
+        pdir = Path(projects_dir) if projects_dir is not None else (Path.home() / ".gemini" / "config" / "projects")
+        cfg_path = pdir / f"{clean_id}.json"
         if cfg_path.is_file():
             data = json.loads(cfg_path.read_text(encoding="utf-8", errors="replace"))
             if isinstance(data, dict):
@@ -262,6 +263,102 @@ def _read_project_name_by_id(project_id: str) -> str:
     except Exception:
         pass
     return ""
+
+
+def _is_watcher_project_data(data: Dict[str, Any]) -> bool:
+    if not isinstance(data, dict):
+        return False
+    if any(is_watcher_sidecar_id(sc.get("sidecarId")) for sc in _iter_project_sidecars(data)):
+        return True
+    if str(data.get("name") or "").strip().lower() == WATCHER_PROJECT_DISPLAY_NAME.lower():
+        return True
+    return False
+
+
+def resolve_primary_backoffice_project(
+    user_root: Optional[Path] = None,
+    engine_root: Optional[Path] = None,
+    preferred_project: str = "",
+    projects_dir: Optional[Path] = None,
+) -> Tuple[str, str]:
+    """Risolve (project_id, project_name) del progetto Back-Office principale, escludendo il progetto Centro Notifiche."""
+    pdir = Path(projects_dir) if projects_dir is not None else (Path.home() / ".gemini" / "config" / "projects")
+    pref = str(preferred_project or "").strip()
+
+    # Priority 1: preferred_project esplicito (se non punta al progetto watcher)
+    if pref:
+        pref_file = pdir / f"{pref}.json"
+        if pref_file.is_file():
+            try:
+                data = json.loads(pref_file.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(data, dict) and not _is_watcher_project_data(data):
+                    pid = str(data.get("id") or pref_file.stem).strip()
+                    pname = str(data.get("name") or "").strip() or "Back-Office"
+                    return pid, pname
+            except Exception:
+                pass
+        else:
+            if pdir.is_dir():
+                pref_low = pref.lower()
+                for cfg_file in sorted(pdir.glob("*.json")):
+                    try:
+                        data = json.loads(cfg_file.read_text(encoding="utf-8", errors="replace"))
+                        if not isinstance(data, dict) or _is_watcher_project_data(data):
+                            continue
+                        pname = str(data.get("name") or "").strip()
+                        if pname.lower() == pref_low:
+                            pid = str(data.get("id") or cfg_file.stem).strip()
+                            return pid, pname
+                    except Exception:
+                        continue
+            return pref, _read_project_name_by_id(pref, projects_dir=pdir) or "Back-Office"
+
+    # Priority 2: auto-discovery in projects_dir sulle cartelle Engine/Utente
+    if pdir.is_dir():
+        try:
+            expected = _resolve_expected_watcher_folders(user_root=user_root, engine_root=engine_root)
+        except Exception:
+            expected = []
+        e_res = Path(engine_root).expanduser().resolve() if engine_root is not None else (expected[0] if len(expected) >= 1 else None)
+        u_res = Path(user_root).expanduser().resolve() if user_root is not None else (expected[1] if len(expected) >= 2 else None)
+        e_norm = os.path.normcase(os.path.normpath(str(e_res))) if e_res is not None else ""
+        u_norm = os.path.normcase(os.path.normpath(str(u_res))) if u_res is not None else ""
+        is_fallback_utente = bool(e_res and u_norm == os.path.normcase(os.path.normpath(str(e_res / "utente"))))
+
+        best_score: Optional[Tuple[int, int, int]] = None
+        best_pair: Optional[Tuple[str, str]] = None
+        for cfg_file in sorted(pdir.glob("*.json")):
+            try:
+                data = json.loads(cfg_file.read_text(encoding="utf-8", errors="replace"))
+                if not isinstance(data, dict) or _is_watcher_project_data(data):
+                    continue
+                res_paths = [_folder_uri_to_norm_path(u) for u in _extract_project_resource_uris(data) if u]
+                res_paths = [rp for rp in res_paths if rp]
+                if not res_paths:
+                    continue
+                has_user = bool(u_norm) and any(rp == u_norm for rp in res_paths)
+                has_engine = bool(e_norm) and any(rp == e_norm for rp in res_paths)
+                if not (has_user or (is_fallback_utente and has_engine)):
+                    continue
+                pid = str(data.get("id") or cfg_file.stem).strip()
+                if not pid:
+                    continue
+                pname = str(data.get("name") or "").strip() or "Back-Office"
+                score = (
+                    1 if (has_user and has_engine) else 0,
+                    1 if not _iter_project_sidecars(data) else 0,
+                    1 if not data.get("isWorkspaceOnly") else 0,
+                )
+                if best_score is None or score > best_score:
+                    best_score = score
+                    best_pair = (pid, pname)
+            except Exception:
+                continue
+        if best_pair is not None:
+            return best_pair
+
+    # Priority 3: fallback vuoto (lascia decidere a _resolve_ls_project_id)
+    return "", ""
 
 
 def _find_watcher_project_details(projects_dir: Optional[Path] = None) -> Dict[str, Any]:

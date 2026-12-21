@@ -553,28 +553,118 @@ def find_antigravity_exe() -> Optional[str]:
     return None
 
 
+_ANTIGRAVITY_STRIPPED_ENV_KEYS = frozenset({
+    "electron_run_as_node",
+    "node_options",
+    "node_channel_fd",
+    "node_channel_serialization_mode",
+})
+
+
+def _clean_antigravity_gui_env(base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Rimuove le variabili Node/Electron che impedirebbero ad Antigravity.exe di avviarsi come GUI."""
+    source = base_env if base_env is not None else os.environ
+    return {
+        k: v
+        for k, v in source.items()
+        if str(k).lower() not in _ANTIGRAVITY_STRIPPED_ENV_KEYS
+    }
+
+
+def is_antigravity_process_running() -> bool:
+    """Verifica se almeno un processo Antigravity.exe è attivo (anche se chiuso nella System Tray)."""
+    if find_antigravity_window() is not None:
+        return True
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        TH32CS_SNAPPROCESS = 0x00000002
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == INVALID_HANDLE_VALUE:
+            return False
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            if not kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+                return False
+            while True:
+                if str(entry.szExeFile or "").strip().lower() == "antigravity.exe":
+                    return True
+                if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+        finally:
+            kernel32.CloseHandle(snap)
+    except Exception:
+        return False
+    return False
+
+
 def launch_or_focus_antigravity() -> Dict[str, Any]:
-    """Porta in primo piano Antigravity.exe oppure lo avvia in modo non bloccante (single-instance)."""
+    """Porta in primo piano Antigravity.exe oppure lo avvia/ripristina dalla tray (single-instance)."""
     f_res = focus_antigravity_window()
     if f_res.get("focused"):
         return {
             "ok": True,
             "action": "focused",
+            "focused": True,
             "message": "Antigravity portato in primo piano.",
         }
 
     exe = find_antigravity_exe()
     if exe:
+        was_running = is_antigravity_process_running()
         try:
-            cflags = 0
-            if os.name == "nt":
-                cflags = _NO_WINDOW_FLAG | getattr(
-                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
-                )
-            subprocess.Popen([exe], creationflags=cflags, close_fds=True)
+            cflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200) if os.name == "nt" else 0
+            subprocess.Popen(
+                [exe],
+                env=_clean_antigravity_gui_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=cflags,
+                close_fds=True,
+            )
+            if was_running:
+                return {
+                    "ok": True,
+                    "action": "restored",
+                    "focused": True,
+                    "exe": exe,
+                    "message": "Antigravity portato in primo piano.",
+                }
             return {
                 "ok": True,
                 "action": "launched",
+                "focused": True,
                 "exe": exe,
                 "message": "Avvio di Antigravity in corso...",
             }
@@ -595,7 +685,7 @@ def launch_or_focus_antigravity() -> Dict[str, Any]:
 
 def ensure_antigravity_running_background() -> Dict[str, Any]:
     """Avvia Antigravity in secondo piano (minimizzato, senza rubare il focus) solo se non è già aperto."""
-    if find_antigravity_window() is not None:
+    if find_antigravity_window() is not None or is_antigravity_process_running():
         return {
             "ok": True,
             "action": "already_running",
@@ -613,11 +703,15 @@ def ensure_antigravity_running_background() -> Dict[str, Any]:
         }
 
     try:
-        kwargs: Dict[str, Any] = {"close_fds": True}
+        kwargs: Dict[str, Any] = {
+            "env": _clean_antigravity_gui_env(),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
         if os.name == "nt":
-            cflags = _NO_WINDOW_FLAG | getattr(
-                subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
-            )
+            cflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
             si = subprocess.STARTUPINFO()
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             si.wShowWindow = 7  # SW_SHOWMINNOACTIVE: avvia minimizzato senza rubare il focus
