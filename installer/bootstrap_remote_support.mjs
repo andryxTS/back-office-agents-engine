@@ -811,9 +811,40 @@ function launchBrowser(url) {
   c.unref();
 }
 
+async function tryReuseExistingInstance() {
+  if (OPTS.port !== 0 || OPTS.noBrowser) return false;
+  try {
+    if (!fs.existsSync(STATE_FILE_PATH)) return false;
+    const raw = fs.readFileSync(STATE_FILE_PATH, 'utf8').replace(/^\uFEFF/, '');
+    const cur = JSON.parse(raw);
+    const pid = Number(cur?.pid);
+    const existingUrl = String(cur?.url || '');
+    if (!pid || !existingUrl) return false;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+    const statusUrl = existingUrl.endsWith('/') ? `${existingUrl}api/status` : `${existingUrl}/api/status`;
+    const res = await fetch(statusUrl, { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return false;
+    const snap = await res.json();
+    if (!snap || snap.ok !== true) return false;
+    process.stdout.write(`BACKOFFICE_BOOTSTRAP_READY ${existingUrl} code=${snap.code || ''} reused=true\n`);
+    launchBrowser(existingUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   if (!fs.existsSync(UI_HTML_PATH)) {
     throw new Error(`UI bootstrap mancante: ${UI_HTML_PATH}`);
+  }
+
+  if (await tryReuseExistingInstance()) {
+    return;
   }
 
   const port = await findFreePort(OPTS.port);

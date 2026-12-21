@@ -1490,6 +1490,7 @@ function Invoke-WizardStep {
             $wordRunnerExe = if ($pythonwExe) { $pythonwExe } else { $pyExe }
             $ahkScript = Join-Path $effEngine 'ahk_suite\install_startup.ps1'
             $agyScript = Join-Path $effEngine 'tools\watcher\install_antigravity_autostart.ps1'
+            $rsShortcutScript = Join-Path $effEngine 'tools\remote_support\crea_collegamento_desktop.ps1'
             $w11Script = Join-Path $effEngine 'docx_preview_sidecar\win11_context_menu\install_win11_context_menu.ps1'
             $sndScript = Join-Path $effEngine 'docx_preview_sidecar\install_sendto.ps1'
 
@@ -1513,7 +1514,7 @@ function Invoke-WizardStep {
 
             [void]$logs.Add("> Register-ScheduledTask AntigravityWordServer -> `"$wordRunnerExe`" `"$pywPath`"")
             if ($IsDryRun) {
-                [void]$logs.Add('[DRY-RUN] Skip registrazione Scheduled Task AntigravityWordServer, Startup AHK, Autostart Tray e Menu Contestuale.')
+                [void]$logs.Add('[DRY-RUN] Skip registrazione Scheduled Task AntigravityWordServer, Startup AHK, Autostart Tray, Collegamento Desktop Assistenza Remota e Menu Contestuale.')
             } else {
                 try {
                     if (-not $wordRunnerExe) {
@@ -1630,6 +1631,12 @@ function Invoke-WizardStep {
                     [void]$logs.Add("> powershell -File `"$agyScript`"")
                     $rAgy = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $agyScript) -TimeoutSec 30 -LiveLogs $logs
                     if (-not $rAgy.ok) { [void]$logs.Add("AVVISO Antigravity Tray: exit $($rAgy.exit_code)") }
+                }
+
+                if (Test-Path -LiteralPath $rsShortcutScript -PathType Leaf) {
+                    [void]$logs.Add("> powershell -File `"$rsShortcutScript`" -Json")
+                    $rRsLnk = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $rsShortcutScript, '-Json') -TimeoutSec 20 -LiveLogs $logs
+                    if (-not $rRsLnk.ok) { [void]$logs.Add("AVVISO Collegamento Desktop Assistenza Remota: exit $($rRsLnk.exit_code)") }
                 }
 
                 $win11Ok = $false

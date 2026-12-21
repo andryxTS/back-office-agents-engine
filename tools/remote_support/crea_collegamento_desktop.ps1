@@ -7,8 +7,11 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$PywPath = Join-Path $ScriptDir 'Avvia_Assistenza_Remota.pyw'
-$GuiScript = Join-Path $ScriptDir 'gui_server.mjs'
+$EngineRoot = Split-Path -Parent (Split-Path -Parent $ScriptDir)
+$BootstrapPyw = Join-Path $EngineRoot 'installer\Avvia_Assistenza_Bootstrap.pyw'
+$BootstrapCmd = Join-Path $EngineRoot 'Avvia_Assistenza_Bootstrap.cmd'
+$BootstrapMjs = Join-Path $EngineRoot 'installer\bootstrap_remote_support.mjs'
+$BootstrapIco = Join-Path $EngineRoot 'installer\ui\icon_bootstrap.ico'
 $DesktopDir = [Environment]::GetFolderPath('Desktop')
 $ShortcutPath = Join-Path $DesktopDir 'Assistenza Remota Back-Office.lnk'
 
@@ -39,8 +42,8 @@ function Resolve-PythonwExe {
     return $null
 }
 
-if (-not (Test-Path -LiteralPath $PywPath -PathType Leaf)) {
-    $msg = "File launcher non trovato: $PywPath"
+if (-not (Test-Path -LiteralPath $BootstrapMjs -PathType Leaf)) {
+    $msg = "File Bootstrap Assistenza Remota non trovato: $BootstrapMjs"
     if ($Json) {
         @{ ok = $false; error = $msg } | ConvertTo-Json -Compress
     } else {
@@ -53,19 +56,22 @@ try {
     $pythonwExe = Resolve-PythonwExe
     $wsh = New-Object -ComObject WScript.Shell
     $sc = $wsh.CreateShortcut($ShortcutPath)
-    if ($pythonwExe) {
+    if ($pythonwExe -and (Test-Path -LiteralPath $BootstrapPyw -PathType Leaf)) {
         $sc.TargetPath = $pythonwExe
-        $sc.Arguments = "`"$PywPath`""
+        $sc.Arguments = "`"$BootstrapPyw`""
+    } elseif (Test-Path -LiteralPath $BootstrapCmd -PathType Leaf) {
+        $sc.TargetPath = $BootstrapCmd
+        $sc.Arguments = ''
     } else {
         $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         if (-not (Test-Path -LiteralPath $psExe -PathType Leaf)) { $psExe = 'powershell.exe' }
         $sc.TargetPath = $psExe
-        $sc.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"`$psi=New-Object System.Diagnostics.ProcessStartInfo; `$psi.FileName='node.exe'; `$psi.Arguments='`"$GuiScript`"'; `$psi.WorkingDirectory='$ScriptDir'; `$psi.UseShellExecute=`$false; `$psi.CreateNoWindow=`$true; [void][System.Diagnostics.Process]::Start(`$psi)`""
+        $sc.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"`$psi=New-Object System.Diagnostics.ProcessStartInfo; `$psi.FileName='node.exe'; `$psi.Arguments='`"$BootstrapMjs`" --auto-start --mode full'; `$psi.WorkingDirectory='$EngineRoot'; `$psi.UseShellExecute=`$false; `$psi.CreateNoWindow=`$true; [void][System.Diagnostics.Process]::Start(`$psi)`""
     }
-    $sc.WorkingDirectory = $ScriptDir
+    $sc.WorkingDirectory = $EngineRoot
     $sc.WindowStyle = 7
-    $sc.Description = 'Avvia Assistenza Remota Back-Office Suite'
-    $sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,18"
+    $sc.Description = 'Avvia Assistenza Remota Back-Office (con Chat Ponte)'
+    $sc.IconLocation = if (Test-Path -LiteralPath $BootstrapIco -PathType Leaf) { "$BootstrapIco,0" } else { "$env:SystemRoot\System32\shell32.dll,18" }
     $sc.Save()
 
     if ($Json) {

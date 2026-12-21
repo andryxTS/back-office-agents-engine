@@ -69,6 +69,28 @@ class TestZeroVbsLaunchers(unittest.TestCase):
         if sys.platform == "win32":
             self.assertTrue(kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
 
+    def test_avvia_assistenza_bootstrap_pyw(self) -> None:
+        path = _ENGINE_ROOT / "installer" / "Avvia_Assistenza_Bootstrap.pyw"
+        mod = _load_pyw("avvia_assistenza_bootstrap_pyw_test", path)
+        node_exe = mod.resolve_node_exe(_ENGINE_ROOT)
+        self.assertTrue(node_exe)
+        with mock.patch.object(mod.subprocess, "Popen") as popen_mock:
+            rc = mod.launch(_ENGINE_ROOT, argv=[])
+        self.assertEqual(rc, 0)
+        popen_mock.assert_called_once()
+        args, kwargs = popen_mock.call_args
+        cmd = args[0]
+        self.assertTrue(str(cmd[1]).endswith("bootstrap_remote_support.mjs"))
+        self.assertIn("--auto-start", cmd)
+        self.assertIn("--mode", cmd)
+        self.assertIn("full", cmd)
+        self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        if sys.platform == "win32":
+            self.assertTrue(kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
+            self.assertFalse(kwargs["creationflags"] & subprocess.DETACHED_PROCESS)
+
     def test_launch_antigravity_tray_hidden_pyw(self) -> None:
         path = _ENGINE_ROOT / "tools" / "watcher" / "launch_antigravity_tray_hidden.pyw"
         mod = _load_pyw("launch_tray_pyw_test", path)
