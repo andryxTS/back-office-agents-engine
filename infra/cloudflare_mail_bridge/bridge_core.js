@@ -773,7 +773,319 @@ export function parseBodyStructure(rawStr) {
 }
 
 /* ============================================================================
- * PRESENCE LEASE & ATOMIC SEQUENCE HELPERS (Cloudflare KV BRIDGE_STATE_KV)
+ * DURABLE OBJECT SQLITE + RETROCOMPATIBLE STATE STORE ADAPTER
+ * ========================================================================== */
+
+const DO_PRUNE_INTERVAL_MS = 3600 * 1000;
+const MIGRATION_DEFAULT_TTL_SEC = 7 * 24 * 3600;
+
+function _doJsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+export class BridgeStateSqlCore {
+  constructor(sql) {
+    this.sql = sql;
+    this._lastPruneMs = 0;
+    this._initSchema();
+  }
+
+  _initSchema() {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS kv_store (
+        k TEXT PRIMARY KEY,
+        v TEXT,
+        expires_at_ms INTEGER,
+        is_tombstone INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+  }
+
+  _maybePrune(nowMs) {
+    if (nowMs - this._lastPruneMs < DO_PRUNE_INTERVAL_MS) return;
+    this._lastPruneMs = nowMs;
+    this.sql.exec(
+      "DELETE FROM kv_store WHERE is_tombstone = 0 AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?",
+      nowMs
+    );
+  }
+
+  getRaw(key, nowMs = Date.now()) {
+    const rows = this.sql
+      .exec("SELECT v, expires_at_ms, is_tombstone FROM kv_store WHERE k = ?", key)
+      .toArray();
+    if (rows.length === 0) {
+      return { state: "missing", value: null };
+    }
+    const row = rows[0];
+    if (Number(row.is_tombstone) === 1) {
+      return { state: "tombstone", value: null };
+    }
+    if (
+      row.expires_at_ms !== null &&
+      row.expires_at_ms !== undefined &&
+      Number(row.expires_at_ms) <= nowMs
+    ) {
+      this.sql.exec(
+        "UPDATE kv_store SET v = NULL, expires_at_ms = NULL, is_tombstone = 1 WHERE k = ?",
+        key
+      );
+      return { state: "tombstone", value: null };
+    }
+    return { state: "found", value: row.v === null || row.v === undefined ? null : String(row.v) };
+  }
+
+  putRaw(key, value, expirationTtlSec = null, nowMs = Date.now()) {
+    const ttlNum = Number(expirationTtlSec);
+    const expiresAtMs =
+      expirationTtlSec !== null &&
+      expirationTtlSec !== undefined &&
+      Number.isFinite(ttlNum) &&
+      ttlNum > 0
+        ? nowMs + Math.floor(ttlNum * 1000)
+        : null;
+    this.sql.exec(
+      "INSERT OR REPLACE INTO kv_store (k, v, expires_at_ms, is_tombstone) VALUES (?, ?, ?, 0)",
+      key,
+      String(value),
+      expiresAtMs
+    );
+    this._maybePrune(nowMs);
+    return { ok: true };
+  }
+
+  deleteKey(key, markTombstone = false) {
+    if (markTombstone) {
+      this.sql.exec(
+        "INSERT OR REPLACE INTO kv_store (k, v, expires_at_ms, is_tombstone) VALUES (?, NULL, NULL, 1)",
+        key
+      );
+    } else {
+      this.sql.exec("DELETE FROM kv_store WHERE k = ?", key);
+    }
+    return { ok: true };
+  }
+
+  seqNext(key, minFloor = 0, legacyValue = null) {
+    const rows = this.sql
+      .exec("SELECT v, is_tombstone FROM kv_store WHERE k = ?", key)
+      .toArray();
+    let curVal = 0;
+    if (rows.length > 0 && Number(rows[0].is_tombstone) === 0) {
+      const raw = rows[0].v;
+      if (raw !== null && raw !== undefined && /^\d+$/.test(String(raw).trim())) {
+        curVal = parseInt(String(raw).trim(), 10);
+      }
+    } else if (
+      legacyValue !== null &&
+      legacyValue !== undefined &&
+      /^\d+$/.test(String(legacyValue).trim())
+    ) {
+      curVal = parseInt(String(legacyValue).trim(), 10);
+    }
+    const floorNum = Number.isFinite(Number(minFloor)) ? Math.max(0, Math.floor(Number(minFloor))) : 0;
+    const nextVal = Math.max(curVal, floorNum) + 1;
+    this.sql.exec(
+      "INSERT OR REPLACE INTO kv_store (k, v, expires_at_ms, is_tombstone) VALUES (?, ?, NULL, 0)",
+      key,
+      String(nextVal)
+    );
+    return { ok: true, value: nextVal };
+  }
+
+  async handleFetch(request) {
+    const url = new URL(request.url);
+    const op = url.pathname.replace(/^\/+/, "");
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return _doJsonResponse({ ok: false, error: "invalid_json" }, 400);
+    }
+
+    const key = typeof body?.key === "string" ? body.key : "";
+    if (!key) {
+      return _doJsonResponse({ ok: false, error: "missing_key" }, 400);
+    }
+    const nowMs = Number.isFinite(Number(body?.now_ms)) ? Number(body.now_ms) : Date.now();
+
+    if (op === "get") {
+      return _doJsonResponse(this.getRaw(key, nowMs));
+    }
+    if (op === "put") {
+      const val = body?.value === undefined || body?.value === null ? "" : String(body.value);
+      return _doJsonResponse(this.putRaw(key, val, body?.expiration_ttl ?? null, nowMs));
+    }
+    if (op === "delete") {
+      return _doJsonResponse(this.deleteKey(key, body?.mark_tombstone === true));
+    }
+    if (op === "seq_next") {
+      return _doJsonResponse(
+        this.seqNext(key, body?.min_floor ?? 0, body?.legacy_value ?? null)
+      );
+    }
+    return _doJsonResponse({ ok: false, error: `unknown_do_op:${op}` }, 404);
+  }
+}
+
+export function resolveStateBackend(env) {
+  if (env?.BRIDGE_STATE_DO) {
+    return { configured: true, backend: "durable_object" };
+  }
+  if (env?.BRIDGE_STATE_KV) {
+    return { configured: true, backend: "kv" };
+  }
+  return { configured: false, backend: "none" };
+}
+
+function _inferMigrationTtl(key) {
+  if (typeof key === "string" && key.startsWith("seq:")) return null;
+  return MIGRATION_DEFAULT_TTL_SEC;
+}
+
+function _parseStoredValue(raw, type) {
+  if (raw === null || raw === undefined) return null;
+  if (type === "json") {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return raw;
+}
+
+export function createBridgeStateStore(env) {
+  const info = resolveStateBackend(env);
+  if (!info.configured) {
+    return {
+      configured: false,
+      backend: "none",
+      async get() {
+        return null;
+      },
+      async put() {},
+      async delete() {},
+      async seqNext() {
+        return null;
+      },
+    };
+  }
+
+  if (info.backend === "durable_object") {
+    const legacyKv = env.BRIDGE_STATE_KV || null;
+    const getStub = () => env.BRIDGE_STATE_DO.get(env.BRIDGE_STATE_DO.idFromName("global"));
+    const callDo = async (op, payload) => {
+      const stub = getStub();
+      const resp = await stub.fetch(`https://do/${op}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        throw new Error(`DO ${op} failed (${resp.status}): ${errText.slice(0, 120)}`);
+      }
+      return resp.json();
+    };
+
+    return {
+      configured: true,
+      backend: "durable_object",
+      async get(key, type, nowMs = Date.now()) {
+        const res = await callDo("get", { key, now_ms: nowMs });
+        if (res?.state === "found") {
+          return _parseStoredValue(res.value, type);
+        }
+        if (res?.state === "tombstone") {
+          return null;
+        }
+        if (legacyKv) {
+          const rawLegacy = await legacyKv.get(key);
+          if (rawLegacy !== null && rawLegacy !== undefined) {
+            await callDo("put", {
+              key,
+              value: String(rawLegacy),
+              expiration_ttl: _inferMigrationTtl(key),
+              now_ms: nowMs,
+            });
+            return _parseStoredValue(String(rawLegacy), type);
+          }
+          await callDo("delete", { key, mark_tombstone: true, now_ms: nowMs });
+        }
+        return null;
+      },
+      async put(key, value, opts = undefined, nowMs = Date.now()) {
+        const expTtl = opts && opts.expirationTtl !== undefined ? opts.expirationTtl : null;
+        await callDo("put", {
+          key,
+          value: String(value),
+          expiration_ttl: expTtl,
+          now_ms: nowMs,
+        });
+      },
+      async delete(key, nowMs = Date.now()) {
+        await callDo("delete", {
+          key,
+          mark_tombstone: Boolean(legacyKv),
+          now_ms: nowMs,
+        });
+      },
+      async seqNext(key, minFloor = 0, nowMs = Date.now()) {
+        let legacyVal = null;
+        if (legacyKv) {
+          const existing = await callDo("get", { key, now_ms: nowMs });
+          if (existing?.state === "missing") {
+            legacyVal = await legacyKv.get(key);
+          }
+        }
+        const seqRes = await callDo("seq_next", {
+          key,
+          min_floor: minFloor,
+          legacy_value: legacyVal,
+          now_ms: nowMs,
+        });
+        return seqRes?.value ?? null;
+      },
+    };
+  }
+
+  // Fallback legacy: BRIDGE_STATE_KV
+  const kv = env.BRIDGE_STATE_KV;
+  return {
+    configured: true,
+    backend: "kv",
+    async get(key, type) {
+      return kv.get(key, type);
+    },
+    async put(key, value, opts) {
+      if (opts !== undefined) {
+        await kv.put(key, String(value), opts);
+      } else {
+        await kv.put(key, String(value));
+      }
+    },
+    async delete(key) {
+      await kv.delete(key);
+    },
+    async seqNext(key, minFloor = 0) {
+      const rawCur = await kv.get(key);
+      const curVal =
+        rawCur !== null && rawCur !== undefined && /^\d+$/.test(String(rawCur).trim())
+          ? parseInt(String(rawCur).trim(), 10)
+          : 0;
+      const nextVal = Math.max(curVal, minFloor) + 1;
+      await kv.put(key, String(nextVal));
+      return nextVal;
+    },
+  };
+}
+
+/* ============================================================================
+ * PRESENCE LEASE & ATOMIC SEQUENCE HELPERS (DO SQLite / KV BRIDGE_STATE_KV)
  * ========================================================================== */
 
 const PRESENCE_OWNER_RE = /^[a-z0-9_-]{1,32}$/;
@@ -855,11 +1167,13 @@ export async function handlePresenceHeartbeat(body, env, nowMs = Date.now()) {
   const owner = sanitizePresenceOwner(body?.owner);
   const ttlSec = sanitizePresenceTtl(body?.ttl_sec);
   const meta = _sanitizePresenceMeta(body?.meta);
+  const store = createBridgeStateStore(env);
 
-  if (!env?.BRIDGE_STATE_KV) {
+  if (!store.configured) {
     return {
       ok: true,
       kv_configured: false,
+      storage_backend: store.backend,
       skipped: true,
       reason: "kv_not_configured",
       owner,
@@ -876,13 +1190,17 @@ export async function handlePresenceHeartbeat(body, env, nowMs = Date.now()) {
     released: false,
     meta,
   };
-  await env.BRIDGE_STATE_KV.put(`presence:${owner}`, JSON.stringify(record), {
-    expirationTtl: PRESENCE_META_TTL_SEC,
-  });
+  await store.put(
+    `presence:${owner}`,
+    JSON.stringify(record),
+    { expirationTtl: PRESENCE_META_TTL_SEC },
+    nowMs
+  );
 
   return {
     ok: true,
     kv_configured: true,
+    storage_backend: store.backend,
     local_pc_active: owner === "local_pc",
     owner,
     updated_at: updatedAt,
@@ -894,17 +1212,19 @@ export async function handlePresenceHeartbeat(body, env, nowMs = Date.now()) {
 
 export async function handlePresenceStatus(body, env, nowMs = Date.now()) {
   const owner = sanitizePresenceOwner(body?.owner);
-  if (!env?.BRIDGE_STATE_KV) {
+  const store = createBridgeStateStore(env);
+  if (!store.configured) {
     return {
       ok: true,
       kv_configured: false,
+      storage_backend: store.backend,
       active: false,
       local_pc_active: false,
       owner,
     };
   }
 
-  const val = await env.BRIDGE_STATE_KV.get(`presence:${owner}`, "json");
+  const val = await store.get(`presence:${owner}`, "json", nowMs);
   const expiresMs = val && typeof val === "object" ? Date.parse(val.expires_at) : NaN;
   if (
     val &&
@@ -916,6 +1236,7 @@ export async function handlePresenceStatus(body, env, nowMs = Date.now()) {
     return {
       ok: true,
       kv_configured: true,
+      storage_backend: store.backend,
       active: true,
       local_pc_active: owner === "local_pc",
       ...val,
@@ -923,13 +1244,14 @@ export async function handlePresenceStatus(body, env, nowMs = Date.now()) {
   }
 
   let savedMeta = val && typeof val === "object" ? val : null;
-  if (!savedMeta) {
-    // Fallback read-only per retrocompatibilita' con vecchia chiave presence_meta
-    savedMeta = await env.BRIDGE_STATE_KV.get(`presence_meta:${owner}`, "json");
+  if (!savedMeta && store.backend !== "durable_object") {
+    // Fallback read-only per retrocompatibilita' con vecchia chiave presence_meta (solo backend KV)
+    savedMeta = await store.get(`presence_meta:${owner}`, "json", nowMs);
   }
   const out = {
     ok: true,
     kv_configured: true,
+    storage_backend: store.backend,
     active: false,
     local_pc_active: false,
     owner,
@@ -947,10 +1269,12 @@ export async function handlePresenceStatus(body, env, nowMs = Date.now()) {
 export async function handlePresenceRelease(body, env, nowMs = Date.now()) {
   const owner = sanitizePresenceOwner(body?.owner);
   const meta = _sanitizePresenceMeta(body?.meta);
-  if (!env?.BRIDGE_STATE_KV) {
+  const store = createBridgeStateStore(env);
+  if (!store.configured) {
     return {
       ok: true,
       kv_configured: false,
+      storage_backend: store.backend,
       released: false,
       local_pc_active: false,
       owner,
@@ -959,7 +1283,7 @@ export async function handlePresenceRelease(body, env, nowMs = Date.now()) {
 
   if (Object.keys(meta).length > 0) {
     const updatedAt = new Date(nowMs).toISOString();
-    await env.BRIDGE_STATE_KV.put(
+    await store.put(
       `presence:${owner}`,
       JSON.stringify({
         owner,
@@ -969,48 +1293,47 @@ export async function handlePresenceRelease(body, env, nowMs = Date.now()) {
         released: true,
         meta,
       }),
-      { expirationTtl: PRESENCE_META_TTL_SEC }
+      { expirationTtl: PRESENCE_META_TTL_SEC },
+      nowMs
     );
   } else {
-    await env.BRIDGE_STATE_KV.delete(`presence:${owner}`);
+    await store.delete(`presence:${owner}`, nowMs);
   }
   return {
     ok: true,
     kv_configured: true,
+    storage_backend: store.backend,
     released: true,
     local_pc_active: false,
     owner,
   };
 }
 
-export async function handleSeqNext(body, env) {
+export async function handleSeqNext(body, env, nowMs = Date.now()) {
   const namespace = sanitizeSeqNamespace(body?.namespace);
   const rawFloor = body?.min_floor;
   const parsedFloor =
     rawFloor === undefined || rawFloor === null || rawFloor === "" ? 0 : Number(rawFloor);
   const minFloor = Number.isFinite(parsedFloor) ? Math.max(0, Math.floor(parsedFloor)) : 0;
+  const store = createBridgeStateStore(env);
 
-  if (!env?.BRIDGE_STATE_KV) {
+  if (!store.configured) {
     return {
       ok: true,
       kv_configured: false,
+      storage_backend: store.backend,
       namespace,
       value: null,
     };
   }
 
   const key = `seq:${namespace}`;
-  const rawCur = await env.BRIDGE_STATE_KV.get(key);
-  const curVal =
-    rawCur !== null && rawCur !== undefined && /^\d+$/.test(String(rawCur).trim())
-      ? parseInt(String(rawCur).trim(), 10)
-      : 0;
-  const nextVal = Math.max(curVal, minFloor) + 1;
-  await env.BRIDGE_STATE_KV.put(key, String(nextVal));
+  const nextVal = await store.seqNext(key, minFloor, nowMs);
 
   return {
     ok: true,
     kv_configured: true,
+    storage_backend: store.backend,
     namespace,
     value: nextVal,
   };
@@ -1030,23 +1353,26 @@ export function sanitizeKvKey(raw) {
   return clean;
 }
 
-export async function handleKvGet(body, env) {
+export async function handleKvGet(body, env, nowMs = Date.now()) {
   const key = sanitizeKvKey(body?.key);
-  if (!env?.BRIDGE_STATE_KV) {
+  const store = createBridgeStateStore(env);
+  if (!store.configured) {
     return {
       ok: true,
       kv_configured: false,
+      storage_backend: store.backend,
       found: false,
       key,
       value: null,
     };
   }
 
-  const rec = await env.BRIDGE_STATE_KV.get(`state:${key}`, "json");
+  const rec = await store.get(`state:${key}`, "json", nowMs);
   if (!rec || typeof rec !== "object") {
     return {
       ok: true,
       kv_configured: true,
+      storage_backend: store.backend,
       found: false,
       key,
       value: null,
@@ -1056,6 +1382,7 @@ export async function handleKvGet(body, env) {
   return {
     ok: true,
     kv_configured: true,
+    storage_backend: store.backend,
     found: true,
     key,
     updated_at: rec.updated_at || null,
@@ -1092,22 +1419,28 @@ export async function handleKvPut(body, env, nowMs = Date.now()) {
     );
   }
 
-  if (!env?.BRIDGE_STATE_KV) {
+  const store = createBridgeStateStore(env);
+  if (!store.configured) {
     return {
       ok: true,
       kv_configured: false,
+      storage_backend: store.backend,
       skipped: true,
       key,
     };
   }
 
-  await env.BRIDGE_STATE_KV.put(`state:${key}`, serialized, {
-    expirationTtl: ttlSec,
-  });
+  await store.put(
+    `state:${key}`,
+    serialized,
+    { expirationTtl: ttlSec },
+    nowMs
+  );
 
   return {
     ok: true,
     kv_configured: true,
+    storage_backend: store.backend,
     key,
     updated_at: updatedAt,
     ttl_sec: ttlSec,

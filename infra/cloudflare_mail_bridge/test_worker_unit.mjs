@@ -27,6 +27,8 @@ import {
   handleKvGet,
   handleKvPut,
   KV_MAX_VALUE_BYTES,
+  BridgeStateSqlCore,
+  resolveStateBackend,
 } from "./bridge_core.js";
 
 const enc = new TextEncoder();
@@ -605,6 +607,256 @@ await test("KV state (kv_put / kv_get): round-trip, validazione chiavi, cap 24KB
   assert.equal(noKvPut.ok, true);
   assert.equal(noKvPut.kv_configured, false);
   assert.equal(noKvPut.skipped, true);
+});
+
+/* 8. Durable Object SQLite (BridgeStateSqlCore) + Migrazione one-shot da KV + Tombstone */
+function createMockDoSql() {
+  const rows = new Map();
+  return {
+    rows,
+    exec(sql, ...params) {
+      const q = sql.replace(/\s+/g, " ").trim().toUpperCase();
+      if (q.startsWith("CREATE TABLE")) {
+        return { toArray: () => [] };
+      }
+      if (q.startsWith("SELECT V, EXPIRES_AT_MS, IS_TOMBSTONE FROM KV_STORE WHERE K = ?")) {
+        const k = String(params[0]);
+        const r = rows.get(k);
+        return { toArray: () => (r ? [{ ...r }] : []) };
+      }
+      if (q.startsWith("SELECT V, IS_TOMBSTONE FROM KV_STORE WHERE K = ?")) {
+        const k = String(params[0]);
+        const r = rows.get(k);
+        return { toArray: () => (r ? [{ v: r.v, is_tombstone: r.is_tombstone }] : []) };
+      }
+      if (q.startsWith("INSERT OR REPLACE INTO KV_STORE (K, V, EXPIRES_AT_MS, IS_TOMBSTONE) VALUES (?, ?, ?, 0)")) {
+        const [k, v, exp] = params;
+        rows.set(String(k), { k: String(k), v: v === null ? null : String(v), expires_at_ms: exp ?? null, is_tombstone: 0 });
+        return { toArray: () => [] };
+      }
+      if (q.startsWith("INSERT OR REPLACE INTO KV_STORE (K, V, EXPIRES_AT_MS, IS_TOMBSTONE) VALUES (?, NULL, NULL, 1)")) {
+        const [k] = params;
+        rows.set(String(k), { k: String(k), v: null, expires_at_ms: null, is_tombstone: 1 });
+        return { toArray: () => [] };
+      }
+      if (q.startsWith("INSERT OR REPLACE INTO KV_STORE (K, V, EXPIRES_AT_MS, IS_TOMBSTONE) VALUES (?, ?, NULL, 0)")) {
+        const [k, v] = params;
+        rows.set(String(k), { k: String(k), v: v === null ? null : String(v), expires_at_ms: null, is_tombstone: 0 });
+        return { toArray: () => [] };
+      }
+      if (q.startsWith("UPDATE KV_STORE SET V = NULL, EXPIRES_AT_MS = NULL, IS_TOMBSTONE = 1 WHERE K = ?")) {
+        const k = String(params[0]);
+        const r = rows.get(k);
+        if (r) {
+          rows.set(k, { k, v: null, expires_at_ms: null, is_tombstone: 1 });
+        }
+        return { toArray: () => [] };
+      }
+      if (q.startsWith("DELETE FROM KV_STORE WHERE K = ?")) {
+        rows.delete(String(params[0]));
+        return { toArray: () => [] };
+      }
+      if (q.startsWith("DELETE FROM KV_STORE WHERE IS_TOMBSTONE = 0 AND EXPIRES_AT_MS IS NOT NULL AND EXPIRES_AT_MS <= ?")) {
+        const now = Number(params[0]);
+        for (const [k, r] of rows.entries()) {
+          if (r.is_tombstone === 0 && r.expires_at_ms !== null && Number(r.expires_at_ms) <= now) {
+            rows.delete(k);
+          }
+        }
+        return { toArray: () => [] };
+      }
+      throw new Error(`Query SQL mock non gestita: ${q}`);
+    },
+  };
+}
+
+function createMockDoBinding(sql) {
+  const core = new BridgeStateSqlCore(sql);
+  return {
+    core,
+    idFromName(name) {
+      return `id:${name}`;
+    },
+    get() {
+      return {
+        async fetch(url, init) {
+          return core.handleFetch(new Request(url, init));
+        },
+      };
+    },
+  };
+}
+
+function createCountingMockKv(initial = {}) {
+  const base = createMockKv();
+  for (const [k, v] of Object.entries(initial)) {
+    base.store.set(k, String(v));
+  }
+  const counts = { get: 0, put: 0, delete: 0 };
+  return {
+    store: base.store,
+    counts,
+    async get(key, type) {
+      counts.get += 1;
+      return base.get(key, type);
+    },
+    async put(key, value, opts) {
+      counts.put += 1;
+      return base.put(key, value, opts);
+    },
+    async delete(key) {
+      counts.delete += 1;
+      return base.delete(key);
+    },
+  };
+}
+
+await test("resolveStateBackend: priorita DO -> KV -> none", () => {
+  assert.deepEqual(resolveStateBackend({}), { configured: false, backend: "none" });
+  assert.deepEqual(resolveStateBackend({ BRIDGE_STATE_KV: createMockKv() }), {
+    configured: true,
+    backend: "kv",
+  });
+  assert.deepEqual(
+    resolveStateBackend({
+      BRIDGE_STATE_DO: createMockDoBinding(createMockDoSql()),
+      BRIDGE_STATE_KV: createMockKv(),
+    }),
+    { configured: true, backend: "durable_object" }
+  );
+});
+
+await test("DO SQLite: presence heartbeat/status/release con 0 chiamate KV", async () => {
+  const sql = createMockDoSql();
+  const doBinding = createMockDoBinding(sql);
+  const legacyKv = createCountingMockKv();
+  const env = { BRIDGE_STATE_DO: doBinding, BRIDGE_STATE_KV: legacyKv };
+  const t0 = 1_700_000_000_000;
+
+  const hb = await handlePresenceHeartbeat(
+    { owner: "local_pc", ttl_sec: 180, meta: { host: "PC-TEST" } },
+    env,
+    t0
+  );
+  assert.equal(hb.ok, true);
+  assert.equal(hb.kv_configured, true);
+  assert.equal(hb.storage_backend, "durable_object");
+  assert.equal(hb.local_pc_active, true);
+
+  const st = await handlePresenceStatus({ owner: "local_pc" }, env, t0 + 10_000);
+  assert.equal(st.ok, true);
+  assert.equal(st.kv_configured, true);
+  assert.equal(st.storage_backend, "durable_object");
+  assert.equal(st.active, true);
+  assert.equal(st.local_pc_active, true);
+  assert.equal(st.meta.host, "PC-TEST");
+
+  const rel = await handlePresenceRelease({ owner: "local_pc" }, env, t0 + 20_000);
+  assert.equal(rel.ok, true);
+  assert.equal(rel.released, true);
+
+  const stAfter = await handlePresenceStatus({ owner: "local_pc" }, env, t0 + 25_000);
+  assert.equal(stAfter.active, false);
+  assert.equal(stAfter.local_pc_active, false);
+  assert.deepEqual(legacyKv.counts, { get: 0, put: 0, delete: 0 });
+});
+
+await test("DO SQLite: kv_put / kv_get con scadenza TTL", async () => {
+  const sql = createMockDoSql();
+  const env = { BRIDGE_STATE_DO: createMockDoBinding(sql) };
+  const t0 = 1_700_000_000_000;
+
+  const p = await handleKvPut({ key: "mute_state", value: { muted: true }, ttl_sec: 120 }, env, t0);
+  assert.equal(p.ok, true);
+  assert.equal(p.storage_backend, "durable_object");
+
+  const g1 = await handleKvGet({ key: "mute_state" }, env, t0 + 60_000);
+  assert.equal(g1.found, true);
+  assert.deepEqual(g1.value, { muted: true });
+
+  const g2 = await handleKvGet({ key: "mute_state" }, env, t0 + 121_000);
+  assert.equal(g2.found, false);
+  assert.equal(g2.value, null);
+});
+
+await test("DO SQLite: seq_next con migrazione one-shot da KV (1 lettura, 0 scritture KV)", async () => {
+  const sql = createMockDoSql();
+  const legacyKv = createCountingMockKv({ "seq:preventivi_2026": "12" });
+  const env = { BRIDGE_STATE_DO: createMockDoBinding(sql), BRIDGE_STATE_KV: legacyKv };
+
+  const s1 = await handleSeqNext({ namespace: "preventivi_2026" }, env);
+  assert.equal(s1.ok, true);
+  assert.equal(s1.storage_backend, "durable_object");
+  assert.equal(s1.value, 13);
+
+  const s2 = await handleSeqNext({ namespace: "preventivi_2026" }, env);
+  assert.equal(s2.value, 14);
+
+  const s3 = await handleSeqNext({ namespace: "preventivi_2026", min_floor: 20 }, env);
+  assert.equal(s3.value, 21);
+
+  assert.equal(legacyKv.counts.get, 1);
+  assert.equal(legacyKv.counts.put, 0);
+  assert.equal(legacyKv.counts.delete, 0);
+});
+
+await test("DO SQLite: anti-KV-miss-storm (tombstone su chiave assente)", async () => {
+  const sql = createMockDoSql();
+  const legacyKv = createCountingMockKv();
+  const env = { BRIDGE_STATE_DO: createMockDoBinding(sql), BRIDGE_STATE_KV: legacyKv };
+
+  for (let i = 0; i < 5; i++) {
+    const r = await handleKvGet({ key: "mute_state" }, env);
+    assert.equal(r.ok, true);
+    assert.equal(r.found, false);
+    assert.equal(r.value, null);
+  }
+  assert.equal(legacyKv.counts.get, 1);
+  assert.equal(legacyKv.counts.put, 0);
+  assert.equal(legacyKv.counts.delete, 0);
+});
+
+await test("DO SQLite: migrazione one-shot state:tg_session_context da KV", async () => {
+  const sql = createMockDoSql();
+  const payload = { messages: [{ text: "Ciao Elisa" }] };
+  const legacyKv = createCountingMockKv({
+    "state:tg_session_context": JSON.stringify({ updated_at: "2026-12-21T10:00:00.000Z", value: payload }),
+  });
+  const env = { BRIDGE_STATE_DO: createMockDoBinding(sql), BRIDGE_STATE_KV: legacyKv };
+
+  const g1 = await handleKvGet({ key: "tg_session_context" }, env);
+  assert.equal(g1.found, true);
+  assert.deepEqual(g1.value, payload);
+  assert.equal(legacyKv.counts.get, 1);
+
+  const g2 = await handleKvGet({ key: "tg_session_context" }, env);
+  assert.equal(g2.found, true);
+  assert.deepEqual(g2.value, payload);
+  assert.equal(legacyKv.counts.get, 1);
+  assert.equal(legacyKv.counts.put, 0);
+});
+
+await test("DO SQLite: release senza meta scrive tombstone e blocca rilettura KV", async () => {
+  const sql = createMockDoSql();
+  const t0 = 1_700_000_000_000;
+  const legacyKv = createCountingMockKv({
+    "presence:local_pc": JSON.stringify({
+      owner: "local_pc",
+      updated_at: new Date(t0).toISOString(),
+      expires_at: new Date(t0 + 600_000).toISOString(),
+      ttl_sec: 600,
+      released: false,
+      meta: {},
+    }),
+  });
+  const env = { BRIDGE_STATE_DO: createMockDoBinding(sql), BRIDGE_STATE_KV: legacyKv };
+
+  await handlePresenceRelease({ owner: "local_pc" }, env, t0 + 1_000);
+  const st = await handlePresenceStatus({ owner: "local_pc" }, env, t0 + 2_000);
+  assert.equal(st.active, false);
+  assert.equal(st.local_pc_active, false);
+  assert.equal(legacyKv.counts.get, 0);
+  assert.equal(legacyKv.counts.delete, 0);
 });
 
 console.log(`\nRisultato: ${passed} passed, ${failed} failed.`);

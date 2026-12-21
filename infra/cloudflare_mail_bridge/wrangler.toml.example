@@ -1,5 +1,5 @@
 # =============================================================================
-# Cloudflare Mail Bridge v2.1.0 — Template wrangler.toml (Opzione 1A / Fase 2)
+# Cloudflare Mail Bridge v2.4.0 — Template wrangler.toml (Opzione 1A / Fase 2)
 # =============================================================================
 # 1. Copia questo file in `wrangler.toml` (ignorato da Git).
 # 2. Imposta `name` con lo slug univoco del cliente:
@@ -24,8 +24,19 @@ ALLOWED_HOSTS = ""
 # lasciando attive solo lettura/ricerca/bozze IMAP (Safe Drafts enforced a livello edge).
 ALLOW_SMTP_SEND = "true"
 
-# Opzionale (consigliato): KV Namespace per Presence Lease (PC vs Remoto) e sequenza preventivi.
-# Creazione una tantum: npx wrangler kv namespace create BRIDGE_STATE_KV
+# Default v2.4.0 (Piano Free: 100.000 righe scritte/giorno, 5.000.000 lette/giorno):
+# Durable Object SQLite per Presence Lease (PC vs Remoto), stato sincronizzato e sequenze atomiche.
+[[durable_objects.bindings]]
+name = "BRIDGE_STATE_DO"
+class_name = "BridgeStateDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BridgeStateDO"]
+
+# Opzionale (SOLO per migrazione da vecchie installazioni KV esistenti):
+# collegando anche BRIDGE_STATE_KV il Worker legge una tantum eventuali chiavi legacy
+# (es. seq:preventivi_2026 o state:tg_session_context) e le copia nel Durable Object SQLite.
 # [[kv_namespaces]]
 # binding = "BRIDGE_STATE_KV"
 # id = "<KV_NAMESPACE_ID>"

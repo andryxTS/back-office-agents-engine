@@ -1936,10 +1936,10 @@ function Invoke-WizardStep {
                         $hbCode = "import json, email_tool; r = email_tool.bridge_presence_heartbeat(owner='local_pc'); print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'error': r.get('error')}))"
                         $rHb = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $hbCode) -WorkingDirectory $effEngine -TimeoutSec 15 -LiveLogs $logs
                         if ($rHb.ok -and $rHb.stdout -match '"ok":\s*true' -and $rHb.stdout -match '"kv_configured":\s*true') {
-                            Add-JobLog -LogList $logs -Message 'Presence Heartbeat + KV verificati con successo (PC <-> Telegram Remoto attivo)!'
+                            Add-JobLog -LogList $logs -Message 'Presence Heartbeat + storage stato verificati con successo (PC <-> Telegram Remoto attivo)!'
                         } elseif ($rHb.ok -and $rHb.stdout -match '"ok":\s*true') {
                             $ok = $false; $exitCode = 1
-                            Add-JobLog -LogList $logs -Message "ATTENZIONE: credenziali salvate e Worker raggiungibile, ma il KV Namespace BRIDGE_STATE_KV NON risulta collegato (l'heartbeat di presenza non funzionera')."
+                            Add-JobLog -LogList $logs -Message "ATTENZIONE: credenziali salvate e Worker raggiungibile, ma lo storage stato (BRIDGE_STATE_DO / BRIDGE_STATE_KV) NON risulta collegato (l'heartbeat di presenza non funzionera')."
                         } else {
                             $ok = $false; $exitCode = 1
                             Add-JobLog -LogList $logs -Message 'Credenziali salvate nel Vault, ma il test Presence non ha risposto ok (verifica URL/token o connessione internet).'
@@ -1997,7 +1997,7 @@ function Invoke-WizardStep {
                 $ok = $false; $exitCode = 1
                 Add-JobLog -LogList $logs -Message 'Python o cartella Engine non trovati: completa prima gli Step 1-3.'
             } elseif ($IsDryRun) {
-                Add-JobLog -LogList $logs -Message "[DRY-RUN] Provisioning simulato Cloudflare Mail Bridge (slug=$cfSlug, hosts=$cfHosts, oauth=$useBrowserOAuth, --auto-kv)."
+                Add-JobLog -LogList $logs -Message "[DRY-RUN] Provisioning simulato Cloudflare Mail Bridge (slug=$cfSlug, hosts=$cfHosts, oauth=$useBrowserOAuth, Durable Object SQLite)."
             } else {
                 $provScript = Join-Path $effEngine 'infra\cloudflare_mail_bridge\provision_worker.py'
                 $bridgeDir = Join-Path $effEngine 'infra\cloudflare_mail_bridge'
@@ -2046,11 +2046,11 @@ function Invoke-WizardStep {
                             }
                         }
                         if ($oauthReady) {
-                            Set-JobProgress -JobRef $JobRef -TaskLabel "Deploy Cloudflare Worker + KV per '$cfSlug'..."
-                            $provArgs = @($provScript, '--slug', $cfSlug, '--allowed-hosts', $cfHosts, '--auto-kv', '--json')
+                            Set-JobProgress -JobRef $JobRef -TaskLabel "Deploy Cloudflare Worker + Durable Object per '$cfSlug'..."
+                            $provArgs = @($provScript, '--slug', $cfSlug, '--allowed-hosts', $cfHosts, '--json')
                             if (-not $useBrowserOAuth) { $provArgs += '--logout-after' }
                             if (-not [string]::IsNullOrWhiteSpace($cfAccId)) { $provArgs += @('--account-id', $cfAccId) }
-                            Add-JobLog -LogList $logs -Message "Avvio provisioning Cloudflare Mail Bridge + KV per '$cfSlug'..."
+                            Add-JobLog -LogList $logs -Message "Avvio provisioning Cloudflare Mail Bridge (Durable Object SQLite) per '$cfSlug'..."
                             $rProv = Invoke-ProcessCapture -FilePath $pyExe -Arguments $provArgs -WorkingDirectory $effEngine -ExtraEnv $cfExtraEnv -TimeoutSec 240 -LiveLogs $logs
                             if (-not $rProv.ok) {
                                 $ok = $false; $exitCode = $rProv.exit_code
@@ -2060,7 +2060,7 @@ function Invoke-WizardStep {
                                     $null = Invoke-ProcessCapture -FilePath $npxCmd -Arguments @('--yes', 'wrangler', 'logout') -WorkingDirectory $bridgeDir -ExtraEnv $cfExtraEnv -TimeoutSec 30
                                     Add-JobLog -LogList $logs -Message 'Sessione OAuth Wrangler disconnessa in sicurezza.'
                                 }
-                                Add-JobLog -LogList $logs -Message 'Worker Cloudflare + KV creati e salvati nel Vault cifrato! Verifica Presence Heartbeat (con attesa propagazione edge)...'
+                                Add-JobLog -LogList $logs -Message 'Worker Cloudflare + Durable Object creati e salvati nel Vault cifrato! Verifica Presence Heartbeat (con attesa propagazione edge)...'
                                 $hbCode = "import json, time, email_tool; r = {}; " +
                                     "for i in range(4): " +
                                     "    r = email_tool.bridge_presence_heartbeat(owner='local_pc', timeout=8); " +
@@ -2069,10 +2069,10 @@ function Invoke-WizardStep {
                                     "print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'error': r.get('error')}))"
                                 $rHb = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $hbCode) -WorkingDirectory $effEngine -TimeoutSec 45 -LiveLogs $logs
                                 if ($rHb.ok -and $rHb.stdout -match '"ok":\s*true' -and $rHb.stdout -match '"kv_configured":\s*true') {
-                                    Add-JobLog -LogList $logs -Message 'OK: Worker Cloudflare + KV + Presence Heartbeat verificati (PC <-> Telegram Remoto attivo)!'
+                                    Add-JobLog -LogList $logs -Message 'OK: Worker Cloudflare + Durable Object + Presence Heartbeat verificati (PC <-> Telegram Remoto attivo)!'
                                 } elseif ($rHb.ok -and $rHb.stdout -match '"ok":\s*true') {
                                     $ok = $false; $exitCode = 1
-                                    Add-JobLog -LogList $logs -Message 'ERRORE: Worker attivo ma KV Namespace BRIDGE_STATE_KV non collegato.'
+                                    Add-JobLog -LogList $logs -Message 'ERRORE: Worker attivo ma storage stato Durable Object (BRIDGE_STATE_DO) non collegato.'
                                 } else {
                                     $ok = $false; $exitCode = 1
                                     Add-JobLog -LogList $logs -Message 'ATTENZIONE: Worker creato e salvato nel Vault, ma il test Presence Heartbeat non ha risposto ok dopo i tentativi di propagazione.'

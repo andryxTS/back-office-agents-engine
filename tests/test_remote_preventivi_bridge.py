@@ -794,11 +794,25 @@ class TestRemotePreventiviBridge(unittest.TestCase):
             self.assertEqual(n_loc, "PREV-2026-0006")
         conn.close()
 
-    def test_provision_worker_renders_kv_namespace_binding(self) -> None:
+    def test_provision_worker_renders_do_and_optional_kv_binding(self) -> None:
         from infra.cloudflare_mail_bridge import provision_worker
 
-        toml_no_kv = provision_worker.render_wrangler_toml("mail-bridge-demo", "mail.demo.it", True)
-        self.assertNotIn("BRIDGE_STATE_KV", toml_no_kv)
+        toml_default = provision_worker.render_wrangler_toml("mail-bridge-demo", "mail.demo.it", True)
+        self.assertIn("[[durable_objects.bindings]]", toml_default)
+        self.assertIn('name = "BRIDGE_STATE_DO"', toml_default)
+        self.assertIn('class_name = "BridgeStateDO"', toml_default)
+        self.assertIn("[[migrations]]", toml_default)
+        self.assertIn('new_sqlite_classes = ["BridgeStateDO"]', toml_default)
+        self.assertNotIn("BRIDGE_STATE_KV", toml_default)
+
+        toml_no_do = provision_worker.render_wrangler_toml(
+            "mail-bridge-demo",
+            "mail.demo.it",
+            True,
+            use_durable_object=False,
+        )
+        self.assertNotIn("BRIDGE_STATE_DO", toml_no_do)
+        self.assertNotIn("BRIDGE_STATE_KV", toml_no_do)
 
         toml_with_kv = provision_worker.render_wrangler_toml(
             "mail-bridge-demo",

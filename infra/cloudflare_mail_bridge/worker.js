@@ -24,12 +24,14 @@ import {
   handleSeqNext,
   handleKvGet,
   handleKvPut,
+  BridgeStateSqlCore,
+  resolveStateBackend,
   utf8Enc,
   utf8Dec,
 } from "./bridge_core.js";
 
 const SERVICE_NAME = "ag-cf-mail-bridge";
-const SERVICE_VERSION = "2.3.0";
+const SERVICE_VERSION = "2.4.0";
 
 const SEARCH_HEADER_FIELDS =
   "FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO CONTENT-TYPE X-RICEVUTA X-TRASPORTO";
@@ -84,15 +86,18 @@ export default {
 
     try {
       switch (action) {
-        case "ping":
+        case "ping": {
+          const stateBackend = resolveStateBackend(env);
           return jsonResponse({
             ok: true,
             service: SERVICE_NAME,
             version: SERVICE_VERSION,
             smtp_enabled: smtpEnabled,
-            kv_configured: Boolean(env.BRIDGE_STATE_KV),
+            kv_configured: stateBackend.configured,
+            storage_backend: stateBackend.backend,
             ts: new Date().toISOString(),
           });
+        }
         case "presence_heartbeat":
           return jsonResponse(await handlePresenceHeartbeat(body, env));
         case "presence_status":
@@ -910,4 +915,16 @@ async function handleSmtpSend(body, env) {
     recipients_count: recipients.length,
     saved_to_sent: savedSent,
   };
+}
+
+export class BridgeStateDO {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.core = new BridgeStateSqlCore(state.storage.sql);
+  }
+
+  async fetch(request) {
+    return this.core.handleFetch(request);
+  }
 }

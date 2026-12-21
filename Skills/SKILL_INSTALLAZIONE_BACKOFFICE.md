@@ -77,7 +77,7 @@ graph TD
 2. **Account GitHub gratuito** — **Obbligatorio per backup automatico e Antigravity Remote**:
    - Registrabile con *"Continue with Google"*. Ospita il repository **privato** `back-office-utente-<slug>` (profilo aziendale, archivi, procedure, memoria, Vault cifrato `secrets.enc`) + Deploy Key SSH RW dedicata al PC.
 3. **Account Cloudflare gratuito** — **Obbligatorio per Bot Telegram / accesso email da VM remota**:
-   - Registrabile con *"Continue with Google"* (€0/mese, zero carta di credito). Ospita il Worker Mail Bridge + namespace KV `BRIDGE_STATE_KV` per il Presence Lease (zero notifiche doppie PC↔Telegram). *(In Fase 1 può essere ospitato sul tenant dell'Agevolatore, esplicitandolo nell'incarico/DPA GDPR.)*
+   - Registrabile con *"Continue with Google"* (€0/mese, zero carta di credito). Ospita il Worker Mail Bridge con storage stato predefinito **Durable Object SQLite `BridgeStateDO` (`BRIDGE_STATE_DO`)** per il Presence Lease (zero notifiche doppie PC↔Telegram; Piano Free: 100.000 righe scritte/giorno). *(In Fase 1 può essere ospitato sul tenant dell'Agevolatore, esplicitandolo nell'incarico/DPA GDPR.)*
 4. **Bot Telegram dedicato (`@BotFather`)** — *Opzionale (assistente da smartphone)*:
    - Intestato all'account Telegram del cliente, con whitelist utente e 4 Automazioni Remote (`08:00 / 12:00 / 16:00 / 20:00`).
 5. **Verifica in 2 passaggi Google (2FA) + App Password Gmail (16 caratteri)** — *Se usa `@gmail.com`*:
@@ -476,26 +476,25 @@ python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py add-ema
 *(Per una casella PEC usare `--tipo pec`, es. `--imap-host imaps.pec.aruba.it --smtp-host smtps.pec.aruba.it`. Salvare la sola password casella nel Vault con `credentials_manager.py set --section env --name EMAIL_PASS_INFO_CLIENTE --value "<password>" --sync-cache --portable` senza mai stamparla in chat).*
 
 #### 2. Protocollo Sicurezza PC Cliente — Rollout Fase 1 (Account Cloudflare Agevolatore, 1 Worker/Cliente)
-- **Regola 1 Worker per Cliente / Tenant**: ogni installazione cliente indipendente (con propria casella/bot Telegram remoto) **deve avere un Worker dedicato** (`mail-bridge-<slug>`) per isolamento di `BRIDGE_SECRET`, allowlist `ALLOWED_HOSTS` e namespace KV `BRIDGE_STATE_KV` (le chiavi `presence:local_pc`, `presence:remote_vm` e `seq:*` non hanno prefisso tenant).
+- **Regola 1 Worker per Cliente / Tenant**: ogni installazione cliente indipendente (con propria casella/bot Telegram remoto) **deve avere un Worker dedicato** (`mail-bridge-<slug>`) per isolamento di `BRIDGE_SECRET`, allowlist `ALLOWED_HOSTS` e storage stato **Durable Object SQLite `BRIDGE_STATE_DO`** (le chiavi `presence:local_pc`, `presence:remote_vm` e `seq:*` non hanno prefisso tenant).
 - **Eccezione Multi-PC stesso cliente**: 2+ postazioni dello **stesso** utente/azienda sullo stesso profilo e bot Telegram condividono **lo stesso Worker** (non ne serve un secondo).
-- **Attenzione ai limiti Cloudflare Free Tier (`BRIDGE_STATE_KV`)**: su un singolo account Cloudflare Free è possibile ospitare fino a 100 Worker *senza KV*, **ma il limite gratuito di 1.000 KV Write/giorno è condiviso sull'intero account Cloudflare (NON per singolo Worker)**. Con il Worker v2.2.0 + watcher ottimizzato (1 `KV.put` ogni 8 min = ~75–180 write/giorno per cliente), un account Free dell'Agevolatore regge comodamente **3–5 clienti** restando sotto il 50% del cap; oltre quella soglia usare **1 account Cloudflare Free dedicato per cliente (Fase 2, costo €0, 1.000 write/giorno ciascuno)** oppure il piano **Workers Paid** (\$5/mese = 1M write/giorno).
+- **Limiti Cloudflare Free Tier (`BRIDGE_STATE_DO` v2.4.0 vs vecchio `BRIDGE_STATE_KV`)**: a partire da **`v2.4.0`**, il Mail Bridge usa di default un **Durable Object SQLite (`BridgeStateDO`)** che sul piano Free offre **100.000 righe scritte/giorno e 5.000.000 righe lette/giorno** (100x rispetto al vecchio limite KV condiviso di 1.000 write/giorno). I vecchi Worker su `BRIDGE_STATE_KV` restano 100% compatibili via fallback automatico; per migrare un Worker esistente basta ridistribuire con il binding `BRIDGE_STATE_DO` mantenendo il vecchio `BRIDGE_STATE_KV` solo per lettura fallback una tantum.
 
 Per proteggere l'account Cloudflare dell'Agevolatore quando si opera sul PC del cliente, seguire tassativamente uno dei due metodi seguenti:
 
 - **Metodo Raccomandato (Zero Tracce su Disco — `CLOUDFLARE_API_TOKEN` Volatile in RAM)**:
-  1. L'installatore imposta nella singola sessione terminale un token API Cloudflare con permesso ristretto **esclusivamente** a **`Workers Scripts: Edit`** (più **`Workers KV Storage: Edit`** se si crea/collega il namespace `BRIDGE_STATE_KV`; zero accesso a billing, DNS, domini o altri servizi; nessun file di sessione OAuth scritto sul PC del cliente; la variabile svanisce alla chiusura della shell):
+  1. L'installatore imposta nella singola sessione terminale un token API Cloudflare con permesso ristretto **esclusivamente** a **`Workers Scripts: Edit`** (zero accesso a billing, DNS, domini o altri servizi; nessun file di sessione OAuth scritto sul PC del cliente; la variabile svanisce alla chiusura della shell; **`Workers KV Storage: Edit`** serve solo in caso di migrazione di un vecchio namespace legacy):
      ```powershell
      $env:CLOUDFLARE_API_TOKEN = "<token-scoped-workers-edit>"
      ```
-  2. L'agente esegue il one-liner Zero-Friction (deploy da config temporaneo auto-rimosso + generazione `BRIDGE_SECRET` in memoria e invio via `stdin` + salvataggio `MAIL_BRIDGE_URL`/`MAIL_BRIDGE_TOKEN` in-memory nel Vault `--portable` + `--sync-cache` + `sync-up` su Drive):
+  2. L'agente esegue il one-liner Zero-Friction (deploy da config temporaneo auto-rimosso + Durable Object SQLite `BridgeStateDO` di default + generazione `BRIDGE_SECRET` in memoria e invio via `stdin` + salvataggio `MAIL_BRIDGE_URL`/`MAIL_BRIDGE_TOKEN` in-memory nel Vault `--portable` + `--sync-cache` + `sync-up` su Drive):
      ```powershell
      python infra/cloudflare_mail_bridge/provision_worker.py `
        --slug "<cliente>" `
        --allowed-hosts "mail.cliente.it,*.aruba.it,*.pec.it" `
-       --kv-namespace-id "<KV_NAMESPACE_ID_SE_TELEGRAM_REMOTO>" `
        --sync-up
      ```
-     *(Omettere `--kv-namespace-id` se il cliente non usa Presence Lease / Telegram remoto; aggiungere `--allow-smtp-send false` per clienti read/draft-only con blocco edge HTTP `403` su `smtp_send`.)*
+     *(Aggiungere `--allow-smtp-send false` per clienti read/draft-only con blocco edge HTTP `403` su `smtp_send`; `--kv-namespace-id` serve solo se si collega un vecchio namespace KV legacy per migrazione una tantum.)*
 
 - **Fallback OAuth (`npx wrangler login` + `--logout-after` Obbligatorio)**:
   Se sul PC del cliente non si dispone del token API scoped e si usa `npx wrangler login`, l'agente **DEVE passare obbligatoriamente `--logout-after`** a `provision_worker.py`, così l'account Cloudflare dell'Agevolatore viene disconnesso automaticamente in `finally:` al termine del deploy:
@@ -504,7 +503,6 @@ Per proteggere l'account Cloudflare dell'Agevolatore quando si opera sul PC del 
   python infra/cloudflare_mail_bridge/provision_worker.py `
     --slug "<cliente>" `
     --allowed-hosts "mail.cliente.it,*.aruba.it,*.pec.it" `
-    --kv-namespace-id "<KV_NAMESPACE_ID_SE_TELEGRAM_REMOTO>" `
     --sync-up --logout-after
   ```
 
@@ -1095,13 +1093,14 @@ python Procedure/_sistema/SYS-005-aggiornamento-suite/suite_updater.py update
 Su tutte le nuove installazioni PMI con Bot Telegram su **Antigravity Remote (uVM Linux)**, la modalità preferita usa le **Cloud Automations** native di Antigravity coordinate tramite il Worker Cloudflare (`BRIDGE_STATE_KV`, `v2.3.0+`) — zero dipendenza dal PC locale acceso, zero AHK/ConPTY e continuità conversazionale + `file_id` tra turni (`< 360` KV write/gg su 1.000 Free).
 
 **Checklist rapida di setup su nuova macchina / account cliente:**
-1. **Prerequisito Worker Cloudflare (`v2.3.0+`)**: verificare che il Worker cliente (`infra/cloudflare_mail_bridge/`) sia deployato con `BRIDGE_STATE_KV` configurato (`kv_get`/`kv_put` + `presence_*`) e `MAIL_BRIDGE_URL`/`MAIL_BRIDGE_TOKEN` salvati nel Vault (`credentials_manager.py`).
+1. **Prerequisito Worker Cloudflare (`v2.4.0+`, retrocompatibile `v2.3.0+`)**: verificare che il Worker cliente (`infra/cloudflare_mail_bridge/`) sia deployato con **Durable Object SQLite `BRIDGE_STATE_DO`** (`BridgeStateDO`, predefinito v2.4.0) oppure con il precedente `BRIDGE_STATE_KV` configurato (`kv_get`/`kv_put` + `presence_*`) e `MAIL_BRIDGE_URL`/`MAIL_BRIDGE_TOKEN` salvati nel Vault (`credentials_manager.py`).
 2. **Creare 4 Cloud Automations giornaliere** nella GUI web/desktop di Antigravity (**Automations ➔ New Automation**):
    - **Progetto**: progetto remoto del cliente (es. `Back-Office Remoto`).
    - **Orari**: 4 schedulazioni giornaliere identiche alle **`08:00`**, **`12:00`**, **`16:00`**, **`20:00`** *(copertura `08:00 ➔ 22:58` con `--slot-hours 8,12,16,20,23`, notte spenta a 0 consumi per rispettare il limite giornaliero ~16h/gg di remote agent environment time con reset `00:00 PT` / `09:00 CET`)*.
    - **Modello GUI**: impostare **`Flash`** (l'Agente Padre dorme a 0 token durante il polling e spawna il Listener su `flash_lite`).
    - **Prompt**: incollare integralmente il **Template Prompt Ufficiale portabile** da [`SKILL_TELEGRAM_BRIDGE.md`](./SKILL_TELEGRAM_BRIDGE.md) **Sezione 2.5** (oppure copiarlo con 1 clic dalle **Impostazioni Back-Office ➔ Telegram & Remoto**).
-3. **Monitoraggio & Zero conflitti**: nelle **Impostazioni Back-Office ➔ Telegram & Remoto** sono disponibili stato live dal cloud (Cloudflare KV), arresto pulito del turno attivo, copia prompt e pulsante 1-click per disattivare l'eventuale vecchio timer locale Windows (Sez. 5.10.2).
+3. **Connettere l'account nella schermata Automations (OBBLIGATORIO)**: dopo aver creato le 4 automazioni, cliccare l'apposito pulsante in alto nella stessa schermata **Automations** per connettere l'account (installa le credenziali necessarie affinché le automazioni partano in autonomia in remoto).
+4. **Monitoraggio & Zero conflitti**: nelle **Impostazioni Back-Office ➔ Telegram & Remoto** sono disponibili stato live dal cloud (Cloudflare KV), arresto pulito del turno attivo, copia prompt e pulsante 1-click per disattivare l'eventuale vecchio timer locale Windows (Sez. 5.10.2).
 
 ---
 

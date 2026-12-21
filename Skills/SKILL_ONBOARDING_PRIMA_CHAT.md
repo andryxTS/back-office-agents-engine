@@ -119,7 +119,7 @@ L'Email Watcher a 0 token (`tools/watcher/sensors/email_sensor.py`) monitora in 
 
 ## Step 6 — Bot Telegram & Staffetta Remota (4 Automazioni) (Opzionale)
 > [!IMPORTANT]
-> **DIVIETO DI CHIUSURA PREMATURA**: NON marcare `[x] Bot Telegram` come verde/completato se: (1) `config/telegram_users.json` ha **0 ID autorizzati** (`allowed_ids` vuoto — il bot ignorerebbe ogni messaggio!), oppure (2) non sono ancora state create le **4 Automazioni della Staffetta**. Segna `[x]` solo quando **sia** almeno 1 ID utente è in whitelist (sincronizzato su GitHub) **sia** le 4 Automazioni sono state create (oppure indica esplicitamente cosa resta pendente).
+> **DIVIETO DI CHIUSURA PREMATURA**: NON marcare `[x] Bot Telegram` come verde/completato se: (1) `config/telegram_users.json` ha **0 ID autorizzati** (`allowed_ids` vuoto — il bot ignorerebbe ogni messaggio!), oppure (2) non sono ancora state create le **4 Automazioni della Staffetta**. Segna `[x]` solo quando **sia** almeno 1 ID utente è in whitelist (sincronizzato su GitHub) **sia** le 4 Automazioni sono state create e l'account è stato connesso dal pulsante in alto nella schermata Automations (oppure indica esplicitamente cosa resta pendente).
 
 Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/risposte a PC spento):
 1. **Controllo preliminare Vault**: esegui `python tools/telegram_inbox.py verify-bot --json` (legge automaticamente `TELEGRAM_BOT_TOKEN` anche dal Vault salvato allo Step 5j dell'Installer GUI). Se il bot risulta già verificato, **salta** la creazione su `@BotFather`.
@@ -128,20 +128,20 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
    python tools/telegram_users_manager.py auto-add-from-bot --json
    ```
    *(Fallback manuale se l'utente conosce il proprio ID: `python tools/telegram_users_manager.py add-user --nome "<Nome>" --id <ID_NUMERICO> --role titolare --json`.)* Se il repo utente ha già `origin` su GitHub, sincronizza subito con `python tools/user_repo_git.py sync`.
-2-bis. **Ponte Cloud & Presence Lease (`MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` + KV `BRIDGE_STATE_KV`) [OBBLIGATORIO con Telegram Remoto]**:
-   - Verifica prima con un test live reale (NON basta controllare solo che le chiavi esistano nel Vault) se il Ponte è già attivo allo Step `5k` dell'Installer GUI **e** se il KV `BRIDGE_STATE_KV` è effettivamente collegato:
+2-bis. **Ponte Cloud & Presence Lease (`MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` + Durable Object SQLite `BRIDGE_STATE_DO`) [OBBLIGATORIO con Telegram Remoto]**:
+   - Verifica prima con un test live reale (NON basta controllare solo che le chiavi esistano nel Vault) se il Ponte è già attivo allo Step `5k` dell'Installer GUI **e** se lo storage stato (`BRIDGE_STATE_DO` o legacy `BRIDGE_STATE_KV`) è effettivamente collegato:
      ```powershell
-     python -c "import email_tool, json; r=email_tool.bridge_presence_heartbeat(owner='local_pc', timeout=8); print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'error': r.get('error')}))"
+     python -c "import email_tool, json; r=email_tool.bridge_presence_heartbeat(owner='local_pc', timeout=8); print(json.dumps({'ok': bool(r.get('ok')), 'kv_configured': bool(r.get('kv_configured')), 'storage_backend': r.get('storage_backend'), 'error': r.get('error')}))"
      ```
      Il controllo è **VERDE SOLO** se restituisce sia `"ok": true` **sia** `"kv_configured": true`.
-   - Se manca oppure `ok: false` / `kv_configured: false` (es. Worker senza binding `BRIDGE_STATE_KV` o token non valido), **prima** di eseguire il push GitHub (Step 8), assicurati che il cliente abbia creato/loggato l'account **Cloudflare gratuito** in `ChromeBackOffice :9223` (`https://dash.cloudflare.com/sign-up` → **Continue with Google**), poi esegui **un solo comando deterministico** (streaming OAuth + attivazione sottodominio `*.workers.dev` + KV + deploy + Vault):
+   - Se manca oppure `ok: false` / `kv_configured: false` (es. Worker senza binding `BRIDGE_STATE_DO`/`BRIDGE_STATE_KV` o token non valido), **prima** di eseguire il push GitHub (Step 8), assicurati che il cliente abbia creato/loggato l'account **Cloudflare gratuito** in `ChromeBackOffice :9223` (`https://dash.cloudflare.com/sign-up` → **Continue with Google**), poi esegui **un solo comando deterministico** (streaming OAuth + attivazione sottodominio `*.workers.dev` + Durable Object SQLite `BridgeStateDO` + deploy + Vault):
      ```powershell
-     python infra/cloudflare_mail_bridge/provision_worker.py --slug <slug> --subdomain <subdominio> --auto-kv --cdp-auth --logout-after
+     python infra/cloudflare_mail_bridge/provision_worker.py --slug <slug> --subdomain <subdominio> --cdp-auth --logout-after
      ```
      *(Se il Worker segnala email non verificata, fai cliccare il link di conferma arrivato in Gmail. Aggiungi opzionalmente `--allowed-hosts "imap.gmail.com,smtp.gmail.com,*.aruba.it,*.pec.it"`.)*
      Ripeti poi la verifica `bridge_presence_heartbeat` fino a ottenere `ok: true` e `kv_configured: true`.
    - **Sincronizzazione Vault su GitHub**: se il repository utente ha già `origin` su GitHub (`git -C "<USER_ROOT>" remote get-url origin`) ed era già stato pushato prima di questo step, esegui subito `python tools/user_repo_git.py sync` così `config/secrets.enc` aggiornato arriva subito anche alla VM remota.
-     *(Senza `MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` + `BRIDGE_STATE_KV` nel Vault condiviso, il PC acceso non può inviare il Presence Heartbeat e la VM remota invierebbe notifiche duplicate su Telegram anche mentre l'utente è al PC.)*
+     *(Senza `MAIL_BRIDGE_URL` + `MAIL_BRIDGE_TOKEN` + storage stato `BRIDGE_STATE_DO` nel Vault condiviso, il PC acceso non può inviare il Presence Heartbeat e la VM remota invierebbe notifiche duplicate su Telegram anche mentre l'utente è al PC.)*
 3. **Prerequisito Obbligatorio PRIMA del Remoto — Backup GitHub del repo utente (Step 8)**:
    - Completa **prima** lo **Step 8** (creazione repo privato GitHub `back-office-utente-<slug>`, Deploy Key RW e primo `git push` inclusi `config/secrets.enc` e `config/telegram_users.json`), e verifica Cloudflare KV. Senza il repo utente già su GitHub non è possibile creare il progetto remoto.
 4. **Connessione Remota, Progetto `Back-Office Remoto` & Setup Script (`https://antigravity.google.com/`)**:
@@ -181,6 +181,7 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
    - **SPECIFICAZIONE IMPORTANTISSIMA**: tutte e 4 le automazioni vanno impostate su **`Remote`** (MAI in locale / *This Computer*), agganciate al progetto remoto **`Back-Office Remoto`** e con modello **`Flash`**.
    - Crea le **4 automazioni giornaliere** alle **`08:00`**, **`12:00`**, **`16:00`** e **`20:00`** (fuso `Europe/Rome`).
    - Leggi [`SKILL_TELEGRAM_BRIDGE.md`](./SKILL_TELEGRAM_BRIDGE.md) (Sez. 2.5) e **fornisci direttamente in chat il Template Prompt Ufficiale pronto da copiare** (in blocco da 4 backtick) da inserire nelle 4 automazioni (o per generarle tramite prompt in *Automations*).
+   - **OBBLIGATORIO — Connetti l'account nella schermata Automations**: subito dopo aver creato le 4 automazioni, fai cliccare all'installatore/utente l'apposito pulsante in alto nella stessa schermata **Automations** per connettere l'account (installa le credenziali necessarie affinché le automazioni possano partire in autonomia da remoto).
 
 ---
 
@@ -214,7 +215,7 @@ L'Installer GUI crea il repository utente `back-office-utente-<slug>` in locale 
 
 ## Step 9 — Moduli Opzionali & Extra (Opzionale)
 - **Plugin Opzionali** (`disabled: true` di default): se utili all'utente, guidalo ad abilitare in **Plugins → Installed** di Antigravity **`preventivi-auto`** (risposte automatiche a preventivi), **`scadenze-ordini`** (riconciliazione fatture/banca) o **`video-studio`**.
-- **Cloudflare Mail Bridge**: già coperto allo Step `5k` dell'Installer GUI e allo Step 6 quando si attiva Telegram Remoto (`provision_worker.py --auto-kv`); in assenza di Telegram Remoto serve solo se si vuole accedere a caselle IMAP/SMTP da VM remota.
+- **Cloudflare Mail Bridge**: già coperto allo Step `5k` dell'Installer GUI e allo Step 6 quando si attiva Telegram Remoto (`provision_worker.py`, predefinito su Durable Object SQLite `BridgeStateDO`); in assenza di Telegram Remoto serve solo se si vuole accedere a caselle IMAP/SMTP da VM remota.
 
 ---
 

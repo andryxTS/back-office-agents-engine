@@ -1,6 +1,6 @@
-# Cloudflare Mail Bridge (`v2.1.0`)
+# Cloudflare Mail Bridge (`v2.4.0`)
 
-Bridge HTTPS ➔ IMAP/SMTP su **Cloudflare Workers (`cloudflare:sockets`)** con supporto opzionale **KV `BRIDGE_STATE_KV`** (Presence Lease & deduplica eventi) per consentire alla Back-Office Agents Suite (anche da sandbox remote con porte TCP 993/465/587 bloccate) di operare in sicurezza su caselle email ordinarie e PEC.
+Bridge HTTPS ➔ IMAP/SMTP su **Cloudflare Workers (`cloudflare:sockets`)** con storage stato predefinito su **Durable Object SQLite `BridgeStateDO` (`BRIDGE_STATE_DO`)** (Piano Free: `100.000` righe scritte/giorno, `5.000.000` righe lette/giorno, zero limite KV `1.000` write/giorno) e fallback automatico retrocompatibile per eventuali Worker legacy su **KV `BRIDGE_STATE_KV`**. Consente alla Back-Office Agents Suite (anche da sandbox remote con porte TCP 993/465/587 bloccate) di operare in sicurezza su caselle email ordinarie e PEC.
 
 ## Setup Rapido 1-Comando (Zero-Friction — Consigliato)
 
@@ -81,7 +81,7 @@ curl.exe -s --max-time 10 -X POST "https://mail-bridge-<slug-cliente>.<subdomini
 
 Risposta attesa:
 ```json
-{"ok":true,"service":"ag-cf-mail-bridge","version":"2.0.0","smtp_enabled":true,"ts":"..."}
+{"ok":true,"service":"ag-cf-mail-bridge","version":"2.4.0","smtp_enabled":true,"kv_configured":true,"storage_backend":"durable_object","ts":"..."}
 ```
 
 ## Rotazione `BRIDGE_SECRET`

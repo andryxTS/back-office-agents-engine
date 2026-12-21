@@ -224,6 +224,7 @@ def render_wrangler_toml(
     allow_smtp_send: bool,
     compatibility_date: str = DEFAULT_COMPATIBILITY_DATE,
     kv_namespace_id: Optional[str] = None,
+    use_durable_object: bool = True,
 ) -> str:
     """Genera il contenuto TOML per il Worker senza mai includere segreti."""
     smtp_str = "true" if allow_smtp_send else "false"
@@ -238,6 +239,19 @@ def render_wrangler_toml(
         f'ALLOW_SMTP_SEND = "{smtp_str}"',
         "",
     ]
+    if use_durable_object:
+        lines.extend(
+            [
+                "[[durable_objects.bindings]]",
+                'name = "BRIDGE_STATE_DO"',
+                'class_name = "BridgeStateDO"',
+                "",
+                "[[migrations]]",
+                'tag = "v1"',
+                'new_sqlite_classes = ["BridgeStateDO"]',
+                "",
+            ]
+        )
     if validated_kv:
         lines.extend(
             [
@@ -642,6 +656,7 @@ def provision_worker(
     compatibility_date: str = DEFAULT_COMPATIBILITY_DATE,
     kv_namespace_id: Optional[str] = None,
     auto_kv: bool = False,
+    use_durable_object: bool = True,
     skip_vault: bool = False,
     secret_out_file: Optional[str] = None,
     sync_up: bool = False,
@@ -673,6 +688,7 @@ def provision_worker(
         allow_smtp_send=allow_smtp_send,
         compatibility_date=compatibility_date,
         kv_namespace_id=toml_kv_preview,
+        use_durable_object=use_durable_object,
     )
 
     active_env = dict(env if env is not None else os.environ)
@@ -760,6 +776,7 @@ def provision_worker(
             "allow_smtp_send": allow_smtp_send,
             "kv_namespace_id": validated_kv_id,
             "auto_kv": bool(auto_kv),
+            "storage_backend": "durable_object" if use_durable_object else ("kv" if (validated_kv_id or auto_kv) else "none"),
             "subdomain": (subdomain or "").strip() or None,
             "cdp_auth": bool(cdp_auth),
             "auth_method": auth_info["method"],
@@ -787,6 +804,7 @@ def provision_worker(
             allow_smtp_send=allow_smtp_send,
             compatibility_date=compatibility_date,
             kv_namespace_id=validated_kv_id,
+            use_durable_object=use_durable_object,
         )
 
     npx_bin = _resolve_npx_executable()
@@ -939,6 +957,7 @@ def provision_worker(
         "worker_name": worker_name,
         "bridge_url": bridge_url,
         "kv_namespace_id": validated_kv_id,
+        "storage_backend": "durable_object" if use_durable_object else ("kv" if validated_kv_id else "none"),
         "allowed_hosts": validated_hosts,
         "allow_smtp_send": allow_smtp_send,
         "auth_method": auth_info["method"],
@@ -991,7 +1010,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--auto-kv",
         action="store_true",
-        help="Crea o riusa automaticamente un KV Namespace dedicato BRIDGE_STATE_KV_<SLUG>",
+        help="Legacy/migrazione: crea o riusa anche un KV Namespace dedicato BRIDGE_STATE_KV_<SLUG>",
+    )
+    parser.add_argument(
+        "--no-durable-object",
+        action="store_true",
+        help="Disabilita il Durable Object SQLite predefinito (BridgeStateDO) per fallback legacy su KV",
     )
     parser.add_argument(
         "--no-vault",
@@ -1093,6 +1117,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             compatibility_date=args.compatibility_date,
             kv_namespace_id=args.kv_namespace_id,
             auto_kv=bool(args.auto_kv),
+            use_durable_object=not bool(args.no_durable_object),
             skip_vault=bool(args.no_vault),
             secret_out_file=args.secret_out_file,
             sync_up=bool(args.sync_up),
