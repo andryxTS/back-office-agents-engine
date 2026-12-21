@@ -7,7 +7,7 @@ param(
     [string]$DisplayName = '',
     [string]$IconPath = '',
     [int]$TimeoutSec = 12,
-    [double]$MaxHeightRatio = 0.84,
+    [double]$MaxHeightRatio = 0.94,
     [switch]$NoClamp
 )
 

@@ -809,7 +809,7 @@ async function launchBrowser(url, waitIdentity = false) {
   ]);
   if (edge) {
     const profileDir = path.join(os.tmpdir(), 'BackOfficeBootstrapEdge');
-    const c = spawn(edge, [`--app=${url}`, '--window-size=640,640', '--window-position=60,20', `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-default-apps'], { detached: true, stdio: 'ignore' });
+    const c = spawn(edge, [`--app=${url}`, '--window-size=720,740', '--window-position=60,20', `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-default-apps'], { detached: true, stdio: 'ignore' });
     c.unref();
     await applyWindowIdentity(c.pid, waitIdentity);
     return;
@@ -820,7 +820,7 @@ async function launchBrowser(url, waitIdentity = false) {
   ]);
   if (chrome) {
     const profileDir = path.join(os.tmpdir(), 'BackOfficeBootstrapChrome');
-    const c = spawn(chrome, [`--app=${url}`, '--window-size=640,640', '--window-position=60,20', `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-default-apps'], { detached: true, stdio: 'ignore' });
+    const c = spawn(chrome, [`--app=${url}`, '--window-size=720,740', '--window-position=60,20', `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-default-apps'], { detached: true, stdio: 'ignore' });
     c.unref();
     await applyWindowIdentity(c.pid, waitIdentity);
     return;
