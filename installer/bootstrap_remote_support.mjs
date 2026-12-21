@@ -762,9 +762,12 @@ async function findFreePort(preferred) {
   throw new Error('Nessuna porta libera nel range 18960..18999.');
 }
 
-function applyWindowIdentity(pid) {
-  if (!fs.existsSync(IDENTITY_SCRIPT_PATH)) return;
+function applyWindowIdentity(pid, wait = false) {
+  if (!fs.existsSync(IDENTITY_SCRIPT_PATH)) return Promise.resolve();
   try {
+    // IMPORTANT: detached: false on Windows! Node's detached: true sets
+    // DETACHED_PROCESS, causing Windows PowerShell 5.1 ConsoleHost to exit
+    // immediately with code 0 without running set_window_identity.ps1.
     const p = spawn(
       'powershell.exe',
       [
@@ -776,13 +779,28 @@ function applyWindowIdentity(pid) {
         '-DisplayName', 'Assistenza Remota',
         '-IconPath', ICON_ICO_PATH,
       ],
-      { detached: true, stdio: 'ignore', windowsHide: true }
+      { detached: false, stdio: 'ignore', windowsHide: true }
     );
-    p.unref();
-  } catch {}
+    if (!wait) {
+      p.unref();
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, 15000);
+      if (timer.unref) timer.unref();
+      p.once('exit', done);
+      p.once('error', done);
+    });
+  } catch {
+    return Promise.resolve();
+  }
 }
 
-function launchBrowser(url) {
+async function launchBrowser(url, waitIdentity = false) {
   const pf = process.env.ProgramFiles || 'C:\\Program Files';
   const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
   const edge = findExeQuick(['msedge.exe'], [
@@ -791,9 +809,9 @@ function launchBrowser(url) {
   ]);
   if (edge) {
     const profileDir = path.join(os.tmpdir(), 'BackOfficeBootstrapEdge');
-    const c = spawn(edge, [`--app=${url}`, '--window-size=640,680', '--window-position=60,20', `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-default-apps'], { detached: true, stdio: 'ignore' });
+    const c = spawn(edge, [`--app=${url}`, '--window-size=640,640', '--window-position=60,20', `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-default-apps'], { detached: true, stdio: 'ignore' });
     c.unref();
-    applyWindowIdentity(c.pid);
+    await applyWindowIdentity(c.pid, waitIdentity);
     return;
   }
   const chrome = findExeQuick(['chrome.exe'], [
@@ -802,9 +820,9 @@ function launchBrowser(url) {
   ]);
   if (chrome) {
     const profileDir = path.join(os.tmpdir(), 'BackOfficeBootstrapChrome');
-    const c = spawn(chrome, [`--app=${url}`, '--window-size=640,680', '--window-position=60,20', `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-default-apps'], { detached: true, stdio: 'ignore' });
+    const c = spawn(chrome, [`--app=${url}`, '--window-size=640,640', '--window-position=60,20', `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-default-apps'], { detached: true, stdio: 'ignore' });
     c.unref();
-    applyWindowIdentity(c.pid);
+    await applyWindowIdentity(c.pid, waitIdentity);
     return;
   }
   const c = spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true });
@@ -831,7 +849,7 @@ async function tryReuseExistingInstance() {
     const snap = await res.json();
     if (!snap || snap.ok !== true) return false;
     process.stdout.write(`BACKOFFICE_BOOTSTRAP_READY ${existingUrl} code=${snap.code || ''} reused=true\n`);
-    launchBrowser(existingUrl);
+    await launchBrowser(existingUrl, true);
     return true;
   } catch {
     return false;

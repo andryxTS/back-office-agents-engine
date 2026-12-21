@@ -7,6 +7,7 @@ param(
     [string]$DisplayName = '',
     [string]$IconPath = '',
     [int]$TimeoutSec = 12,
+    [double]$MaxHeightRatio = 0.84,
     [switch]$NoClamp
 )
 
@@ -63,6 +64,20 @@ public static class BackOfficeWindowIdentity
 
     [DllImport("user32.dll")]
     private static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+
+    public static void EnableDpiAwareness()
+    {
+        try
+        {
+            SetProcessDPIAware();
+        }
+        catch
+        {
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
@@ -243,7 +258,7 @@ public static class BackOfficeWindowIdentity
         }
     }
 
-    public static bool ClampToWorkArea(IntPtr hwnd, int margin)
+    public static bool ClampToWorkArea(IntPtr hwnd, int margin, double maxHeightRatio)
     {
         if (IsIconic(hwnd) || IsZoomed(hwnd))
         {
@@ -274,11 +289,14 @@ public static class BackOfficeWindowIdentity
             return false;
         }
         int maxW = Math.Max(420, workW - margin * 2);
-        int maxH = Math.Max(420, workH - margin * 2);
+        int ratioMaxH = (maxHeightRatio > 0.3 && maxHeightRatio <= 1.0) ? (int)(workH * maxHeightRatio) : (workH - margin * 2);
+        int maxH = Math.Max(420, Math.Min(workH - margin * 2, ratioMaxH));
         int newW = Math.Min(curW, maxW);
         int newH = Math.Min(curH, maxH);
         int newX = Math.Max(mi.rcWork.Left + margin, Math.Min(r.Left, mi.rcWork.Right - newW - margin));
-        int newY = Math.Max(mi.rcWork.Top + margin, Math.Min(r.Top, mi.rcWork.Bottom - newH - margin));
+        int newY = (curH > maxH)
+            ? (mi.rcWork.Top + Math.Max(margin, (workH - newH) / 2))
+            : Math.Max(mi.rcWork.Top + margin, Math.Min(r.Top, mi.rcWork.Bottom - newH - margin));
         if (newX != r.Left || newY != r.Top || newW != curW || newH != curH)
         {
             SetWindowPos(hwnd, IntPtr.Zero, newX, newY, newW, newH, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -290,6 +308,7 @@ public static class BackOfficeWindowIdentity
 '@
 
 Add-Type -TypeDefinition $code -Language CSharp
+[BackOfficeWindowIdentity]::EnableDpiAwareness()
 
 $iconResource = ''
 if (-not [string]::IsNullOrWhiteSpace($IconPath) -and (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
@@ -307,7 +326,7 @@ while ((Get-Date) -lt $deadline) {
             [BackOfficeWindowIdentity]::Apply($m.Hwnd, $AppId, $DisplayName, $iconResource)
             $clamped = $false
             if (-not $appliedOnce -and -not $NoClamp) {
-                $clamped = [BackOfficeWindowIdentity]::ClampToWorkArea($m.Hwnd, 12)
+                $clamped = [BackOfficeWindowIdentity]::ClampToWorkArea($m.Hwnd, 12, $MaxHeightRatio)
             }
             Write-Output ("WINDOW_IDENTITY_APPLIED hwnd={0} pid={1} appId={2} clamped={3} title={4}" -f $m.Hwnd, $m.Pid, $AppId, $clamped, $m.Title)
         }

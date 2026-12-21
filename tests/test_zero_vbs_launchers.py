@@ -185,5 +185,23 @@ class TestZeroVbsLaunchers(unittest.TestCase):
         self.assertTrue((_ENGINE_ROOT / data["script"]).is_file())
 
 
+    def test_no_detached_powershell_spawn_in_mjs_launchers(self) -> None:
+        targets = [
+            _ENGINE_ROOT / "installer" / "bootstrap_remote_support.mjs",
+            _ENGINE_ROOT / ".agents" / "plugins" / "remote-support" / "bin" / "maintainer_chat_window.mjs",
+        ]
+        for path in targets:
+            text = path.read_text(encoding="utf-8")
+            marker = "function applyWindowIdentity("
+            idx = text.find(marker)
+            self.assertNotEqual(idx, -1, f"applyWindowIdentity not found in {path}")
+            block = "\n".join(
+                line for line in text[idx : idx + 1200].splitlines()
+                if not line.lstrip().startswith("//")
+            )
+            self.assertIn("detached: false", block, f"Expected detached: false in {path}")
+            self.assertNotIn("detached: true", block, f"Unexpected detached: true in {path}")
+
+
 if __name__ == "__main__":
     unittest.main()
