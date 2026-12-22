@@ -745,6 +745,7 @@ class MailingListStore:
                 );
                 """
             )
+            conn.execute("UPDATE mailing_lists SET status = 'manual_check' WHERE status = 'in_progress'")
 
     @staticmethod
     def _row_to_dict(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
@@ -998,7 +999,7 @@ class MailingListStore:
         elif outcome == "suspicious_blocked":
             new_status = "ignored_suspicious"
         elif outcome == "ambiguous_needs_ai":
-            new_status = "in_progress"
+            new_status = "manual_check"
             next_attempt = int(row.get("attempt_count") or 0)  # non consuma tentativo prima del fallback AI
         elif outcome == "env_error":
             new_status = "pending_review"
@@ -1103,6 +1104,7 @@ class MailingListStore:
                 "ignored_suspicious": by_status.get("ignored_suspicious", 0),
                 "requires_login": by_status.get("requires_login", 0),
                 "captcha_blocked": by_status.get("captcha_blocked", 0),
+                "manual_check": by_status.get("manual_check", 0) + by_status.get("in_progress", 0),
                 "total_attempts": total_attempts,
             }
 
@@ -1470,6 +1472,25 @@ def _run_tier3_browser_batch(
     return out_map
 
 
+def resolve_safe_unsubscribe_url(
+    rec: Optional[Dict[str, Any]],
+    *,
+    allow_loopback_for_tests: bool = False,
+) -> Tuple[bool, str, str]:
+    """Restituisce (ok, url, error_message) validando sicurezza e formato del link di disiscrizione."""
+    if not rec:
+        return False, "", "Newsletter non trovata."
+    if str(rec.get("safety_level") or "safe").lower() == "suspicious":
+        return False, "", "Link bloccato: mittente contrassegnato come sospetto."
+    url = str(rec.get("unsubscribe_url") or "").strip()
+    if not url:
+        return False, "", "Nessun link di disiscrizione disponibile."
+    ok_u, _reason_u = _is_safe_public_url(url, allow_loopback_for_tests=allow_loopback_for_tests)
+    if not ok_u:
+        return False, "", "Link di disiscrizione non valido o non sicuro."
+    return True, url, ""
+
+
 def execute_unsubscribe_batch(
     user_root: Path | str,
     list_ids: Optional[Sequence[int]] = None,
@@ -1513,7 +1534,7 @@ def execute_unsubscribe_batch(
                 grace_period_days=grace_days,
                 max_attempts=max_att,
             )
-            results.append({"id": lid, "sender": rec.get("sender_email"), "outcome": "suspicious_blocked"})
+            results.append({"id": lid, "sender": rec.get("sender_email"), "outcome": "suspicious_blocked", "url": str(rec.get("unsubscribe_url") or "")})
             continue
 
         url = str(rec.get("unsubscribe_url") or "").strip()
@@ -1533,7 +1554,7 @@ def execute_unsubscribe_batch(
                     grace_period_days=grace_days,
                     max_attempts=max_att,
                 )
-                results.append({"id": lid, "sender": rec.get("sender_email"), "method": "one_click_post", "outcome": "success", "detail": msg1})
+                results.append({"id": lid, "sender": rec.get("sender_email"), "method": "one_click_post", "outcome": "success", "detail": msg1, "url": str(rec.get("unsubscribe_url") or "")})
                 if cleanup_old_emails:
                     cleanup_senders.append((str(rec.get("sender_email") or ""), str(rec.get("account") or "")))
                 continue
@@ -1552,7 +1573,7 @@ def execute_unsubscribe_batch(
                     grace_period_days=grace_days,
                     max_attempts=max_att,
                 )
-                results.append({"id": lid, "sender": rec.get("sender_email"), "method": "mailto", "outcome": "success", "detail": msg2})
+                results.append({"id": lid, "sender": rec.get("sender_email"), "method": "mailto", "outcome": "success", "detail": msg2, "url": str(rec.get("unsubscribe_url") or "")})
                 if cleanup_old_emails:
                     cleanup_senders.append((str(rec.get("sender_email") or ""), str(rec.get("account") or "")))
                 continue
@@ -1571,7 +1592,7 @@ def execute_unsubscribe_batch(
                 grace_period_days=grace_days,
                 max_attempts=max_att,
             )
-            results.append({"id": lid, "sender": rec.get("sender_email"), "outcome": "failed"})
+            results.append({"id": lid, "sender": rec.get("sender_email"), "outcome": "failed", "url": str(rec.get("unsubscribe_url") or "")})
 
     if browser_queue:
         b_targets = [
@@ -1609,6 +1630,7 @@ def execute_unsubscribe_batch(
                 "method": "browser_script",
                 "outcome": outcome,
                 "detail": detail,
+                "url": str(rec.get("unsubscribe_url") or ""),
                 "emails_used": emails_done,
             })
             if outcome == "success" and cleanup_old_emails:

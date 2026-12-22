@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import urllib.parse
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -1546,6 +1547,27 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .ml-email-link:hover .ico {
     opacity: 1;
   }
+  .ml-manual-pill {
+    text-decoration: none;
+    cursor: pointer;
+    transition: filter 0.14s ease, transform 0.08s ease;
+  }
+  .ml-manual-pill:hover {
+    filter: brightness(0.92);
+    text-decoration: underline;
+  }
+  .ml-manual-pill .ico {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+  }
+  .ml-manual-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+  }
   .guide-countdown {
     margin: 0 0 12px;
     padding: 10px 12px;
@@ -2985,6 +3007,12 @@ function renderMailingListDigestDetail(ev) {
           ? (savedChoice || (isSusp ? 'ignore_spam' : 'unsubscribe'))
           : (draftChoice || savedChoice || (isSusp ? 'ignore_spam' : 'unsubscribe'));
         const rowRes = resultsById[String(lid)] || null;
+        const openMailHref = lid > 0 ? apiUrl(`api/mailing-lists/email-open?id=${lid}`) : '';
+        const previewTitle = String(it.sender_name || it.sender_email || 'Anteprima email');
+        const safePreviewTitle = previewTitle.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const unsubUrl = String((rowRes && rowRes.url) || it.unsubscribe_url || '').trim();
+        const safeUnsubUrl = unsubUrl.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const hasSafeUnsubUrl = !isSusp && /^https?:\/\//i.test(unsubUrl);
 
         let badgeHtml = isSusp
           ? '<span class="pill" style="background:rgba(220,38,38,0.12);color:#dc2626;">⚠️ Sospetta — non cliccare</span>'
@@ -2994,6 +3022,7 @@ function renderMailingListDigestDetail(ev) {
                   ? '<span class="pill" style="background:rgba(22,163,74,0.12);color:#16a34a;">Disiscrizione rapida</span>'
                   : '<span class="pill">Pagina web</span>'));
         let rowOutcomeNote = '';
+        let isManualOutcome = false;
         if (isLocked && savedChoice) {
           if (savedChoice === 'whitelist') {
             badgeHtml = '<span class="pill" style="background:rgba(22,163,74,0.14);color:#16a34a;">✓ Mantenuta</span>';
@@ -3004,23 +3033,44 @@ function renderMailingListDigestDetail(ev) {
               badgeHtml = '<span class="pill" style="background:rgba(37,99,235,0.14);color:#2563eb;">In corso...</span>';
             } else if (isCompleted) {
               const out = String((rowRes && rowRes.outcome) || '');
+              const makeManualBadge = (label, bgStyle) => {
+                if (hasSafeUnsubUrl) {
+                  return `<a class="pill ml-manual-pill" style="${bgStyle}" href="${esc(unsubUrl)}" target="_blank" rel="noopener noreferrer" onclick="return openMailingListUnsubscribePage(event, ${lid}, '${esc(safeUnsubUrl)}')" title="Apri la pagina di disiscrizione nel browser"><span>${label}</span>${svgIcon('external')}</a>`;
+                }
+                if (!isSusp && openMailHref) {
+                  return `<a class="pill ml-manual-pill" style="${bgStyle}" href="${esc(openMailHref)}" target="_blank" rel="noopener" onclick="return openMailingListEmailPreview(event, ${lid}, '${esc(safePreviewTitle)}')" title="Apri l'email originale per verificare la disiscrizione"><span>${label}</span>${svgIcon('external')}</a>`;
+                }
+                return `<span class="pill" style="${bgStyle}">${label}</span>`;
+              };
               if (out === 'success') {
                 badgeHtml = '<span class="pill" style="background:rgba(22,163,74,0.14);color:#16a34a;">✓ Disiscritta</span>';
               } else if (out === 'suspicious_blocked') {
                 badgeHtml = '<span class="pill" style="background:rgba(220,38,38,0.14);color:#dc2626;">Bloccata (sospetta)</span>';
               } else if (out === 'requires_login') {
-                badgeHtml = '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">Richiede accesso</span>';
+                isManualOutcome = true;
+                badgeHtml = makeManualBadge('Richiede accesso', 'background:rgba(217,119,6,0.14);color:#d97706;');
               } else if (out === 'captcha_blocked') {
-                badgeHtml = '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">Verifica anti-bot</span>';
+                isManualOutcome = true;
+                badgeHtml = makeManualBadge('Verifica anti-bot', 'background:rgba(217,119,6,0.14);color:#d97706;');
               } else if (out === 'env_error') {
                 badgeHtml = '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">Riprova più tardi</span>';
               } else if (out === 'ambiguous_needs_ai') {
-                badgeHtml = '<span class="pill" style="background:rgba(217,119,6,0.14);color:#d97706;">Verifica manuale</span>';
+                isManualOutcome = true;
+                badgeHtml = makeManualBadge('Verifica manuale', 'background:rgba(217,119,6,0.14);color:#d97706;');
               } else {
-                badgeHtml = '<span class="pill" style="background:rgba(220,38,38,0.14);color:#dc2626;">Non riuscita</span>';
+                isManualOutcome = true;
+                badgeHtml = makeManualBadge('Non riuscita', 'background:rgba(220,38,38,0.14);color:#dc2626;');
               }
               if (rowRes && rowRes.detail && out !== 'success') {
                 rowOutcomeNote = `<div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">${esc(String(rowRes.detail))}</div>`;
+              }
+              if (isManualOutcome && !isSusp) {
+                const openBtnHtml = hasSafeUnsubUrl
+                  ? `<a class="btn-doc btn-secondary btn-sm" href="${esc(unsubUrl)}" target="_blank" rel="noopener noreferrer" onclick="return openMailingListUnsubscribePage(event, ${lid}, '${esc(safeUnsubUrl)}')">${svgIcon('external')}<span>Apri pagina disiscrizione</span></a>`
+                  : (openMailHref
+                      ? `<a class="btn-doc btn-secondary btn-sm" href="${esc(openMailHref)}" target="_blank" rel="noopener" onclick="return openMailingListEmailPreview(event, ${lid}, '${esc(safePreviewTitle)}')">${svgIcon('doc')}<span>Apri email originale</span></a>`
+                      : '');
+                rowOutcomeNote += `<div class="ml-manual-actions">${openBtnHtml}<button type="button" class="btn-done btn-sm" onclick="resolveMailingListManual(${evId}, ${lid}, this)">✓ Segna come disiscritta</button></div>`;
               }
             }
           }
@@ -3029,9 +3079,6 @@ function renderMailingListDigestDetail(ev) {
         const altHtml = alts.length
           ? `<div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">Inoltrata da: <strong>${esc(alts.join(', '))}</strong></div>`
           : '';
-        const openMailHref = lid > 0 ? apiUrl(`api/mailing-lists/email-open?id=${lid}`) : '';
-        const previewTitle = String(it.sender_name || it.sender_email || 'Anteprima email');
-        const safePreviewTitle = previewTitle.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
         const senderTitleHtml = openMailHref
           ? `<a class="ml-email-link" href="${esc(openMailHref)}" target="_blank" rel="noopener" onclick="return openMailingListEmailPreview(event, ${lid}, '${esc(safePreviewTitle)}')" title="Apri l'ultima email ricevuta per valutarla"><span>${esc(it.sender_name || it.sender_email)}</span>${svgIcon('external')}</a>`
           : `${esc(it.sender_name || it.sender_email)}`;
@@ -3166,6 +3213,60 @@ async function submitMailingListDigest(evId, btn) {
       btn.disabled = false;
       btn.innerHTML = origHtml;
     }
+  }
+}
+
+async function openMailingListUnsubscribePage(evt, listId, fallbackUrl) {
+  if (evt && (evt.metaKey || evt.ctrlKey || evt.shiftKey || evt.button === 1)) {
+    return true;
+  }
+  if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+  try {
+    const res = await postJson('api/mailing-lists/open-unsubscribe', { id: Number(listId) });
+    if (res && res.ok) {
+      showMsg(res.message || 'Pagina di disiscrizione aperta nel browser.');
+      return false;
+    }
+    if (res && res.error === 'suspicious_blocked') {
+      showMsg(res.message || 'Link bloccato per sicurezza.');
+      return false;
+    }
+  } catch (e) {
+    // Fallback apertura client-side se la chiamata al server locale fallisce
+  }
+  if (fallbackUrl && /^https?:\/\//i.test(fallbackUrl)) {
+    window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
+    showMsg('Pagina di disiscrizione aperta.');
+    return false;
+  }
+  showMsg('Impossibile aprire la pagina di disiscrizione.');
+  return false;
+}
+
+async function resolveMailingListManual(evId, listId, btn) {
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="btn-spinner"></span><span>Salvataggio...</span>';
+  }
+  try {
+    const res = await postJson('api/mailing-lists/manual-resolve', {
+      event_id: Number(evId),
+      id: Number(listId),
+      status: 'unsubscribed_grace',
+    });
+    if (res && res.ok) {
+      showMsg(res.message || 'Newsletter segnata come disiscritta.');
+      await fetchState();
+      return;
+    }
+    showMsg((res && (res.message || res.error)) || 'Impossibile aggiornare la newsletter.');
+  } catch (e) {
+    showMsg('Errore durante l\'aggiornamento della newsletter.');
+  }
+  if (btn && btn.isConnected) {
+    btn.disabled = false;
+    btn.innerHTML = origHtml;
   }
 }
 
@@ -7121,6 +7222,152 @@ class NotificationsUIServer:
                         else:
                             res = {"ok": False, "error": "no_handler", "message": "Servizio non attivo."}
                         self._send_json(200, res)
+                        return
+                    if path == "/api/mailing-lists/open-unsubscribe":
+                        list_id = int(data.get("id") or 0)
+                        if list_id <= 0:
+                            self._send_json(400, {"ok": False, "error": "list_id_mancante", "message": "ID newsletter non valido."})
+                            return
+                        parent._ensure_tools_path()
+                        import mailing_list_manager as _mlm  # type: ignore
+                        import workspace_paths as _wp  # type: ignore
+
+                        ml_store = _mlm.MailingListStore(_wp.get_mailing_lists_db(user_root=parent.user_root))
+                        rec = ml_store.get_by_id(list_id)
+                        if rec is None:
+                            self._send_json(404, {"ok": False, "error": "not_found", "message": "Newsletter non trovata."})
+                            return
+                        ok_u, target_url, err_msg = _mlm.resolve_safe_unsubscribe_url(rec)
+                        if not ok_u:
+                            if str(rec.get("safety_level") or "").lower() == "suspicious":
+                                self._send_json(403, {"ok": False, "error": "suspicious_blocked", "message": err_msg})
+                            else:
+                                self._send_json(400, {"ok": False, "error": "invalid_url", "message": err_msg})
+                            return
+                        if not parent.dry_run:
+                            webbrowser.open(target_url)
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "id": list_id,
+                                "url": target_url,
+                                "message": "Pagina di disiscrizione aperta nel browser.",
+                            },
+                        )
+                        return
+                    if path == "/api/mailing-lists/manual-resolve":
+                        list_id = int(data.get("id") or 0)
+                        ev_id = int(data.get("event_id") or 0)
+                        target_status = str(data.get("status") or "unsubscribed_grace").strip().lower()
+                        if list_id <= 0 or target_status not in ("unsubscribed_grace", "whitelisted", "ignored_suspicious"):
+                            self._send_json(400, {"ok": False, "error": "parametri_non_validi", "message": "Parametri non validi."})
+                            return
+                        parent._ensure_tools_path()
+                        import mailing_list_manager as _mlm  # type: ignore
+                        import workspace_paths as _wp  # type: ignore
+
+                        ml_store = _mlm.MailingListStore(_wp.get_mailing_lists_db(user_root=parent.user_root))
+                        cfg_ml = _mlm.load_config(parent.user_root)
+                        rec = ml_store.get_by_id(list_id)
+                        if rec is None:
+                            self._send_json(404, {"ok": False, "error": "not_found", "message": "Newsletter non trovata."})
+                            return
+                        if target_status == "unsubscribed_grace":
+                            primary_em = str(rec.get("primary_email") or "").strip()
+                            alt_ems = [str(a).strip() for a in (rec.get("associated_alt_emails") or []) if str(a).strip()]
+                            emails_used = list(dict.fromkeys([e for e in [primary_em, *alt_ems] if e]))
+                            ml_store.record_attempt(
+                                list_id,
+                                method="manual_browser",
+                                outcome="success",
+                                emails_used=emails_used,
+                                target_url=str(rec.get("unsubscribe_url") or ""),
+                                detail="Disiscrizione completata manualmente dall'utente.",
+                                grace_period_days=int(cfg_ml.get("grace_period_days") or 4),
+                                max_attempts=int(cfg_ml.get("max_attempts") or 3),
+                            )
+                            resp_msg = "Newsletter segnata come disiscritta."
+                        else:
+                            ml_store.set_status(
+                                list_id,
+                                target_status,
+                                auto_spam_move=(True if target_status == "ignored_suspicious" else None),
+                                result_note="Stato aggiornato manualmente dall'utente.",
+                            )
+                            resp_msg = "Stato newsletter aggiornato."
+                        if ev_id > 0:
+                            ev = None
+                            if hasattr(parent.store, "get_event"):
+                                try:
+                                    ev = parent.store.get_event(ev_id)
+                                except Exception:
+                                    ev = None
+                            if ev is None:
+                                ev = parent._find_event_by_id(ev_id)
+                            payload_ev = (ev.get("payload") if isinstance(ev, dict) and isinstance(ev.get("payload"), dict) else {})
+                            raw_exec = payload_ev.get("ml_execution")
+                            if isinstance(raw_exec, dict):
+                                ml_exec = dict(raw_exec)
+                                decs = dict(ml_exec.get("decisions") or {})
+                                res_list = [dict(r) for r in (ml_exec.get("results") or []) if isinstance(r, dict)]
+                                if target_status == "unsubscribed_grace":
+                                    updated_row = {
+                                        "id": list_id,
+                                        "sender": rec.get("sender_email"),
+                                        "method": "manual_browser",
+                                        "outcome": "success",
+                                        "detail": "Disiscrizione completata manualmente dall'utente.",
+                                        "url": str(rec.get("unsubscribe_url") or ""),
+                                    }
+                                    matched = False
+                                    for idx, r_item in enumerate(res_list):
+                                        if int(r_item.get("id") or 0) == list_id:
+                                            res_list[idx] = updated_row
+                                            matched = True
+                                            break
+                                    if not matched:
+                                        res_list.append(updated_row)
+                                    decs[str(list_id)] = "unsubscribe"
+                                else:
+                                    decs[str(list_id)] = "whitelist" if target_status == "whitelisted" else "ignore_spam"
+                                    res_list = [r_item for r_item in res_list if int(r_item.get("id") or 0) != list_id]
+                                whitelisted_cnt = sum(1 for v in decs.values() if v == "whitelist")
+                                ignored_cnt = sum(1 for v in decs.values() if v == "ignore_spam")
+                                ok_n = sum(1 for r_item in res_list if r_item.get("outcome") == "success")
+                                tot_n = len(res_list)
+                                failed_n = max(0, tot_n - ok_n)
+                                extra_parts: List[str] = []
+                                if whitelisted_cnt:
+                                    extra_parts.append(f"{whitelisted_cnt} approvata" if whitelisted_cnt == 1 else f"{whitelisted_cnt} approvate")
+                                if ignored_cnt:
+                                    extra_parts.append(f"{ignored_cnt} ignorata" if ignored_cnt == 1 else f"{ignored_cnt} ignorate")
+                                extra_suffix = f" ({', '.join(extra_parts)})" if extra_parts else ""
+                                cleaned_n = int(ml_exec.get("cleaned_old_emails") or 0)
+                                done_msg = f"Completato: disiscrizione riuscita su {ok_n} di {tot_n} newsletter{extra_suffix}."
+                                if cleaned_n > 0:
+                                    done_msg += f" {cleaned_n} vecchie email spostate nel Cestino."
+                                ml_exec.update({
+                                    "updated_at": _mlm._now_iso(),
+                                    "decisions": decs,
+                                    "whitelisted_count": whitelisted_cnt,
+                                    "ignored_count": ignored_cnt,
+                                    "processed": tot_n,
+                                    "succeeded": ok_n,
+                                    "failed": failed_n,
+                                    "results": res_list,
+                                    "message": done_msg,
+                                })
+                                parent.store.update_event_payload(ev_id, {"ml_execution": ml_exec})
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "id": list_id,
+                                "status": target_status,
+                                "message": resp_msg,
+                            },
+                        )
                         return
                     if path == "/api/optimizer/decision":
                         if parent.on_optimizer_decision:

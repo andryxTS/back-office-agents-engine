@@ -5,6 +5,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -164,6 +168,98 @@ class TestSendPolicyManager(unittest.TestCase):
         )
         self.assertTrue(reset_res["ok"])
         self.assertFalse(reset_res["send_policy"]["any_auto_send"])
+
+    def test_mcp_server_tool_names_within_64_chars_and_send_policy_roundtrip(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node non disponibile su PATH")
+
+        server_path = REPO_ROOT / ".agents" / "plugins" / "backoffice-suite" / "bin" / "mcp-server.mjs"
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "bo_app_cfg_send_policy",
+                    "arguments": {
+                        "op": "set_channel",
+                        "channel": "email",
+                        "require_confirmation": False,
+                        "user_root": str(self.user_root),
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "bo_app_cfg_send_policy",
+                    "arguments": {
+                        "op": "reset_defaults",
+                        "user_root": str(self.user_root),
+                    },
+                },
+            },
+        ]
+        stdin_payload = "\n".join(json.dumps(r) for r in requests) + "\n"
+        proc = subprocess.run(
+            [node_bin, str(server_path)],
+            input=stdin_payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+        responses = {}
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            msg = json.loads(line)
+            if "id" in msg:
+                responses[msg["id"]] = msg
+
+        self.assertIn(2, responses)
+        tools = responses[2]["result"]["tools"]
+        tool_names = [t["name"] for t in tools]
+        prefix = "mcp_backoffice-suite_backoffice-suite_"
+        pattern = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+        for name in tool_names:
+            full = prefix + name
+            self.assertRegex(full, pattern, msg=f"Tool name too long or invalid: {full} (len={len(full)})")
+
+        self.assertIn("bo_app_cfg_send_policy", tool_names)
+        old_names = [
+            "bo_app_explorer_inject_chat",
+            "bo_app_cfg_manage_telegram_user",
+            "bo_app_cfg_manage_email_account",
+            "bo_app_cfg_manage_mailing_lists",
+            "bo_app_cfg_save_computer_use",
+            "bo_app_cfg_save_send_policy",
+        ]
+        for old in old_names:
+            self.assertNotIn(old, tool_names)
+
+        self.assertIn(3, responses)
+        res3 = responses[3]["result"]
+        self.assertFalse(res3["isError"])
+        sc3 = res3["structuredContent"]
+        self.assertTrue(sc3["ok"])
+        email_row = next(c for c in sc3["send_policy"]["channels"] if c["channel"] == "email")
+        self.assertFalse(email_row["require_confirmation"])
+
+        self.assertIn(4, responses)
+        res4 = responses[4]["result"]
+        self.assertFalse(res4["isError"])
+        sc4 = res4["structuredContent"]
+        self.assertTrue(sc4["ok"])
+        self.assertTrue(spm.is_confirmation_required("email", user_root=self.user_root))
 
 
 if __name__ == "__main__":

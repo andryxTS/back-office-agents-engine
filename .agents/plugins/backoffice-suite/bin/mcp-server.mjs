@@ -801,7 +801,7 @@ const TOOLS = [
     _meta: { ui: { visibility: ['app'] } },
   },
   {
-    name: 'bo_app_explorer_inject_chat',
+    name: 'bo_app_explorer_inject',
     description: 'Inietta uno o piu percorsi locali nel composer della chat di Antigravity.',
     inputSchema: { type: 'object', additionalProperties: true, properties: {} },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
@@ -850,7 +850,7 @@ const TOOLS = [
     _meta: { ui: { visibility: ['app'] } },
   },
   {
-    name: 'bo_app_cfg_manage_telegram_user',
+    name: 'bo_app_cfg_telegram_user',
     description: 'Gestisce utenti autorizzati, ruoli e modalità rigida del Bot Telegram.',
     inputSchema: { type: 'object', additionalProperties: true, properties: {} },
     _meta: { ui: { visibility: ['app'] } },
@@ -862,7 +862,7 @@ const TOOLS = [
     _meta: { ui: { visibility: ['app'] } },
   },
   {
-    name: 'bo_app_cfg_manage_email_account',
+    name: 'bo_app_cfg_email_account',
     description: 'Aggiunge, modifica, elimina o verifica una casella email/PEC.',
     inputSchema: { type: 'object', additionalProperties: true, properties: {} },
     _meta: { ui: { visibility: ['app'] } },
@@ -880,7 +880,7 @@ const TOOLS = [
     _meta: { ui: { visibility: ['app'] } },
   },
   {
-    name: 'bo_app_cfg_manage_mailing_lists',
+    name: 'bo_app_cfg_mailing_lists',
     description: 'Gestisce impostazioni, liste approvate, email alternative inoltranti, scansione 30gg, storico e irriducibili per la disiscrizione automatica dalle newsletter.',
     inputSchema: { type: 'object', additionalProperties: true, properties: {} },
     _meta: { ui: { visibility: ['app'] } },
@@ -892,13 +892,13 @@ const TOOLS = [
     _meta: { ui: { visibility: ['app'] } },
   },
   {
-    name: 'bo_app_cfg_save_computer_use',
+    name: 'bo_app_cfg_computer_use',
     description: 'Aggiorna i pulsanti di arresto rapido AI Computer Use e ripristina le posizioni predefinite.',
     inputSchema: { type: 'object', additionalProperties: true, properties: {} },
     _meta: { ui: { visibility: ['app'] } },
   },
   {
-    name: 'bo_app_cfg_save_send_policy',
+    name: 'bo_app_cfg_send_policy',
     description: 'Aggiorna la conferma prima dell\'invio per singolo canale (WhatsApp, Telegram, Email, PEC).',
     inputSchema: { type: 'object', additionalProperties: true, properties: {} },
     _meta: { ui: { visibility: ['app'] } },
@@ -1742,15 +1742,15 @@ async function handleToolCall(name, rawArgs) {
     bo_app_cfg_manage_rule: ['manage_rule', 15000],
     bo_app_cfg_save_keepalive: ['save_keepalive', 100000],
     bo_app_cfg_shift_relay: ['shift_relay', 20000],
-    bo_app_cfg_manage_telegram_user: ['manage_telegram_user', 15000],
+    bo_app_cfg_telegram_user: ['manage_telegram_user', 15000],
     bo_app_cfg_save_profile: ['save_profile', 15000],
-    bo_app_cfg_manage_email_account: ['manage_email_account', 25000],
+    bo_app_cfg_email_account: ['manage_email_account', 25000],
     bo_app_cfg_vault_action: ['vault_action', 20000],
     bo_app_cfg_watcher_action: ['watcher_action', 35000],
-    bo_app_cfg_manage_mailing_lists: ['manage_mailing_lists', 90000],
+    bo_app_cfg_mailing_lists: ['manage_mailing_lists', 90000],
     bo_app_cfg_manage_antispam: ['manage_antispam', 30000],
-    bo_app_cfg_save_computer_use: ['save_computer_use', 15000],
-    bo_app_cfg_save_send_policy: ['save_send_policy', 15000],
+    bo_app_cfg_computer_use: ['save_computer_use', 15000],
+    bo_app_cfg_send_policy: ['save_send_policy', 15000],
     bo_app_cfg_remote_support: ['remote_support_action', 20000],
   };
 
@@ -1821,7 +1821,7 @@ async function handleToolCall(name, rawArgs) {
     bo_app_explorer_list: ['list', 15000],
     bo_app_explorer_recent: ['recent', 15000],
     bo_app_explorer_search: ['search', 20000],
-    bo_app_explorer_inject_chat: ['inject_chat', 10000],
+    bo_app_explorer_inject: ['inject_chat', 10000],
   };
 
   if (Object.prototype.hasOwnProperty.call(EXPLORER_APP_TOOL_MAP, name)) {

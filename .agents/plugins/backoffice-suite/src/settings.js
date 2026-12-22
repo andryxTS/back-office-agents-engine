@@ -1113,7 +1113,8 @@ function renderProactiveSection(d) {
 const ML_STATUS_LABELS = {
   pending_review: "In attesa conferma",
   approved_queued: "In coda",
-  in_progress: "In corso",
+  in_progress: "Verifica manuale",
+  manual_check: "Verifica manuale",
   unsubscribed_grace: "Disiscritta (verifica)",
   unsubscribed: "Disiscritta",
   whitelisted: "Approvata",
@@ -1265,7 +1266,12 @@ function renderMailingListsSection(d) {
   const persistent = Array.isArray(ml.persistent_lists) ? ml.persistent_lists : [];
   const historyAll = Array.isArray(ml.history_lists) ? ml.history_lists : [];
   const filterVal = state.mlFilter || "all";
-  const history = filterVal === "all" ? historyAll : historyAll.filter((it) => String(it.status || "") === filterVal);
+  const MANUAL_STATUSES = new Set(["manual_check", "in_progress", "requires_login", "captcha_blocked"]);
+  const history = filterVal === "all"
+    ? historyAll
+    : (filterVal === "manual_action"
+        ? historyAll.filter((it) => MANUAL_STATUSES.has(String(it.status || "")))
+        : historyAll.filter((it) => String(it.status || "") === filterVal));
 
   return `
     <div class="sec-block">
@@ -1405,20 +1411,26 @@ function renderMailingListsSection(d) {
             ["pending_review", "In attesa"],
             ["unsubscribed_grace", "Disiscritte"],
             ["ignored_suspicious", "Sospette"],
-            ["requires_login", "Accesso manuale"],
+            ["manual_action", "Verifica manuale"],
           ].map(([k, lbl]) => `<button type="button" class="btn ${filterVal === k ? "btn-primary" : "btn-ghost"} btn-sm" data-action="ml-filter" data-val="${k}">${lbl}</button>`).join("")}
         </div>
-        ${history.length === 0 ? `<div class="s-row"><span class="setting-desc">Nessuna voce nel registro per questo filtro.</span></div>` : history.slice(0, 40).map((it) => `
+        ${history.length === 0 ? `<div class="s-row"><span class="setting-desc">Nessuna voce nel registro per questo filtro.</span></div>` : history.slice(0, 40).map((it) => {
+          const isManual = MANUAL_STATUSES.has(String(it.status || ""));
+          const hasSafeUrl = it.safety_level !== "suspicious" && /^https?:\/\//i.test(String(it.unsubscribe_url || "").trim());
+          return `
           <div class="s-row">
             <div class="s-row-info">
               <div class="setting-name">${esc(it.sender_name || it.sender_email)} <span class="pill">${esc(ML_STATUS_LABELS[it.status] || it.status)}</span></div>
-              <div class="setting-desc">${esc(it.sender_email)} · Tentativi: ${Number(it.attempt_count || 0)}/${maxAtt}${Array.isArray(it.associated_alt_emails) && it.associated_alt_emails.length ? ` · Inoltrata da: ${esc(it.associated_alt_emails.join(", "))}` : ""}</div>
+              <div class="setting-desc">${esc(it.sender_email)} · Tentativi: ${Number(it.attempt_count || 0)}/${maxAtt}${Array.isArray(it.associated_alt_emails) && it.associated_alt_emails.length ? ` · Inoltrata da: ${esc(it.associated_alt_emails.join(", "))}` : ""}${isManual && it.last_attempt_result ? ` · ${esc(it.last_attempt_result)}` : ""}</div>
             </div>
             <div class="inline-controls">
+              ${isManual && hasSafeUrl ? `<button type="button" class="btn btn-secondary btn-sm" data-action="ml-open-unsub" data-id="${Number(it.id)}">Apri pagina</button>` : ""}
+              ${isManual ? `<button type="button" class="btn btn-secondary btn-sm" data-action="ml-mark-unsubscribed" data-id="${Number(it.id)}">Segna disiscritta</button>` : ""}
               ${it.status !== "whitelisted" ? `<button type="button" class="btn btn-ghost btn-sm" data-action="ml-whitelist-from-row" data-id="${Number(it.id)}">Approva</button>` : ""}
             </div>
           </div>
-        `).join("")}
+        `;
+        }).join("")}
       </div>
     </div>
   `;
@@ -2223,7 +2235,7 @@ document.addEventListener("click", async (ev) => {
       return;
     }
     if (kind === "email") {
-      const r = await callCfgTool("bo_app_cfg_manage_email_account", { op: "delete", alias: key });
+      const r = await callCfgTool("bo_app_cfg_email_account", { op: "delete", alias: key });
       showToast(r.message || r.error || "Rimossa.", r.ok ? "success" : "error");
       await reloadAll(true);
       return;
@@ -2235,7 +2247,7 @@ document.addEventListener("click", async (ev) => {
       return;
     }
     if (kind === "tg") {
-      const r = await callCfgTool("bo_app_cfg_manage_telegram_user", {
+      const r = await callCfgTool("bo_app_cfg_telegram_user", {
         op: "remove",
         id: btn.getAttribute("data-id") || "",
         numero: btn.getAttribute("data-num") || "",
@@ -2246,14 +2258,14 @@ document.addEventListener("click", async (ev) => {
       return;
     }
     if (kind === "ml_wl") {
-      const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "remove_whitelist", pattern: key });
+      const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "remove_whitelist", pattern: key });
       showToast(r.message || r.error || "Rimosso.", r.ok ? "success" : "error");
       if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
       render();
       return;
     }
     if (kind === "ml_alt") {
-      const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "remove_alt_email", email: key });
+      const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "remove_alt_email", email: key });
       showToast(r.message || r.error || "Rimossa.", r.ok ? "success" : "error");
       if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
       render();
@@ -2344,7 +2356,7 @@ document.addEventListener("click", async (ev) => {
       cleanup_old_emails_default: Boolean(document.getElementById("mlCleanupDef")?.classList.contains("on")),
       gdpr_notice_enabled: Boolean(document.getElementById("mlGdprOn")?.classList.contains("on")),
     };
-    const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", payload);
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", payload);
     showToast(r.message || r.error || "Salvato.", r.ok ? "success" : "error");
     if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
     render();
@@ -2352,7 +2364,7 @@ document.addEventListener("click", async (ev) => {
   }
   if (act === "ml-add-whitelist") {
     const pat = (document.getElementById("mlNewWhitelist")?.value || "").trim();
-    const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "add_whitelist", pattern: pat });
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "add_whitelist", pattern: pat });
     showToast(r.message || r.error || "Aggiunto.", r.ok ? "success" : "error");
     if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
     render();
@@ -2360,7 +2372,7 @@ document.addEventListener("click", async (ev) => {
   }
   if (act === "ml-add-alt") {
     const em = (document.getElementById("mlNewAltEmail")?.value || "").trim();
-    const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "add_alt_email", email: em });
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "add_alt_email", email: em });
     showToast(r.message || r.error || "Aggiunta.", r.ok ? "success" : "error");
     if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
     render();
@@ -2368,7 +2380,7 @@ document.addEventListener("click", async (ev) => {
   }
   if (act === "ml-confirm-alt") {
     const em = btn.getAttribute("data-email") || "";
-    const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "confirm_alt_email", email: em });
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "confirm_alt_email", email: em });
     showToast(r.message || r.error || "Confermata.", r.ok ? "success" : "error");
     if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
     render();
@@ -2376,14 +2388,14 @@ document.addEventListener("click", async (ev) => {
   }
   if (act === "ml-scan-recent") {
     showToast("Scansione degli ultimi 30 giorni in corso…", "info", 0);
-    const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "scan_recent", days: 30 });
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "scan_recent", days: 30 });
     showToast(r.message || r.error || "Scansione completata.", r.ok ? "success" : "error");
     if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
     render();
     return;
   }
   if (act === "ml-trigger-digest") {
-    const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "trigger_digest_now" });
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "trigger_digest_now" });
     showToast(r.message || r.error || "Riepilogo aggiornato.", r.ok ? "success" : "error");
     if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
     render();
@@ -2391,7 +2403,7 @@ document.addEventListener("click", async (ev) => {
   }
   if (act === "ml-retry-list") {
     const lid = Number(btn.getAttribute("data-id") || 0);
-    const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "set_list_status", id: lid, status: "pending_review", reset_attempts: true });
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "set_list_status", id: lid, status: "pending_review", reset_attempts: true });
     showToast(r.message || r.error || "Ripristinata.", r.ok ? "success" : "error");
     if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
     render();
@@ -2399,15 +2411,29 @@ document.addEventListener("click", async (ev) => {
   }
   if (act === "ml-whitelist-from-row") {
     const lid = Number(btn.getAttribute("data-id") || 0);
-    const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "set_list_status", id: lid, status: "whitelisted" });
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "set_list_status", id: lid, status: "whitelisted" });
     showToast(r.message || r.error || "Lista approvata.", r.ok ? "success" : "error");
+    if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
+    render();
+    return;
+  }
+  if (act === "ml-open-unsub") {
+    const lid = Number(btn.getAttribute("data-id") || 0);
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "open_unsubscribe_url", id: lid });
+    showToast(r.message || r.error || "Apertura pagina...", r.ok ? "success" : "error");
+    return;
+  }
+  if (act === "ml-mark-unsubscribed") {
+    const lid = Number(btn.getAttribute("data-id") || 0);
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "mark_manual_unsubscribed", id: lid });
+    showToast(r.message || r.error || "Aggiornata.", r.ok ? "success" : "error");
     if (r.mailing_lists && state.data) state.data.mailing_lists = r.mailing_lists;
     render();
     return;
   }
   if (act === "ml-gdpr-draft") {
     const lid = Number(btn.getAttribute("data-id") || 0);
-    const r = await callCfgTool("bo_app_cfg_manage_mailing_lists", { op: "prepare_gdpr_draft", id: lid });
+    const r = await callCfgTool("bo_app_cfg_mailing_lists", { op: "prepare_gdpr_draft", id: lid });
     showToast(r.message || r.error || "Bozza pronta.", r.ok ? "success" : "error");
     return;
   }
@@ -2489,7 +2515,7 @@ document.addEventListener("click", async (ev) => {
   }
   if (act === "tg-strict") {
     const strict_mode = btn.getAttribute("data-val") === "true";
-    const r = await callCfgTool("bo_app_cfg_manage_telegram_user", { op: "set_strict", strict_mode });
+    const r = await callCfgTool("bo_app_cfg_telegram_user", { op: "set_strict", strict_mode });
     showToast(r.message || r.error || "Aggiornato.", r.ok ? "success" : "error");
     await reloadAll(true);
     return;
@@ -2500,7 +2526,7 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (act === "tg-add-submit") {
-    const r = await callCfgTool("bo_app_cfg_manage_telegram_user", {
+    const r = await callCfgTool("bo_app_cfg_telegram_user", {
       op: "add",
       nome: document.getElementById("tgNewNome")?.value || "",
       cognome: document.getElementById("tgNewCognome")?.value || "",
@@ -2513,7 +2539,7 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (act === "tg-remove") {
-    const r = await callCfgTool("bo_app_cfg_manage_telegram_user", {
+    const r = await callCfgTool("bo_app_cfg_telegram_user", {
       op: "remove",
       id: btn.getAttribute("data-id") || "",
       numero: btn.getAttribute("data-num") || "",
@@ -2562,18 +2588,18 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (act === "email-test") {
-    const r = await callCfgTool("bo_app_cfg_manage_email_account", { op: "test", alias: btn.getAttribute("data-alias") });
+    const r = await callCfgTool("bo_app_cfg_email_account", { op: "test", alias: btn.getAttribute("data-alias") });
     showToast(r.message || r.error || "Verifica completata.", r.ok ? "success" : "error");
     return;
   }
   if (act === "email-delete") {
-    const r = await callCfgTool("bo_app_cfg_manage_email_account", { op: "delete", alias: btn.getAttribute("data-alias") });
+    const r = await callCfgTool("bo_app_cfg_email_account", { op: "delete", alias: btn.getAttribute("data-alias") });
     showToast(r.message || r.error || "Rimossa.", r.ok ? "success" : "error");
     await reloadAll(true);
     return;
   }
   if (act === "email-toggle-watcher") {
-    const r = await callCfgTool("bo_app_cfg_manage_email_account", {
+    const r = await callCfgTool("bo_app_cfg_email_account", {
       op: "toggle_watcher",
       alias: btn.getAttribute("data-alias"),
       monitor_in_watcher: btn.getAttribute("data-val") === "true",
@@ -2588,7 +2614,7 @@ document.addEventListener("click", async (ev) => {
     const monChecked = document.getElementById("emMonitorWatcher")
       ? Boolean(document.getElementById("emMonitorWatcher").checked)
       : true;
-    const r = await callCfgTool("bo_app_cfg_manage_email_account", {
+    const r = await callCfgTool("bo_app_cfg_email_account", {
       op: "upsert",
       provider: document.getElementById("emPreset")?.value || "custom",
       tipo: tipoVal,
@@ -2720,13 +2746,13 @@ document.addEventListener("click", async (ev) => {
   if (act === "cu-toggle-corner") {
     const cid = btn.getAttribute("data-corner") || "";
     const val = btn.getAttribute("data-val") === "true";
-    const r = await callCfgTool("bo_app_cfg_save_computer_use", { op: "toggle_corner", corner_id: cid, visible: val });
+    const r = await callCfgTool("bo_app_cfg_computer_use", { op: "toggle_corner", corner_id: cid, visible: val });
     showToast(r.message || r.error || "Aggiornato.", r.ok ? "success" : "error");
     await reloadAll(true);
     return;
   }
   if (act === "cu-reset-positions") {
-    const r = await callCfgTool("bo_app_cfg_save_computer_use", { op: "reset_positions" });
+    const r = await callCfgTool("bo_app_cfg_computer_use", { op: "reset_positions" });
     showToast(r.message || r.error || "Ripristinato.", r.ok ? "success" : "error");
     await reloadAll(true);
     return;
@@ -2734,15 +2760,25 @@ document.addEventListener("click", async (ev) => {
   if (act === "send-policy-toggle") {
     const ch = btn.getAttribute("data-channel") || "";
     const val = btn.getAttribute("data-val") === "true";
-    const r = await callCfgTool("bo_app_cfg_save_send_policy", { op: "set_channel", channel: ch, require_confirmation: val });
+    const r = await callCfgTool("bo_app_cfg_send_policy", { op: "set_channel", channel: ch, require_confirmation: val });
     showToast(r.message || r.error || "Aggiornato.", r.ok ? "success" : "error");
-    await reloadAll(true);
+    if (r.ok && r.send_policy && state.data) {
+      state.data.send_policy = r.send_policy;
+      render();
+    } else {
+      await reloadAll(true);
+    }
     return;
   }
   if (act === "send-policy-reset") {
-    const r = await callCfgTool("bo_app_cfg_save_send_policy", { op: "reset_defaults" });
+    const r = await callCfgTool("bo_app_cfg_send_policy", { op: "reset_defaults" });
     showToast(r.message || r.error || "Ripristinato.", r.ok ? "success" : "error");
-    await reloadAll(true);
+    if (r.ok && r.send_policy && state.data) {
+      state.data.send_policy = r.send_policy;
+      render();
+    } else {
+      await reloadAll(true);
+    }
     return;
   }
   if (act === "pro-toggle") {
@@ -2837,7 +2873,7 @@ document.addEventListener("change", async (ev) => {
     return;
   }
   if (el.getAttribute("data-action") === "tg-role") {
-    const r = await callCfgTool("bo_app_cfg_manage_telegram_user", {
+    const r = await callCfgTool("bo_app_cfg_telegram_user", {
       op: "set_role",
       id: el.getAttribute("data-id") || "",
       numero: el.getAttribute("data-num") || "",

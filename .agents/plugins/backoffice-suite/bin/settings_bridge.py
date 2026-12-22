@@ -30,6 +30,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -2132,6 +2133,46 @@ def action_manage_mailing_lists(payload: Dict[str, Any]) -> Dict[str, Any]:
         res = mlm.prepare_gdpr_draft(user_root, lid)
         res["mailing_lists"] = _build_mailing_lists_summary(user_root)
         return res
+
+    if op == "open_unsubscribe_url":
+        lid = int(payload.get("id") or 0)
+        rec = store.get_by_id(lid)
+        ok_u, url, err_msg = mlm.resolve_safe_unsubscribe_url(rec)
+        if not ok_u:
+            return {"ok": False, "error": err_msg}
+        if not bool(payload.get("dry_run", False)):
+            if sys.platform == "win32":
+                try:
+                    os.startfile(url)  # type: ignore[attr-defined]
+                except Exception:
+                    webbrowser.open(url)
+            else:
+                webbrowser.open(url)
+        return {"ok": True, "url": url, "message": "Pagina di disiscrizione aperta nel browser."}
+
+    if op == "mark_manual_unsubscribed":
+        lid = int(payload.get("id") or 0)
+        rec = store.get_by_id(lid)
+        if not rec:
+            return {"ok": False, "error": "Newsletter non trovata."}
+        primary_em = str(rec.get("primary_email") or "").strip()
+        alt_ems = [str(a).strip() for a in (rec.get("associated_alt_emails") or []) if str(a).strip()]
+        emails_used = list(dict.fromkeys([e for e in [primary_em, *alt_ems] if e]))
+        store.record_attempt(
+            lid,
+            method="manual_browser",
+            outcome="success",
+            emails_used=emails_used,
+            target_url=str(rec.get("unsubscribe_url") or ""),
+            detail="Disiscrizione completata manualmente dall'utente.",
+            grace_period_days=int(cfg.get("grace_period_days") or 4),
+            max_attempts=int(cfg.get("max_attempts") or 3),
+        )
+        return {
+            "ok": True,
+            "message": "Newsletter segnata come disiscritta.",
+            "mailing_lists": _build_mailing_lists_summary(user_root),
+        }
 
     return {"ok": False, "error": f"Operazione non supportata: {op}"}
 

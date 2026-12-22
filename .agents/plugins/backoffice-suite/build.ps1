@@ -95,6 +95,35 @@ try {
 
     Write-Host "[backoffice-suite] All $($Targets.Count) MCP App bundles validated successfully."
 
+    # Guard: Antigravity enforces ^[a-zA-Z0-9_-]{1,64}$ on mcp_<plugin>_<server>_<tool>
+    $PluginJson = Get-Content -Path (Join-Path $ScriptDir "plugin.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    $McpCfgJson = Get-Content -Path (Join-Path $ScriptDir "mcp_config.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    $PluginName = [string]$PluginJson.name
+    $ServerNames = @($McpCfgJson.mcpServers.PSObject.Properties | ForEach-Object { $_.Name })
+    $McpServerSrc = [System.IO.File]::ReadAllText((Join-Path $ScriptDir "bin\mcp-server.mjs"), [System.Text.Encoding]::UTF8)
+    $ToolsMatch = [regex]::Match($McpServerSrc, '(?s)const TOOLS = \[(.*?)\r?\n\];')
+    if (-not $ToolsMatch.Success) {
+        throw "[backoffice-suite] MCP tool-name guard failed: could not locate 'const TOOLS = [ ... ];' in bin\mcp-server.mjs"
+    }
+    $ToolNameMatches = [regex]::Matches($ToolsMatch.Groups[1].Value, "(?m)^  \{\r?\n    name:\s*'([^']+)'")
+    $ToolNames = @($ToolNameMatches | ForEach-Object { $_.Groups[1].Value })
+    if ($ToolNames.Count -eq 0) {
+        throw "[backoffice-suite] MCP tool-name guard failed: found 0 tool definitions in bin\mcp-server.mjs"
+    }
+    $InvalidTools = @()
+    foreach ($SrvName in $ServerNames) {
+        foreach ($TName in $ToolNames) {
+            $FullName = "mcp_${PluginName}_${SrvName}_${TName}"
+            if ($FullName -notmatch '^[a-zA-Z0-9_-]{1,64}$') {
+                $InvalidTools += "$FullName (len=$($FullName.Length))"
+            }
+        }
+    }
+    if ($InvalidTools.Count -gt 0) {
+        throw "[backoffice-suite] MCP tool-name guard failed (must match ^[a-zA-Z0-9_-]{1,64}$): $($InvalidTools -join ', ')"
+    }
+    Write-Host "[backoffice-suite] OK [mcp-tool-names]: $($ToolNames.Count) tools x $($ServerNames.Count) server(s) all within 64-char limit."
+
     if (-not $NoSync) {
         $GlobalPluginsParent = Join-Path $env:USERPROFILE ".gemini\config\plugins"
         $GlobalDir = Join-Path $GlobalPluginsParent "backoffice-suite"

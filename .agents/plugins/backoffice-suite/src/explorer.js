@@ -315,7 +315,7 @@ async function copyTextFallback(text) {
 
 async function injectToChat(paths) {
   const formatted = paths.length === 1 ? `"${paths[0]}" ` : paths.map((p) => `"${p}"`).join("\n");
-  const res = await callTool("bo_app_explorer_inject_chat", { paths });
+  const res = await callTool("bo_app_explorer_inject", { paths });
   if (res.ok) {
     state.copyFallbackText = "";
     renderCopyFallback();

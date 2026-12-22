@@ -811,6 +811,307 @@ console.log('OK');
             self.assertEqual(run_res.returncode, 0, f"Test JS fallito:\n{run_res.stderr}\n{run_res.stdout}")
             self.assertIn("OK", run_res.stdout)
 
+    def test_ambiguous_needs_ai_sets_manual_check_and_migrates_in_progress(self) -> None:
+        sig = _build_eml_signal(
+            sender="Bing <bingwb@microsoft.com>",
+            headers={"List-Unsubscribe": "<https://www.bing.com/webmasters/settings/communicationperf>"},
+        )
+        res = mlm.ingest_signal(self.ur, sig, skip_online=True)
+        self.assertIsNotNone(res)
+        lid = int(res["record"]["id"])
+        db_path = workspace_paths.get_mailing_lists_db(user_root=self.ur)
+        store = mlm.MailingListStore(db_path)
+
+        updated = store.record_attempt(
+            lid,
+            method="browser_script",
+            outcome="ambiguous_needs_ai",
+            emails_used=["info@azienda-test.it"],
+            target_url="https://www.bing.com/webmasters/settings/communicationperf",
+            detail="Pagina non riconosciuta automaticamente.",
+        )
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["status"], "manual_check")
+        self.assertEqual(updated["attempt_count"], 0)
+        self.assertEqual(store.get_stats()["manual_check"], 1)
+
+        # Simula una riga legacy ferma in 'in_progress' e verifica migrazione idempotente
+        with store._connect() as conn:
+            conn.execute("UPDATE mailing_lists SET status = 'in_progress' WHERE id = ?", (lid,))
+        store_reloaded = mlm.MailingListStore(db_path)
+        migrated = store_reloaded.get_by_id(lid)
+        self.assertIsNotNone(migrated)
+        self.assertEqual(migrated["status"], "manual_check")
+        self.assertEqual(store_reloaded.get_stats()["manual_check"], 1)
+
+    def test_resolve_safe_unsubscribe_url_guards(self) -> None:
+        self.assertFalse(mlm.resolve_safe_unsubscribe_url(None)[0])
+        ok_susp, _u_s, msg_s = mlm.resolve_safe_unsubscribe_url(
+            {"safety_level": "suspicious", "unsubscribe_url": "https://esempio.it/unsub"}
+        )
+        self.assertFalse(ok_susp)
+        self.assertIn("sospetto", msg_s.lower())
+
+        for bad_url in ("", "javascript:alert(1)", "http://127.0.0.1:8080/unsub", "http://192.168.1.1/unsub"):
+            ok_b, _u_b, _m_b = mlm.resolve_safe_unsubscribe_url(
+                {"safety_level": "safe", "unsubscribe_url": bad_url}
+            )
+            self.assertFalse(ok_b, f"URL non sicuro avrebbe dovuto essere bloccato: {bad_url!r}")
+
+        ok_g, u_g, msg_g = mlm.resolve_safe_unsubscribe_url(
+            {"safety_level": "safe", "unsubscribe_url": "https://negozio-esempio.it/unsub?t=1"}
+        )
+        self.assertTrue(ok_g)
+        self.assertEqual(u_g, "https://negozio-esempio.it/unsub?t=1")
+        self.assertEqual(msg_g, "")
+
+    def test_notifications_ui_manual_unsubscribe_endpoints_and_render(self) -> None:
+        import re
+        import shutil
+        import subprocess
+        import urllib.error
+        import urllib.request
+        from unittest import mock
+
+        import notifications_ui
+        import state_store
+
+        sig_safe = _build_eml_signal(
+            sender="Bing <bingwb@microsoft.com>",
+            subject="Performance report",
+            headers={"List-Unsubscribe": "<https://www.bing.com/webmasters/settings/communicationperf>"},
+        )
+        lid_safe = int(mlm.ingest_signal(self.ur, sig_safe, skip_online=True)["record"]["id"])
+
+        sig_susp = _build_eml_signal(
+            sender="Promo <promo@spam-finto.xyz>",
+            headers={
+                "List-Unsubscribe": "<https://bit.ly/fake-unsub>",
+                "Authentication-Results": "mx.test; spf=fail; dkim=fail",
+            },
+        )
+        lid_susp = int(mlm.ingest_signal(self.ur, sig_susp, skip_online=True)["record"]["id"])
+
+        ml_store = mlm.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=self.ur))
+        ml_store.record_attempt(
+            lid_safe,
+            method="browser_script",
+            outcome="ambiguous_needs_ai",
+            emails_used=["info@azienda-test.it"],
+            target_url="https://www.bing.com/webmasters/settings/communicationperf",
+            detail="Pagina non riconosciuta automaticamente.",
+        )
+
+        store = state_store.WatcherStateStore(self.ur / "data" / "watcher_state.sqlite")
+        ev_id, _ = store.record_event(
+            source="mailing_list_digest",
+            account="local",
+            external_id="ml_test_manual_resolve",
+            title="Newsletter da gestire (1)",
+            action="notify_only",
+            rule_id="proactive_mailing_list_digest",
+            status="read",
+            wakeup_status="none",
+            launch_url="",
+            payload={
+                "ml_execution": {
+                    "status": "completed",
+                    "decisions": {str(lid_safe): "unsubscribe"},
+                    "processed": 1,
+                    "succeeded": 0,
+                    "failed": 1,
+                    "cleaned_old_emails": 0,
+                    "results": [
+                        {
+                            "id": lid_safe,
+                            "sender": "bingwb@microsoft.com",
+                            "method": "browser_script",
+                            "outcome": "ambiguous_needs_ai",
+                            "detail": "Pagina non riconosciuta automaticamente.",
+                            "url": "https://www.bing.com/webmasters/settings/communicationperf",
+                        }
+                    ],
+                    "message": "Completato: disiscrizione riuscita su 0 di 1 newsletter.",
+                }
+            },
+        )
+
+        rules_path = self.ur / "config" / "watcher_rules.json"
+        server = notifications_ui.NotificationsUIServer(
+            store=store,
+            rules_path=rules_path,
+            user_root=self.ur,
+            port=0,
+            dry_run=False,
+        )
+        base_url = server.start().rstrip("/")
+
+        def _post(endpoint: str, body: dict):
+            req = urllib.request.Request(
+                f"{base_url}{endpoint}",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            return urllib.request.urlopen(req, timeout=5)
+
+        try:
+            with mock.patch.object(notifications_ui.webbrowser, "open", return_value=True) as mock_open:
+                with _post("/api/mailing-lists/open-unsubscribe", {"id": lid_safe}) as resp_ok:
+                    self.assertEqual(resp_ok.status, 200)
+                    data_ok = json.loads(resp_ok.read().decode("utf-8"))
+                    self.assertTrue(data_ok["ok"])
+                    self.assertEqual(data_ok["url"], "https://www.bing.com/webmasters/settings/communicationperf")
+                mock_open.assert_called_once_with("https://www.bing.com/webmasters/settings/communicationperf")
+
+                with self.assertRaises(urllib.error.HTTPError) as ctx_403:
+                    _post("/api/mailing-lists/open-unsubscribe", {"id": lid_susp})
+                self.assertEqual(ctx_403.exception.code, 403)
+
+                with self.assertRaises(urllib.error.HTTPError) as ctx_404:
+                    _post("/api/mailing-lists/open-unsubscribe", {"id": 999999})
+                self.assertEqual(ctx_404.exception.code, 404)
+
+            with _post(
+                "/api/mailing-lists/manual-resolve",
+                {"event_id": ev_id, "id": lid_safe, "status": "unsubscribed_grace"},
+            ) as resp_res:
+                self.assertEqual(resp_res.status, 200)
+                data_res = json.loads(resp_res.read().decode("utf-8"))
+                self.assertTrue(data_res["ok"])
+
+            rec_after = ml_store.get_by_id(lid_safe)
+            self.assertEqual(rec_after["status"], "unsubscribed_grace")
+            self.assertEqual(rec_after["last_attempt_method"], "manual_browser")
+            self.assertEqual(rec_after["attempt_count"], 1)
+
+            ev_after = store.get_event(ev_id)
+            ml_exec_after = ev_after["payload"]["ml_execution"]
+            self.assertEqual(ml_exec_after["succeeded"], 1)
+            self.assertEqual(ml_exec_after["failed"], 0)
+            self.assertEqual(ml_exec_after["results"][0]["outcome"], "success")
+        finally:
+            server.stop()
+
+        # Verifica rendering JS per 'ambiguous_needs_ai' (cliccabile) vs 'suspicious' (non cliccabile)
+        node_exe = shutil.which("node") or workspace_paths.resolve_node_exe("node")
+        if not node_exe:
+            self.skipTest("node non disponibile per verifica JS")
+        m_script = re.search(r"<script[^>]*>(.*)</script>", notifications_ui._HTML_PAGE, re.S)
+        self.assertIsNotNone(m_script)
+        js_src = m_script.group(1)
+        m_fn = re.search(
+            r"(function setMlDraftDecision\(.*?\nfunction renderMailingListDigestDetail\(ev\)\s*\{.*?\n\})",
+            js_src,
+            re.S,
+        )
+        self.assertIsNotNone(m_fn)
+        with tempfile.TemporaryDirectory() as td:
+            harness = (
+                "const assert = require('assert');\n"
+                "function esc(s) { return String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c])); }\n"
+                "function svgIcon() { return ''; }\n"
+                "function apiUrl(p) { return '/' + p; }\n"
+                "const mlDraftDecisions = {};\n"
+                "const mlDraftCleanup = {};\n"
+                + m_fn.group(1)
+                + """
+const evManual = {
+  id: 99,
+  title: 'Newsletter',
+  payload: {
+    signal: {
+      metadata: {
+        items: [
+          {
+            id: 3,
+            sender_name: 'Bing',
+            sender_email: 'bingwb@microsoft.com',
+            last_subject: 'Report',
+            seen_count: 1,
+            safety_level: 'safe',
+            unsubscribe_url: 'https://www.bing.com/webmasters/settings/communicationperf'
+          },
+          {
+            id: 8,
+            sender_name: 'Spam',
+            sender_email: 'promo@spam-finto.xyz',
+            last_subject: 'Click',
+            seen_count: 1,
+            safety_level: 'suspicious',
+            unsubscribe_url: 'https://bit.ly/fake-unsub'
+          }
+        ]
+      }
+    },
+    ml_execution: {
+      status: 'completed',
+      decisions: { '3': 'unsubscribe', '8': 'unsubscribe' },
+      results: [
+        { id: 3, outcome: 'ambiguous_needs_ai', detail: 'Pagina non riconosciuta.', url: 'https://www.bing.com/webmasters/settings/communicationperf' },
+        { id: 8, outcome: 'ambiguous_needs_ai', detail: 'Sospetta', url: 'https://bit.ly/fake-unsub' }
+      ]
+    }
+  }
+};
+const htmlOut = renderMailingListDigestDetail(evManual);
+assert.ok(htmlOut.includes('openMailingListUnsubscribePage(event, 3,'), 'Verifica manuale deve aprire la pagina di disiscrizione');
+assert.ok(htmlOut.includes('Apri pagina disiscrizione'), 'Deve mostrare pulsante Apri pagina disiscrizione');
+assert.ok(htmlOut.includes('Segna come disiscritta'), 'Deve mostrare pulsante Segna come disiscritta');
+assert.ok(!htmlOut.includes('openMailingListUnsubscribePage(event, 8,'), 'Link sospetto non deve essere cliccabile');
+console.log('OK');
+"""
+            )
+            harness_file = Path(td) / "test_ml_manual.js"
+            harness_file.write_text(harness, encoding="utf-8")
+            run_res = subprocess.run([str(node_exe), str(harness_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run_res.returncode, 0, f"Test JS manual fallito:\n{run_res.stderr}\n{run_res.stdout}")
+            self.assertIn("OK", run_res.stdout)
+
+    def test_settings_bridge_manual_unsubscribe_actions(self) -> None:
+        sig_safe = _build_eml_signal(
+            sender="Bing <bingwb@microsoft.com>",
+            headers={"List-Unsubscribe": "<https://www.bing.com/webmasters/settings/communicationperf>"},
+        )
+        lid_safe = int(mlm.ingest_signal(self.ur, sig_safe, skip_online=True)["record"]["id"])
+
+        sig_susp = _build_eml_signal(
+            sender="Promo <promo@spam-finto.xyz>",
+            headers={
+                "List-Unsubscribe": "<https://bit.ly/fake-unsub>",
+                "Authentication-Results": "mx.test; spf=fail; dkim=fail",
+            },
+        )
+        lid_susp = int(mlm.ingest_signal(self.ur, sig_susp, skip_online=True)["record"]["id"])
+
+        r_open_ok = settings_bridge.action_manage_mailing_lists({
+            "user_root": str(self.ur),
+            "op": "open_unsubscribe_url",
+            "id": lid_safe,
+            "dry_run": True,
+        })
+        self.assertTrue(r_open_ok["ok"])
+        self.assertEqual(r_open_ok["url"], "https://www.bing.com/webmasters/settings/communicationperf")
+
+        r_open_susp = settings_bridge.action_manage_mailing_lists({
+            "user_root": str(self.ur),
+            "op": "open_unsubscribe_url",
+            "id": lid_susp,
+            "dry_run": True,
+        })
+        self.assertFalse(r_open_susp["ok"])
+
+        r_mark = settings_bridge.action_manage_mailing_lists({
+            "user_root": str(self.ur),
+            "op": "mark_manual_unsubscribed",
+            "id": lid_safe,
+        })
+        self.assertTrue(r_mark["ok"])
+        store = mlm.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=self.ur))
+        rec_after = store.get_by_id(lid_safe)
+        self.assertEqual(rec_after["status"], "unsubscribed_grace")
+        self.assertEqual(rec_after["last_attempt_method"], "manual_browser")
+
 
 if __name__ == "__main__":
     unittest.main()

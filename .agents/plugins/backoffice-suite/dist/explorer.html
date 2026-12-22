@@ -667,31 +667,51 @@ button:disabled {
   right: 16px;
   bottom: 78px;
   z-index: 60;
-  max-width: 400px;
+  width: fit-content;
+  max-width: min(440px, calc(100vw - 32px));
   margin: 0 auto;
-  padding: 9px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 18px;
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sheet);
-  font-size: 12.5px;
-  font-weight: 500;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34), 0 2px 8px rgba(0, 0, 0, 0.2);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
   text-align: center;
 }
 
 .toast-bar.is-info {
   background: var(--color-background-inverse);
   color: var(--color-text-inverse);
+  border: 1.5px solid color-mix(in srgb, var(--color-text-inverse) 24%, transparent);
 }
 
 .toast-bar.is-success {
-  background: var(--color-background-success);
-  color: var(--color-text-success);
-  border: 1px solid var(--border-subtle);
+  background: #15803d;
+  color: #ffffff;
+  border: 1.5px solid #4ade80;
+}
+
+.toast-bar.is-success::before {
+  content: "✓";
+  font-weight: 700;
+  flex: 0 0 auto;
 }
 
 .toast-bar.is-error {
-  background: var(--color-background-danger);
-  color: var(--color-text-danger);
-  border: 1px solid var(--border-subtle);
+  background: #b91c1c;
+  color: #ffffff;
+  border: 1.5px solid #f87171;
+}
+
+.toast-bar.is-error::before {
+  content: "✕";
+  font-weight: 700;
+  flex: 0 0 auto;
 }
 
 /* Mandatory clearance utility */
@@ -1485,7 +1505,7 @@ container holding the app. Specify either width or maxWidth, and either height o
     <path d="M10.3 2.5v3.5h3.5" stroke="${t}" stroke-width="1.35" stroke-linejoin="round"/>
     <path d="M5.8 9.2h6.4M5.8 11.8h4.2" stroke="${t}" stroke-width="1.25" stroke-linecap="round"/>
   </svg>`}function $0(e){let t=String(e.ext||"").toLowerCase();return t===".pdf"?"badge-pdf":[".docx",".doc",".odt",".rtf"].includes(t)?"badge-doc":[".xlsx",".xls",".csv",".ods"].includes(t)?"badge-xls":[".png",".jpg",".jpeg",".webp",".gif",".svg"].includes(t)?"badge-img":[".mp3",".wav",".ogg",".m4a",".mp4",".mov",".webm"].includes(t)?"badge-media":""}function Ct(e){return String(e||"").replace(/[\\/]+$/,"").toLowerCase()}function we(e){return String(e??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}function $t(e){let t=document.getElementById("toast-root");t&&(t.innerHTML=`<div class="exp-toast">${we(e)}</div>`,setTimeout(()=>{t&&(t.innerHTML="")},2600))}async function Ot(e,t={}){try{return(await Kr.callServerTool({name:e,arguments:t}))?.structuredContent||{ok:!1,error:"Risposta vuota dal server."}}catch(n){return{ok:!1,error:n?.message||"Errore di comunicazione con il server."}}}function Qz(e,t){if(!e||!Array.isArray(t))return;let n=t.filter(o=>o&&o.is_dir);y.treeChildren.set(Ct(e),n)}async function z0(e){let t=Ct(e);if(y.treeChildren.has(t)||y.loadingNodes.has(t))return;y.loadingNodes.add(t),Sr();let n=await Ot("bo_app_explorer_list",{dir:e,dirs_only:!0,sort:"name"});y.loadingNodes.delete(t),n.ok&&Array.isArray(n.items)?y.treeChildren.set(t,n.items.filter(o=>o.is_dir)):y.treeChildren.set(t,[]),Sr()}async function w0(e){let t=Ct(e);if(y.expanded.has(t)){y.expanded.delete(t),Sr();return}y.expanded.add(t),Sr(),await z0(e)}async function Et(e,t={}){y.loading=!0,y.error="",y.activeView="dir",t.clearSearch&&(y.query="",_m()),rr(),Sr();let n=await Ot("bo_app_explorer_list",{dir:e,sort:y.sortBy});y.loading=!1,n.ok?(y.currentDir=n.dir||e,y.parentDir=n.parent_dir||"",y.breadcrumbs=n.breadcrumbs||[],y.items=n.items||[],Qz(y.currentDir,y.items),y.expanded.add(Ct(y.currentDir)),y.parentDir&&y.expanded.add(Ct(y.parentDir))):(y.error=n.error||"Impossibile aprire la cartella.",y.items=[]),Sr(),rr()}async function Gz(){y.loading=!0,y.error="",y.activeView="recent",rr(),Sr();let e=await Ot("bo_app_explorer_recent",{limit:40});y.loading=!1,e.ok?(y.recent=e.items||[],y.items=y.recent):(y.error=e.error||"Impossibile leggere i documenti recenti.",y.items=[]),al(),rr()}async function k0(){let e=await Ot("bo_app_explorer_recent",{limit:15});e.ok&&Array.isArray(e.items)&&(y.recent=e.items,al())}async function Wz(e){let t=String(e||"").trim();if(y.query=t,S_(),!t){if(y.currentDir)return Et(y.currentDir);y.activeView="dir",rr();return}y.loading=!0,y.error="",y.activeView="search",rr();let n=await Ot("bo_app_explorer_search",{query:t,dir:y.currentDir,all_roots:!0,limit:50});y.loading=!1,y.items=n.ok?n.items||[]:[],n.ok||(y.error=n.error||"Ricerca non riuscita."),rr()}async function x0(e){if(!y.canUpdateContext||!e.length)return!1;let t=e.map(n=>({type:"text",text:n.is_dir?`Cartella locale selezionata: "${n.path}"`:`File locale selezionato: "${n.path}"`,_meta:{"com.google.antigravity/ui":{label:n.name}}}));return await Kr.updateModelContext({content:t}),$t(`Allegato al prossimo messaggio (${e.length})`),!0}async function I0(e){if(!e)return!1;try{if(navigator.clipboard&&navigator.clipboard.writeText)return await navigator.clipboard.writeText(e),$t("Percorso copiato \u2014 incolla in chat con Ctrl+V"),!0}catch{}try{let t=document.createElement("textarea");t.value=e,t.setAttribute("readonly",""),t.style.position="fixed",t.style.left="-9999px",t.style.top="0",document.body.appendChild(t),t.select();let n=document.execCommand("copy");if(document.body.removeChild(t),n)return $t("Percorso copiato \u2014 incolla in chat con Ctrl+V"),!0}catch{}return y.copyFallbackText=e,bm(),!1}async function ew(e){let t=e.length===1?`"${e[0]}" `:e.map(o=>`"${o}"`).join(`
-`),n=await Ot("bo_app_explorer_inject_chat",{paths:e});if(n.ok){y.copyFallbackText="",bm(),n.message?$t(n.message):n.mode==="clipboard"?$t("Percorso copiato \u2014 premi Ctrl+V in chat"):$t(`Inserito in chat (${e.length})`);return}await I0(n.formatted||t)}async function gm(e){if(!e||!e.path)return!1;let t=await Ot("bo_app_open_document",{path:e.path});if(!t.ok||t.offline)return $t(t.message||t.error||"Impossibile aprire l'anteprima del documento."),!1;if(t.navigated===!0)return $t("Documento aperto nella Finestra di anteprima."),!0;if(t.url&&y.canOpenLinks)try{if(!(await Kr.openLink({url:t.url}))?.isError)return $t(t.loadedInBackgroundTab?"Documento aperto (pronto anche nella scheda Back-Office Document Suite).":"Documento aperto in anteprima."),!0}catch{}return t.loadedInBackgroundTab?($t("Documento caricato nella scheda Back-Office Document Suite in alto."),!0):(await Ot("bo_app_open_native",{path:e.path})).ok?($t("Documento aperto con l'app predefinita."),!0):($t("Apri la scheda Back-Office Document Suite in alto per visualizzare il documento."),!1)}function tw(e,t,n){e.querySelectorAll(t).forEach(o=>{o.addEventListener("dragstart",r=>{let i=n(o);if(!i||!r.dataTransfer)return;let a=Ct(i.path),s=y.selected.size>1&&y.selected.has(a)?Array.from(y.selected.values()).map(c=>`"${c.path}"`).join(`
+`),n=await Ot("bo_app_explorer_inject",{paths:e});if(n.ok){y.copyFallbackText="",bm(),n.message?$t(n.message):n.mode==="clipboard"?$t("Percorso copiato \u2014 premi Ctrl+V in chat"):$t(`Inserito in chat (${e.length})`);return}await I0(n.formatted||t)}async function gm(e){if(!e||!e.path)return!1;let t=await Ot("bo_app_open_document",{path:e.path});if(!t.ok||t.offline)return $t(t.message||t.error||"Impossibile aprire l'anteprima del documento."),!1;if(t.navigated===!0)return $t("Documento aperto nella Finestra di anteprima."),!0;if(t.url&&y.canOpenLinks)try{if(!(await Kr.openLink({url:t.url}))?.isError)return $t(t.loadedInBackgroundTab?"Documento aperto (pronto anche nella scheda Back-Office Document Suite).":"Documento aperto in anteprima."),!0}catch{}return t.loadedInBackgroundTab?($t("Documento caricato nella scheda Back-Office Document Suite in alto."),!0):(await Ot("bo_app_open_native",{path:e.path})).ok?($t("Documento aperto con l'app predefinita."),!0):($t("Apri la scheda Back-Office Document Suite in alto per visualizzare il documento."),!1)}function tw(e,t,n){e.querySelectorAll(t).forEach(o=>{o.addEventListener("dragstart",r=>{let i=n(o);if(!i||!r.dataTransfer)return;let a=Ct(i.path),s=y.selected.size>1&&y.selected.has(a)?Array.from(y.selected.values()).map(c=>`"${c.path}"`).join(`
 `)+`
 `:`"${i.path}" `;r.dataTransfer.effectAllowed="copy",r.dataTransfer.setData("text/plain",s),o.classList.add("is-dragging")}),o.addEventListener("dragend",()=>{o.classList.remove("is-dragging")})})}function rw(){return y.canUpdateContext?"Allega al prossimo messaggio in chat":"Copia il percorso per incollarlo in chat (oppure trascina la riga nella chat dal pannello laterale)"}async function vm(e){if(e.length){if(y.canUpdateContext)try{await x0(e);return}catch{}await ew(e.map(t=>t.path))}}function Yz(e){let t=Ct(e.path);y.selected.has(t)?y.selected.delete(t):y.selected.set(t,e),rr(),y_()}function _m(){let e=document.getElementById("exp-search");e&&e.value!==y.query&&(e.value=y.query),S_()}function S_(){let e=document.getElementById("btn-search-clear");e&&(e.style.display=y.query?"inline-flex":"none")}function bm(){let e=document.getElementById("exp-copy-fallback");if(!e)return;if(!y.copyFallbackText){e.innerHTML="",e.style.display="none";return}e.style.display="flex",e.innerHTML=`
     <span class="exp-copy-hint">Premi <strong>Ctrl+C</strong> per copiare e <strong>Ctrl+V</strong> in chat:</span>
