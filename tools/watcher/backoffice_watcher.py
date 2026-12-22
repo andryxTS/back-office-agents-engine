@@ -6037,10 +6037,50 @@ def cmd_run(
                 subj_short = str(sig.get("subject") or ev.get("title") or "Richiesta").strip()[:42]
                 if not conv_title:
                     conv_title = f"Attività #{ev_id_num} · {subj_short}"
+                pro_live = live.get("proactive") if isinstance(live.get("proactive"), dict) else {}
+                sig_meta = sig.get("metadata") if isinstance(sig.get("metadata"), dict) else {}
+                p_task_id = str(
+                    pro_live.get("task_id")
+                    or sig_meta.get("task_id")
+                    or sig_meta.get("item_id")
+                    or payload.get("task_id")
+                    or ""
+                ).strip()
+                p_trigger_at = str(
+                    pro_live.get("trigger_at")
+                    or sig_meta.get("trigger_at")
+                    or sig_meta.get("start_at")
+                    or ""
+                ).strip()
+                p_action_mode = str(
+                    pro_live.get("action_mode")
+                    or sig_meta.get("action_mode")
+                    or ""
+                ).strip()
+                p_recurrence = str(sig_meta.get("recurrence") or "").strip()
+                p_notes = str(sig_meta.get("notes") or "").strip()
+                p_entity = str(sig_meta.get("entity") or "").strip()
                 ctx_lines.extend([
                     f"Contesto attività #{ev_id_num}:",
                     f"- Titolo: {sig.get('subject') or ev.get('title') or ''}",
                 ])
+                if p_task_id:
+                    ctx_lines.append(f"- Task ID (todo_manager): {p_task_id}")
+                if p_trigger_at:
+                    ctx_lines.append(f"- Orario pianificato: {p_trigger_at}")
+                if p_action_mode:
+                    ctx_lines.append(f"- Modalità: {p_action_mode}")
+                if p_recurrence:
+                    ctx_lines.append(f"- Ricorrenza: {p_recurrence}")
+                if p_entity:
+                    ctx_lines.append(f"- Entità: {p_entity}")
+                if p_notes:
+                    ctx_lines.append(f"- Note: {p_notes[:1200]}")
+                if p_task_id:
+                    ctx_lines.append(
+                        "- Gestione promemoria/incarichi: per posticipare, ripetere, aggiornare o chiudere "
+                        "usa tools/todo_manager.py (snooze/update/add/done) indicando questo task_id."
+                    )
                 deliv_obj = payload.get("deliverable") if isinstance(payload.get("deliverable"), dict) else None
                 if deliv_obj:
                     d_sum = str(deliv_obj.get("summary") or "").strip()
@@ -6132,7 +6172,13 @@ def cmd_run(
 
         if mode_clean == "instruction" and user_instruction:
             ctx_lines.append("")
-            ctx_lines.append(f"Richiesta dell'utente:\n{user_instruction}")
+            ctx_lines.append(
+                "COMANDO RAPIDO DALL'UTENTE (esecuzione diretta in background dal Centro Back-Office):\n"
+                f"{user_instruction}\n\n"
+                "Istruzioni: esegui subito questa richiesta in autonomia usando il contesto sopra. "
+                "Rispetta sempre Safe Drafts (non inviare email/messaggi esterni senza istruzione esplicita) "
+                "e non aprire finestre pop-up."
+            )
         else:
             ctx_lines.append("")
             ctx_lines.append(
@@ -6145,11 +6191,16 @@ def cmd_run(
 
         cfg_open = load_watcher_rules(get_rules_path(user_root))
         w_cfg = cfg_open.get("wakeup") or {}
-        target_pid, target_pname = wakeup_adapter.resolve_primary_backoffice_project(
-            user_root=user_root,
-            engine_root=ENGINE_ROOT,
-            preferred_project=str(w_cfg.get("project") or ""),
-        )
+        target_pid = ""
+        target_pname = ""
+        if mode_clean == "instruction" and not focus:
+            target_pid, target_pname = wakeup_adapter.resolve_watcher_notification_project()
+        if not target_pid:
+            target_pid, target_pname = wakeup_adapter.resolve_primary_backoffice_project(
+                user_root=user_root,
+                engine_root=ENGINE_ROOT,
+                preferred_project=str(w_cfg.get("project") or ""),
+            )
 
         if dry_run:
             return {
@@ -6241,7 +6292,11 @@ def cmd_run(
             "backend": backend,
             "focused": focused,
             "message": (
-                f'Chat pronta in Antigravity: "{conv_title}"'
+                (
+                    f'Comando inviato all\'agente ("{conv_title}")'
+                    if (mode_clean == "instruction" and not focus)
+                    else f'Chat pronta in Antigravity: "{conv_title}"'
+                )
                 if ok_flag
                 else (res.get("error") or "Impossibile aprire la chat in Antigravity.")
             ),

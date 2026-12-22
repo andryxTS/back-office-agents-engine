@@ -436,6 +436,17 @@ def _find_watcher_project_meta(projects_dir: Optional[Path] = None) -> Tuple[str
     return str(details.get("project_id") or ""), str(details.get("project_name") or WATCHER_PROJECT_DISPLAY_NAME)
 
 
+def resolve_watcher_notification_project(projects_dir: Optional[Path] = None) -> Tuple[str, str]:
+    """Risolve (project_id, project_name) del progetto dedicato 'Centro Notifiche Back-Office'."""
+    pid, pname = _find_watcher_project_meta(projects_dir=projects_dir)
+    if not pid:
+        env_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+        if env_pid:
+            pid = env_pid
+            pname = _read_project_name_by_id(env_pid, projects_dir=projects_dir) or pname
+    return str(pid or "").strip(), str(pname or WATCHER_PROJECT_DISPLAY_NAME).strip()
+
+
 def _path_to_antigravity_folder_uri(folder: Path) -> str:
     """Converte un Path nel formato URI usato da Antigravity 2.0 (es. file:///c%3A/Users/...)."""
     resolved = str(Path(folder).expanduser().resolve())

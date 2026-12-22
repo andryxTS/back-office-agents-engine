@@ -230,10 +230,12 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     max-width: 1160px;
     margin: 12px auto;
     padding: 0 18px 44px;
+    overflow-x: clip;
   }
   .single-wrap {
     max-width: 840px;
     margin: 0 auto;
+    min-width: 0;
   }
   .single-nav {
     display: flex;
@@ -244,12 +246,15 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   }
   .layout-split {
     display: grid;
-    grid-template-columns: 310px 1fr;
-    gap: 18px;
+    grid-template-columns: minmax(220px, 290px) minmax(0, 1fr);
+    gap: 16px;
     align-items: start;
   }
-  @media (max-width: 860px) {
-    .layout-split { grid-template-columns: 1fr; }
+  .layout-split > * {
+    min-width: 0;
+  }
+  @media (max-width: 900px) {
+    .layout-split { grid-template-columns: minmax(0, 1fr); }
   }
   .list-panel {
     background: var(--surface);
@@ -339,13 +344,17 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     display: flex;
     flex-direction: column;
     gap: 10px;
+    min-width: 0;
+    max-width: 100%;
   }
-  .ios-card {
+  .ios-card, .detail-card {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 16px;
     padding: 14px 18px;
     box-shadow: var(--shadow);
+    min-width: 0;
+    max-width: 100%;
   }
   .card-eyebrow {
     font-size: 0.72rem;
@@ -401,12 +410,16 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     font-size: 1.02rem;
     font-weight: 700;
     letter-spacing: -0.01em;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .mail-body {
     font-size: 0.89rem;
     line-height: 1.46;
     color: var(--text-soft);
     white-space: pre-line;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .mail-body.rich-email {
     white-space: normal;
@@ -449,6 +462,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     font-size: 0.93rem;
     color: var(--text);
     white-space: pre-line;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .att-row {
     display: flex;
@@ -608,6 +623,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     display: flex;
     flex-direction: column;
     gap: 20px;
+    min-width: 0;
+    max-width: 100%;
   }
   .scad-header-card {
     padding: 18px 22px;
@@ -655,6 +672,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     display: flex;
     flex-direction: column;
     gap: 14px;
+    min-width: 0;
+    max-width: 100%;
   }
   .scad-anomaly-card.sev-critical,
   .scad-anomaly-card.sev-high { border-left-color: var(--err-fg); }
@@ -712,6 +731,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     font-size: 0.9rem;
     color: var(--text-soft);
     line-height: 1.55;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .scad-block {
     display: flex;
@@ -762,6 +783,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     font-size: 0.88rem;
     color: var(--text-soft);
     line-height: 1.5;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .scad-preset-row {
     display: flex;
@@ -815,7 +838,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     border: 1px solid var(--border);
   }
   .chip-btn:hover { background: var(--accent-soft); color: var(--accent); }
-  .md-box { font-size: 0.88rem; color: var(--text-soft); }
+  .md-box { font-size: 0.88rem; color: var(--text-soft); overflow-wrap: anywhere; word-break: break-word; }
   .md-box h4 { margin: 8px 0 4px; font-size: 0.92rem; color: var(--text); }
   .md-box p { margin: 5px 0; }
   .md-box ul { margin: 5px 0 6px 18px; padding: 0; }
@@ -1357,6 +1380,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
   }
   .mem-card-top {
     display: flex;
@@ -1376,6 +1401,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     color: var(--text-soft);
     line-height: 1.48;
     white-space: pre-line;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .mem-meta-row {
     display: flex;
@@ -1500,6 +1527,169 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .btn-soft-accent:hover {
     background: rgba(0, 113, 227, 0.18);
     border-color: rgba(0, 113, 227, 0.36);
+  }
+  .btn-quick-cmd {
+    position: relative;
+    background: var(--surface-soft);
+    color: var(--accent);
+    border: 1px solid rgba(0, 113, 227, 0.22);
+    border-radius: 980px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  .btn-quick-cmd:hover:not(:disabled) {
+    background: var(--accent-soft);
+    border-color: rgba(0, 113, 227, 0.38);
+  }
+  .btn-quick-cmd.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .qcmd-draft-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  @keyframes qcmdSlideIn {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .quick-cmd-drawer {
+    margin-top: 10px;
+    padding: 9px 10px 8px;
+    border-radius: 13px;
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    animation: qcmdSlideIn 0.15s ease-out;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .quick-cmd-bar {
+    display: flex;
+    align-items: flex-end;
+    gap: 7px;
+  }
+  .quick-cmd-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 36px;
+    max-height: 96px;
+    resize: none;
+    overflow-y: auto;
+    padding: 8px 12px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.85rem;
+    line-height: 1.38;
+  }
+  .quick-cmd-input:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+    border-color: var(--accent);
+  }
+  .quick-cmd-send {
+    flex-shrink: 0;
+    height: 36px;
+    padding: 0 13px;
+  }
+  .quick-cmd-close {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    font-size: 1.15rem;
+    line-height: 1;
+    flex-shrink: 0;
+    align-self: center;
+  }
+  .quick-cmd-close:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .quick-cmd-hint {
+    margin-top: 5px;
+    padding: 0 2px;
+    font-size: 0.73rem;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .quick-cmd-err {
+    color: var(--err-fg);
+    font-weight: 600;
+  }
+  .quick-cmd-receipt {
+    margin-top: 9px;
+    padding: 7px 11px;
+    border-radius: 11px;
+    background: var(--ok-bg);
+    color: var(--ok-fg);
+    font-size: 0.8rem;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    animation: qcmdSlideIn 0.15s ease-out;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .quick-cmd-receipt-text {
+    flex: 1 1 140px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .quick-cmd-receipt-link {
+    background: transparent;
+    border: none;
+    padding: 2px 6px;
+    border-radius: 8px;
+    color: inherit;
+    font-size: 0.77rem;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .quick-cmd-receipt-link:hover {
+    background: rgba(0, 0, 0, 0.06);
+  }
+  .quick-cmd-receipt-dismiss {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    opacity: 0.75;
+  }
+  .quick-cmd-receipt-dismiss:hover {
+    opacity: 1;
+    background: rgba(0, 0, 0, 0.08);
   }
   .mem-file-link {
     display: inline-flex;
@@ -1646,6 +1836,28 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       color: #7cc0ff;
       border-color: rgba(64, 156, 255, 0.32);
     }
+    :root:not([data-theme="light"]) .btn-quick-cmd {
+      background: rgba(255, 255, 255, 0.06);
+      color: #7cc0ff;
+      border-color: rgba(64, 156, 255, 0.28);
+    }
+    :root:not([data-theme="light"]) .btn-quick-cmd.active,
+    :root:not([data-theme="light"]) .btn-quick-cmd:hover:not(:disabled) {
+      background: rgba(64, 156, 255, 0.18);
+      border-color: rgba(64, 156, 255, 0.52);
+    }
+    :root:not([data-theme="light"]) .quick-cmd-drawer {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+    :root:not([data-theme="light"]) .quick-cmd-input {
+      background: rgba(0, 0, 0, 0.32);
+      border-color: rgba(255, 255, 255, 0.16);
+    }
+    :root:not([data-theme="light"]) .quick-cmd-receipt-link:hover,
+    :root:not([data-theme="light"]) .quick-cmd-receipt-dismiss:hover {
+      background: rgba(255, 255, 255, 0.10);
+    }
     :root:not([data-theme="light"]) .mem-file-link {
       background: rgba(64, 156, 255, 0.14);
       color: #7cc0ff;
@@ -1678,6 +1890,28 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     background: rgba(64, 156, 255, 0.16);
     color: #7cc0ff;
     border-color: rgba(64, 156, 255, 0.32);
+  }
+  :root[data-theme="dark"] .btn-quick-cmd {
+    background: rgba(255, 255, 255, 0.06);
+    color: #7cc0ff;
+    border-color: rgba(64, 156, 255, 0.28);
+  }
+  :root[data-theme="dark"] .btn-quick-cmd.active,
+  :root[data-theme="dark"] .btn-quick-cmd:hover:not(:disabled) {
+    background: rgba(64, 156, 255, 0.18);
+    border-color: rgba(64, 156, 255, 0.52);
+  }
+  :root[data-theme="dark"] .quick-cmd-drawer {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  :root[data-theme="dark"] .quick-cmd-input {
+    background: rgba(0, 0, 0, 0.32);
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+  :root[data-theme="dark"] .quick-cmd-receipt-link:hover,
+  :root[data-theme="dark"] .quick-cmd-receipt-dismiss:hover {
+    background: rgba(255, 255, 255, 0.10);
   }
   :root[data-theme="dark"] .mem-file-link {
     background: rgba(64, 156, 255, 0.14);
@@ -1718,6 +1952,19 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       flex: 1 1 50%;
       justify-content: center;
       padding: 6px 10px;
+    }
+    .quick-cmd-bar {
+      flex-wrap: wrap;
+    }
+    .quick-cmd-input {
+      flex: 1 1 100%;
+    }
+    .quick-cmd-send {
+      flex: 1 1 auto;
+    }
+    .quick-cmd-receipt-text {
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
   }
 </style>
@@ -1885,6 +2132,12 @@ const scadSummaryFeedback = {};
 const emailAgyInputs = {};
 const mlDraftDecisions = {};
 const mlDraftCleanup = {};
+let activeQuickCmdKey = null;
+let quickCmdSendingKey = null;
+const quickCmdDrafts = {};
+const quickCmdErrors = {};
+const quickCmdReceipts = {};
+let quickCmdTargets = {};
 let agGuideCountdownTimer = null;
 function getPreferredChatModel() {
   const fromState = lastState && lastState.interactive_model;
@@ -1951,6 +2204,7 @@ function svgIcon(name) {
     ban: '<circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>',
     edit: '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>',
     sparkles: '<path d="m12 3-1.9 5.8L4.3 10.7l5.8 1.9L12 18.4l1.9-5.8 5.8-1.9-5.8-1.9Z"/>',
+    zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
     table: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/>',
     split: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/>',
     shield_check: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>',
@@ -1988,6 +2242,242 @@ function showMsg(txt) {
   el.style.display = 'block';
   clearTimeout(showMsg._t);
   showMsg._t = setTimeout(() => { el.style.display = 'none'; }, 3000);
+}
+
+function qcmdDomId(key) {
+  return 'qcmd-input-' + String(key || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function registerQuickCmdTarget(key, meta) {
+  quickCmdTargets[key] = Object.assign({ view: 'requests', placeholder: "Scrivi un comando breve per l'agente..." }, meta || {});
+  return key;
+}
+
+function renderQuickCmdButton(key, opts) {
+  const o = opts || {};
+  const isOpen = activeQuickCmdKey === key;
+  const hasDraft = Boolean(String(quickCmdDrafts[key] || '').trim());
+  const safeKey = esc(String(key).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+  const titleAttr = o.title || 'Lascia un comando veloce all’agente in background senza aprire la chat';
+  const labelTxt = o.label || 'Comando rapido';
+  return `<button type="button" class="btn-quick-cmd btn-sm${isOpen ? ' active' : ''}" onclick="toggleQuickCmd('${safeKey}')" aria-expanded="${isOpen ? 'true' : 'false'}" title="${esc(titleAttr)}">${svgIcon('zap')}<span>${esc(labelTxt)}</span>${hasDraft && !isOpen ? '<span class="qcmd-draft-dot" title="Bozza non ancora inviata"></span>' : ''}</button>`;
+}
+
+function renderQuickCmdSlot(key) {
+  const target = quickCmdTargets[key] || {};
+  const isOpen = activeQuickCmdKey === key;
+  const isSending = quickCmdSendingKey === key;
+  const draftVal = String(quickCmdDrafts[key] || '');
+  const errTxt = String(quickCmdErrors[key] || '');
+  const receipt = quickCmdReceipts[key] || null;
+  const domId = qcmdDomId(key);
+  const safeKey = esc(String(key).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+
+  let drawerHtml = '';
+  if (isOpen) {
+    const placeholder = target.placeholder || "Scrivi un comando breve per l'agente...";
+    drawerHtml = `
+      <div class="quick-cmd-drawer" role="region" aria-label="Comando rapido all'agente">
+        <div class="quick-cmd-bar">
+          <textarea id="${domId}" class="quick-cmd-input" rows="1" placeholder="${esc(placeholder)}" ${isSending ? 'disabled' : ''} oninput="onQuickCmdInput('${safeKey}', this)" onkeydown="onQuickCmdKeydown(event, '${safeKey}')">${esc(draftVal)}</textarea>
+          <button type="button" class="btn-primary btn-sm quick-cmd-send" onclick="submitQuickCmd('${safeKey}')" ${isSending ? 'disabled' : ''}>${isSending ? '<span class="btn-spinner"></span><span>Invio...</span>' : `${svgIcon('send')}<span>Invia all'agente</span>`}</button>
+          <button type="button" class="quick-cmd-close" onclick="closeQuickCmd('${safeKey}')" title="Chiudi (Esc)" aria-label="Chiudi comando rapido" ${isSending ? 'disabled' : ''}>&times;</button>
+        </div>
+        <div class="quick-cmd-hint">
+          <span>${errTxt ? `<span class="quick-cmd-err">${esc(errTxt)}</span>` : "Invio esegue in background senza cambiare finestra · Shift+Invio va a capo · Esc chiude"}</span>
+        </div>
+      </div>`;
+  }
+
+  let receiptHtml = '';
+  if (receipt && !isOpen) {
+    const cmdPreview = String(receipt.text || '').replace(/\s+/g, ' ').trim();
+    const shortCmd = cmdPreview.length > 72 ? cmdPreview.slice(0, 69) + '…' : cmdPreview;
+    receiptHtml = `
+      <div class="quick-cmd-receipt" role="status" aria-live="polite">
+        <span class="quick-cmd-receipt-text" title="${esc(cmdPreview)}">✓ Inviato all'agente: &ldquo;${esc(shortCmd)}&rdquo; · In esecuzione in background</span>
+        <button type="button" class="quick-cmd-receipt-link" onclick="launchAntigravityFromReceipt()" title="Apri Antigravity se vuoi seguire l'esecuzione">Apri Antigravity ↗</button>
+        <button type="button" class="quick-cmd-receipt-dismiss" onclick="dismissQuickCmdReceipt('${safeKey}')" aria-label="Nascondi conferma" title="Nascondi">&times;</button>
+      </div>`;
+  }
+
+  return drawerHtml + receiptHtml;
+}
+
+function autoResizeQuickCmdInput(el) {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = Math.min(Math.max(el.scrollHeight, 36), 96) + 'px';
+}
+
+function rerenderQuickCmdView(view) {
+  const v = view || 'requests';
+  if (v === 'scheduled') {
+    renderScheduledView();
+    return;
+  }
+  if (v === 'memory') {
+    renderMemoryView();
+    return;
+  }
+  lastFingerprint = '';
+  if (lastState) render(lastState);
+}
+
+function toggleQuickCmd(key) {
+  const target = quickCmdTargets[key] || { view: 'requests' };
+  if (activeQuickCmdKey === key) {
+    activeQuickCmdKey = null;
+    delete quickCmdErrors[key];
+    rerenderQuickCmdView(target.view);
+    return;
+  }
+  activeQuickCmdKey = key;
+  delete quickCmdErrors[key];
+  rerenderQuickCmdView(target.view);
+  setTimeout(() => {
+    const inp = document.getElementById(qcmdDomId(key));
+    if (inp) {
+      inp.focus({ preventScroll: true });
+      autoResizeQuickCmdInput(inp);
+      try {
+        const len = inp.value.length;
+        inp.setSelectionRange(len, len);
+      } catch (e) {}
+      if (typeof inp.scrollIntoView === 'function') {
+        inp.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    }
+  }, 10);
+}
+
+function closeQuickCmd(key) {
+  if (quickCmdSendingKey === key) return;
+  const target = quickCmdTargets[key] || { view: 'requests' };
+  if (activeQuickCmdKey === key) {
+    activeQuickCmdKey = null;
+    delete quickCmdErrors[key];
+    rerenderQuickCmdView(target.view);
+  }
+}
+
+function onQuickCmdInput(key, el) {
+  if (!el) return;
+  quickCmdDrafts[key] = el.value;
+  if (quickCmdErrors[key]) {
+    delete quickCmdErrors[key];
+    const hint = el.closest('.quick-cmd-drawer') && el.closest('.quick-cmd-drawer').querySelector('.quick-cmd-hint span');
+    if (hint) hint.textContent = "Invio esegue in background senza cambiare finestra · Shift+Invio va a capo · Esc chiude";
+  }
+  autoResizeQuickCmdInput(el);
+}
+
+function onQuickCmdKeydown(evt, key) {
+  if (evt.key === 'Escape') {
+    evt.preventDefault();
+    closeQuickCmd(key);
+    return;
+  }
+  if (evt.key === 'Enter' && !evt.shiftKey && !evt.isComposing) {
+    evt.preventDefault();
+    submitQuickCmd(key);
+  }
+}
+
+function dismissQuickCmdReceipt(key) {
+  const target = quickCmdTargets[key] || { view: 'requests' };
+  delete quickCmdReceipts[key];
+  rerenderQuickCmdView(target.view);
+}
+
+async function launchAntigravityFromReceipt() {
+  const res = await postJson('api/launch-antigravity', {});
+  if (res && res.ok) {
+    showMsg('Antigravity in primo piano.');
+  } else {
+    showMsg((res && (res.message || res.error)) || 'Impossibile aprire Antigravity.');
+  }
+}
+
+async function submitQuickCmd(key) {
+  if (quickCmdSendingKey) return;
+  const target = quickCmdTargets[key];
+  if (!target) return;
+  const inp = document.getElementById(qcmdDomId(key));
+  const rawTxt = inp ? inp.value : (quickCmdDrafts[key] || '');
+  const txt = String(rawTxt || '').trim();
+  if (!txt) {
+    quickCmdErrors[key] = 'Scrivi un comando prima di inviare.';
+    rerenderQuickCmdView(target.view);
+    const el = document.getElementById(qcmdDomId(key));
+    if (el) el.focus();
+    return;
+  }
+  quickCmdDrafts[key] = rawTxt;
+  delete quickCmdErrors[key];
+  quickCmdSendingKey = key;
+  rerenderQuickCmdView(target.view);
+
+  let endpoint = 'api/open-in-antigravity';
+  let payload = {
+    id: Number(target.evId),
+    mode: 'instruction',
+    prompt: txt,
+    focus: false,
+    model: getPreferredChatModel()
+  };
+  if (target.kind === 'scad_anomaly') {
+    payload.anomaly_idx = Number(target.anomalyIdx);
+  } else if (target.kind === 'scheduled') {
+    endpoint = 'api/scheduled/command';
+    payload = {
+      id: String(target.schedId || ''),
+      mode: 'instruction',
+      prompt: txt,
+      model: getPreferredChatModel()
+    };
+  } else if (target.kind === 'memory') {
+    const memPayload = memoryResumePayloads[target.memKey] || {};
+    endpoint = 'api/memory/resume-chat';
+    payload = Object.assign({}, memPayload, {
+      mode: 'instruction',
+      prompt: txt,
+      focus: false,
+      model: getPreferredChatModel()
+    });
+  }
+
+  let res = null;
+  try {
+    res = await postJson(endpoint, payload);
+  } catch (e) {
+    res = { ok: false, error: 'Errore di rete durante l\'invio.' };
+  }
+  quickCmdSendingKey = null;
+
+  if (res && res.ok) {
+    delete quickCmdDrafts[key];
+    delete quickCmdErrors[key];
+    if (activeQuickCmdKey === key) activeQuickCmdKey = null;
+    quickCmdReceipts[key] = { text: txt, title: res.title || '', ts: Date.now() };
+    showMsg("Comando inviato all'agente in background.");
+    rerenderQuickCmdView(target.view);
+    if (target.view === 'requests') {
+      fetchState().catch(() => {});
+    }
+  } else {
+    quickCmdErrors[key] = (res && (res.message || res.error)) || "Impossibile inviare il comando all'agente.";
+    activeQuickCmdKey = key;
+    showMsg(quickCmdErrors[key]);
+    rerenderQuickCmdView(target.view);
+    setTimeout(() => {
+      const el = document.getElementById(qcmdDomId(key));
+      if (el) {
+        el.focus({ preventScroll: true });
+        autoResizeQuickCmdInput(el);
+      }
+    }, 10);
+  }
 }
 
 async function withButtonBusy(btn, loadingLabel, fn) {
@@ -2576,6 +3066,13 @@ function renderScadenziarioDetail(ev, baseArchiveUrl) {
           return `<button type="button" class="btn-secondary btn-sm" onclick="triggerScadPreset(${evId}, ${idx}, ${pIdx})">${svgIcon('sparkles')}${esc(act.label || "Chiedi all'agente di procedere")}</button>`;
         }).join('');
 
+        const aQKey = registerQuickCmdTarget(`scad:${evId}:${idx}`, {
+          kind: 'scad_anomaly',
+          view: 'requests',
+          evId,
+          anomalyIdx: idx,
+          placeholder: 'Es. Prepara un sollecito cortese in bozza per questa fattura...'
+        });
         const openAgyBtnCls = anomDraft ? 'btn-secondary btn-sm' : 'btn-primary btn-sm';
         const actionsBlockHtml = `
           <div class="scad-block">
@@ -2583,8 +3080,11 @@ function renderScadenziarioDetail(ev, baseArchiveUrl) {
             <div class="scad-preset-row">
               ${anomDraft ? `<a class="btn-doc btn-primary btn-sm" href="${esc(anomDraft.url_3016)}" target="_blank" rel="noopener">${svgIcon('edit')}${esc(anomDraft.label || 'Apri bozza email/PEC pronta')}</a>` : ''}
               <button type="button" class="${openAgyBtnCls}" onclick="openAnomalyInAntigravity(${evId}, ${idx}, 'standby')" title="Apre una nuova chat in Antigravity con tutto il contesto di questo caso">${svgIcon('external')}Apri in Antigravity</button>
+              ${renderQuickCmdButton(aQKey)}
               ${presetBtnsHtml}
             </div>
+            ${renderQuickCmdSlot(aQKey)}
+            ${fb ? `<div class="scad-feedback ${fb.ok ? 'ok' : 'err'}" style="margin-top:4px;">${esc(fb.text)}</div>` : ''}
           </div>`;
 
         return `
@@ -2604,13 +3104,6 @@ function renderScadenziarioDetail(ev, baseArchiveUrl) {
             ${srcLinksHtml}
             ${adviceHtml}
             ${actionsBlockHtml}
-            <div class="scad-custom-msg">
-              <div class="correction-row">
-                <input id="scad-anom-input-${evId}-${idx}" type="text" placeholder="Scrivi un'istruzione personalizzata all'agente per questo caso..." value="${esc(inputVal)}" oninput="scadAnomalyInputs['${inputKey}']=this.value" onkeydown="if(event.key==='Enter'){event.preventDefault();sendScadAnomalyInstruction(${evId}, ${idx});}" />
-                <button type="button" class="btn-secondary btn-sm" onclick="sendScadAnomalyInstruction(${evId}, ${idx})">Invia</button>
-              </div>
-              ${fb ? `<div class="scad-feedback ${fb.ok ? 'ok' : 'err'}">${esc(fb.text)}</div>` : ''}
-            </div>
           </article>
         `;
       }).join('')}</div>`
@@ -2680,8 +3173,18 @@ function renderScadenziarioDetail(ev, baseArchiveUrl) {
         <div class="scad-docs-row">
           ${generalLinks.join('')}
           <button type="button" class="btn-primary btn-sm" onclick="openScadSummaryInAntigravity(${evId})">${svgIcon('external')}Apri riepilogo in Antigravity</button>
+          ${(() => {
+            const sumQKey = registerQuickCmdTarget(`ev:${evId}`, {
+              kind: 'event',
+              view: 'requests',
+              evId,
+              placeholder: 'Es. Riassumi le priorità di oggi o prepara un piano pagamenti...'
+            });
+            return renderQuickCmdButton(sumQKey);
+          })()}
           <button type="button" class="btn-ghost btn-sm" onclick="wakeupEvent(${evId})">${svgIcon('sparkles')}Chiedi riepilogo generale all'assistente</button>
         </div>
+        ${renderQuickCmdSlot(`ev:${evId}`)}
         ${scadSummaryFeedback[evId] ? `<div class="scad-feedback ${scadSummaryFeedback[evId].ok ? 'ok' : 'err'}" style="margin-top:10px;">${esc(scadSummaryFeedback[evId].text)}</div>` : ''}
         ${followupHtml}
       </section>
@@ -2878,6 +3381,15 @@ function renderProactiveDetail(ev, baseArchiveUrl) {
     <button type="button" class="btn-secondary btn-sm" onclick="runDeterministicAction(${evId}, 'snooze', { preset: 'tomorrow_morning' }, this)">Domani mattina</button>
   ` : '';
 
+  const proQKey = registerQuickCmdTarget(`ev:${evId}`, {
+    kind: 'event',
+    view: 'requests',
+    evId,
+    placeholder: hasTaskId
+      ? 'Es. Rimanda questo promemoria a domani, oppure ripetilo ogni lunedì...'
+      : 'Es. Prepara una risposta, oppure crea un promemoria per domani...'
+  });
+
   return `
     <div class="stack">
       <div class="ios-card">
@@ -2897,8 +3409,10 @@ function renderProactiveDetail(ev, baseArchiveUrl) {
           ${retryBtnHtml}
           ${taskButtonsHtml}
           <button type="button" class="btn-soft-accent btn-sm" onclick="openProactiveInChat(${evId}, this)">${svgIcon('sparkles')}Apri in chat</button>
+          ${renderQuickCmdButton(proQKey)}
           ${!isDismissed ? `<button type="button" class="btn-ghost btn-sm" onclick="runDeterministicAction(${evId}, 'dismiss', null, this)">Archivia</button>` : ''}
         </div>
+        ${renderQuickCmdSlot(proQKey)}
       </div>
       ${draftHtml}
     </div>
@@ -2915,7 +3429,7 @@ async function confirmProactiveSendEmail(evId, toAddr, subj) {
 async function openProactiveInChat(evId, btn) {
   await withButtonBusy(btn, 'Apertura...', async () => {
     showMsg('Apertura conversazione in corso...');
-    const res = await postJson('api/open-in-antigravity', { id: Number(evId), mode: 'standby', focus: true });
+    const res = await postJson('api/open-in-antigravity', { id: Number(evId), mode: 'standby', focus: true, model: getPreferredChatModel() });
     showMsg((res && (res.message || res.error)) || 'Conversazione pronta.');
   });
 }
@@ -3360,6 +3874,12 @@ function renderAutoOptimizerDetail(ev, baseArchiveUrl) {
     `;
   }
 
+  const optQKey = registerQuickCmdTarget(`ev:${evId}`, {
+    kind: 'event',
+    view: 'requests',
+    evId,
+    placeholder: "Es. Verifica l'impatto sui test o applica solo una parte..."
+  });
   let actionsSectionHtml = '';
   if (canApprove && !isLocked) {
     actionsSectionHtml = `
@@ -3370,14 +3890,18 @@ function renderAutoOptimizerDetail(ev, baseArchiveUrl) {
         <button type="button" class="btn-primary" onclick="submitOptimizerDecision(${evId}, 'approve', this)">${svgIcon('check')}${isError ? 'Riprova applicazione' : 'Approva e applica'}</button>
         <button type="button" class="btn-danger-soft" onclick="submitOptimizerDecision(${evId}, 'reject', this)">${svgIcon('trash')}Scarta proposta</button>
         <button type="button" class="btn-ghost btn-sm" onclick="openOptimizerInChat(${evId}, this)">${svgIcon('sparkles')}Discuti in chat</button>
+        ${renderQuickCmdButton(optQKey)}
       </div>
+      ${renderQuickCmdSlot(optQKey)}
     `;
   } else {
     actionsSectionHtml = `
       <div class="actions-row" style="margin-top:0;padding-top:0;border-top:none;">
         <button type="button" class="btn-ghost btn-sm" onclick="openOptimizerInChat(${evId}, this)">${svgIcon('sparkles')}Apri in chat</button>
+        ${renderQuickCmdButton(optQKey)}
         ${!isDismissed ? `<button type="button" class="btn-ghost btn-sm" onclick="dismissEvent(${evId})">Archivia</button>` : ''}
       </div>
+      ${renderQuickCmdSlot(optQKey)}
     `;
   }
 
@@ -3486,20 +4010,22 @@ function renderDetail(ev, baseArchiveUrl) {
          <div id="email-att-preview-${evId}" style="display:none;margin-top:6px;"></div>
        </div>`
     : '';
-  const emailAgyVal = emailAgyInputs[evId] || '';
-  const emailQuickBarHtml = (openEmailHref || hasImapUid)
-    ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
-         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-           <button type="button" class="btn-secondary btn-sm" onclick="openEmailNative(${evId})" title="Apre questa email nel tuo programma di posta predefinito">${svgIcon('external')}Apri nel programma di posta</button>
-           ${openEmailHref ? `<a class="btn-doc btn-ghost btn-sm" href="${esc(openEmailHref)}" target="_blank" rel="noopener" title="Visualizza email nel browser">${svgIcon('doc')}Anteprima browser</a>` : ''}
-           <button type="button" class="btn-soft-accent btn-sm" onclick="openEmailInAntigravity(${evId})" title="Apre una nuova chat dedicata a questa email in Antigravity">${svgIcon('sparkles')}Apri in Antigravity</button>
-         </div>
-         <div class="correction-row">
-           <input id="email-agy-input-${evId}" type="text" placeholder="Scrivi un'istruzione per aprire una nuova chat su questa email..." value="${esc(emailAgyVal)}" oninput="emailAgyInputs[${evId}]=this.value" onkeydown="if(event.key==='Enter'){event.preventDefault();sendEmailInstructionToAntigravity(${evId});}" />
-           <button type="button" class="btn-primary btn-sm" onclick="sendEmailInstructionToAntigravity(${evId})">${svgIcon('send')}Invia in nuova chat</button>
-         </div>
-       </div>`
-    : '';
+  const emailQKey = registerQuickCmdTarget(`ev:${evId}`, {
+    kind: 'event',
+    view: 'requests',
+    evId,
+    placeholder: 'Es. Rispondi che confermiamo, oppure imposta un promemoria per domani...'
+  });
+  const emailQuickBarHtml = `
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        ${(openEmailHref || hasImapUid) ? `<button type="button" class="btn-secondary btn-sm" onclick="openEmailNative(${evId})" title="Apre questa email nel tuo programma di posta predefinito">${svgIcon('external')}Apri nel programma di posta</button>` : ''}
+        ${openEmailHref ? `<a class="btn-doc btn-ghost btn-sm" href="${esc(openEmailHref)}" target="_blank" rel="noopener" title="Visualizza email nel browser">${svgIcon('doc')}Anteprima browser</a>` : ''}
+        <button type="button" class="btn-soft-accent btn-sm" onclick="openEmailInAntigravity(${evId})" title="Apre una nuova chat dedicata a questa email in Antigravity">${svgIcon('sparkles')}Apri in Antigravity</button>
+        ${renderQuickCmdButton(emailQKey, { title: 'Invia in nuova chat in background senza cambiare finestra' })}
+      </div>
+      ${renderQuickCmdSlot(emailQKey)}
+    </div>`;
 
   const st = humanStatus(ev);
   const live = ev.live || {};
@@ -3770,6 +4296,10 @@ function buildRenderFingerprint(data, visible, activeEv, singleMode) {
     .map(k => `${k}=${scadAnomalyFeedback[k].text}`)
     .join('|') : '';
   const scadSumFb = activeEv && scadSummaryFeedback[Number(activeEv.id)] ? scadSummaryFeedback[Number(activeEv.id)].text : '';
+  const qcmdRecSig = Object.keys(quickCmdReceipts)
+    .filter(k => !activeEv || k.includes(`:${activeEv.id}`) || k === `ev:${activeEv.id}`)
+    .map(k => `${k}=${quickCmdReceipts[k].ts}`)
+    .join('|');
   return JSON.stringify({
     f: currentFilter,
     fl: forceListView,
@@ -3779,6 +4309,10 @@ function buildRenderFingerprint(data, visible, activeEv, singleMode) {
     pm: pm ? pm.text : null,
     sfb: scadFb,
     ssfb: scadSumFb,
+    qck: activeQuickCmdKey,
+    qcs: quickCmdSendingKey,
+    qce: activeQuickCmdKey ? (quickCmdErrors[activeQuickCmdKey] || '') : '',
+    qcr: qcmdRecSig,
     evs: visible.map(e => ({
       id: e.id,
       st: e.status,
@@ -3959,6 +4493,9 @@ function render(data) {
       const restored = document.getElementById(activeId);
       if (restored) {
         restored.focus({ preventScroll: true });
+        if (restored.classList && restored.classList.contains('quick-cmd-input')) {
+          autoResizeQuickCmdInput(restored);
+        }
         if (selStart !== null && typeof restored.setSelectionRange === 'function') {
           try { restored.setSelectionRange(selStart, selEnd); } catch (e) {}
         }
@@ -4579,6 +5116,14 @@ async function switchMainView(viewName) {
   }
 }
 
+function isTypingInScheduledRoot() {
+  const active = document.activeElement;
+  const root = document.getElementById('scheduledRoot');
+  if (!active || !root || !root.contains(active)) return false;
+  const tag = (active.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 async function fetchScheduledState(forceRender) {
   try {
     const resp = await fetch(apiUrl('api/scheduled'), { cache: 'no-store' });
@@ -4586,7 +5131,7 @@ async function fetchScheduledState(forceRender) {
     if (data && data.ok) {
       scheduledState = data;
       updateScheduledNavBadge(data.count || 0);
-      if (activeMainView === 'scheduled' && forceRender) {
+      if (activeMainView === 'scheduled' && (forceRender || !isTypingInScheduledRoot())) {
         renderScheduledView();
       }
     }
@@ -4606,12 +5151,18 @@ function renderScheduledView() {
     return ta.localeCompare(tb);
   });
   const listHtml = items.length
-    ? items.map(it => {
+    ? items.map((it, idx) => {
         const isAction = String(it.action_mode || '').toLowerCase() === 'agent_task';
         const badgeTxt = isAction ? 'Azione assistente' : 'Promemoria';
         const badgeCls = isAction ? 'badge-unread' : 'badge-ok';
         const whenTxt = formatItalianDate(it.trigger_at || it.due) || it.trigger_at || it.due || 'Da pianificare';
         const files = (it.file_links || []).map(f => `<a class="att-pill" href="${esc(f.url)}" target="_blank" rel="noopener">${svgIcon('doc')}<span>${esc(f.label)}</span>${svgIcon('external')}</a>`).join('');
+        const sQKey = registerQuickCmdTarget(`sched:${String(it.id || idx)}`, {
+          kind: 'scheduled',
+          view: 'scheduled',
+          schedId: String(it.id || ''),
+          placeholder: 'Es. Rimandalo a domani alle 15, oppure cambialo in incarico AI...'
+        });
         return `
           <div class="ios-card">
             <div class="card-eyebrow">
@@ -4626,8 +5177,10 @@ function renderScheduledView() {
               <button type="button" class="btn-secondary btn-sm" onclick="runScheduledAction('${esc(it.id)}', 'snooze', { preset: '+1h' }, this)">Posticipa +1h</button>
               <button type="button" class="btn-secondary btn-sm" onclick="runScheduledAction('${esc(it.id)}', 'snooze', { preset: 'tomorrow_morning' }, this)">Domani mattina</button>
               <button type="button" class="btn-done btn-sm" onclick="runScheduledAction('${esc(it.id)}', 'done', null, this)">Fatto</button>
+              ${renderQuickCmdButton(sQKey)}
               <button type="button" class="btn-ghost btn-sm" onclick="runScheduledAction('${esc(it.id)}', 'cancel', null, this)">Annulla</button>
             </div>
+            ${renderQuickCmdSlot(sQKey)}
           </div>
         `;
       }).join('')
@@ -4920,6 +5473,12 @@ function renderMemoryView() {
           it.entity ? `<span class="mem-chip">${esc(it.entity)}</span>` : '',
           ...fileChips
         ].filter(Boolean).join('');
+        const mQKey = registerQuickCmdTarget(`mem:${rk}`, {
+          kind: 'memory',
+          view: 'memory',
+          memKey: rk,
+          placeholder: 'Es. Prepara un breve aggiornamento o crea un promemoria per domani...'
+        });
         return `
           <div class="mem-card ${cardExtraCls}">
             <div class="mem-card-top">
@@ -4930,8 +5489,10 @@ function renderMemoryView() {
             ${chips ? `<div class="mem-meta-row">${chips}</div>` : ''}
             <div class="mem-actions">
               <button type="button" class="btn-soft-accent btn-sm" onclick="resumeMemoryChat('${rk}')">${svgIcon('sparkles')}Riprendi in nuova chat</button>
+              ${renderQuickCmdButton(mQKey)}
               <button type="button" class="btn-ghost btn-sm" onclick="todoMemoryAction('${esc(it.id || '')}', 'done')">${svgIcon('check')}Segna completata</button>
             </div>
+            ${renderQuickCmdSlot(mQKey)}
           </div>
         `;
       }).join('');
@@ -5008,6 +5569,12 @@ function renderMemoryView() {
           const chips = (ep.file_links || []).slice(0, 3).map(fl =>
             `<a class="mem-file-link" href="${esc(fl.url)}" target="_blank" rel="noopener" title="Apri documento">${svgIcon('doc')}<span>${esc(fl.label)}</span>${svgIcon('external')}</a>`
           ).join('');
+          const mQKey = registerQuickCmdTarget(`mem:${rk}`, {
+            kind: 'memory',
+            view: 'memory',
+            memKey: rk,
+            placeholder: 'Es. Prepara un breve aggiornamento o crea un promemoria per domani...'
+          });
           return `
             <div class="mem-card ${isInterrupted ? 'mem-card-interrupted' : ''}">
               <div class="mem-card-top">
@@ -5018,7 +5585,9 @@ function renderMemoryView() {
               ${chips ? `<div class="mem-meta-row">${chips}</div>` : ''}
               <div class="mem-actions">
                 <button type="button" class="btn-soft-accent btn-sm" onclick="resumeMemoryChat('${rk}')">${svgIcon('sparkles')}Riprendi in nuova chat</button>
+                ${renderQuickCmdButton(mQKey)}
               </div>
+              ${renderQuickCmdSlot(mQKey)}
             </div>
           `;
         }).join('');
@@ -5041,6 +5610,12 @@ function renderMemoryView() {
             title: wLbl,
             summary: w.summary || ''
           });
+          const mQKey = registerQuickCmdTarget(`mem:${rk}`, {
+            kind: 'memory',
+            view: 'memory',
+            memKey: rk,
+            placeholder: 'Es. Riassumi i punti aperti di questa settimana...'
+          });
           return `
             <div class="mem-card">
               <div class="mem-card-top">
@@ -5050,7 +5625,9 @@ function renderMemoryView() {
               <div class="mem-card-body">${esc(w.summary || '')}</div>
               <div class="mem-actions">
                 <button type="button" class="btn-soft-accent btn-sm" onclick="resumeMemoryChat('${rk}')">${svgIcon('sparkles')}Riprendi in nuova chat</button>
+                ${renderQuickCmdButton(mQKey)}
               </div>
+              ${renderQuickCmdSlot(mQKey)}
             </div>
           `;
         }).join('')
@@ -5062,6 +5639,12 @@ function renderMemoryView() {
             title: `Lavori mese ${m.month || ''}`,
             summary: m.summary || ''
           });
+          const mQKey = registerQuickCmdTarget(`mem:${rk}`, {
+            kind: 'memory',
+            view: 'memory',
+            memKey: rk,
+            placeholder: 'Es. Confronta o riassumi i punti principali del mese...'
+          });
           return `
             <div class="mem-card">
               <div class="mem-card-top">
@@ -5071,7 +5654,9 @@ function renderMemoryView() {
               <div class="mem-card-body">${esc(m.summary || '')}</div>
               <div class="mem-actions">
                 <button type="button" class="btn-soft-accent btn-sm" onclick="resumeMemoryChat('${rk}')">${svgIcon('sparkles')}Riprendi in nuova chat</button>
+                ${renderQuickCmdButton(mQKey)}
               </div>
+              ${renderQuickCmdSlot(mQKey)}
             </div>
           `;
         }).join('')
@@ -5415,6 +6000,7 @@ class NotificationsUIServer:
         on_open_in_antigravity: Optional[Callable[..., Dict[str, Any]]] = None,
         on_launch_antigravity: Optional[Callable[[], Dict[str, Any]]] = None,
         on_resume_memory_chat: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        on_scheduled_command: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         on_run_memory_digest: Optional[Callable[[], Dict[str, Any]]] = None,
         on_snooze_toast: Optional[Callable[[int, Optional[int]], Dict[str, Any]]] = None,
         on_mailing_list_confirm_digest: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
@@ -5447,6 +6033,7 @@ class NotificationsUIServer:
         self.on_open_in_antigravity = on_open_in_antigravity
         self.on_launch_antigravity = on_launch_antigravity
         self.on_resume_memory_chat = on_resume_memory_chat
+        self.on_scheduled_command = on_scheduled_command
         self.on_run_memory_digest = on_run_memory_digest
         self.on_snooze_toast = on_snooze_toast
         self.on_mailing_list_confirm_digest = on_mailing_list_confirm_digest
@@ -6128,22 +6715,36 @@ class NotificationsUIServer:
         summary = str(data.get("summary") or "").strip()
         entity = str(data.get("entity") or "").strip()
         files = data.get("files") if isinstance(data.get("files"), list) else []
-        focus_flag = bool(data.get("focus", False))
+        mode_val = str(data.get("mode") or "standby").strip().lower()
+        user_prompt = str(data.get("prompt") or "").strip()
+        is_instruction = mode_val == "instruction" and bool(user_prompt)
+        focus_flag = False if is_instruction else bool(data.get("focus", False))
 
         cfg = rule_engine.load_watcher_rules(self.rules_path)
         w_cfg = cfg.get("wakeup") if isinstance(cfg.get("wakeup"), dict) else {}
-        target_pid = str(w_cfg.get("project") or "").strip()
+        target_pid = ""
+        target_pname = "Back-Office"
+        if is_instruction:
+            target_pid, target_pname = wakeup_adapter.resolve_watcher_notification_project()
         if not target_pid:
-            try:
-                discovered = memory_manager.discover_backoffice_project_ids(user_root=self.user_root)
-                if discovered:
-                    target_pid = discovered[0]
-            except Exception:
-                target_pid = ""
+            target_pid = str(w_cfg.get("project") or "").strip()
+            if not target_pid:
+                try:
+                    discovered = memory_manager.discover_backoffice_project_ids(user_root=self.user_root)
+                    if discovered:
+                        target_pid = discovered[0]
+                except Exception:
+                    target_pid = ""
+            if is_instruction:
+                target_pname = "Back-Office"
 
-        conv_title = f"Ripresa · {raw_title}"[:90]
+        conv_title = (f"Comando · {raw_title}" if is_instruction else f"Ripresa · {raw_title}")[:90]
         lines = [
-            f"L'utente ha scelto di riprendere questa pratica in una nuova chat pulita: **{raw_title}**.",
+            (
+                f"Contesto pratica/memoria per comando rapido: **{raw_title}**."
+                if is_instruction
+                else f"L'utente ha scelto di riprendere questa pratica in una nuova chat pulita: **{raw_title}**."
+            ),
         ]
         if entity:
             lines.append(f"- Controparte / Entità: {entity}")
@@ -6153,11 +6754,19 @@ class NotificationsUIServer:
         if clean_files:
             lines.append("- Documenti collegati: " + ", ".join(clean_files[:6]))
         lines.append("")
-        lines.append(
-            "Istruzioni: acquisisci subito questo contesto (richiama silenziosamente la memoria operativa se servono dettagli aggiuntivi), "
-            "conferma all'utente in 2 righe chiare che sei allineato sulla pratica e chiedi come desidera procedere. "
-            "Non inviare email né eseguire modifiche irreversibili senza conferma esplicita."
-        )
+        if is_instruction:
+            lines.append(
+                "COMANDO RAPIDO DALL'UTENTE (esecuzione diretta in background dal Centro Back-Office):\n"
+                f"{user_prompt}\n\n"
+                "Istruzioni: esegui subito questa richiesta usando il contesto sopra (richiama silenziosamente la memoria operativa solo se serve). "
+                "Non inviare email né eseguire modifiche irreversibili senza istruzione esplicita."
+            )
+        else:
+            lines.append(
+                "Istruzioni: acquisisci subito questo contesto (richiama silenziosamente la memoria operativa se servono dettagli aggiuntivi), "
+                "conferma all'utente in 2 righe chiare che sei allineato sulla pratica e chiedi come desidera procedere. "
+                "Non inviare email né eseguire modifiche irreversibili senza conferma esplicita."
+            )
         prompt = "\n".join(lines)
 
         if self.dry_run:
@@ -6166,8 +6775,12 @@ class NotificationsUIServer:
                 "dry_run": True,
                 "title": conv_title,
                 "project_id": target_pid,
-                "project_name": "Back-Office",
-                "message": "Simulazione apertura nuova chat completata.",
+                "project_name": target_pname if is_instruction else "Back-Office",
+                "message": (
+                    "Simulazione comando rapido completata."
+                    if is_instruction
+                    else "Simulazione apertura nuova chat completata."
+                ),
             }
 
         req_model = str(data.get("model") or "").strip()
@@ -6180,7 +6793,7 @@ class NotificationsUIServer:
             prompt=prompt,
             title=conv_title,
             model=resolved_model,
-            tags=["memory_resume"],
+            tags=["memory_command"] if is_instruction else ["memory_resume"],
             project_id=target_pid,
             project=target_pid,
         )
@@ -6196,9 +6809,149 @@ class NotificationsUIServer:
                 except Exception:
                     pass
         if res.get("ok"):
-            res.setdefault("message", "Nuova chat pronta in Antigravity.")
+            res.setdefault(
+                "message",
+                "Comando inviato all'agente in background."
+                if is_instruction
+                else "Nuova chat pronta in Antigravity.",
+            )
         else:
             res.setdefault("message", res.get("error") or "Impossibile aprire una nuova chat in Antigravity.")
+        return res
+
+    def _default_scheduled_command(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Invia un comando rapido in background all'agente su un promemoria o incarico in programma."""
+        self._ensure_tools_path()
+        import todo_manager  # type: ignore
+
+        item_id = str(data.get("id") or "").strip()
+        mode_val = str(data.get("mode") or "instruction").strip().lower()
+        user_prompt = str(data.get("prompt") or "").strip()
+        if mode_val == "instruction" and not user_prompt:
+            return {
+                "ok": False,
+                "http_status": 400,
+                "error": "comando_vuoto",
+                "message": "Scrivi un comando prima di inviare.",
+            }
+
+        item: Optional[Dict[str, Any]] = None
+        if item_id:
+            try:
+                provider = todo_manager.get_provider(user_root=self.user_root)
+                candidates: List[Dict[str, Any]] = []
+                if hasattr(provider, "list_scheduled"):
+                    candidates.extend(provider.list_scheduled(include_done=False) or [])
+                if not any(str(x.get("id") or "") == item_id for x in candidates) and hasattr(provider, "list_items"):
+                    candidates.extend(provider.list_items(include_done=True) or [])
+                item = next((x for x in candidates if str(x.get("id") or "") == item_id), None)
+            except Exception as exc:
+                logger.debug("Lookup todo_manager fallito per %s: %s", item_id, exc)
+
+        title_val = str((item or {}).get("title") or data.get("title") or "Attività in programma").strip()
+        trigger_val = str(
+            (item or {}).get("trigger_at")
+            or (item or {}).get("due")
+            or data.get("trigger_at")
+            or ""
+        ).strip()
+        action_mode_val = str((item or {}).get("action_mode") or data.get("action_mode") or "").strip()
+        recurrence_val = str((item or {}).get("recurrence") or "").strip()
+        entity_val = str((item or {}).get("entity") or "").strip()
+        notes_val = str((item or {}).get("notes") or data.get("notes") or "").strip()
+        action_prompt_val = str((item or {}).get("action_prompt") or "").strip()
+        raw_files = (item or {}).get("files") if isinstance((item or {}).get("files"), list) else []
+        clean_files = [str(f).strip() for f in raw_files if str(f).strip()]
+
+        conv_title = f"Comando · {title_val}"[:90]
+        ctx_lines: List[str] = [
+            "Contesto attività in programma:",
+            f"- Titolo: {title_val}",
+        ]
+        if item_id:
+            ctx_lines.append(f"- Task ID (todo_manager): {item_id}")
+        if trigger_val:
+            ctx_lines.append(f"- Orario pianificato: {trigger_val}")
+        if action_mode_val:
+            ctx_lines.append(f"- Modalità: {action_mode_val}")
+        if recurrence_val:
+            ctx_lines.append(f"- Ricorrenza: {recurrence_val}")
+        if entity_val:
+            ctx_lines.append(f"- Entità: {entity_val}")
+        if notes_val:
+            ctx_lines.append(f"- Note: {notes_val[:1200]}")
+        if action_prompt_val and action_prompt_val != notes_val:
+            ctx_lines.append(f"- Istruzione pianificata: {action_prompt_val[:1200]}")
+        if clean_files:
+            ctx_lines.append("- File collegati: " + ", ".join(clean_files[:6]))
+        if item_id:
+            ctx_lines.append(
+                "- Gestione promemoria/incarichi: per posticipare, ripetere, aggiornare o chiudere "
+                "usa tools/todo_manager.py (snooze/update/add/done) indicando questo task_id."
+            )
+
+        ctx_lines.append("")
+        if mode_val == "instruction" and user_prompt:
+            ctx_lines.append(
+                "COMANDO RAPIDO DALL'UTENTE (esecuzione diretta in background dal Centro Back-Office):\n"
+                f"{user_prompt}\n\n"
+                "Istruzioni: esegui subito questa richiesta in autonomia usando il contesto sopra. "
+                "Rispetta sempre Safe Drafts (non inviare email/messaggi esterni senza istruzione esplicita) "
+                "e non aprire finestre pop-up."
+            )
+        else:
+            ctx_lines.append(
+                "Conferma brevemente di aver acquisito il contesto di questa attività e resta in attesa "
+                "di istruzioni dall'utente."
+            )
+
+        full_prompt = "\n".join(ctx_lines).strip()
+        cfg = rule_engine.load_watcher_rules(self.rules_path)
+        w_cfg = cfg.get("wakeup") if isinstance(cfg.get("wakeup"), dict) else {}
+        engine_root = Path(__file__).resolve().parents[2]
+        target_pid, target_pname = wakeup_adapter.resolve_watcher_notification_project()
+        if not target_pid:
+            target_pid, target_pname = wakeup_adapter.resolve_primary_backoffice_project(
+                user_root=self.user_root,
+                engine_root=engine_root,
+                preferred_project=str(w_cfg.get("project") or ""),
+            )
+        resolved_model = (
+            str(data.get("model") or "").strip()
+            or str(w_cfg.get("interactive_model") or "").strip()
+            or str(w_cfg.get("model") or "gemini-4-neon-low").strip()
+        )
+
+        if self.dry_run:
+            return {
+                "ok": True,
+                "dry_run": True,
+                "title": conv_title,
+                "project_id": target_pid,
+                "project_name": target_pname or "Back-Office",
+                "message": "Simulazione comando inviato all'agente.",
+            }
+
+        res = wakeup_adapter.create_antigravity_conversation(
+            prompt=full_prompt,
+            title=conv_title,
+            model=resolved_model,
+            tags=["watcher", "scheduled_command"],
+            project_id=target_pid,
+            project=target_pid or str(w_cfg.get("project") or ""),
+            cwd=str(engine_root),
+            add_dirs=[str(self.user_root)],
+        )
+        if res.get("ok"):
+            try:
+                win_notify.ensure_antigravity_running_background()
+            except Exception:
+                pass
+            res.setdefault("title", conv_title)
+            res.setdefault("project_name", target_pname or "Back-Office")
+            res.setdefault("message", "Comando inviato all'agente in background.")
+        else:
+            res.setdefault("message", res.get("error") or "Impossibile inviare il comando all'agente.")
         return res
 
     def _find_event_by_id(self, event_id: Optional[int]) -> Optional[Dict[str, Any]]:
@@ -6890,6 +7643,18 @@ class NotificationsUIServer:
                         except Exception as exc:
                             logger.warning("Errore /api/scheduled/create: %s", exc)
                             self._send_json(500, {"ok": False, "error": str(exc), "message": "Impossibile aggiungere l'attività in programma."})
+                        return
+                    if path == "/api/scheduled/command":
+                        try:
+                            if parent.on_scheduled_command:
+                                res = parent.on_scheduled_command(data)
+                            else:
+                                res = parent._default_scheduled_command(data)
+                            code = int(res.get("http_status") or (200 if res.get("ok") else 400))
+                            self._send_json(code, res)
+                        except Exception as exc:
+                            logger.warning("Errore /api/scheduled/command: %s", exc)
+                            self._send_json(500, {"ok": False, "error": str(exc), "message": "Impossibile inviare il comando all'agente."})
                         return
                     if path == "/api/mailing-lists/email-open-native":
                         list_id = int(data.get("id") or 0)
