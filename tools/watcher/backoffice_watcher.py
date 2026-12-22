@@ -1176,7 +1176,7 @@ def _snooze_event_toast(
     logger: Optional[logging.Logger] = None,
     sync_kv: bool = True,
 ) -> Dict[str, Any]:
-    """Posticipa un avviso Toast mantenendo l'evento non letto (badge numerico intatto)."""
+    """Posticipa un avviso Toast lasciando l'evento 'unread' ma nascondendolo dal badge attivo fino a scadenza."""
     ev = store.get_event(int(event_id))
     if not ev:
         return {"ok": False, "error": "evento_non_trovato"}
@@ -6584,7 +6584,7 @@ def cmd_run(
             if tray_app is not None:
                 _sync_badge()
             try:
-                _process_due_snoozed_toasts(
+                snz_res = _process_due_snoozed_toasts(
                     user_root=user_root,
                     store=store,
                     rules_cfg=cfg_loop,
@@ -6594,6 +6594,12 @@ def cmd_run(
                     remote_telegram=remote_telegram,
                     bridge_state_dir=bridge_state_dir,
                 )
+                if (
+                    tray_app is not None
+                    and isinstance(snz_res, dict)
+                    and (snz_res.get("fired_windows") or snz_res.get("fired_telegram") or snz_res.get("cancelled"))
+                ):
+                    _sync_badge()
             except Exception as exc_snz:
                 logger.warning("Errore controllo avvisi posticipati: %s", exc_snz)
             if use_sidecar and not remote_telegram and not dry_run:
@@ -7186,6 +7192,12 @@ def cmd_run(
                 )
                 return l_res
 
+            def _on_snooze_toast(ev_id: int, mins: Optional[int] = None) -> Dict[str, Any]:
+                res = _snooze_event_toast(user_root, store, ev_id, minutes=mins, logger=logger, sync_kv=not dry_run)
+                if res.get("ok"):
+                    _sync_badge()
+                return res
+
             def _make_ui_server(target_port: int) -> NotificationsUIServer:
                 return NotificationsUIServer(
                     store=store,
@@ -7212,7 +7224,7 @@ def cmd_run(
                     on_open_in_antigravity=_open_in_antigravity,
                     on_launch_antigravity=_launch_antigravity,
                     on_run_memory_digest=_run_memory_digest_from_ui,
-                    on_snooze_toast=lambda ev_id, mins=None: _snooze_event_toast(user_root, store, ev_id, minutes=mins, logger=logger, sync_kv=not dry_run),
+                    on_snooze_toast=_on_snooze_toast,
                     on_mailing_list_confirm_digest=_on_mailing_list_confirm_digest,
                     on_mailing_list_trigger_digest=_on_mailing_list_trigger_digest,
                     on_optimizer_decision=_on_optimizer_decision,

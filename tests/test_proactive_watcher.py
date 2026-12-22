@@ -1512,8 +1512,9 @@ class TestProactiveWatcherSuite(unittest.TestCase):
             "--json",
         ])
         self.assertEqual(rc, 0)
-        # Badge unread_count deve restare 1!
-        self.assertEqual(self.store.unread_count(), 1)
+        # Durante lo snooze il badge unread_count deve essere 0 (include_snoozed=True resta 1)!
+        self.assertEqual(self.store.unread_count(), 0)
+        self.assertEqual(self.store.unread_count(include_snoozed=True), 1)
         self.assertEqual(len(self.store.pending_snoozed_toasts()), 1)
 
         # 3a. Scadenza con ponte su PC (presence_paused=False) -> ri-invia Windows Toast con 2 pulsanti
@@ -1536,6 +1537,7 @@ class TestProactiveWatcherSuite(unittest.TestCase):
 
         # 3b. Nuovo snooze -> scadenza con ponte su Telegram (presence_paused=True) -> invia su Telegram, NO Windows Toast
         bw._snooze_event_toast(self.user_root, self.store, ev_id, minutes=10, sync_kv=False)
+        self.assertEqual(self.store.unread_count(), 0)
         tg_sent = []
         with mock.patch.object(bw.win_notify, "send_windows_toast", return_value={"ok": True}) as m_win2:
             p_res2 = bw._process_due_snoozed_toasts(
@@ -1553,6 +1555,57 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         self.assertEqual(p_res2["fired_windows"], 0)
         self.assertEqual(m_win2.call_count, 0)
         self.assertEqual(len(tg_sent), 1)
+        self.assertEqual(self.store.unread_count(), 1)
+
+        # 3b-bis. Verifica HTTP /api/toast-snooze -> on_badge_changed(0), /api/state con ev.snoozed e ripristino a scadenza
+        badge_calls: list[int] = []
+        ui_snz = NotificationsUIServer(
+            store=self.store,
+            rules_path=self.rules_path,
+            user_root=self.user_root,
+            dry_run=True,
+            port=0,
+            on_badge_changed=lambda cnt=None: badge_calls.append(int(cnt)),
+            on_snooze_toast=lambda e_id, mins=None: bw._snooze_event_toast(
+                self.user_root, self.store, e_id, minutes=mins, sync_kv=False
+            ),
+        )
+        ui_base = ui_snz.start().rstrip("/")
+        try:
+            snz_http = _http_json(
+                f"{ui_base}/api/toast-snooze",
+                method="POST",
+                body={"event_id": ev_id, "minutes": 10},
+            )
+            self.assertTrue(snz_http["ok"])
+            self.assertEqual(snz_http["unread_count"], 0)
+            self.assertIn(0, badge_calls)
+
+            st_during = _http_json(f"{ui_base}/api/state")
+            self.assertEqual(st_during["unread_count"], 0)
+            ev_during = next(e for e in st_during["events"] if int(e["id"]) == ev_id)
+            self.assertIn("snoozed", ev_during)
+            self.assertEqual(ev_during["snoozed"]["minutes"], 10)
+            self.assertTrue(ev_during["snoozed"]["due_at"])
+
+            with mock.patch.object(bw.win_notify, "send_windows_toast", return_value={"ok": True}):
+                bw._process_due_snoozed_toasts(
+                    user_root=self.user_root,
+                    store=self.store,
+                    rules_cfg=upd_preset,
+                    logger=bw.logging.getLogger("test"),
+                    dry_run=False,
+                    presence_paused=False,
+                    remote_telegram=False,
+                    now_epoch=future_ep,
+                )
+
+            st_after = _http_json(f"{ui_base}/api/state")
+            self.assertEqual(st_after["unread_count"], 1)
+            ev_after = next(e for e in st_after["events"] if int(e["id"]) == ev_id)
+            self.assertNotIn("snoozed", ev_after)
+        finally:
+            ui_snz.stop()
 
         # 3c. Pulsante "Letto" (handle-toast-uri ack) segna letto, azzera badge e cancella eventuali snooze pendenti
         bw._snooze_event_toast(self.user_root, self.store, ev_id, minutes=10, sync_kv=False)

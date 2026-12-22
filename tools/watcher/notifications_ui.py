@@ -2331,10 +2331,20 @@ function cleanDisplayText(txt) {
     .replace(/\bnon_pagata\b/gi, 'non pagata');
 }
 
+function formatSnoozeTime(ev) {
+  const dueAt = ev && ev.snoozed && ev.snoozed.due_at ? String(ev.snoozed.due_at) : '';
+  const m = dueAt.match(/T(\d{2}:\d{2})/);
+  return m ? m[1] : '';
+}
+
 function humanStatus(ev) {
   const live = ev.live || {};
   const payload = ev.payload || {};
   const phase = live.phase || '';
+  if (ev.snoozed && ev.status === 'unread' && phase !== 'working' && phase !== 'starting' && !payload.dismissed_at && !payload.email_sent_at) {
+    const hhmm = formatSnoozeTime(ev);
+    return { text: hhmm ? 'Posticipata alle ' + hhmm : 'Posticipata', cls: 'badge-warn', working: false };
+  }
   if (isScadenziarioEvent(ev)) {
     if (phase === 'working' || phase === 'starting') return { text: 'Analisi in corso...', cls: 'badge-unread', working: true };
     if (payload.dismissed_at) return { text: 'Archiviato', cls: 'badge-ok', working: false };
@@ -3671,6 +3681,7 @@ function buildRenderFingerprint(data, visible, activeEv, singleMode) {
     evs: visible.map(e => ({
       id: e.id,
       st: e.status,
+      snz: (e.snoozed && e.snoozed.due_at) || null,
       ws: e.wakeup_status,
       ph: e.live && e.live.phase,
       act: e.live && e.live.current_activity,
@@ -3711,7 +3722,7 @@ function computeRenderViewState(data) {
     if (selectedId && visible.some(e => Number(e.id) === Number(selectedId))) {
       activeEv = visible.find(e => Number(e.id) === Number(selectedId));
     } else if (!userSelectedManually) {
-      activeEv = visible.find(e => e.status === 'unread') || visible[0];
+      activeEv = visible.find(e => e.status === 'unread' && !e.snoozed) || visible.find(e => e.status === 'unread') || visible[0];
     } else {
       activeEv = visible[0];
     }
@@ -3825,7 +3836,7 @@ function render(data) {
             const subj = sig.subject || ev.title || 'Richiesta';
             const datePart = formatItalianShortTime(ev.created_at);
             return `
-              <div class="list-item ${Number(ev.id) === Number(activeEv.id) ? 'active' : ''} ${ev.status === 'unread' ? 'unread' : ''}" onclick="selectEvent(${ev.id})">
+              <div class="list-item ${Number(ev.id) === Number(activeEv.id) ? 'active' : ''} ${(ev.status === 'unread' && !ev.snoozed) ? 'unread' : ''}" onclick="selectEvent(${ev.id})">
                 <div class="li-top">
                   <span class="li-sender">${esc(who)}</span>
                   <span class="li-time">${esc(datePart)}</span>
@@ -3989,6 +4000,10 @@ function scheduleAutoAckIfViewed(ev) {
       clearAutoAckTimer();
       return;
     }
+  }
+  if (ev.snoozed) {
+    clearAutoAckTimer();
+    return;
   }
   if (!evId || ev.status !== 'unread' || autoAckedIds.has(evId)) {
     if (autoAckTargetId !== evId) clearAutoAckTimer();
@@ -5359,8 +5374,24 @@ class NotificationsUIServer:
     def _build_state(self) -> Dict[str, Any]:
         cfg = rule_engine.load_watcher_rules(self.rules_path)
         events = self.store.recent_events(unread_only=False, limit=60)
+        snoozed_by_event: Dict[int, Dict[str, Any]] = {}
+        try:
+            for snz in self.store.pending_snoozed_toasts():
+                snz_ev_id = snz.get("event_id")
+                if snz_ev_id is None:
+                    continue
+                snoozed_by_event[int(snz_ev_id)] = {
+                    "due_at": str(snz.get("due_at") or ""),
+                    "due_epoch": float(snz.get("due_epoch") or 0.0),
+                    "minutes": int(snz.get("minutes") or 10),
+                }
+        except Exception:
+            snoozed_by_event = {}
         enriched = 0
         for ev in events:
+            snz_info = snoozed_by_event.get(int(ev["id"]))
+            if snz_info:
+                ev["snoozed"] = snz_info
             w_st = ev.get("wakeup_status")
             if enriched >= 20:
                 continue
@@ -6512,6 +6543,8 @@ class NotificationsUIServer:
                     mins_val = int(raw_min) if raw_min.isdigit() else None
                     if parent.on_snooze_toast:
                         res = parent.on_snooze_toast(ev_id, mins_val)
+                        if res.get("ok") and parent.on_badge_changed:
+                            parent.on_badge_changed(int(res.get("unread_count", parent.store.unread_count())))
                         self._send_json(200 if res.get("ok") else 400, res)
                     else:
                         self._send_json(501, {"ok": False, "error": "no_handler"})
@@ -6677,6 +6710,8 @@ class NotificationsUIServer:
                         mins_val = int(raw_min) if raw_min is not None and str(raw_min).isdigit() else None
                         if parent.on_snooze_toast:
                             res = parent.on_snooze_toast(ev_id, mins_val)
+                            if res.get("ok") and parent.on_badge_changed:
+                                parent.on_badge_changed(int(res.get("unread_count", parent.store.unread_count())))
                             self._send_json(200 if res.get("ok") else 400, res)
                         else:
                             self._send_json(501, {"ok": False, "error": "no_handler"})

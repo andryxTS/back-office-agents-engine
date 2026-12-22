@@ -154,6 +154,7 @@ class WatcherStateStore:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_events_msgid ON events(message_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deferred_flushed ON deferred_toasts(flushed)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_snoozed_status_due ON snoozed_toasts(status, due_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_snoozed_event_status ON snoozed_toasts(event_id, status)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_spam_quarantine_moved_at ON spam_quarantine(moved_at DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_spam_quarantine_msgid ON spam_quarantine(message_id)")
             conn.commit()
@@ -328,11 +329,24 @@ class WatcherStateStore:
             conn.commit()
             return int(cur.rowcount)
 
-    def unread_count(self) -> int:
+    def unread_count(self, include_snoozed: bool = False) -> int:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) AS c FROM events WHERE status = 'unread' AND action NOT IN ('discard', 'triage_queue', 'merged')"
-            ).fetchone()
+            if include_snoozed:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS c FROM events WHERE status = 'unread' AND action NOT IN ('discard', 'triage_queue', 'merged')"
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM events e
+                    WHERE e.status = 'unread'
+                      AND e.action NOT IN ('discard', 'triage_queue', 'merged')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM snoozed_toasts s
+                          WHERE s.event_id = e.id AND s.status = 'pending'
+                      )
+                    """
+                ).fetchone()
             return int(row["c"]) if row else 0
 
     def recent_active_email_events(
@@ -997,7 +1011,7 @@ class WatcherStateStore:
         due_epoch: Optional[float] = None,
         snooze_key: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Registra uno snooze per una notifica Toast senza marcare l'evento come letto (badge intatto)."""
+        """Registra uno snooze per una notifica Toast lasciando l'evento 'unread' ma nascondendolo dal badge attivo fino a scadenza."""
         clean_mins = max(1, min(240, int(minutes or 10)))
         now_dt = datetime.datetime.now()
         now_ep = time.time()
