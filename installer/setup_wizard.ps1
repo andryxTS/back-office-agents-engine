@@ -930,6 +930,31 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
     }
     $userSecretsKeyOk = (-not [string]::IsNullOrWhiteSpace($primaryUserRepo) -and (Test-Path -LiteralPath (Join-Path $primaryUserRepo 'config\secrets.key') -PathType Leaf))
 
+    $commStyle = [ordered]@{
+        register = 'default'
+        title    = ''
+        enabled  = $false
+        preview  = 'Comportamento predefinito (tono cordiale del tu — nessuna istruzione aggiuntiva).'
+    }
+    if ($pyExe -and $enginePresent -and -not [string]::IsNullOrWhiteSpace($primaryUserRepo)) {
+        try {
+            $csCode = "import json, sys; from pathlib import Path; from tools.communication_style import read_communication_style; print(json.dumps(read_communication_style(Path(sys.argv[1])), ensure_ascii=False))"
+            $rCs = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', $csCode, $primaryUserRepo) -WorkingDirectory $effEngine -TimeoutSec 6
+            if ($rCs.ok -and -not [string]::IsNullOrWhiteSpace($rCs.stdout)) {
+                $csObj = $rCs.stdout | ConvertFrom-Json
+                if ($null -ne $csObj) {
+                    $commStyle = [ordered]@{
+                        register = if ($null -ne $csObj.register) { [string]$csObj.register } else { 'default' }
+                        title    = if ($null -ne $csObj.title) { [string]$csObj.title } else { '' }
+                        enabled  = [bool]$csObj.enabled
+                        preview  = if ($null -ne $csObj.preview) { [string]$csObj.preview } else { '' }
+                    }
+                }
+            }
+        } catch {
+        }
+    }
+
     $pyDepsOk = $false
     if ($pyExe) {
         $chk = Invoke-ProcessCapture -FilePath $pyExe -Arguments @('-c', 'import importlib.util; mods=["cryptography","openpyxl","fitz","fastembed"]; print("OK" if all(importlib.util.find_spec(m) for m in mods) else "MISSING")') -TimeoutSec 10
@@ -1014,6 +1039,7 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
             autosync_task       = $userAutosyncTaskOk
             secrets_key_present = $userSecretsKeyOk
         }
+        communication_style = $commStyle
     }
 }
 
@@ -1376,7 +1402,24 @@ function Invoke-WizardStep {
             }
 
             if ($ok) {
+                $commRegister = 'default'
+                $commTitle    = ''
+                $hasCommParam = $false
+                if ($null -ne $Params) {
+                    if ($null -ne $Params.PSObject.Properties['comm_register'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.comm_register)) {
+                        $commRegister = ([string]$Params.comm_register).Trim().ToLowerInvariant()
+                        if ($commRegister -notin @('default', 'lei')) { $commRegister = 'default' }
+                        $hasCommParam = $true
+                    }
+                    if ($null -ne $Params.PSObject.Properties['comm_title']) {
+                        $commTitle = ([string]$Params.comm_title).Trim()
+                        $hasCommParam = $true
+                    }
+                }
                 $scafArgs = @($targetSetup, 'scaffold-user-repo', '--slug', $slug, '--base-dir', $base, '--git-init', '--json')
+                if ($hasCommParam) {
+                    $scafArgs += @('--comm-register', $commRegister, '--comm-title', $commTitle, '--apply-comm-style')
+                }
                 $cfgArgs  = @($targetSetup, 'configure-paths', '--base-dir', $base, '--slug', $slug, '--json')
                 if ($IsDryRun) {
                     $scafArgs += '--dry-run'
@@ -2487,6 +2530,63 @@ function Invoke-WizardStep {
                     }
                 }
             }
+        }
+        'set-communication-style' {
+            Set-JobProgress -JobRef $JobRef -TaskLabel 'Salvataggio stile di comunicazione...'
+            $commRegister = 'default'
+            $commTitle    = ''
+            $base         = $CurrentBaseDir
+            $slug         = ''
+            $uDir         = ''
+            if ($null -ne $Params) {
+                if ($null -ne $Params.PSObject.Properties['comm_register'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.comm_register)) {
+                    $commRegister = ([string]$Params.comm_register).Trim().ToLowerInvariant()
+                } elseif ($null -ne $Params.PSObject.Properties['register'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.register)) {
+                    $commRegister = ([string]$Params.register).Trim().ToLowerInvariant()
+                }
+                if ($commRegister -notin @('default', 'lei')) { $commRegister = 'default' }
+
+                if ($null -ne $Params.PSObject.Properties['comm_title']) {
+                    $commTitle = ([string]$Params.comm_title).Trim()
+                } elseif ($null -ne $Params.PSObject.Properties['title']) {
+                    $commTitle = ([string]$Params.title).Trim()
+                }
+
+                if ($null -ne $Params.PSObject.Properties['base_dir'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.base_dir)) {
+                    $base = ([string]$Params.base_dir).Trim()
+                }
+                if ($null -ne $Params.PSObject.Properties['slug'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.slug)) {
+                    $slug = ([string]$Params.slug).Trim().ToLowerInvariant()
+                }
+                if ($null -ne $Params.PSObject.Properties['user_dir'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.user_dir)) {
+                    $uDir = ([string]$Params.user_dir).Trim()
+                }
+            }
+            $targetEngine = Resolve-EffectiveEngineRoot -CurrentBaseDir $base -FallbackEngineRoot $FallbackEngineRoot
+            $targetSetup  = Join-Path $targetEngine 'tools\setup_backoffice_env.py'
+            if (-not $pyExe) {
+                $ok = $false; $exitCode = 1; Add-JobLog -LogList $logs -Message 'ERRORE: Python reale non trovato. Completa prima lo Step 1.'
+            } elseif (-not (Test-Path -LiteralPath $targetSetup -PathType Leaf)) {
+                $ok = $false; $exitCode = 1; Add-JobLog -LogList $logs -Message "ERRORE: Engine non trovato ($targetSetup). Completa prima lo Step 2."
+            } else {
+                $csArgs = @($targetSetup, 'set-communication-style', '--register', $commRegister, '--title', $commTitle, '--base-dir', $base, '--json')
+                if (-not [string]::IsNullOrWhiteSpace($uDir)) {
+                    $csArgs += @('--user-dir', $uDir)
+                } elseif (-not [string]::IsNullOrWhiteSpace($slug)) {
+                    $csArgs += @('--slug', $slug)
+                }
+                if ($IsDryRun) {
+                    $csArgs += '--dry-run'
+                }
+                Add-JobLog -LogList $logs -Message "> python $($csArgs -join ' ')"
+                $rCs = Invoke-ProcessCapture -FilePath $pyExe -Arguments $csArgs -WorkingDirectory $targetEngine -TimeoutSec 30 -LiveLogs $logs
+                if (-not $rCs.ok) {
+                    $ok = $false; $exitCode = $rCs.exit_code
+                } else {
+                    Add-JobLog -LogList $logs -Message 'OK: Stile di comunicazione aggiornato (attivo dalla prossima chat).'
+                }
+            }
+            Set-JobProgress -JobRef $JobRef -BumpState
         }
         default {
             $ok = $false; $exitCode = 1; [void]$logs.Add("Step sconosciuto: $Step")

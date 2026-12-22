@@ -505,6 +505,57 @@ class TestSettingsBridge(unittest.TestCase):
             self.assertIn("Wi-Fi", res["warning"])
             self.assertEqual(res["remote_support"]["connectionState"], "offline")
 
+    def test_communication_style_load_and_save_via_profile(self):
+        agents_path = self.user_root / "AGENTS.md"
+        agents_path.write_text(
+            "# CONTESTO UTENTE\n\n## Profilo Aziendale & Dati Locali\n- Demo\n",
+            encoding="utf-8",
+        )
+        # Stato iniziale default
+        loaded0 = sb.action_load_all(self._base_payload())
+        self.assertTrue(loaded0["ok"])
+        self.assertIn("communication_style", loaded0)
+        self.assertEqual(loaded0["communication_style"]["register"], "default")
+        self.assertEqual(loaded0["communication_style"]["title"], "")
+        self.assertEqual(loaded0["profile"]["comm_register"], "default")
+
+        # Salvataggio rapido solo stile comunicazione (senza toccare profilo_azienda.json)
+        prof_path = self.user_root / "config" / "profilo_azienda.json"
+        self.assertFalse(prof_path.exists())
+        r_set = sb.action_save_profile(
+            self._base_payload(
+                {
+                    "_only_communication_style": True,
+                    "comm_register": "lei",
+                    "comm_title": "Ingegnere",
+                }
+            )
+        )
+        self.assertTrue(r_set["ok"], r_set.get("error"))
+        self.assertFalse(prof_path.exists())
+        self.assertEqual(r_set["communication_style"]["status"], "applied")
+
+        loaded1 = sb.action_load_all(self._base_payload())
+        self.assertEqual(loaded1["communication_style"]["register"], "lei")
+        self.assertEqual(loaded1["communication_style"]["title"], "Ingegnere")
+        self.assertEqual(loaded1["profile"]["comm_register"], "lei")
+        self.assertEqual(loaded1["profile"]["comm_title"], "Ingegnere")
+
+        # Salvataggio profilo completo aggiorna anche stile comunicazione
+        r_full = sb.action_save_profile(
+            self._base_payload(
+                {
+                    "ragione_sociale": "Studio Test S.r.l.",
+                    "comm_register": "default",
+                    "comm_title": "",
+                }
+            )
+        )
+        self.assertTrue(r_full["ok"], r_full.get("error"))
+        self.assertTrue(prof_path.exists())
+        self.assertEqual(r_full["communication_style"]["status"], "removed")
+        self.assertNotIn("BACKOFFICE-COMMUNICATION-STYLE", agents_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

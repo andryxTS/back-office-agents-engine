@@ -83,6 +83,7 @@ for _p in (
         sys.path.insert(0, _p)
 
 from tools import workspace_paths  # noqa: E402
+from tools import communication_style as comm_style  # noqa: E402
 from tools.watcher import rule_engine  # noqa: E402
 from tools import telegram_users_manager as tum  # noqa: E402
 from tools import credentials_manager as cm  # noqa: E402
@@ -782,6 +783,8 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
     lm_paths = local_machine.get("paths") if isinstance(local_machine.get("paths"), dict) else {}
     work_dir_val = str(lm_paths.get("cartella_documenti_lavoro") or local_machine.get("work_dir") or "").strip()
 
+    comm_info = comm_style.read_communication_style(user_root)
+
     profile_block = {
         "ragione_sociale": _clean_placeholder(anag.get("ragione_sociale")),
         "forma_giuridica": _clean_placeholder(anag.get("forma_giuridica")),
@@ -802,6 +805,10 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
         "gestionale": _clean_placeholder(eco.get("gestionale")),
         "crm": _clean_placeholder(eco.get("crm")),
         "work_dir": work_dir_val,
+        "comm_register": comm_info["register"],
+        "comm_title": comm_info["title"],
+        "comm_enabled": comm_info["enabled"],
+        "comm_preview": comm_info["preview"],
     }
 
     raw_accounts = canali.get("email_accounts") if isinstance(canali.get("email_accounts"), list) else []
@@ -922,6 +929,7 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
         "shift_relay": shift_relay_block,
         "telegram": telegram_block,
         "profile": profile_block,
+        "communication_style": comm_info,
         "email_accounts": email_accounts,
         "vault": vault_block,
         "mailing_lists": mailing_lists_block,
@@ -1407,6 +1415,20 @@ def action_save_profile(payload: Dict[str, Any]) -> Dict[str, Any]:
     user_root = _resolve_user_root(payload)
     profilo_path = _get_profilo_path(user_root)
 
+    if payload.get("_only_communication_style"):
+        res_cs = comm_style.apply_communication_style(
+            user_root,
+            register=payload.get("comm_register", "default"),
+            title=payload.get("comm_title", ""),
+        )
+        if not res_cs.get("ok"):
+            return {"ok": False, "error": res_cs.get("error") or "Impossibile salvare lo stile di comunicazione."}
+        return {
+            "ok": True,
+            "communication_style": res_cs,
+            "message": "Stile di comunicazione salvato (attivo dalla prossima chat).",
+        }
+
     # Validazione fiscale/bancaria tramite quickboot_manager (se valori non vuoti)
     qb = _load_quickboot_module()
     if qb is not None:
@@ -1504,7 +1526,25 @@ def action_save_profile(payload: Dict[str, Any]) -> Dict[str, Any]:
         lm.setdefault("paths", {})["cartella_documenti_lavoro"] = wd
         workspace_paths.save_local_machine_config(lm, user_root=user_root)
 
-    return {"ok": True, "message": "Profilo aziendale salvato."}
+    comm_res: Optional[Dict[str, Any]] = None
+    if "comm_register" in payload or "comm_title" in payload:
+        comm_norm = comm_style.normalize_style(
+            register=payload.get("comm_register", "default"),
+            title=payload.get("comm_title", ""),
+        )
+        if (user_root / "AGENTS.md").is_file() or comm_norm["enabled"]:
+            comm_res = comm_style.apply_communication_style(
+                user_root,
+                register=comm_norm["register"],
+                title=comm_norm["title"],
+            )
+            if not comm_res.get("ok"):
+                return {"ok": False, "error": comm_res.get("error") or "Impossibile salvare lo stile di comunicazione."}
+
+    out_ok: Dict[str, Any] = {"ok": True, "message": "Profilo aziendale salvato."}
+    if comm_res is not None:
+        out_ok["communication_style"] = comm_res
+    return out_ok
 
 
 # ------------------------------------------------------------------------------

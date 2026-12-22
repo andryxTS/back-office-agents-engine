@@ -35,8 +35,9 @@ Questa guida descrive la sequenza esatta per installare **Back-Office Agents Sui
 
 ### Passo 4 — Step 2 GUI: Repository Engine Pubblico (HTTPS) + Repo Utente
 1. Inserisci lo **Slug Azienda / Utente** del cliente (es. `mario`, minuscolo senza spazi).
-2. Verifica che *URL Repo Engine* sia `https://github.com/andryxTS/back-office-agents-engine.git` e *Branch Engine* sia `release` (nessuna chiave SSH richiesta per l'Engine pubblico; la sezione Deploy Key SSH è solo sotto *"Opzioni avanzate"*).
-3. Clicca **Clona Engine / Crea Repo Utente & Percorsi** (i log scorrono in tempo reale in modalità asincrona).
+2. *(Opzionale / formativo)* Nel riquadro **Stile di comunicazione dell'assistente**, chiedi al cliente: *«Se avessi appena assunto un giovane dipendente come tuo impiegato, come vorresti che si rivolgesse a te?»*. Lascia su **Default** (del tu) oppure imposta **Lei** e/o una qualifica (es. `Ingegnere`, `Dottore`, `Avvocato`); resta sempre modificabile anche dopo in *Impostazioni Back-Office → Profilo Azienda*.
+3. Verifica che *URL Repo Engine* sia `https://github.com/andryxTS/back-office-agents-engine.git` e *Branch Engine* sia `release` (nessuna chiave SSH richiesta per l'Engine pubblico; la sezione Deploy Key SSH è solo sotto *"Opzioni avanzate"*).
+4. Clicca **Clona Engine / Crea Repo Utente & Percorsi** (i log scorrono in tempo reale in modalità asincrona).
 
 ### Passo 5 — Step 3 e Step 4 GUI: Dipendenze & Integrazioni Windows
 1. Vai allo **Step 3** e clicca **Installa Dipendenze, Playwright & Modello Memoria** (installa `requirements.txt` con `--prefer-binary`, pre-scarica il modello ONNX della memoria, installa Playwright JS per `ChromeBackOffice :9223` e compila/verifica Computer Use; i log scorrono in diretta).

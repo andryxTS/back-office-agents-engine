@@ -186,6 +186,153 @@ class TestSetupBackofficeEnv(unittest.TestCase):
             self.assertEqual(res3["status"], "up_to_date")
             self.assertIsNone(res3["backup_path"])
 
+    def test_communication_style_scaffold_and_set_lifecycle(self):
+        from tools import communication_style as cs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = base / "back-office-utente-studio"
+            parser = sbe.build_parser()
+
+            # 1. Default scaffold: nessun blocco iniettato in AGENTS.md
+            args_def = parser.parse_args(
+                ["scaffold-user-repo", "--slug", "studio", "--base-dir", str(base), "--json"]
+            )
+            code, res = sbe.cmd_scaffold_user_repo(args_def)
+            self.assertEqual(code, 0)
+            self.assertTrue(res["ok"])
+            agents_txt = (target / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertNotIn(cs.STYLE_BEGIN_MARKER, agents_txt)
+            info_def = cs.read_communication_style(target)
+            self.assertEqual(info_def["register"], "default")
+            self.assertEqual(info_def["title"], "")
+            self.assertFalse(info_def["enabled"])
+            self.assertFalse(info_def["block_present"])
+
+            # 2. Dry-run set-communication-style: non modifica disco
+            args_dry = parser.parse_args(
+                [
+                    "set-communication-style",
+                    "--user-dir",
+                    str(target),
+                    "--register",
+                    "lei",
+                    "--title",
+                    "Ingegnere",
+                    "--dry-run",
+                    "--json",
+                ]
+            )
+            code_d, res_d = sbe.cmd_set_communication_style(args_dry)
+            self.assertEqual(code_d, 0)
+            self.assertTrue(res_d["dry_run"])
+            self.assertTrue(res_d["changed"])
+            self.assertNotIn(cs.STYLE_BEGIN_MARKER, (target / "AGENTS.md").read_text(encoding="utf-8"))
+
+            # 3. Applica Lei + Ingegnere (aggiunge anche sezione finta notifiche e PROC-001 da preservare)
+            agents_path = target / "AGENTS.md"
+            agents_path.write_text(
+                agents_txt + "\n| **`PROC-001`** | Demo | trigger | script | path |\n",
+                encoding="utf-8",
+            )
+            args_lei = parser.parse_args(
+                [
+                    "set-communication-style",
+                    "--user-dir",
+                    str(target),
+                    "--register",
+                    "lei",
+                    "--title",
+                    "Ingegnere",
+                    "--json",
+                ]
+            )
+            code_l, res_l = sbe.cmd_set_communication_style(args_lei)
+            self.assertEqual(code_l, 0)
+            self.assertEqual(res_l["status"], "applied")
+            self.assertTrue(res_l["changed"])
+            updated = agents_path.read_text(encoding="utf-8")
+            self.assertIn(cs.STYLE_BEGIN_MARKER, updated)
+            self.assertIn("PROC-001", updated)
+            self.assertLess(updated.index(cs.STYLE_BEGIN_MARKER), updated.index("## Profilo Aziendale"))
+            self.assertEqual(
+                res_l["preview"],
+                "Buongiorno Ingegnere, sono a Sua disposizione, mi dica da dove dobbiamo partire.",
+            )
+
+            # Idempotenza
+            code_l2, res_l2 = sbe.cmd_set_communication_style(args_lei)
+            self.assertEqual(code_l2, 0)
+            self.assertEqual(res_l2["status"], "unchanged")
+            self.assertFalse(res_l2["changed"])
+
+            # 4. Aggiorna titolo
+            args_upd = parser.parse_args(
+                [
+                    "set-communication-style",
+                    "--user-dir",
+                    str(target),
+                    "--register",
+                    "lei",
+                    "--title",
+                    "Avvocato",
+                    "--json",
+                ]
+            )
+            code_u, res_u = sbe.cmd_set_communication_style(args_upd)
+            self.assertEqual(code_u, 0)
+            self.assertEqual(res_u["status"], "applied")
+            info_u = cs.read_communication_style(target)
+            self.assertEqual(info_u["register"], "lei")
+            self.assertEqual(info_u["title"], "Avvocato")
+            self.assertTrue(info_u["block_present"])
+
+            # 5. Reset a default: rimuove completamente il blocco e preserva PROC-001
+            args_rst = parser.parse_args(
+                [
+                    "set-communication-style",
+                    "--user-dir",
+                    str(target),
+                    "--register",
+                    "default",
+                    "--title",
+                    "",
+                    "--json",
+                ]
+            )
+            code_r, res_r = sbe.cmd_set_communication_style(args_rst)
+            self.assertEqual(code_r, 0)
+            self.assertEqual(res_r["status"], "removed")
+            after_rst = agents_path.read_text(encoding="utf-8")
+            self.assertNotIn(cs.STYLE_BEGIN_MARKER, after_rst)
+            self.assertNotIn(cs.STYLE_END_MARKER, after_rst)
+            self.assertIn("PROC-001", after_rst)
+            self.assertIn("## Profilo Aziendale", after_rst)
+
+            # 6. Scaffold diretto con Lei + Dottore
+            target2 = base / "back-office-utente-studio2"
+            args_s2 = parser.parse_args(
+                [
+                    "scaffold-user-repo",
+                    "--slug",
+                    "studio2",
+                    "--base-dir",
+                    str(base),
+                    "--comm-register",
+                    "lei",
+                    "--comm-title",
+                    "Dottore",
+                    "--json",
+                ]
+            )
+            code_s2, res_s2 = sbe.cmd_scaffold_user_repo(args_s2)
+            self.assertEqual(code_s2, 0)
+            self.assertTrue(res_s2["communication_style"]["enabled"])
+            info_s2 = cs.read_communication_style(target2)
+            self.assertEqual(info_s2["register"], "lei")
+            self.assertEqual(info_s2["title"], "Dottore")
+            self.assertTrue(info_s2["block_present"])
+
 
 if __name__ == "__main__":
     unittest.main()

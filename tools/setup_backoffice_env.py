@@ -45,6 +45,12 @@ ENGINE_ROOT = SCRIPT_DIR.parent
 if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 
+from tools.communication_style import (
+    apply_communication_style,
+    normalize_style,
+    read_communication_style,
+    render_agents_block,
+)
 from tools.workspace_paths import (
     resolve_node_exe,
     get_engine_root,
@@ -902,13 +908,20 @@ client_secret.json
 """
 
 
-def _render_user_agents_md(slug: str) -> str:
+def _render_user_agents_md(
+    slug: str,
+    comm_register: str = "default",
+    comm_title: str = "",
+) -> str:
+    comm_block = render_agents_block(register=comm_register, title=comm_title)
+    comm_section = f"{comm_block}\n\n" if comm_block else ""
     return (
         f"# CONTESTO E PROCEDURE PERSONALIZZATE UTENTE (`back-office-utente-{slug}`)\n\n"
         f"> Repository Dedicato Utilizzatore (Dual-Repo Architecture): identificato da "
         f"[`.backoffice-user.json`](./.backoffice-user.json) (`profile: \"{slug}\"`, "
         f"`engine_repo: \"back-office-agents-suite\"`), separato dal repository Engine "
         f"(`BACKOFFICE_ENGINE_DIR`) e protetto da backup automatici locali (`backups/`) tramite `SYS-005`.\n\n"
+        f"{comm_section}"
         "## Profilo Aziendale & Dati Locali\n"
         "- **Profilo Strutturato (Source of Truth)**: [`config/profilo_azienda.json`](./config/profilo_azienda.json) — gestito tramite `SYS-000`.\n"
         "- **Archivi Strutturati Universali (`archivi/`)**: [`archivi/manifest.json`](./archivi/manifest.json) e [`archivi/rubrica_contatti.json`](./archivi/rubrica_contatti.json).\n"
@@ -967,6 +980,10 @@ def cmd_scaffold_user_repo(args: argparse.Namespace) -> Tuple[int, Dict[str, Any
             + "\n"
         )
 
+    comm_register = getattr(args, "comm_register", "default") or "default"
+    comm_title = getattr(args, "comm_title", "") or ""
+    comm_norm = normalize_style(register=comm_register, title=comm_title)
+
     planned_files: Dict[str, str] = {
         ".backoffice-user.json": json.dumps(
             {
@@ -979,7 +996,11 @@ def cmd_scaffold_user_repo(args: argparse.Namespace) -> Tuple[int, Dict[str, Any
         )
         + "\n",
         ".gitignore": USER_REPO_GITIGNORE,
-        "AGENTS.md": _render_user_agents_md(slug),
+        "AGENTS.md": _render_user_agents_md(
+            slug,
+            comm_register=comm_norm["register"],
+            comm_title=comm_norm["title"],
+        ),
         "config/profilo_azienda.json": profile_content,
         "config/MEMO.md": f"# Memo Operativo ({slug})\n\n_Nessuna nota salvata._\n",
         "config/telegram_users.json": json.dumps(
@@ -1050,6 +1071,19 @@ def cmd_scaffold_user_repo(args: argparse.Namespace) -> Tuple[int, Dict[str, Any
             else:
                 git_error = (proc.stderr or proc.stdout or "").strip()
 
+    comm_style_result: Optional[Dict[str, Any]] = None
+    if (
+        "AGENTS.md" in skipped_files
+        and not force
+        and (bool(getattr(args, "apply_comm_style", False)) or comm_norm["enabled"])
+    ):
+        comm_style_result = apply_communication_style(
+            target_dir,
+            register=comm_norm["register"],
+            title=comm_norm["title"],
+            dry_run=bool(args.dry_run),
+        )
+
     return 0, {
         "ok": True,
         "dry_run": bool(args.dry_run),
@@ -1059,7 +1093,21 @@ def cmd_scaffold_user_repo(args: argparse.Namespace) -> Tuple[int, Dict[str, Any
         "skipped_files": skipped_files,
         "git_initialized": git_initialized,
         "git_error": git_error,
+        "communication_style": comm_style_result or comm_norm,
     }
+
+
+def cmd_set_communication_style(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
+    engine = get_engine_root().resolve()
+    base_dir = Path(args.base_dir).expanduser().resolve() if args.base_dir else (Path.home() / "BackOffice").resolve()
+    user_dir = _resolve_target_user_dir(engine, base_dir, args.user_dir, args.slug)
+    res = apply_communication_style(
+        user_dir,
+        register=args.register,
+        title=args.title,
+        dry_run=bool(args.dry_run),
+    )
+    return (0 if res.get("ok") else 1), res
 
 
 def _read_playwright_version(tools_dir: Path) -> Optional[str]:
@@ -1421,6 +1469,7 @@ def cmd_status(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         "autosync_task": task_info,
         "engine_auto_update_enabled": bool(eng_upd_cfg.get("enabled", False)),
         "engine_autoupdate_task": engine_task_info,
+        "communication_style": read_communication_style(user_dir),
         "recent_log_lines": recent_logs,
     }
 
@@ -1495,10 +1544,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_scaf.add_argument("--slug", required=True)
     p_scaf.add_argument("--target-dir", default=None)
     p_scaf.add_argument("--base-dir", default=None)
+    p_scaf.add_argument("--comm-register", default="default", choices=["default", "lei"])
+    p_scaf.add_argument("--comm-title", default="")
+    p_scaf.add_argument("--apply-comm-style", action="store_true")
     p_scaf.add_argument("--git-init", action="store_true")
     p_scaf.add_argument("--force", action="store_true")
     p_scaf.add_argument("--dry-run", action="store_true")
     p_scaf.add_argument("--json", action="store_true")
+
+    p_cs = sub.add_parser(
+        "set-communication-style",
+        help="Imposta o rimuove lo stile di comunicazione dell'assistente in <USER_ROOT>/AGENTS.md.",
+    )
+    p_cs.add_argument("--register", default="default", choices=["default", "lei"])
+    p_cs.add_argument("--title", default="")
+    p_cs.add_argument("--user-dir", default=None)
+    p_cs.add_argument("--slug", default=None)
+    p_cs.add_argument("--base-dir", default=None)
+    p_cs.add_argument("--dry-run", action="store_true")
+    p_cs.add_argument("--json", action="store_true")
 
     p_pw = sub.add_parser("install-playwright", help="Installa libreria JS Playwright in ~/.antigravity-tools senza scaricare Chromium.")
     p_pw.add_argument("--tools-dir", default=None)
@@ -1549,6 +1613,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         code, res = cmd_install_deps(args)
     elif args.subcommand == "scaffold-user-repo":
         code, res = cmd_scaffold_user_repo(args)
+    elif args.subcommand == "set-communication-style":
+        code, res = cmd_set_communication_style(args)
     elif args.subcommand == "install-playwright":
         code, res = cmd_install_playwright(args)
     elif args.subcommand == "install-global-agents":

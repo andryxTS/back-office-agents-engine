@@ -579,8 +579,30 @@ function renderTelegramSection(d) {
   syncRsPolling();
 }
 
+function computeCommPreview(register, rawTitle) {
+  const reg = String(register || "").trim().toLowerCase() === "lei" ? "lei" : "default";
+  const title = String(rawTitle || "").replace(/[`<>"]/g, "").replace(/--+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  if (reg === "lei" && title) {
+    return `Buongiorno ${title}, sono a Sua disposizione, mi dica da dove dobbiamo partire.`;
+  }
+  if (reg === "lei") {
+    return "Buongiorno, sono a Sua disposizione, mi dica pure da dove dobbiamo partire.";
+  }
+  if (title) {
+    return `Buongiorno ${title}, sono qui per aiutarti: dimmi pure da dove vuoi partire.`;
+  }
+  return "Comportamento predefinito (tono cordiale del tu — nessuna istruzione aggiuntiva).";
+}
+
 function renderProfileSection(d) {
   const p = d.profile || {};
+  const comm = d.communication_style || {
+    register: p.comm_register || "default",
+    title: p.comm_title || "",
+  };
+  const commReg = comm.register === "lei" ? "lei" : "default";
+  const commTitle = comm.title || "";
+  const commPreview = computeCommPreview(commReg, commTitle);
   const pecAccounts = (Array.isArray(d.email_accounts) ? d.email_accounts : []).filter((a) => a && a.tipo === "pec");
   const extraPecs = pecAccounts.length > 1
     ? pecAccounts.filter((a) => a.email && a.email.toLowerCase() !== String(p.pec_indirizzo || "").toLowerCase())
@@ -645,6 +667,46 @@ function renderProfileSection(d) {
           </div>
           <div class="form-footer">
             <button type="button" class="btn btn-primary" data-action="save-profile">Salva profilo aziendale</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sec-block">
+      <div class="sec-head">Stile di Comunicazione dell'Assistente</div>
+      <div class="settings-card">
+        <div class="form-box">
+          <div class="setting-desc">Scegli come il tuo assistente deve rivolgersi a te in chat e su Telegram. Con l'impostazione predefinita mantiene il tono cordiale abituale del tu. Le modifiche sono attive dalla prossima chat.</div>
+          <div class="field-grid">
+            <div class="field-group">
+              <label class="field-label">Registro di cortesia</label>
+              <select id="profCommRegister" class="field-input" data-action="comm-style-change">
+                <option value="default" ${commReg === "default" ? "selected" : ""}>Predefinito — del tu</option>
+                <option value="lei" ${commReg === "lei" ? "selected" : ""}>Formale — del Lei</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label class="field-label">Qualifica / Appellativo (opzionale)</label>
+              <input id="profCommTitle" class="field-input" type="text" list="profCommTitleList" value="${esc(commTitle)}" placeholder="Opzionale (es. Ingegnere, Dottore, Avvocato)" data-action="comm-style-change" />
+              <datalist id="profCommTitleList">
+                <option value="Dottore"></option>
+                <option value="Dottoressa"></option>
+                <option value="Ingegnere"></option>
+                <option value="Avvocato"></option>
+                <option value="Architetto"></option>
+                <option value="Geometra"></option>
+                <option value="Ragioniere"></option>
+                <option value="Direttore"></option>
+                <option value="Prof."></option>
+                <option value="Prof.ssa"></option>
+              </datalist>
+            </div>
+            <div class="field-group field-full">
+              <div class="setting-desc"><strong>Anteprima saluto:</strong> <span id="profCommPreview">${esc(commPreview)}</span></div>
+            </div>
+          </div>
+          <div class="form-footer">
+            <button type="button" class="btn btn-primary" data-action="save-comm-style">Salva stile comunicazione</button>
           </div>
         </div>
       </div>
@@ -2549,6 +2611,16 @@ document.addEventListener("click", async (ev) => {
     await reloadAll(true);
     return;
   }
+  if (act === "save-comm-style") {
+    const r = await callCfgTool("bo_app_cfg_save_profile", {
+      _only_communication_style: true,
+      comm_register: document.getElementById("profCommRegister")?.value || "default",
+      comm_title: document.getElementById("profCommTitle")?.value || "",
+    });
+    showToast(r.message || r.error || "Salvato.", r.ok ? "success" : "error");
+    await reloadAll(true);
+    return;
+  }
   if (act === "save-profile") {
     const r = await callCfgTool("bo_app_cfg_save_profile", {
       ragione_sociale: document.getElementById("profRagione")?.value || "",
@@ -2570,6 +2642,8 @@ document.addEventListener("click", async (ev) => {
       gestionale: document.getElementById("profGest")?.value || "",
       crm: document.getElementById("profCrm")?.value || "",
       work_dir: document.getElementById("profWorkDir")?.value || "",
+      comm_register: document.getElementById("profCommRegister")?.value || "default",
+      comm_title: document.getElementById("profCommTitle")?.value || "",
     });
     showToast(r.message || r.error || "Salvato.", r.ok ? "success" : "error");
     await reloadAll(true);
@@ -2897,6 +2971,16 @@ document.addEventListener("change", async (ev) => {
     if (badge) badge.style.display = "inline-flex";
     return;
   }
+  if (el.getAttribute("data-action") === "comm-style-change") {
+    const previewEl = document.getElementById("profCommPreview");
+    if (previewEl) {
+      previewEl.textContent = computeCommPreview(
+        document.getElementById("profCommRegister")?.value || "default",
+        document.getElementById("profCommTitle")?.value || ""
+      );
+    }
+    return;
+  }
   if (el.getAttribute("data-action") === "email-preset-change") {
     const p = EMAIL_PRESETS[el.value];
     if (p) {
@@ -2945,6 +3029,19 @@ document.addEventListener("change", async (ev) => {
     state.proDirty = true;
     const badge = document.getElementById("proDirtyBadge");
     if (badge) badge.style.display = "inline-flex";
+  }
+});
+
+document.addEventListener("input", (ev) => {
+  const el = ev.target;
+  if (el && el.getAttribute && el.getAttribute("data-action") === "comm-style-change") {
+    const previewEl = document.getElementById("profCommPreview");
+    if (previewEl) {
+      previewEl.textContent = computeCommPreview(
+        document.getElementById("profCommRegister")?.value || "default",
+        document.getElementById("profCommTitle")?.value || ""
+      );
+    }
   }
 });
 

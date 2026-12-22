@@ -237,12 +237,15 @@
       margin-bottom: 14px;
     }
     label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
-    input[type="text"] {
+    input[type="text"],
+    select {
       width: 100%;
       padding: 8px 10px;
       border: 1px solid var(--border);
       border-radius: 8px;
       font-size: 14px;
+      background: var(--surface);
+      color: var(--text);
     }
     .actions-bar {
       display: flex;
@@ -478,9 +481,42 @@
             <input id="branchInput" type="text" value="release" />
           </div>
         </div>
+        <div class="card" style="margin:14px 0;background:#f8fafc;border-color:#cbd5e1;padding:14px 16px;">
+          <div class="check-title" style="font-size:14px;margin-bottom:6px;">Stile di comunicazione dell'assistente (opzionale)</div>
+          <div class="callout" style="margin-bottom:10px;font-size:12.5px;">
+            <strong>Nota per l'installatore (anche formativa):</strong> chiedi al cliente: <em>&laquo;Se avessi appena assunto un giovane dipendente come tuo impiegato, come vorresti che si rivolgesse a te?&raquo;</em>. Lascia su <strong>Default</strong> se non vuole personalizzazioni.
+          </div>
+          <div class="form-grid" style="margin-bottom:8px;">
+            <div>
+              <label for="commRegisterInput">Registro di cortesia</label>
+              <select id="commRegisterInput" onchange="onCommStyleInputChange()">
+                <option value="default">Default — del tu (nessuna istruzione extra)</option>
+                <option value="lei">Formale — dare del Lei</option>
+              </select>
+            </div>
+            <div>
+              <label for="commTitleInput">Qualifica / Appellativo (opzionale)</label>
+              <input id="commTitleInput" type="text" list="commTitleSuggestions" placeholder="Opzionale (es. Ingegnere, Dottore, Avvocato)" oninput="onCommStyleInputChange()" />
+              <datalist id="commTitleSuggestions">
+                <option value="Dottore"></option>
+                <option value="Dottoressa"></option>
+                <option value="Ingegnere"></option>
+                <option value="Avvocato"></option>
+                <option value="Architetto"></option>
+                <option value="Geometra"></option>
+                <option value="Ragioniere"></option>
+                <option value="Direttore"></option>
+                <option value="Prof."></option>
+                <option value="Prof.ssa"></option>
+              </datalist>
+            </div>
+          </div>
+          <div class="check-meta"><strong>Anteprima saluto:</strong> <span id="commPreviewBox">Comportamento predefinito (tono cordiale del tu — nessuna istruzione aggiuntiva).</span></div>
+        </div>
         <div id="reposStatus" class="check-meta"></div>
         <div class="actions-bar">
           <button class="btn" onclick="runSetupRepos()">Clona Engine / Crea Repo Utente &amp; Percorsi</button>
+          <button id="btnSaveCommStyle" class="btn btn-sec" onclick="runSaveCommStyle()" disabled>Salva solo stile comunicazione</button>
         </div>
         <div class="step-nav-footer">
           <button class="btn btn-sec" onclick="showStep(3)">Prossimo Step: Dipendenze &amp; Build →</button>
@@ -622,6 +658,35 @@
     let activeTaskLabel = '';
     let activeStartedAt = 0;
     let timerInterval = null;
+    let commStyleDirty = false;
+
+    function computeCommPreview(register, rawTitle) {
+      const reg = String(register || '').trim().toLowerCase() === 'lei' ? 'lei' : 'default';
+      const title = String(rawTitle || '').replace(/[`<>"]/g, '').replace(/--+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (reg === 'lei' && title) {
+        return `Buongiorno ${title}, sono a Sua disposizione, mi dica da dove dobbiamo partire.`;
+      }
+      if (reg === 'lei') {
+        return 'Buongiorno, sono a Sua disposizione, mi dica pure da dove dobbiamo partire.';
+      }
+      if (title) {
+        return `Buongiorno ${title}, sono qui per aiutarti: dimmi pure da dove vuoi partire.`;
+      }
+      return 'Comportamento predefinito (tono cordiale del tu — nessuna istruzione aggiuntiva).';
+    }
+
+    function updateCommPreview() {
+      const regEl = document.getElementById('commRegisterInput');
+      const titleEl = document.getElementById('commTitleInput');
+      const box = document.getElementById('commPreviewBox');
+      if (!box) return;
+      box.textContent = computeCommPreview(regEl ? regEl.value : 'default', titleEl ? titleEl.value : '');
+    }
+
+    function onCommStyleInputChange() {
+      commStyleDirty = true;
+      updateCommPreview();
+    }
 
     function fmtElapsed(sec) {
       const m = String(Math.floor(sec / 60)).padStart(2, '0');
@@ -680,11 +745,28 @@
       const slugEl = document.getElementById('slugInput');
       const cleanSlug = sanitizeSlug(slugEl ? slugEl.value : '');
       if (slugEl) slugEl.value = cleanSlug;
+      commStyleDirty = false;
       await runStep('setup-repos', {
         slug: cleanSlug,
         base_dir: val('baseDirInput'),
         repo_url: val('repoUrlInput'),
-        branch: val('branchInput')
+        branch: val('branchInput'),
+        comm_register: val('commRegisterInput') || 'default',
+        comm_title: val('commTitleInput')
+      });
+    }
+
+    async function runSaveCommStyle() {
+      const slugEl = document.getElementById('slugInput');
+      const cleanSlug = sanitizeSlug(slugEl ? slugEl.value : '');
+      const uRepo = (lastState && lastState.user_github && lastState.user_github.user_repo_path) || '';
+      commStyleDirty = false;
+      await runStep('set-communication-style', {
+        slug: cleanSlug,
+        base_dir: val('baseDirInput'),
+        user_dir: uRepo,
+        comm_register: val('commRegisterInput') || 'default',
+        comm_title: val('commTitleInput')
       });
     }
 
@@ -861,6 +943,19 @@
         `Repository utente rilevati: <strong>${repos.length > 0 ? repos.join(', ') : 'Nessuno'}</strong>`;
       const step2Ok = !!(st.engine_present && repos.length > 0);
       setDot('dot2', step2Ok ? 'ok' : 'warn');
+      const cs = st.communication_style || {};
+      const commRegEl = document.getElementById('commRegisterInput');
+      const commTitleEl = document.getElementById('commTitleInput');
+      const activeEl = document.activeElement;
+      if (!commStyleDirty && activeEl !== commRegEl && activeEl !== commTitleEl) {
+        if (commRegEl) commRegEl.value = (cs.register === 'lei') ? 'lei' : 'default';
+        if (commTitleEl) commTitleEl.value = cs.title || '';
+      }
+      updateCommPreview();
+      const btnSaveCs = document.getElementById('btnSaveCommStyle');
+      if (btnSaveCs) {
+        btnSaveCs.disabled = !!activeJobId || repos.length === 0;
+      }
 
       const d = st.deps || {};
       document.getElementById('depsList').innerHTML =
