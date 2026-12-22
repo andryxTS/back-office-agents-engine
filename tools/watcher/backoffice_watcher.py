@@ -6535,7 +6535,7 @@ def cmd_run(
                 from tools import post_update_migrations as _pum
 
                 m_res = _pum.run_migrations(
-                    engine_root=engine_root,
+                    engine_root=ENGINE_ROOT,
                     user_root=user_root,
                     allow_agent_wakeup=True,
                 )
