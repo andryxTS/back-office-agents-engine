@@ -1795,6 +1795,12 @@ python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG
 ```
 *(La passphrase rimane effimera solo durante l'esecuzione del Setup script al boot della uVM e non persiste nell'ambiente della chat: `credentials_manager.py status` mostrerà comunque **`cache_ready: true`** / `State: UNLOCKED` anche con `key_configured: false`, quindi l'agente può usare subito tutte le credenziali senza chiedere alcuna password all'utente.)*
 
+> [!IMPORTANT]
+> **Requisito Rete / Egress uVM Remota (`Internet Access`)**: per staffetta Telegram, email e sincronizzazione stato, il progetto remoto deve avere accesso Internet completo oppure gli host seguenti in allowlist:
+> - **Obbligatori**: `api.telegram.org`, `mail-bridge-<slug>.<subdomain>.workers.dev`, `github.com`, `api.github.com`.
+> - **Consigliati (OAuth Google Python + boot `pip`)**: `oauth2.googleapis.com`, `www.googleapis.com`, `pypi.org`, `files.pythonhosted.org`.
+> Se la sandbox blocca `api.telegram.org`, `telegram_shift_relay.py acquire` esce subito con codice `4` (`network_egress_blocked`) senza avviare poller né watcher.
+
 #### 1. Sblocco Manuale Locale-First (`unlock` / `sync-down` — Zero Chiamate Google Drive)
 ```bash
 # Comando primario (solo se Setup script non configurato o dopo aggiornamento manuale di secrets.enc):

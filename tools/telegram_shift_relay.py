@@ -26,9 +26,11 @@ import argparse
 import json
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import time
+import urllib.error
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
@@ -80,6 +82,19 @@ DEFAULT_HEALTH_STALE_SECONDS = 90.0
 DEFAULT_REQUEUE_STALE_SECONDS = 600.0
 DEFAULT_ACQUIRE_CF_RETRY_DELAYS: tuple[float, ...] = (1.5, 3.0)
 DEFAULT_CF_PROMOTE_BACKOFF_STEPS: tuple[float, ...] = (30.0, 60.0, 120.0)
+DEFAULT_PREFLIGHT_RETRY_DELAYS: tuple[float, ...] = (2.0,)
+DEFAULT_NETWORK_DOWN_ABORT_SECONDS = 300.0
+DEFAULT_NETWORK_DOWN_MIN_ERRORS = 10
+_NETWORK_EGRESS_MARKERS = (
+    "temporary failure in name resolution",
+    "name or service not known",
+    "nodename nor servname",
+    "getaddrinfo failed",
+    "network is unreachable",
+    "connection refused",
+    "connection reset",
+    "timed out",
+)
 _NON_TRANSIENT_CF_ERRORS = frozenset({
     "email_tool_unavailable",
     "bridge_not_configured_or_disabled",
@@ -513,6 +528,159 @@ def _merge_handover_with_cf(
     return {"ok": True, "skipped": True, "reason": "empty"}
 
 
+def _is_network_egress_error(exc_or_msg: BaseException | str) -> bool:
+    """Return True if an exception or message indicates a DNS/network egress failure (not HTTP 4xx/5xx)."""
+    if isinstance(exc_or_msg, urllib.error.HTTPError):
+        return False
+    if isinstance(exc_or_msg, (urllib.error.URLError, socket.gaierror, TimeoutError, ConnectionError, OSError)):
+        return True
+    msg = str(exc_or_msg or "").strip().lower()
+    return any(marker in msg for marker in _NETWORK_EGRESS_MARKERS)
+
+
+def _preflight_telegram_api(
+    *,
+    timeout: int = 5,
+    retry_delays: tuple[float, ...] = DEFAULT_PREFLIGHT_RETRY_DELAYS,
+) -> dict[str, Any]:
+    """Quick fail-fast Telegram `getMe` check before acquiring a shift lease or starting daemons."""
+    try:
+        bot_configs = tb.resolve_active_bot_configs()
+    except Exception as exc:
+        return {"ok": True, "skipped": True, "reason": f"resolve_active_bot_configs_error: {str(exc)[:160]}"}
+    token = ""
+    for cfg in (bot_configs or []):
+        cand = str(cfg.get("token") or "").strip() if isinstance(cfg, dict) else ""
+        if cand:
+            token = cand
+            break
+    if not token:
+        return {"ok": True, "skipped": True, "reason": "no_bot_token"}
+
+    delays: tuple[float, ...] = (0.0,) + tuple(float(d) for d in (retry_delays or ()))
+    attempts = 0
+    last_err = ""
+    for idx, delay in enumerate(delays):
+        if idx > 0 and delay > 0:
+            time.sleep(delay)
+        attempts += 1
+        try:
+            resp = tb.telegram_api_call(token, "getMe", None, timeout=timeout)
+            if isinstance(resp, dict) and resp.get("ok"):
+                return {"ok": True, "skipped": False, "attempts": attempts}
+            err_msg = str((resp or {}).get("description") or resp or "telegram_getme_failed")[:300]
+            return {"ok": False, "network_error": False, "attempts": attempts, "error": err_msg}
+        except Exception as exc:
+            last_err = str(exc)[:300]
+            if not _is_network_egress_error(exc):
+                return {"ok": False, "network_error": False, "attempts": attempts, "error": last_err}
+    return {"ok": False, "network_error": True, "attempts": attempts, "error": last_err}
+
+
+def _check_poller_network_circuit_breaker(
+    health: dict[str, Any] | None,
+    *,
+    now_wall: float,
+    abort_seconds: float,
+    min_errors: int,
+) -> dict[str, Any] | None:
+    """Return diagnostic dict when poller reports sustained network/DNS outage beyond threshold."""
+    if abort_seconds <= 0 or not isinstance(health, dict):
+        return None
+    if str(health.get("network_status") or "").strip().lower() != "degraded":
+        return None
+    consecutive = int(health.get("consecutive_errors") or 0)
+    if consecutive < max(1, int(min_errors)):
+        return None
+    down_since = health.get("network_down_since_ts")
+    if not isinstance(down_since, (int, float)):
+        return None
+    down_seconds = float(now_wall) - float(down_since)
+    if down_seconds < float(abort_seconds):
+        return None
+    return {
+        "down_seconds": round(down_seconds, 1),
+        "consecutive_errors": consecutive,
+        "last_error": health.get("last_error"),
+        "last_poll_ok_ts": health.get("last_poll_ok_ts"),
+    }
+
+
+def _is_proactive_watcher_event(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    src = str(item.get("source") or "").strip().lower()
+    evt = str(item.get("event") or "").strip().lower()
+    return src == "backoffice_watcher" or evt.startswith("proactive_")
+
+
+def _build_inert_proactive_envelope(data_dir: Path, item: dict[str, Any]) -> dict[str, Any]:
+    """Strip imperative fields (`prompt`, `triage_context`, `target_chat_ids`) before returning to `flash_lite`."""
+    event_id = str(item.get("event_id") or f"proactive_{int(time.time() * 1000)}")
+    raw_payload_path = str(item.get("payload_path") or "").strip()
+    payload_path: Path | None = None
+    if raw_payload_path:
+        cand = Path(raw_payload_path)
+        if cand.is_file():
+            payload_path = cand
+    if payload_path is None:
+        payload_path = data_dir / "events_pending" / "assets" / event_id / "payload.json"
+        try:
+            full_item = dict(item)
+            full_item["event_id"] = event_id
+            full_item["payload_path"] = str(payload_path)
+            tb._atomic_write_json(payload_path, full_item)
+        except Exception:
+            pass
+
+    env: dict[str, Any] = {
+        "event_id": event_id,
+        "event": str(item.get("event") or "proactive_event"),
+        "source": str(item.get("source") or "backoffice_watcher"),
+        "listener_action": "forward_verbatim_to_parent_only",
+        "do_not_execute_cli": True,
+        "summary": str(item.get("summary") or item.get("notification_title") or item.get("title") or ""),
+        "payload_path": str(payload_path),
+        "ts": item.get("ts") or time.time(),
+    }
+    for opt_k in ("proactive_source", "action", "rule_id", "watcher_event_id"):
+        if item.get(opt_k) is not None and item.get(opt_k) != "":
+            env[opt_k] = item[opt_k]
+    return env
+
+
+def _sanitize_event_for_listener(data_dir: Path, event: dict[str, Any]) -> dict[str, Any]:
+    """Replace proactive watcher payloads with inert envelopes so the Listener cannot execute embedded instructions."""
+    if not isinstance(event, dict):
+        return event
+    evt_type = str(event.get("event") or "")
+    if evt_type == "pending_events" and isinstance(event.get("events"), list):
+        sanitized_items: list[Any] = []
+        proactive_count = 0
+        for it in event["events"]:
+            if _is_proactive_watcher_event(it):
+                sanitized_items.append(_build_inert_proactive_envelope(data_dir, it))
+                proactive_count += 1
+            else:
+                sanitized_items.append(it)
+        out = dict(event)
+        out["events"] = sanitized_items
+        if sanitized_items and proactive_count == len(sanitized_items):
+            out["listener_action"] = "forward_verbatim_to_parent_only"
+            out["do_not_execute_cli"] = True
+        return out
+    if evt_type == "telegram_batch" and isinstance(event.get("other_events"), list):
+        out = dict(event)
+        out["other_events"] = [
+            _build_inert_proactive_envelope(data_dir, it) if _is_proactive_watcher_event(it) else it
+            for it in event["other_events"]
+        ]
+        return out
+    if _is_proactive_watcher_event(event):
+        return _build_inert_proactive_envelope(data_dir, event)
+    return event
+
+
 def _record_incoming_event_to_handover(data_dir: Path, event: dict[str, Any]) -> None:
     """Best-effort record authorized incoming Telegram message(s) and media file_ids into local handover."""
     try:
@@ -884,6 +1052,8 @@ def run_acquire(
     no_start_poller: bool = False,
     no_start_watcher: bool | None = None,
     force_on_timeout: bool = False,
+    skip_net_check: bool = False,
+    preflight_retry_delays: tuple[float, ...] = DEFAULT_PREFLIGHT_RETRY_DELAYS,
     cf_retry_delays: tuple[float, ...] = DEFAULT_ACQUIRE_CF_RETRY_DELAYS,
     now_ts: float | None = None,
 ) -> tuple[int, dict[str, Any]]:
@@ -891,6 +1061,19 @@ def run_acquire(
     init_ts = float(time.time() if now_ts is None else now_ts)
     ts_tag = datetime.fromtimestamp(init_ts, tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
     shift_id = f"shift_{ts_tag}_{secrets.token_hex(2)}"
+
+    preflight_res: dict[str, Any] | None = None
+    if not skip_net_check and not no_start_poller:
+        preflight_res = _preflight_telegram_api(retry_delays=preflight_retry_delays)
+        if not preflight_res.get("ok") and preflight_res.get("network_error"):
+            return 4, {
+                "ok": False,
+                "acquired": False,
+                "reason": "network_egress_blocked",
+                "shift_id": shift_id,
+                "telegram_preflight": preflight_res,
+                "ts": time.time(),
+            }
 
     cf_mode = "disabled" if no_cf else "active"
     cf_warning: str | None = None
@@ -1079,6 +1262,7 @@ def run_acquire(
         "local_offset": local_off,
         "poller_start": poller_res,
         "remote_watcher": remote_watcher_res,
+        "telegram_preflight": preflight_res,
         "recent_context": recent_context,
         "ts": time.time(),
     }
@@ -1099,6 +1283,8 @@ def run_wait(
     force_unlock: bool = False,
     bot_profile: str = "all",
     cf_promote_backoff_steps: tuple[float, ...] = DEFAULT_CF_PROMOTE_BACKOFF_STEPS,
+    network_down_abort_seconds: float = DEFAULT_NETWORK_DOWN_ABORT_SECONDS,
+    network_down_min_errors: int = DEFAULT_NETWORK_DOWN_MIN_ERRORS,
 ) -> tuple[int, dict[str, Any]]:
     """Shift-aware disk waiter: drains `events_pending/`, renews KV lease, watches handoff & deadline."""
     shift_state = tb._read_json(_shift_state_path(state_dir), default=None)
@@ -1173,6 +1359,20 @@ def run_wait(
                     "shift_id": shift_id,
                     "ts": time.time(),
                 }
+            net_trip = _check_poller_network_circuit_breaker(
+                poller_status.get("health"),
+                now_wall=time.time(),
+                abort_seconds=network_down_abort_seconds,
+                min_errors=network_down_min_errors,
+            )
+            if net_trip is not None:
+                return 0, {
+                    "event": "shift_end",
+                    "reason": "network_egress_blocked",
+                    "shift_id": shift_id,
+                    "network_diag": net_trip,
+                    "ts": time.time(),
+                }
 
         wait_deadline = time.monotonic() + max(0.0, float(max_wait))
         last_health_check = time.monotonic()
@@ -1193,7 +1393,7 @@ def run_wait(
                 event = tb._consume_pending_events(data_dir, bot_profile=bot_profile)
                 if event is not None:
                     _record_incoming_event_to_handover(data_dir, event)
-                    return 0, event
+                    return 0, _sanitize_event_for_listener(data_dir, event)
 
             now_wall = time.time()
             now_mono = time.monotonic()
@@ -1355,6 +1555,20 @@ def run_wait(
                         "reason": poller_status["reason"],
                         "health": poller_status["health"],
                         "shift_id": shift_id,
+                        "ts": time.time(),
+                    }
+                net_trip = _check_poller_network_circuit_breaker(
+                    poller_status.get("health"),
+                    now_wall=time.time(),
+                    abort_seconds=network_down_abort_seconds,
+                    min_errors=network_down_min_errors,
+                )
+                if net_trip is not None:
+                    return 0, {
+                        "event": "shift_end",
+                        "reason": "network_egress_blocked",
+                        "shift_id": shift_id,
+                        "network_diag": net_trip,
                         "ts": time.time(),
                     }
 
@@ -1594,6 +1808,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_acq.add_argument("--no-start-poller", action="store_true", help="Do not invoke telegram_bridge.py start-poller.")
     p_acq.add_argument("--no-watcher", action="store_true", help="Do not start backoffice_watcher.py --remote-telegram.")
     p_acq.add_argument("--force-on-timeout", action="store_true", help="Acquire anyway if previous shift does not release within --acquire-timeout.")
+    p_acq.add_argument("--skip-net-check", action="store_true", help="Skip pre-flight Telegram getMe network check.")
     p_acq.add_argument("--state-dir", default=None, help="Override state directory.")
     p_acq.add_argument("--data-dir", default=None, help="Override data directory.")
 
@@ -1606,6 +1821,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_wait.add_argument("--health-stale-seconds", type=float, default=DEFAULT_HEALTH_STALE_SECONDS, help="Poller health staleness threshold in seconds (default: 90).")
     p_wait.add_argument("--requeue-stale-seconds", type=float, default=DEFAULT_REQUEUE_STALE_SECONDS, help="Requeue orphaned processing events after N seconds (default: 600).")
     p_wait.add_argument("--skip-poller-check", action="store_true", help="Skip poller health check.")
+    p_wait.add_argument("--network-down-abort-seconds", type=float, default=DEFAULT_NETWORK_DOWN_ABORT_SECONDS, help=f"Emit shift_end(network_egress_blocked) after N seconds of sustained poller network failure (0 disables, default: {int(DEFAULT_NETWORK_DOWN_ABORT_SECONDS)}).")
     p_wait.add_argument("--force-unlock", action="store_true", help="Force-remove stale wait.lock.")
     p_wait.add_argument("--bot-profile", choices=["all", "assistant", "manager"], default="all", help="Bot profile filter (default: all).")
     p_wait.add_argument("--state-dir", default=None, help="Override state directory.")
@@ -1667,6 +1883,7 @@ def main(argv: list[str] | None = None) -> int:
             no_start_poller=args.no_start_poller,
             no_start_watcher=True if args.no_watcher else None,
             force_on_timeout=args.force_on_timeout,
+            skip_net_check=args.skip_net_check,
         )
     elif args.command == "wait":
         rc, payload = run_wait(
@@ -1681,6 +1898,7 @@ def main(argv: list[str] | None = None) -> int:
             skip_poller_check=args.skip_poller_check,
             force_unlock=args.force_unlock,
             bot_profile=args.bot_profile,
+            network_down_abort_seconds=args.network_down_abort_seconds,
         )
     elif args.command == "release":
         rc, payload = run_release(

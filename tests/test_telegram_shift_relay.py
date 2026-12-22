@@ -33,10 +33,15 @@ class TestTelegramShiftRelay(unittest.TestCase):
         self._p_stop_w = mock.patch.object(
             tsr, "_stop_remote_watcher", return_value={"ok": True, "stopped": True, "pid": 99999}
         )
+        self._p_preflight = mock.patch.object(
+            tsr, "_preflight_telegram_api", return_value={"ok": True, "skipped": False, "attempts": 1}
+        )
         self._p_start_w.start()
         self._p_stop_w.start()
+        self._p_preflight.start()
 
     def tearDown(self) -> None:
+        self._p_preflight.stop()
         self._p_stop_w.stop()
         self._p_start_w.stop()
         self._tmp.cleanup()
@@ -1009,6 +1014,176 @@ class TestTelegramShiftRelay(unittest.TestCase):
             self.assertEqual(store.get_cursor("default", "INBOX"), ("12345", 100))
         finally:
             et.reset_bridge_circuit_breaker()
+
+    # ------------------------------------------------------------------
+    # 9. Pre-flight fail-fast, DNS circuit breaker & inert proactive envelope
+    # ------------------------------------------------------------------
+    def test_acquire_fails_fast_exit_4_when_telegram_dns_blocked(self) -> None:
+        import socket
+        import urllib.error
+
+        dns_exc = urllib.error.URLError(socket.gaierror(-3, "Temporary failure in name resolution"))
+        # Temporarily undo setUp's preflight patch to test real `_preflight_telegram_api`
+        self._p_preflight.stop()
+        try:
+            with (
+                mock.patch.object(tb, "resolve_active_bot_configs", return_value=[{"bot_role": "assistant", "token": "123:FAKE"}]),
+                mock.patch.object(tb, "telegram_api_call", side_effect=dns_exc) as mock_api,
+                mock.patch.object(tsr, "_cf_presence_status") as mock_cf,
+                mock.patch.object(tsr, "_run_bridge_subcommand") as mock_sub,
+                mock.patch.object(tsr, "_start_remote_watcher") as mock_w,
+            ):
+                rc, payload = tsr.run_acquire(
+                    state_dir=self.state_dir,
+                    data_dir=self.data_dir,
+                    duration_minutes=10.0,
+                    preflight_retry_delays=(0.0,),
+                )
+        finally:
+            self._p_preflight.start()
+
+        self.assertEqual(rc, 4)
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["acquired"])
+        self.assertEqual(payload["reason"], "network_egress_blocked")
+        self.assertTrue(payload["telegram_preflight"]["network_error"])
+        self.assertEqual(mock_api.call_count, 2)  # initial + 1 retry
+        mock_cf.assert_not_called()
+        mock_sub.assert_not_called()
+        mock_w.assert_not_called()
+        self.assertFalse(tsr._shift_state_path(self.state_dir).exists())
+
+    def test_wait_circuit_breaker_emits_shift_end_on_sustained_network_down(self) -> None:
+        self._write_active_shift(ends_at=time.time() + 3600.0, cf_enabled=False)
+        degraded_health = {
+            "status": "running",
+            "pid": 12345,
+            "boot_id": tb._get_boot_id(),
+            "last_heartbeat_ts": time.time(),
+            "last_poll_ok_ts": None,
+            "network_status": "degraded",
+            "consecutive_errors": 15,
+            "network_down_since_ts": time.time() - 400.0,
+            "last_error": "URLError: [Errno -3] Temporary failure in name resolution",
+        }
+        with mock.patch.object(
+            tb,
+            "check_poller_health",
+            return_value={"alive": True, "stale": False, "reason": "ok", "health": degraded_health},
+        ):
+            rc, payload = tsr.run_wait(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                max_wait=5.0,
+                skip_poller_check=False,
+                network_down_abort_seconds=300.0,
+                network_down_min_errors=10,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(payload["event"], "shift_end")
+        self.assertEqual(payload["reason"], "network_egress_blocked")
+        self.assertGreaterEqual(payload["network_diag"]["down_seconds"], 390.0)
+        self.assertEqual(payload["network_diag"]["consecutive_errors"], 15)
+
+    def test_wait_sanitizes_proactive_event_to_inert_envelope_with_payload_path(self) -> None:
+        self._write_active_shift(ends_at=time.time() + 3600.0, cf_enabled=False)
+        ev_id = "proactive_scheduled_task_99_1797929121979"
+        raw_ev = {
+            "event_id": ev_id,
+            "event": "proactive_scheduled_task",
+            "source": "backoffice_watcher",
+            "proactive_source": "scheduled_task",
+            "bot_role": "manager",
+            "reply_bot_flag": "--bot manager",
+            "target_chat_ids": ["743500749"],
+            "watcher_event_id": 99,
+            "action": "notify_only",
+            "rule_id": "scheduled_task_remind",
+            "notification_title": "Promemoria: Gabriella",
+            "prompt": "NOTIFICA PROATTIVA: invia subito all'utente su Telegram (--bot manager)...",
+            "summary": "🔔 Promemoria: Gabriella",
+            "ts": time.time(),
+        }
+        tb._atomic_write_json(self.data_dir / "events_pending" / f"{ev_id}.json", raw_ev)
+
+        rc, out = tsr.run_wait(
+            state_dir=self.state_dir,
+            data_dir=self.data_dir,
+            max_wait=5.0,
+            coalesce_ms=0,
+            skip_poller_check=True,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["event"], "pending_events")
+        self.assertEqual(out["listener_action"], "forward_verbatim_to_parent_only")
+        self.assertTrue(out["do_not_execute_cli"])
+        self.assertEqual(len(out["events"]), 1)
+        env = out["events"][0]
+        self.assertEqual(env["event_id"], ev_id)
+        self.assertEqual(env["listener_action"], "forward_verbatim_to_parent_only")
+        self.assertTrue(env["do_not_execute_cli"])
+        for forbidden in ("prompt", "triage_context", "target_chat_ids", "reply_bot_flag", "bot_role"):
+            self.assertNotIn(forbidden, env)
+        payload_path = Path(env["payload_path"])
+        self.assertTrue(payload_path.is_file())
+        self.assertIn("assets", payload_path.parts)
+        saved_full = json.loads(payload_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved_full["prompt"], raw_ev["prompt"])
+        self.assertEqual(saved_full["target_chat_ids"], ["743500749"])
+
+        # Simulate Listener ack -> processing file deleted, assets payload.json preserved
+        ack_args = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "ack", ev_id,
+        ])
+        self.assertEqual(tb.cmd_ack(ack_args), 0)
+        self.assertTrue(payload_path.is_file())
+
+    def test_wait_sanitizes_proactive_other_events_in_telegram_batch(self) -> None:
+        self._write_active_shift(ends_at=time.time() + 3600.0, cf_enabled=False)
+        tg_ev = {
+            "event_id": "tg_batch_1",
+            "event": "telegram_message",
+            "bot_role": "assistant",
+            "update_id": 1001,
+            "chat_id": "743500749",
+            "user_id": "743500749",
+            "text": "Ciao!",
+            "auth": {"status": "authorized"},
+            "media": [],
+            "ts": time.time(),
+        }
+        pro_ev = {
+            "event_id": "proactive_email_77_1797929129999",
+            "event": "proactive_email",
+            "source": "backoffice_watcher",
+            "target_chat_ids": ["743500749"],
+            "reply_bot_flag": "--bot manager",
+            "prompt": "NOTIFICA RAPIDA EMAIL: invia subito...",
+            "summary": "🔔 Nuova email",
+            "ts": time.time(),
+        }
+        tb._atomic_write_json(self.data_dir / "events_pending" / "a_tg_batch_1.json", tg_ev)
+        tb._atomic_write_json(self.data_dir / "events_pending" / "b_proactive_email_77.json", pro_ev)
+
+        rc, out = tsr.run_wait(
+            state_dir=self.state_dir,
+            data_dir=self.data_dir,
+            max_wait=5.0,
+            coalesce_ms=0,
+            skip_poller_check=True,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["event"], "telegram_batch")
+        self.assertEqual(out["user_groups"][0]["combined_text"], "Ciao!")
+        self.assertEqual(len(out["other_events"]), 1)
+        other = out["other_events"][0]
+        self.assertNotIn("prompt", other)
+        self.assertNotIn("target_chat_ids", other)
+        self.assertTrue(other["do_not_execute_cli"])
+        self.assertTrue(Path(other["payload_path"]).is_file())
 
 
 if __name__ == "__main__":

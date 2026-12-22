@@ -364,9 +364,20 @@ def _enqueue_telegram_bridge_event(
     data_dir = tb.get_data_dir(state_dir)
     ev_id = str(event_obj.get("event_id") or f"evt_{int(time.time() * 1000)}_{os.getpid()}")
     event_obj["event_id"] = ev_id
+    src = str(event_obj.get("source") or "").strip().lower()
+    evt_name = str(event_obj.get("event") or "").strip().lower()
+    asset_payload_file: Optional[Path] = None
+    if src == "backoffice_watcher" or evt_name.startswith("proactive_"):
+        event_obj.setdefault("listener_action", "forward_verbatim_to_parent_only")
+        asset_payload_file = data_dir / "events_pending" / "assets" / ev_id / "payload.json"
+        event_obj["payload_path"] = str(asset_payload_file)
+        tb._atomic_write_json(asset_payload_file, event_obj)
     event_file = data_dir / "events_pending" / f"{ev_id}.json"
     tb._atomic_write_json(event_file, event_obj)
-    return {"ok": True, "event_id": ev_id, "queued_file": str(event_file)}
+    out: Dict[str, Any] = {"ok": True, "event_id": ev_id, "queued_file": str(event_file)}
+    if asset_payload_file is not None:
+        out["payload_path"] = str(asset_payload_file)
+    return out
 
 
 def _resolve_manager_chat_ids(user_root: Optional[Path] = None) -> List[str]:
@@ -851,12 +862,15 @@ def _build_event_toast_buttons(
     return btns or None
 
 
-def _format_telegram_snooze_options_hint(snooze_mins: int = 10) -> str:
+def _format_telegram_concise_style_hint(snooze_mins: int = 10) -> str:
     _ = snooze_mins
     return (
         " Invia un messaggio breve, asciutto e conclusivo: NON proporre di gestirlo qui "
         "né di posticiparlo di 10 minuti (su Telegram l'utente risponde solo se vuole)."
     )
+
+
+_format_telegram_snooze_options_hint = _format_telegram_concise_style_hint
 
 
 def _format_direct_telegram_reminder_text(ev_row: Dict[str, Any]) -> str:
@@ -899,6 +913,29 @@ def _format_direct_telegram_reminder_text(ev_row: Dict[str, Any]) -> str:
     return "\n".join(lines).strip()
 
 
+_TG_NETWORK_ERROR_MARKERS = (
+    "temporary failure in name resolution",
+    "name or service not known",
+    "nodename nor servname",
+    "getaddrinfo failed",
+    "network is unreachable",
+    "connection refused",
+    "connection reset",
+    "timed out",
+)
+
+
+def _is_telegram_network_error(exc: BaseException) -> bool:
+    import urllib.error as _ue
+
+    if isinstance(exc, _ue.HTTPError):
+        return False
+    if isinstance(exc, (_ue.URLError, socket.gaierror, TimeoutError, ConnectionError, OSError)):
+        return True
+    msg = str(exc or "").strip().lower()
+    return any(marker in msg for marker in _TG_NETWORK_ERROR_MARKERS)
+
+
 def _send_direct_telegram_notify_only(
     ev_row: Dict[str, Any],
     user_root: Path,
@@ -907,17 +944,18 @@ def _send_direct_telegram_notify_only(
     logger: Optional[logging.Logger] = None,
 ) -> Dict[str, Any]:
     """Invia direttamente su Telegram (--bot manager) un remind_only a 0 token e lo registra in session_handover.json."""
+    had_network_error = False
     try:
         import telegram_bridge as tb  # type: ignore
 
         chat_ids = _resolve_manager_chat_ids(user_root=user_root)
         if not chat_ids:
-            return {"ok": False, "error": "no_manager_chat_ids"}
+            return {"ok": False, "error": "no_manager_chat_ids", "network_error": False}
         token = tb.resolve_bot_token(bot_role="manager", user_root=user_root) or tb.resolve_bot_token(
             bot_role="assistant", user_root=user_root
         )
         if not token:
-            return {"ok": False, "error": "no_bot_token"}
+            return {"ok": False, "error": "no_bot_token", "network_error": False}
 
         raw_text = _format_direct_telegram_reminder_text(ev_row)
         html_text = tb._markdown_to_telegram_html(raw_text) if hasattr(tb, "_markdown_to_telegram_html") else raw_text
@@ -949,11 +987,93 @@ def _send_direct_telegram_notify_only(
                         pass
             except Exception as exc:
                 last_err = str(exc)
-        return {"ok": sent > 0, "sent": sent, "text": raw_text, "error": last_err}
+                if _is_telegram_network_error(exc):
+                    had_network_error = True
+        return {
+            "ok": sent > 0,
+            "sent": sent,
+            "text": raw_text,
+            "error": last_err,
+            "network_error": (sent == 0 and had_network_error),
+        }
     except Exception as exc:
+        if _is_telegram_network_error(exc):
+            had_network_error = True
         if logger:
             logger.warning("Invio diretto Telegram remind_only fallito: %s", exc)
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": str(exc), "network_error": had_network_error}
+
+
+def _retry_deferred_telegram_direct_events(
+    user_root: Path,
+    store: WatcherStateStore,
+    *,
+    remote_fired_ids: set[str],
+    bridge_state_dir: Optional[Path] = None,
+    logger: Optional[logging.Logger] = None,
+    max_age_hours: float = 48.0,
+) -> int:
+    """Ritenta l'invio diretto 0-token dei `remind_only` rimandati per errore di rete/DNS."""
+    cutoff_iso = (datetime.datetime.now() - datetime.timedelta(hours=max(1.0, float(max_age_hours)))).strftime(
+        "%Y-%m-%dT%H:%M:%S"
+    )
+    rows: List[Dict[str, Any]] = []
+    try:
+        with store._connect() as conn:
+            raw_rows = conn.execute(
+                """
+                SELECT id FROM events
+                WHERE source = 'scheduled_task'
+                  AND wakeup_status = 'deferred_telegram_offline'
+                  AND created_at >= ?
+                ORDER BY id ASC
+                LIMIT 20
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+        for rr in raw_rows:
+            ev_obj = store.get_event(int(rr["id"]))
+            if ev_obj:
+                rows.append(ev_obj)
+    except Exception:
+        return 0
+
+    if not rows:
+        return 0
+
+    retried_ok = 0
+    for ev_row in rows:
+        ev_id = int(ev_row["id"])
+        ext_id = str(ev_row.get("external_id") or "").strip()
+        if ext_id and ext_id in remote_fired_ids:
+            try:
+                store.mark_read(ev_id)
+                store.update_wakeup_status(ev_id, "handled_remote")
+            except Exception:
+                pass
+            continue
+        d_res = _send_direct_telegram_notify_only(
+            ev_row,
+            user_root=user_root,
+            bridge_state_dir=bridge_state_dir,
+            logger=logger,
+        )
+        if d_res.get("ok"):
+            store.update_wakeup_status(ev_id, "sent_telegram_direct")
+            store.update_event_payload(
+                ev_id,
+                {"ai_backend": "telegram_direct", "telegram_direct_sent": int(d_res.get("sent") or 1), "deferred_retried_at": time.time()},
+            )
+            if ext_id:
+                threading.Thread(
+                    target=_mark_remote_fired_scheduled_id,
+                    args=(ext_id, "remote_vm"),
+                    daemon=True,
+                ).start()
+            retried_ok += 1
+        elif d_res.get("network_error"):
+            break
+    return retried_ok
 
 
 def _sync_snoozed_toasts_to_kv(store: WatcherStateStore, logger: Optional[logging.Logger] = None) -> bool:
@@ -1227,6 +1347,7 @@ def _process_due_snoozed_toasts(
                 tg_ev = {
                     "event_id": f"proactive_snoozed_toast_{ev_id_r}_{int(time.time() * 1000)}",
                     "event": "proactive_snoozed_toast",
+                    "listener_action": "forward_verbatim_to_parent_only",
                     "source": "backoffice_watcher",
                     "proactive_source": "snoozed_toast",
                     "bot_role": "manager",
@@ -1241,7 +1362,7 @@ def _process_due_snoozed_toasts(
                     "prompt": (
                         f"NOTIFICA POSTICIPATA: invia subito all'utente su Telegram (--bot manager) "
                         f"questo avviso posticipato: '{title}'. Dettaglio: {body}."
-                        + _format_telegram_snooze_options_hint(it_mins)
+                        + _format_telegram_concise_style_hint(it_mins)
                     ),
                     "summary": f"🔔 Promemoria posticipato: {title}",
                     "ts": time.time(),
@@ -1285,11 +1406,12 @@ def _build_proactive_telegram_event(
         prompt_txt = (
             f"NOTIFICA PROATTIVA ({src}): invia subito all'utente su Telegram (--bot manager) "
             f"un messaggio breve e chiaro per '{notif_title}'. Dettaglio: {body_snip}"
-            + _format_telegram_snooze_options_hint(s_mins)
+            + _format_telegram_concise_style_hint(s_mins)
         )
     return {
         "event_id": f"proactive_{src}_{ev_id_num}_{int(time.time() * 1000)}",
         "event": f"proactive_{src}",
+        "listener_action": "forward_verbatim_to_parent_only",
         "source": "backoffice_watcher",
         "proactive_source": src,
         "bot_role": "manager",
@@ -1605,6 +1727,19 @@ def poll_proactive_once(
         and any(str(getattr(s, "source", "") or "").lower() == "scheduled_task" for s in all_signals)
     ):
         remote_fired_ids = _load_remote_fired_scheduled_ids(cache_ttl_sec=30.0)
+        remote_fired_loaded = True
+
+    if remote_telegram and not dry_run and not push_suppressed:
+        try:
+            _retry_deferred_telegram_direct_events(
+                user_root=user_root,
+                store=store,
+                remote_fired_ids=remote_fired_ids,
+                bridge_state_dir=bridge_state_dir,
+                logger=_pro_logger,
+            )
+        except Exception as _retry_exc:
+            _pro_logger.debug("Retry remind_only offline saltato: %s", _retry_exc)
 
     for sig in all_signals:
         if str(sig.source or "").strip().lower() == "email":
@@ -1734,6 +1869,7 @@ def poll_proactive_once(
                 ev_row = store.get_event(event_id)
                 if ev_row:
                     direct_ok = False
+                    deferred_offline = False
                     if str(sig.source or "").lower() == "scheduled_task":
                         d_res = _send_direct_telegram_notify_only(
                             ev_row,
@@ -1749,7 +1885,19 @@ def poll_proactive_once(
                                 {"ai_backend": "telegram_direct", "telegram_direct_sent": int(d_res.get("sent") or 1)},
                             )
                             wakeups.append({"event_id": event_id, "sent_telegram_direct": True})
-                    if not direct_ok:
+                        elif d_res.get("network_error"):
+                            deferred_offline = True
+                            store.update_wakeup_status(event_id, "deferred_telegram_offline")
+                            store.update_event_payload(
+                                event_id,
+                                {
+                                    "ai_backend": "telegram_direct",
+                                    "telegram_direct_error": str(d_res.get("error") or "")[:240],
+                                    "deferred_offline_at": time.time(),
+                                },
+                            )
+                            wakeups.append({"event_id": event_id, "deferred_telegram_offline": True})
+                    if not direct_ok and not deferred_offline:
                         tg_ev = _build_proactive_telegram_event(ev_row, user_root=user_root)
                         q_res = _enqueue_telegram_bridge_event(tg_ev, bridge_state_dir=bridge_state_dir)
                         store.update_wakeup_status(event_id, "queued_telegram")
@@ -1758,7 +1906,7 @@ def poll_proactive_once(
                             {"ai_backend": "telegram_bridge", "telegram_queue_event_id": q_res["event_id"]},
                         )
                         wakeups.append({"event_id": event_id, "queued_telegram": True})
-                    if str(sig.source or "").lower() == "scheduled_task":
+                    if not deferred_offline and str(sig.source or "").lower() == "scheduled_task":
                         threading.Thread(
                             target=_mark_remote_fired_scheduled_id,
                             args=(sig.external_id, "remote_vm"),
@@ -1841,7 +1989,7 @@ def _build_proactive_email_event(ev: Dict[str, Any], user_root: Optional[Path] =
             f"invia subito all'utente su Telegram (--bot manager) un messaggio breve e chiaro che avvisa "
             f"dell'arrivo dell'email attesa per '{rule_name}' da {sender_name} <{ev.get('sender') or ''}> "
             f"con oggetto '{subject}'.{consumed_note}"
-            + _format_telegram_snooze_options_hint(s_mins)
+            + _format_telegram_concise_style_hint(s_mins)
         )
     else:
         summary = f"Nuova richiesta da {sender_name}: {subject}"
@@ -1849,6 +1997,7 @@ def _build_proactive_email_event(ev: Dict[str, Any], user_root: Optional[Path] =
     return {
         "event_id": f"proactive_email_{ev_id_num}_{int(time.time() * 1000)}",
         "event": "proactive_email",
+        "listener_action": "forward_verbatim_to_parent_only",
         "source": "backoffice_watcher",
         "bot_role": "manager",
         "reply_bot_flag": "--bot manager",

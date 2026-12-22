@@ -2011,6 +2011,114 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         m_toast.assert_not_called()
         self.assertEqual(len(self.store.pending_deferred_toasts()), 0)
 
+    def test_remote_remind_only_network_error_defers_without_fallback_or_fired_kv_and_retries_when_online(self) -> None:
+        import socket
+        import urllib.error
+        from unittest import mock
+
+        import telegram_bridge as tb  # type: ignore
+
+        provider = todo_manager.get_provider(provider_override="local_json", user_root=self.user_root)
+        provider.add(
+            title="Sentire Gabriella test offline",
+            trigger_at="2026-12-22T09:45:00",
+            action_mode="remind_only",
+        )
+        bridge_dir = self.user_root.parent / "tg_bridge_offline_test"
+        bridge_dir.mkdir(parents=True, exist_ok=True)
+        data_dir = tb.get_data_dir(bridge_dir)
+        pending_dir = data_dir / "events_pending"
+        rules_cfg = bw.load_watcher_rules(self.rules_path)
+        dns_exc = urllib.error.URLError(socket.gaierror(-3, "Temporary failure in name resolution"))
+
+        # Phase 1: DNS offline -> deferred_telegram_offline, zero events_pending/, zero _mark_remote_fired_scheduled_id
+        with (
+            mock.patch.object(bw, "_resolve_manager_chat_ids", return_value=["743500749"]),
+            mock.patch.object(tb, "resolve_bot_token", return_value="fake-token"),
+            mock.patch.object(tb, "telegram_api_call", side_effect=dns_exc),
+            mock.patch.object(bw, "_mark_remote_fired_scheduled_id") as m_fired,
+            mock.patch.object(bw, "get_mute_state", return_value={"muted": False}),
+            mock.patch.object(bw, "_load_remote_fired_scheduled_ids", return_value={}),
+        ):
+            res_off = bw.poll_proactive_once(
+                user_root=self.user_root,
+                store=self.store,
+                rules_cfg=rules_cfg,
+                dry_run=False,
+                no_notify=True,
+                remote_telegram=True,
+                bridge_state_dir=bridge_dir,
+                run_scheduled=True,
+                run_calendar=False,
+                run_digest=False,
+                now_dt=datetime.datetime(2026, 12, 22, 9, 46, 0),
+            )
+
+        self.assertTrue(any(w.get("deferred_telegram_offline") for w in res_off["wakeups"]))
+        self.assertEqual(list(pending_dir.glob("*.json")) if pending_dir.exists() else [], [])
+        m_fired.assert_not_called()
+        ev_id = res_off["results"][0]["event_id"]
+        self.assertEqual(self.store.get_event(ev_id)["wakeup_status"], "deferred_telegram_offline")
+
+        # Phase 2: Network returns -> deferred event retried directly and marked fired
+        with (
+            mock.patch.object(bw, "_resolve_manager_chat_ids", return_value=["743500749"]),
+            mock.patch.object(tb, "resolve_bot_token", return_value="fake-token"),
+            mock.patch.object(tb, "telegram_api_call", return_value={"ok": True, "result": {"message_id": 202}}) as m_api,
+            mock.patch.object(bw, "_mark_remote_fired_scheduled_id", return_value=True) as m_fired_ok,
+            mock.patch.object(bw, "get_mute_state", return_value={"muted": False}),
+            mock.patch.object(bw, "_load_remote_fired_scheduled_ids", return_value={}),
+            mock.patch.object(bw.threading, "Thread", side_effect=lambda target, args=(), daemon=True: mock.Mock(start=lambda: target(*args))),
+        ):
+            bw.poll_proactive_once(
+                user_root=self.user_root,
+                store=self.store,
+                rules_cfg=rules_cfg,
+                dry_run=False,
+                no_notify=True,
+                remote_telegram=True,
+                bridge_state_dir=bridge_dir,
+                run_scheduled=True,
+                run_calendar=False,
+                run_digest=False,
+                now_dt=datetime.datetime(2026, 12, 22, 9, 50, 0),
+            )
+
+        self.assertEqual(m_api.call_count, 1)
+        self.assertEqual(self.store.get_event(ev_id)["wakeup_status"], "sent_telegram_direct")
+        m_fired_ok.assert_called_once()
+
+    def test_proactive_builders_set_listener_action_and_enqueue_writes_asset_payload(self) -> None:
+        import telegram_bridge as tb  # type: ignore
+
+        ev_id, _ = self.store.record_event(
+            source="email",
+            account="netsons_andrea",
+            external_id="email:listener_action:1",
+            title="Test Email Proattiva",
+            action="notify_only",
+            rule_id="custom_test",
+            sender="sender@example.com",
+            payload={"signal": {"sender_name": "Mario", "subject": "Test", "body_snippet": "Ciao"}},
+        )
+        ev_row = self.store.get_event(ev_id)
+        tg_sched = bw._build_proactive_telegram_event(ev_row, user_root=self.user_root)
+        tg_email = bw._build_proactive_email_event(ev_row, user_root=self.user_root)
+        self.assertEqual(tg_sched["listener_action"], "forward_verbatim_to_parent_only")
+        self.assertEqual(tg_email["listener_action"], "forward_verbatim_to_parent_only")
+
+        bridge_dir = self.user_root.parent / "tg_bridge_asset_test"
+        bridge_dir.mkdir(parents=True, exist_ok=True)
+        q_res = bw._enqueue_telegram_bridge_event(dict(tg_email), bridge_state_dir=bridge_dir)
+        self.assertTrue(q_res["ok"])
+        self.assertIn("payload_path", q_res)
+        p_path = Path(q_res["payload_path"])
+        self.assertTrue(p_path.is_file())
+        self.assertIn("assets", p_path.parts)
+        saved = json.loads(p_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["event_id"], q_res["event_id"])
+        self.assertEqual(saved["listener_action"], "forward_verbatim_to_parent_only")
+
 
 if __name__ == "__main__":
     unittest.main()
