@@ -1195,6 +1195,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if sys.platform != "win32" and os.environ.get("BACKOFFICE_ALLOW_LINUX_CDP") != "1":
+        print_json({
+            "ok": False,
+            "error": "unsupported_in_remote_linux",
+            "message": "WhatsApp Web (ChromeBackOffice :9223) è disponibile solo sul PC locale Windows, non nella sandbox remota Linux.",
+        })
+        return 2
     return int(args.func(args))
 
 
