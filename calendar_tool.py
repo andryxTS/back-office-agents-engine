@@ -132,9 +132,9 @@ def format_error(e):
     return str(e)
 
 
-def list_events(calendar_id='primary', time_min=None, time_max=None, max_results=50, single_events=True, order_by='startTime'):
+def list_events(calendar_id='primary', time_min=None, time_max=None, max_results=50, single_events=True, order_by='startTime', query=None):
     """
-    Recupera una lista di eventi dal calendario specificato.
+    Recupera una lista di eventi dal calendario specificato (con filtro testuale opzionale `query`).
     """
     service = get_calendar_service()
     kwargs = {
@@ -146,6 +146,8 @@ def list_events(calendar_id='primary', time_min=None, time_max=None, max_results
         kwargs['timeMin'] = time_min
     if time_max:
         kwargs['timeMax'] = time_max
+    if query:
+        kwargs['q'] = query
     if single_events and order_by:
         kwargs['orderBy'] = order_by
 
@@ -239,11 +241,24 @@ def delete_event(event_id, calendar_id='primary'):
     return {'id': event_id, 'deleted': True}
 
 
-SEARCH_COMMAND_ALIASES = frozenset({"search", "find", "query", "cerca", "trova"})
+def search_events(query, calendar_id='primary', time_min=None, time_max=None, max_results=50, single_events=True, order_by='startTime'):
+    """Cerca eventi per parola chiave tramite il parametro nativo `q` di Google Calendar API v3."""
+    return list_events(
+        calendar_id=calendar_id,
+        time_min=time_min,
+        time_max=time_max,
+        max_results=max_results,
+        single_events=single_events,
+        order_by=order_by,
+        query=query,
+    )
+
+
+SEARCH_COMMAND_ALIASES = frozenset({"find", "query", "cerca", "trova"})
 
 
 class _CalendarArgumentParser(argparse.ArgumentParser):
-    """Parser CLI con suggerimento deterministico su sottocomandi di ricerca non supportati."""
+    """Parser CLI con suggerimento deterministico su alias di ricerca non standard."""
 
     def error(self, message):
         self.print_usage(sys.stderr)
@@ -253,9 +268,8 @@ class _CalendarArgumentParser(argparse.ArgumentParser):
             bad_cmd = match.group(1)
             hint = (
                 f"\nSuggerimento: il comando '{bad_cmd}' non esiste in calendar_tool.py. "
-                "Usa 'list' (con --start / --end / --max) o 'today --date YYYY-MM-DD' "
-                "per elencare gli eventi; per la ricerca testuale per parola chiave usa "
-                "'gcalendar readonly search \"<testo>\"'."
+                "Usa 'search \"<testo>\"' (opzionali --start / --end / --max / --json) per cercare eventi per parola chiave, "
+                "oppure 'list' / 'today --date YYYY-MM-DD' per elencarli."
             )
         self.exit(2, f"{self.prog}: error: {message}{hint}\n")
 
@@ -275,7 +289,16 @@ def build_parser():
     p_list.add_argument("--start", help="Data/ora minima ISO (es. 2026-11-01T00:00:00Z)")
     p_list.add_argument("--end", help="Data/ora massima ISO (es. 2026-11-30T23:59:59Z)")
     p_list.add_argument("--max", type=int, default=50, help="Numero massimo di eventi (default 50)")
+    p_list.add_argument("--query", "-q", help="Filtro testuale libero opzionale")
     p_list.add_argument("--json", action="store_true", help="Output formattato in JSON")
+
+    # Comando 'search'
+    p_search = subparsers.add_parser("search", help="Cerca eventi per parola chiave")
+    p_search.add_argument("query", nargs="+", help="Parola chiave o frase da cercare")
+    p_search.add_argument("--start", help="Data/ora minima ISO (es. 2026-11-01T00:00:00Z)")
+    p_search.add_argument("--end", help="Data/ora massima ISO (es. 2026-11-30T23:59:59Z)")
+    p_search.add_argument("--max", type=int, default=50, help="Numero massimo di eventi (default 50)")
+    p_search.add_argument("--json", action="store_true", help="Output formattato in JSON")
 
     # Comando 'create'
     p_create = subparsers.add_parser("create", help="Crea un nuovo evento")
@@ -330,12 +353,26 @@ def main(argv=None):
                 print("="*60 + "\n")
 
         elif args.command == "list":
-            events = list_events(time_min=args.start, time_max=args.end, max_results=args.max)
+            events = list_events(time_min=args.start, time_max=args.end, max_results=args.max, query=args.query)
             if args.json:
                 print(json.dumps(events, indent=2, ensure_ascii=False))
             else:
                 print(f"\n📅 Eventi trovati (Totale: {len(events)}):")
                 print("="*60)
+                for ev in events:
+                    print(f"• [{ev['start']}] {ev['summary']} (ID: {ev['id']})")
+                print("="*60 + "\n")
+
+        elif args.command == "search":
+            query_text = " ".join(args.query).strip()
+            events = search_events(query=query_text, time_min=args.start, time_max=args.end, max_results=args.max)
+            if args.json:
+                print(json.dumps(events, indent=2, ensure_ascii=False))
+            else:
+                print(f"\n🔍 Risultati ricerca '{query_text}' (Totale: {len(events)}):")
+                print("="*60)
+                if not events:
+                    print("  Nessun evento trovato per questa ricerca.")
                 for ev in events:
                     print(f"• [{ev['start']}] {ev['summary']} (ID: {ev['id']})")
                 print("="*60 + "\n")

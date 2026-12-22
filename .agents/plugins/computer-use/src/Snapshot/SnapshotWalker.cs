@@ -4012,7 +4012,7 @@ namespace Antigravity.ComputerUse
             {
                 res["capture_method_used"] = "PrintWindow_Blocked_Occluded";
             }
-            res["hint"] = "Target window is occluded (z_order > 0) and PrintWindow returned a blank frame; bring it to foreground with action='focus' before capturing.";
+            res["hint"] = "Target window is occluded (z_order > 0) and PrintWindow returned a blank frame; bring it to front with cu_run(action='window_state', state='focus', hwnd='" + FormatHwnd(targetHwnd) + "') before capturing. Do NOT retry capture unless focus returns activated=true or unoccluded=true (otherwise minimize/move the occluding window or ask the user to bring it to front).";
             AttachAntiHallucinationTelemetry(
                 res,
                 isOcr ? "WinRT_OCR_Blocked_Occluded" : "Screenshot_Blocked_Occluded",

@@ -524,11 +524,12 @@ namespace Antigravity.ComputerUse
                     }
                 }
 
-                focusActivated = NativeMethods.RestoreForegroundWindowSafe(targetWindowHwnd, true);
+                focusActivated = NativeMethods.RestoreForegroundWindowSafe(targetWindowHwnd, true, false);
                 if (!focusActivated)
                 {
                     Thread.Sleep(25);
-                    focusActivated = NativeMethods.RestoreForegroundWindowSafe(targetWindowHwnd, true);
+                    stateMethodUsed = "Win32_RestoreForegroundWindowSafe_TopmostBounce";
+                    focusActivated = NativeMethods.RestoreForegroundWindowSafe(targetWindowHwnd, true, true);
                 }
                 fgAfterFocus = NativeMethods.GetForegroundWindow();
                 bool isFgMatched = (fgAfterFocus == targetWindowHwnd) || NativeMethods.IsForegroundMatchingWindow(fgAfterFocus, targetWindowHwnd);
@@ -589,9 +590,33 @@ namespace Antigravity.ComputerUse
             if (isZoomedNow || stateReq == "focus") stateRes["is_zoomed"] = isZoomedNow;
             if (stateReq == "focus")
             {
+                bool isFgNow = (fgAfterFocus == targetWindowHwnd) || NativeMethods.IsForegroundMatchingWindow(fgAfterFocus, targetWindowHwnd);
                 stateRes["activated"] = focusActivated;
                 stateRes["foreground_after"] = FormatHwnd(fgAfterFocus);
-                stateRes["is_foreground"] = (fgAfterFocus == targetWindowHwnd) || NativeMethods.IsForegroundMatchingWindow(fgAfterFocus, targetWindowHwnd);
+                stateRes["is_foreground"] = isFgNow;
+                if (!isFgNow)
+                {
+                    int zAfterFocus = 0;
+                    string occludedByAfterFocus = null;
+                    EvaluateWindowOcclusionForBitBlt(targetWindowHwnd, finalRect, out zAfterFocus, out occludedByAfterFocus);
+                    stateRes["target_z_order_after"] = zAfterFocus;
+                    stateRes["unoccluded"] = (zAfterFocus == 0);
+                    if (!string.IsNullOrEmpty(occludedByAfterFocus))
+                    {
+                        stateRes["occluded_by"] = occludedByAfterFocus;
+                    }
+                    if (zAfterFocus == 0)
+                    {
+                        stateRes["hint"] = "Window did not take OS keyboard foreground (still '" + BuildWindowBriefString(fgAfterFocus) + "'), but TOPMOST->NOTOPMOST bounce lifted it to Z-order 0 (unoccluded=true). You can now call cu_screenshot(hwnd) directly.";
+                    }
+                    else
+                    {
+                        string occDesc = !string.IsNullOrEmpty(occludedByAfterFocus) ? occludedByAfterFocus : BuildWindowBriefString(fgAfterFocus);
+                        string focusHint = "Focus activation failed and target window is still occluded by '" + occDesc + "' (target_z_order_after=" + zAfterFocus.ToString(CultureInfo.InvariantCulture) + "). Do NOT retry cu_screenshot blindly: minimize or move_window the occluding window, move_window/resize_window the target to a free monitor/region, or ask the user to bring it to front.";
+                        stateRes["hint"] = focusHint;
+                        stateRes["recovery_hint"] = focusHint;
+                    }
+                }
             }
             stateRes["rect_after"] = BuildRectDict(finalRect.Left, finalRect.Top, finalRect.Right, finalRect.Bottom);
             if (inBatch)

@@ -102,13 +102,80 @@ class TestCalendarToolCLI(unittest.TestCase):
         self.assertIsNotNone(calendar_tool.__doc__)
         self.assertIn("%USERPROFILE%", calendar_tool.__doc__)
 
-    def test_search_like_subcommands_emit_hint_and_exit_2(self) -> None:
+    def test_search_subcommand_parses_single_and_multiword_queries(self) -> None:
+        parser = calendar_tool.build_parser()
+
+        args_single = parser.parse_args(["search", "Riunione", "--json"])
+        self.assertEqual(args_single.command, "search")
+        self.assertEqual(args_single.query, ["Riunione"])
+        self.assertTrue(args_single.json)
+        self.assertEqual(args_single.max, 50)
+
+        args_multi = parser.parse_args(
+            ["search", "visita", "ginocchio", "--start", "2026-12-01T00:00:00Z", "--max", "10"]
+        )
+        self.assertEqual(args_multi.command, "search")
+        self.assertEqual(args_multi.query, ["visita", "ginocchio"])
+        self.assertEqual(args_multi.start, "2026-12-01T00:00:00Z")
+        self.assertEqual(args_multi.max, 10)
+
+    def test_search_events_passes_q_param_to_google_api(self) -> None:
+        fake_execute = mock.Mock(
+            return_value={
+                "items": [
+                    {
+                        "id": "evt-42",
+                        "summary": "Visita controllo ginocchio",
+                        "start": {"dateTime": "2027-02-15T09:30:00+01:00"},
+                        "end": {"dateTime": "2027-02-15T10:00:00+01:00"},
+                        "status": "confirmed",
+                    }
+                ]
+            }
+        )
+        fake_list = mock.Mock(return_value=mock.Mock(execute=fake_execute))
+        fake_service = mock.Mock(events=mock.Mock(return_value=mock.Mock(list=fake_list)))
+
+        with mock.patch.object(calendar_tool, "get_calendar_service", return_value=fake_service):
+            results = calendar_tool.search_events("visita ginocchio", max_results=15)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], "evt-42")
+        fake_list.assert_called_once_with(
+            calendarId="primary",
+            maxResults=15,
+            singleEvents=True,
+            q="visita ginocchio",
+            orderBy="startTime",
+        )
+
+    def test_main_search_json_joins_multiword_query(self) -> None:
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                calendar_tool,
+                "search_events",
+                return_value=[{"id": "evt-9", "summary": "Controllo", "start": "2027-02-15T09:30:00+01:00"}],
+            ) as mock_search,
+            contextlib.redirect_stdout(out_buf),
+        ):
+            calendar_tool.main(["search", "visita", "ginocchio", "--max", "5", "--json"])
+
+        mock_search.assert_called_once_with(
+            query="visita ginocchio",
+            time_min=None,
+            time_max=None,
+            max_results=5,
+        )
+        self.assertIn('"evt-9"', out_buf.getvalue())
+
+    def test_search_alias_subcommands_emit_hint_and_exit_2(self) -> None:
         parser = calendar_tool.build_parser()
         for argv in (
-            ["search", "Riunione"],
-            ["search"],
             ["find", "appuntamento"],
+            ["query", "visita"],
             ["cerca", "rossi"],
+            ["trova", "fattura"],
         ):
             with self.subTest(argv=argv):
                 err_buf = io.StringIO()
@@ -119,8 +186,8 @@ class TestCalendarToolCLI(unittest.TestCase):
                 err_text = err_buf.getvalue()
                 self.assertIn("invalid choice", err_text)
                 self.assertIn("Suggerimento:", err_text)
+                self.assertIn("search", err_text)
                 self.assertIn("'list'", err_text)
-                self.assertIn("gcalendar readonly search", err_text)
 
     def test_unrelated_invalid_subcommand_keeps_standard_error(self) -> None:
         parser = calendar_tool.build_parser()
@@ -169,7 +236,7 @@ class TestCalendarToolCLI(unittest.TestCase):
         args_status = parser.parse_args(["status"])
         self.assertEqual(args_status.command, "status")
 
-        for help_argv in (["--help"], ["list", "--help"]):
+        for help_argv in (["--help"], ["list", "--help"], ["search", "--help"]):
             with self.subTest(help_argv=help_argv):
                 out_buf = io.StringIO()
                 with contextlib.redirect_stdout(out_buf):
@@ -178,18 +245,18 @@ class TestCalendarToolCLI(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, 0)
                 self.assertIn("usage:", out_buf.getvalue().lower())
 
-    def test_cli_subprocess_search_returns_nonzero_and_hint(self) -> None:
+    def test_cli_subprocess_alias_returns_nonzero_and_hint(self) -> None:
         proc = subprocess.run(
-            [sys.executable, str(REPO_ROOT / "calendar_tool.py"), "search", "test"],
+            [sys.executable, str(REPO_ROOT / "calendar_tool.py"), "find", "test"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             timeout=10,
         )
         self.assertEqual(proc.returncode, 2)
-        self.assertIn("invalid choice: 'search'", proc.stderr)
+        self.assertIn("invalid choice: 'find'", proc.stderr)
         self.assertIn("Suggerimento:", proc.stderr)
-        self.assertIn("'list'", proc.stderr)
+        self.assertIn("search", proc.stderr)
 
 
 if __name__ == "__main__":

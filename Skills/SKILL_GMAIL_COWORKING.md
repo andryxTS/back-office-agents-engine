@@ -64,6 +64,8 @@ gmail mutate send --to "dest@esempio.com" --subject "Conferma" --body "Testo..."
 > **Anti-Errore Go CLI `gmail`**:
 > - **NO comandi inventati**: non esistono `gmail messages list`, `gmail messages get`, né `gmail search` senza `readonly`.
 > - **NO flag errati**: sulla Go CLI usa `--max N` (**MAI** `--max-results` o `--limit`; `--limit` vale solo per `gmail_tool.py`).
+> - **Query come 1 solo argomento quotato**: racchiudi sempre le query multi-parola tra virgolette (`gmail readonly search "parola1 parola2"`), altrimenti la CLI fallisce con `accepts 1 arg(s), received N`.
+> - **Fallback immediato su `no credentials found`**: se `gmail` risponde `no credentials found: run 'gmail auth login'`, il plugin Go non è autenticato su questo PC ➔ passa subito a `python gmail_tool.py` (o `python email_tool.py` per caselle IMAP/PEC) senza ritentare `gmail` e senza chiedere all'utente `gmail auth login`.
 > - **`read` vs `get`**: `gmail readonly read "<query>"` cerca per query; per leggere un messaggio noto per ID usa `gmail readonly get <messageID>`.
 
 ### 3.1 Fallback Legacy da Riga di Comando (`gmail_tool.py`)

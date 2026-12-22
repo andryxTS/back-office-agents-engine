@@ -1134,7 +1134,7 @@ namespace Antigravity.ComputerUse
             return false;
         }
 
-        public static bool RestoreForegroundWindowSafe(IntPtr targetHwnd, bool allowAltUnlock = false)
+        public static bool RestoreForegroundWindowSafe(IntPtr targetHwnd, bool allowAltUnlock = false, bool allowTopmostBounce = false)
         {
             if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd))
             {
@@ -1234,6 +1234,35 @@ namespace Antigravity.ComputerUse
                         }
                     }
                 }
+
+                if (allowTopmostBounce && !IsForegroundMatchingWindow(GetForegroundWindow(), targetHwnd))
+                {
+                    int exStyle = GetWindowLongW(targetHwnd, GWL_EXSTYLE);
+                    bool wasTopMost = (exStyle & WS_EX_TOPMOST) != 0;
+                    if (!wasTopMost)
+                    {
+                        SetWindowPos(targetHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW_FLAG);
+                        SetWindowPos(targetHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW_FLAG);
+                    }
+                    else
+                    {
+                        SetWindowPos(targetHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW_FLAG);
+                    }
+                    AllowSetForegroundWindow(targetPid != 0 ? targetPid : ASFW_ANY);
+                    BringWindowToTop(targetHwnd);
+                    SetForegroundWindow(targetHwnd);
+
+                    Stopwatch bounceSw = Stopwatch.StartNew();
+                    while (bounceSw.ElapsedMilliseconds < 100)
+                    {
+                        if (IsForegroundMatchingWindow(GetForegroundWindow(), targetHwnd))
+                        {
+                            return true;
+                        }
+                        Thread.Sleep(20);
+                    }
+                }
+
                 return IsForegroundMatchingWindow(GetForegroundWindow(), targetHwnd);
             }
             catch
