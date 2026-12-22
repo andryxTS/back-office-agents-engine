@@ -1016,7 +1016,7 @@
           <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
               <div class="check-title">5e. Settings → Agent → Permissions: Attiva modalità Turbo su ENTRAMBI (This Computer / Locale e Remote / Remoto)</div>
-              <div class="check-meta"><strong>IMPORTANTISSIMO:</strong> imposta il Permission Preset su <strong>Turbo</strong> sia in <strong>This Computer (Locale)</strong> sia in <strong>Remote (Remoto)</strong> — non basta impostarlo solo in Remoto! Su <em>This Computer</em> la modalità <strong>Turbo</strong> è anche ciò che disattiva la <strong>Terminal Sandbox</strong> (altrimenti la sandbox Windows blocca <code>G:\Il mio Drive</code> in streaming, <code>%APPDATA%</code> e <code>git</code>).</div>
+              <div class="check-meta"><strong>IMPORTANTISSIMO:</strong> imposta il Permission Preset su <strong>Turbo</strong> sia in <strong>This Computer (Locale)</strong> sia in <strong>Remote (Remoto)</strong> — non basta impostarlo solo in Remoto! Su <em>This Computer</em> la modalità <strong>Turbo</strong> è anche ciò che disattiva la <strong>Terminal Sandbox</strong> (altrimenti la sandbox Windows blocca <code>G:\Il mio Drive</code> in streaming, <code>%APPDATA%</code> e <code>git</code>). Per <strong>Remote (Remoto)</strong>, oltre a <strong>Turbo</strong>, è obbligatorio aggiungere i <strong>6 domini standard</strong> in <strong>Network access rules → Read URLs (Allow)</strong> (<code>api.telegram.org</code>, <code>github.com</code>, <code>googleapis.com</code>, <code>pypi.org</code>, <code>pythonhosted.org</code>, <code>workers.dev</code>) — trovi i pulsanti di copia rapida in 1 clic allo <strong>Step 6.5</strong>.</div>
             </div>
             <span class="pill info">Importante</span>
           </div>
@@ -1032,7 +1032,7 @@
           <input type="checkbox" ${chkState('models')} onchange="onGuideCheck('models', this.checked)" />
           <div>
             <div class="check-title">5e-ter. Settings → Agent → Models &amp; Usage: Orchestratore Neon Medium &amp; Esecutore Helium Medium</div>
-            <div class="check-meta">In <strong>Orchestrator Settings</strong> imposta i modelli consigliati di Antigravity: <strong>Orchestratore → Neon Medium</strong> ed <strong>Esecutore → Helium Medium</strong> (miglior equilibrio tra qualità, velocità e consumo).</div>
+            <div class="check-meta">In <strong>Orchestrator Settings</strong> imposta i modelli consigliati di Antigravity: <strong>Orchestratore → Neon Medium</strong> ed <strong>Esecutore → Helium Medium</strong> (miglior equilibrio tra qualità, velocità e consumo). La stessa coppia va impostata anche su <strong>Antigravity Remote</strong> (<code>antigravity.google.com</code>, vedi <strong>Step 6.5</strong>).</div>
           </div>
         </div>
         <div class="guide-item">
@@ -1356,7 +1356,17 @@
               4. <strong>Nome Progetto OBBLIGATORIO — Esattamente <code>Back-Office Remoto</code></strong>: clicca <strong>Next</strong>, inserisci come nome progetto <strong>esattamente</strong> <strong><code>Back-Office Remoto</code></strong> <em>(rispetta maiuscole, trattino e spazio: le automazioni e gli script remoti cercano questo nome esatto)</em> e clicca <strong>Create</strong>.<br/>
               5. <strong>Plugin Google Workspace (incluso Gmail) &amp; Permessi Remote</strong>:<br/>
               &nbsp;&nbsp;• In <strong>Plugins → Installed / Marketplace</strong> verifica che siano installati e connessi (<em>Signed in with Google</em>) i <strong>5 plugin ufficiali Google Workspace</strong>: <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong>, <strong>Google Sheets</strong> <em>(danno accesso completo a <strong>tutto Google Drive</strong> e a <strong>Gmail via OAuth</strong> anche da remoto/Telegram senza App Password; i plugin locali come Back-Office Suite / Computer Use invece esistono solo su PC Windows e NON vanno cercati in remoto)</em>.<br/>
-              &nbsp;&nbsp;• In <strong>Settings → Agent → Permissions</strong> (su Antigravity Web o voce <em>Remote</em> nell'app desktop) verifica che sia attivo <strong>Always proceed (Turbo)</strong>, poi spunta la casella a sinistra.
+              &nbsp;&nbsp;• In <strong>Settings → Agent → Permissions</strong> (su Antigravity Web o voce <em>Remote</em> nell'app desktop) verifica che sia attivo <strong>Always proceed (Turbo)</strong>.<br/>
+              &nbsp;&nbsp;• <strong>OBBLIGATORIO — Network access rules → Read URLs (<code>Allow</code>)</strong>: nella stessa schermata <strong>Settings → Permissions</strong> (voce <em>Remote</em> / Antigravity Web), sotto <strong>Network access rules → Read URLs</strong>, clicca <strong>Add</strong> (<code>Allow</code>) e inserisci questi <strong>6 domini standard</strong> <em>(coprono automaticamente tutti i sottodomini, es. <code>api.github.com</code>, <code>oauth2.googleapis.com</code>, <code>mail-bridge-*.workers.dev</code>)</em>, poi spunta la casella a sinistra:
+              <div class="actions-bar" style="margin-top:6px;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'api.telegram.org')">📋 api.telegram.org</button>
+                <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'github.com')">📋 github.com</button>
+                <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'googleapis.com')">📋 googleapis.com</button>
+                <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'pypi.org')">📋 pypi.org</button>
+                <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'pythonhosted.org')">📋 pythonhosted.org</button>
+                <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'workers.dev')">📋 workers.dev</button>
+              </div>
+              &nbsp;&nbsp;• <strong>Models &amp; Usage (Orchestrator Settings su Remote)</strong>: su Antigravity Web (<code>https://antigravity.google.com/</code>), apri <strong>Settings → Models &amp; Usage → Orchestrator Settings</strong> e imposta gli stessi modelli usati in locale: <strong>Orchestratore → <code>Neon Medium</code></strong> ed <strong>Esecutore → <code>Helium Medium</code></strong> <em>(le 4 Automations Telegram allo Step 6.7 restano invece su <code>Flash</code>)</em>.
             </div>
             <div class="actions-bar" style="margin-top:8px;">
               <span class="btn-pair">

@@ -152,6 +152,8 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
    - Clicca **Next**, assegna **obbligatoriamente e testualmente** il nome **`Back-Office Remoto`** *(rispetta maiuscole, trattino e spazio)* e clicca **Create**.
    - In **Plugins → Installed / Marketplace** verifica che siano installati e connessi (*Signed in with Google*) i **5 plugin ufficiali Google Workspace** (**Gmail**, **Google Calendar**, **Google Drive**, **Google Docs**, **Google Sheets**): in remoto Gmail opera nativamente via plugin OAuth, mentre i plugin locali della suite (`backoffice-suite`, `computer-use`, ecc.) esistono solo su desktop Windows.
    - Verifica in **Settings → Agent → Permissions** (voce *Remote*) che sia attivo **Always proceed (Turbo)**.
+   - **OBBLIGATORIO — Allowlist Rete (`Read URLs`)**: nella stessa schermata **Settings → Permissions → Remote → Network access rules → Read URLs → Add (`Allow`)** aggiungi i **6 domini standard** (`read_url` copre automaticamente tutti i sottodomini): `api.telegram.org`, `github.com`, `googleapis.com`, `pypi.org`, `pythonhosted.org`, `workers.dev`.
+   - **Modelli Orchestratore su Remote (`Models & Usage`)**: su `https://antigravity.google.com/` apri **Settings → Models & Usage → Orchestrator Settings** e imposta **Orchestratore → `Neon Medium`** ed **Esecutore → `Helium Medium`** (stessa scelta di Antigravity locale).
    - Infine apri **Settings → Projects → Back-Office Remoto → Environment → Setup script**, incolla lo script di boot automatico (clona l'Engine pubblico se assente, sblocca il Vault con `BACKOFFICE_SECRETS_KEY` e installa `pypdf`/`openpyxl`) e clicca **Save**:
      ```bash
      LOG="/tmp/backoffice_setup.log"

@@ -1185,6 +1185,152 @@ class TestTelegramShiftRelay(unittest.TestCase):
         self.assertTrue(other["do_not_execute_cli"])
         self.assertTrue(Path(other["payload_path"]).is_file())
 
+    def test_wait_enriches_telegram_message_and_batch_with_forward_markers(self) -> None:
+        self._write_active_shift(ends_at=time.time() + 3600.0, cf_enabled=False)
+
+        # 1. Single telegram_message
+        tg_single = {
+            "event_id": "tg_fwd_1",
+            "event": "telegram_message",
+            "bot_role": "assistant",
+            "update_id": 2001,
+            "chat_id": "743500749",
+            "user_id": "743500749",
+            "text": "sei in ascolto?",
+            "auth": {"status": "authorized"},
+            "media": [],
+            "ts": time.time(),
+        }
+        tb._atomic_write_json(self.data_dir / "events_pending" / "tg_fwd_1.json", tg_single)
+        rc1, out1 = tsr.run_wait(
+            state_dir=self.state_dir,
+            data_dir=self.data_dir,
+            max_wait=5.0,
+            coalesce_ms=0,
+            skip_poller_check=True,
+        )
+        self.assertEqual(rc1, 0)
+        self.assertEqual(out1["event"], "telegram_message")
+        self.assertIs(out1["must_forward_to_parent"], True)
+        self.assertEqual(out1["listener_action"], "forward_to_parent")
+        self.assertNotIn("do_not_execute_cli", out1)
+
+        # 2. telegram_batch with proactive other_events
+        tg_b = {
+            "event_id": "tg_fwd_b1",
+            "event": "telegram_message",
+            "bot_role": "assistant",
+            "update_id": 2002,
+            "chat_id": "743500749",
+            "user_id": "743500749",
+            "text": "ci sei?",
+            "auth": {"status": "authorized"},
+            "media": [],
+            "ts": time.time(),
+        }
+        pro_b = {
+            "event_id": "proactive_email_fwd_2",
+            "event": "proactive_email",
+            "source": "backoffice_watcher",
+            "prompt": "INVIA SUBITO...",
+            "summary": "Email test",
+            "ts": time.time(),
+        }
+        tb._atomic_write_json(self.data_dir / "events_pending" / "a_tg_fwd_b1.json", tg_b)
+        tb._atomic_write_json(self.data_dir / "events_pending" / "b_proactive_email_fwd_2.json", pro_b)
+        rc2, out2 = tsr.run_wait(
+            state_dir=self.state_dir,
+            data_dir=self.data_dir,
+            max_wait=5.0,
+            coalesce_ms=0,
+            skip_poller_check=True,
+        )
+        self.assertEqual(rc2, 0)
+        self.assertEqual(out2["event"], "telegram_batch")
+        self.assertIs(out2["must_forward_to_parent"], True)
+        self.assertEqual(out2["listener_action"], "forward_to_parent")
+        other = out2["other_events"][0]
+        self.assertIs(other["must_forward_to_parent"], True)
+        self.assertEqual(other["listener_action"], "forward_verbatim_to_parent_only")
+        self.assertIs(other["do_not_execute_cli"], True)
+
+        # 3. pending_events strictly proactive
+        pro_only = {
+            "event_id": "proactive_scheduled_task_fwd_3",
+            "event": "proactive_scheduled_task",
+            "source": "backoffice_watcher",
+            "prompt": "NOTIFICA...",
+            "summary": "Promemoria test",
+            "ts": time.time(),
+        }
+        tb._atomic_write_json(self.data_dir / "events_pending" / "proactive_scheduled_task_fwd_3.json", pro_only)
+        rc3, out3 = tsr.run_wait(
+            state_dir=self.state_dir,
+            data_dir=self.data_dir,
+            max_wait=5.0,
+            coalesce_ms=0,
+            skip_poller_check=True,
+        )
+        self.assertEqual(rc3, 0)
+        self.assertEqual(out3["event"], "pending_events")
+        self.assertIs(out3["must_forward_to_parent"], True)
+        self.assertEqual(out3["listener_action"], "forward_verbatim_to_parent_only")
+        self.assertIs(out3["do_not_execute_cli"], True)
+        item3 = out3["events"][0]
+        self.assertIs(item3["must_forward_to_parent"], True)
+        self.assertEqual(item3["listener_action"], "forward_verbatim_to_parent_only")
+        self.assertIs(item3["do_not_execute_cli"], True)
+
+    def test_shift_relay_prompt_ssot_matches_skill_and_settings_bridge(self) -> None:
+        import importlib.util
+        import re
+
+        ssot_prompt = tsr.build_shift_relay_prompt("8,12,16,20,23").replace("\r\n", "\n")
+
+        # 1. Match SKILL_TELEGRAM_BRIDGE.md using the exact installer regex
+        skill_path = _REPO_ROOT / "Skills" / "SKILL_TELEGRAM_BRIDGE.md"
+        raw_skill = skill_path.read_text(encoding="utf-8")
+        m = re.search(
+            r"(?s)####\s+Template Prompt Ufficiale Cloud Automations.*?````text\r?\n(.*?)\r?\n````",
+            raw_skill,
+        )
+        self.assertIsNotNone(m, "Template Prompt Ufficiale not found in SKILL_TELEGRAM_BRIDGE.md")
+        skill_prompt = m.group(1).strip().replace("\r\n", "\n")
+        self.assertEqual(skill_prompt, ssot_prompt)
+
+        # 2. Match settings_bridge._build_shift_relay_prompt()
+        sb_path = _REPO_ROOT / ".agents" / "plugins" / "backoffice-suite" / "bin" / "settings_bridge.py"
+        spec = importlib.util.spec_from_file_location("_bo_settings_bridge_ssot_test", str(sb_path))
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        sb_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sb_mod)
+        self.assertEqual(sb_mod._build_shift_relay_prompt("8,12,16,20,23").replace("\r\n", "\n"), ssot_prompt)
+
+        # 3. Custom slot_hours propagation
+        self.assertIn("--slot-hours 8,12,16,20,22", tsr.build_shift_relay_prompt("8,12,16,20,22"))
+
+        # 4. Structural anti-ambiguity invariants
+        for marker in (
+            "Step A",
+            "Step B",
+            "Step C",
+            "Step D",
+            "SEMPRE OBBLIGATORIO PER OGNI EVENTO",
+            "must_forward_to_parent",
+            "send_message",
+            "do_not_execute_cli: true",
+            "payload_path",
+            "network_egress_blocked",
+            "api.telegram.org",
+            "github.com",
+            "googleapis.com",
+            "pypi.org",
+            "pythonhosted.org",
+            "workers.dev",
+        ):
+            self.assertIn(marker, ssot_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

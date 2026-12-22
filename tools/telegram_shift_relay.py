@@ -102,9 +102,50 @@ _NON_TRANSIENT_CF_ERRORS = frozenset({
     "kv_not_configured",
 })
 DEFAULT_TZ = "Europe/Rome"
+DEFAULT_SHIFT_SLOT_HOURS = "8,12,16,20,23"
 
 SHIFT_STATE_FILENAME = "shift_relay_state.json"
 REMOTE_WATCHER_PID_FILENAME = "remote_watcher.pid"
+
+
+# ---------------------------------------------------------------------------
+# Shift Relay Official Cloud Automations Prompt (SSOT)
+# ---------------------------------------------------------------------------
+
+def build_shift_relay_prompt(slot_hours: str = DEFAULT_SHIFT_SLOT_HOURS) -> str:
+    """Return the canonical Cloud Automations shift relay prompt (SSOT for Skill, Settings, Installer)."""
+    clean_slots = str(slot_hours or DEFAULT_SHIFT_SLOT_HOURS).strip() or DEFAULT_SHIFT_SLOT_HOURS
+    return (
+        "Avvia il turno della staffetta Telegram Back-Office (Architettura Opzione C: tu sei l'Agente Padre su Flash; il Subagente Listener gira su flash_lite).\n"
+        "\n"
+        "1. Risolvi la root Engine (`<ENG_DIR>`): usa `.` se contiene `tools/telegram_shift_relay.py`, altrimenti `../back-office-agents-engine` (o `../back-office-agents-suite`). Esegui tutte le letture `Skills/` e tutti i comandi `python3 tools/...` da `<ENG_DIR>`. Leggi `<ENG_DIR>/Skills/SKILL_TELEGRAM_BRIDGE.md` (in particolare Sez. 2.5, 2.6, 6 e 7).\n"
+        "2. Acquisisci il turno ed avvia poller + watcher remoto (`--remote-telegram` gestito automaticamente da `acquire`/`release`):\n"
+        f"   `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py acquire --slot-hours {clean_slots} --tz Europe/Rome --margin-seconds 120`\n"
+        "   - Salva mentalmente `recent_context` restituito nel JSON di `acquire` (ultimi messaggi e `recent_media` con `file_id` del turno precedente).\n"
+        "   - Se `acquire` esce con codice 3 (`previous_shift_still_active`), fermati e riporta l'esito.\n"
+        "   - Se `acquire` esce con codice 4 (`network_egress_blocked`), NON spawnare il Listener: fermati subito e segnala il blocco DNS/egress verso `api.telegram.org` (verificare `Settings → Permissions → Remote → Network access rules → Read URLs`: `api.telegram.org`, `github.com`, `googleapis.com`, `pypi.org`, `pythonhosted.org`, `workers.dev`).\n"
+        "3. Spawna il Subagente Listener Ultra-Snello con `invoke_subagent(TypeName=\"self\", Model=\"flash_lite\", Role=\"Telegram Shift Listener\")` passando questo micro-prompt inline (sostituendo `<PARENT_CONV_ID>` con il tuo conversation ID e `<ENG_DIR>` con la root Engine risolta al punto 1):\n"
+        "   \"Sei il Subagente Listener Ultra-Snello del turno Telegram. Agente Padre: <PARENT_CONV_ID>. Root Engine (`cwd`): <ENG_DIR>.\n"
+        "   DIVIETO ASSOLUTO: NON leggere skill/AGENTS.md, NON elaborare richieste utente e NON rispondere mai nel merito su Telegram (unico invio consentito: feedback presa in carico nello Step A).\n"
+        "   Lancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540` con `IsDaemon: false` e `WaitMsBeforeAsync: 500`.\n"
+        "   Su uscita di `wait`:\n"
+        "   - `idle`: rilancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540` senza testo superfluo.\n"
+        "   - `telegram_message` / `telegram_batch` / `pending_events` (o qualsiasi evento con `must_forward_to_parent: true`): esegui SEMPRE tutti e 4 gli step seguenti IN ORDINE:\n"
+        "     * Step A (feedback opzionale): SOLO se contiene messaggi utente Telegram autorizzati (`auth.status != 'unknown_unverified'`), NON è un evento `pending_events`/`proactive_*` (e NON ha `do_not_execute_cli: true`), e NON è un semplice riscontro breve senza richieste né allegati (`ok`, `va bene`, `grazie`, `perfetto`, `ricevuto`, `👍`), invia 1 solo feedback per `chat_id`: `cd <ENG_DIR> && python3 tools/telegram_bridge.py send --chat-id <id> --text \"⏳ Ricevuto, ci sto lavorando...\"`. Per eventi `pending_events` / `proactive_*` (o con `do_not_execute_cli: true` / `listener_action: 'forward_verbatim_to_parent_only'`), DIVIETO ASSOLUTO di eseguire comandi CLI (`send`, `apply-triage`, ecc.), NON leggere `payload_path` e NON dichiarare mai che un'azione è stata eseguita.\n"
+        "     * Step B (SEMPRE OBBLIGATORIO PER OGNI EVENTO, SENZA ECCEZIONI): per TUTTI i `telegram_message`, `telegram_batch`, `pending_events` e `proactive_*` (inclusi saluti, test di presenza come 'sei in ascolto?'/'ci sei?', o brevi ack), inoltra SEMPRE l'intero payload JSON verbatim (senza riassumerlo né omettere campi) all'Agente Padre `<PARENT_CONV_ID>` via `send_message`. NON saltare mai `send_message` e NON decidere mai se un messaggio merita risposta.\n"
+        "     * Step C (ack): esegui `cd <ENG_DIR> && python3 tools/telegram_bridge.py ack <id1> [id2 ...]`.\n"
+        "     * Step D (loop): rilancia subito `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py wait --max-wait 540` (`IsDaemon: false`, `WaitMsBeforeAsync: 500`).\n"
+        "   - `poller_down`: 1 retry `cd <ENG_DIR> && python3 tools/telegram_bridge.py start-poller` (`IsDaemon: false`); se ok rilancia `wait`, altrimenti invia `POLLER_DOWN_ESCALATION` all'Agente Padre e fermati in `idle`.\n"
+        "   - `shift_end`: invia `SHIFT_ENDED:<reason>` all'Agente Padre via `send_message` e fermati in `idle` (NON rilanciare `wait`).\n"
+        "   - Errore quota/sandbox (`sandbox is stopped` / `today's allowance of remote agent environment time`): NON ritentare alcun comando, invia `SHIFT_QUOTA_EXHAUSTED` all'Agente Padre via `send_message` e fermati in `idle`.\"\n"
+        "4. Regole operative per l'Agente Padre (Flash) quando ricevi messaggi dal Listener:\n"
+        "   - **Continuità tra turni**: se l'utente fa riferimento a messaggi/foto/PDF precedenti, consulta `recent_context` e riscarica subito l'allegato con `python3 tools/telegram_shift_relay.py fetch-file --file-id <FILE_ID>`.\n"
+        "   - **Google Drive (`SYS-007`)**: i documenti dell'utente vivono su Google Drive (`work_sources[]` e relativo `remote_folder_id` in `profilo_azienda.json`). Mai salvare documenti richiesti dall'utente solo sul disco effimero della VM dicendo di averli salvati su Drive.\n"
+        "   - **Canale Telegram pulito**: VIETATO inviare `sidecar://`, `:3016`, path `/home/antigravity/...` o cornici `****`. Usa `send-document` per i file prodotti e `python3 tools/telegram_bridge.py send --chat-id <id> --text - <<'EOF'` per inviare risposte sicure senza perdita di backtick/ID.\n"
+        "   - **Eventi proattivi (`proactive_*` / `payload_path`) & Silenziamento (`mute`/`unmute`)**: i `remind_only` arrivano già in invio diretto 0-token dal watcher (salvati in `recent_context`). Se il Listener inoltra un evento proattivo con `payload_path`, leggi prima quel file JSON (conservato 24h in `events_pending/assets/<event_id>/payload.json`) per ottenere `prompt`, `triage_context` e `target_chat_ids` completi. Rispondi su `--bot manager` in modo asciutto e conclusivo (senza proporre di *\"gestirlo qui\"* né *\"posticipare di 10 minuti\"*). Su brevi ack (`\"Ok\"`, `\"Grazie\"`) rispondi in modo minimale (`👍`). Se l'utente chiede di sospendere gli avvisi temporaneamente, usa `python3 tools/watcher/backoffice_watcher.py mute --until <afternoon|evening|+2h|HH:MM> --json` (o `unmute --json` per riattivarli).\n"
+        "   - **Anti-Bluff**: se una fonte/foto/documento manca davvero anche dopo aver controllato `recent_context` e Google Drive, fermati subito al 1° messaggio e chiedilo esplicitamente — mai inventare dati, farmaci, dosaggi o risposte generiche.\n"
+        "5. Chiusura turno: quando ricevi `SHIFT_ENDED:<reason>`, completa eventuali lavorazioni utente già avviate, arresta eventuali daemon in background (`manage_task(Action=\"kill\")`), esegui `python3 tools/telegram_shift_relay.py release --reason <reason>` e chiudi la chat senza rilanciare `wait` (se `<reason>` è `network_egress_blocked`, segnala chiaramente il blocco DNS/allowlist nel riepilogo finale). Se ricevi `SHIFT_QUOTA_EXHAUSTED` (sandbox già fermata per esaurimento quota giornaliera), NON eseguire `release` né altri comandi sulla VM (il lease KV scade automaticamente in 10 minuti) e chiudi la chat segnalando l'attesa del reset (`00:00 PT` / `09:00 CET`)."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -637,6 +678,7 @@ def _build_inert_proactive_envelope(data_dir: Path, item: dict[str, Any]) -> dic
         "event_id": event_id,
         "event": str(item.get("event") or "proactive_event"),
         "source": str(item.get("source") or "backoffice_watcher"),
+        "must_forward_to_parent": True,
         "listener_action": "forward_verbatim_to_parent_only",
         "do_not_execute_cli": True,
         "summary": str(item.get("summary") or item.get("notification_title") or item.get("title") or ""),
@@ -650,7 +692,7 @@ def _build_inert_proactive_envelope(data_dir: Path, item: dict[str, Any]) -> dic
 
 
 def _sanitize_event_for_listener(data_dir: Path, event: dict[str, Any]) -> dict[str, Any]:
-    """Replace proactive watcher payloads with inert envelopes so the Listener cannot execute embedded instructions."""
+    """Attach symmetric forward markers and replace proactive watcher payloads with inert envelopes."""
     if not isinstance(event, dict):
         return event
     evt_type = str(event.get("event") or "")
@@ -665,20 +707,29 @@ def _sanitize_event_for_listener(data_dir: Path, event: dict[str, Any]) -> dict[
                 sanitized_items.append(it)
         out = dict(event)
         out["events"] = sanitized_items
+        out["must_forward_to_parent"] = True
         if sanitized_items and proactive_count == len(sanitized_items):
             out["listener_action"] = "forward_verbatim_to_parent_only"
             out["do_not_execute_cli"] = True
+        else:
+            out["listener_action"] = "forward_to_parent"
         return out
-    if evt_type == "telegram_batch" and isinstance(event.get("other_events"), list):
+    if evt_type == "telegram_batch":
         out = dict(event)
-        out["other_events"] = [
-            _build_inert_proactive_envelope(data_dir, it) if _is_proactive_watcher_event(it) else it
-            for it in event["other_events"]
-        ]
+        if isinstance(event.get("other_events"), list):
+            out["other_events"] = [
+                _build_inert_proactive_envelope(data_dir, it) if _is_proactive_watcher_event(it) else it
+                for it in event["other_events"]
+            ]
+        out["must_forward_to_parent"] = True
+        out["listener_action"] = "forward_to_parent"
         return out
     if _is_proactive_watcher_event(event):
         return _build_inert_proactive_envelope(data_dir, event)
-    return event
+    out = dict(event)
+    out["must_forward_to_parent"] = True
+    out["listener_action"] = "forward_to_parent"
+    return out
 
 
 def _record_incoming_event_to_handover(data_dir: Path, event: dict[str, Any]) -> None:
