@@ -3,11 +3,13 @@
 ; ==============================================================================
 ; chat_injector.ahk
 ; Injects local file/folder paths into Antigravity 2.0 chat composer via UIA
-; without binary upload (bypasses 20 MB limit) + Smart Ctrl+V (CF_HDROP).
+; without binary upload (bypasses 20 MB limit) + Smart Ctrl+V (CF_HDROP)
+; + Universal Ctrl+Shift+C (Copy as path) in Explorer & Desktop.
 ; Designed to be #Include-d by backoffice_daemon.ahk after sidecar_opener.ahk.
 ; ==============================================================================
 
 global gBypassSmartPaste := false
+global gInCopyPath := false
 global gComposerEditCond := 0
 global gComposerButtonCond := 0
 global UIA_AriaRolePropertyId := 30101
@@ -50,6 +52,55 @@ $^v:: {
 #HotIf
 
 ; ------------------------------------------------------------------------------
+; Universal Ctrl+Shift+C in File Explorer & Desktop (Copy as path for Win10/11)
+; ------------------------------------------------------------------------------
+IsExplorerOrDesktopActive() {
+    hwnd := WinExist("A")
+    if (!hwnd)
+        return false
+    cls := ""
+    try cls := WinGetClass("ahk_id " hwnd)
+    if (cls != "CabinetWClass" && cls != "ExploreWClass" && cls != "Progman" && cls != "WorkerW")
+        return false
+    exe := ""
+    try exe := StrLower(WinGetProcessName("ahk_id " hwnd))
+    return (exe == "explorer.exe")
+}
+
+#HotIf IsExplorerOrDesktopActive()
+$^+c:: {
+    global gInCopyPath
+    if (gInCopyPath)
+        return
+    gInCopyPath := true
+    savedClip := ClipboardAll()
+    copied := false
+    try {
+        A_Clipboard := ""
+        Send("{Blind}{LShift up}{RShift up}^c")
+        if ClipWait(0.35, 1) && DllCall("User32\IsClipboardFormatAvailable", "UInt", 15, "Int") { ; CF_HDROP
+            paths := ReadClipboardFilePaths()
+            if (paths.Length > 0) {
+                formatted := FormatPathsAsCopyPath(paths)
+                if (formatted != "") {
+                    A_Clipboard := ""
+                    A_Clipboard := formatted
+                    ClipWait(0.3)
+                    copied := true
+                    tip := (paths.Length = 1) ? "Percorso copiato" : ("Percorsi copiati (" paths.Length ")")
+                    ShowAutoHideTip(tip, 1200)
+                }
+            }
+        }
+    } finally {
+        if (!copied)
+            A_Clipboard := savedClip
+        gInCopyPath := false
+    }
+}
+#HotIf
+
+; ------------------------------------------------------------------------------
 ; Helpers
 ; ------------------------------------------------------------------------------
 ShowAutoHideTip(text, durationMs := 1500) {
@@ -77,6 +128,28 @@ FormatPathsForChat(pathsArray) {
     out := ""
     for p in cleaned {
         out .= '"' p '"' "`n"
+    }
+    return out
+}
+
+FormatPathsAsCopyPath(pathsArray) {
+    cleaned := []
+    seen := Map()
+    for raw in pathsArray {
+        s := Trim(String(raw), " `"'`r`n`t")
+        if (s = "")
+            continue
+        key := StrLower(s)
+        if (seen.Has(key))
+            continue
+        seen[key] := true
+        cleaned.Push(s)
+    }
+    if (cleaned.Length = 0)
+        return ""
+    out := ""
+    for idx, p in cleaned {
+        out .= (idx = 1 ? "" : "`r`n") '"' p '"'
     }
     return out
 }
