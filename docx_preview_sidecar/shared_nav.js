@@ -397,6 +397,9 @@
   var HEARTBEAT_INTERVAL_MS = 3000;
   var WATCHDOG_TICK_MS = 1000;
   var presenceWatchdogsStarted = false;
+  var currentEditorState = null;
+  var currentDirtyState = { isDirty: false, hasDraft: false };
+  var editorStateTimer = null;
 
   function hasFocusNow() {
     try {
@@ -566,6 +569,14 @@
       timestamp: Date.now()
     };
 
+    if (currentEditorState !== null) {
+      payload.editorState = currentEditorState;
+    }
+    if (currentDirtyState.isDirty || currentDirtyState.hasDraft || (extraPatch && (extraPatch.isDirty !== undefined || extraPatch.hasDraft !== undefined))) {
+      payload.isDirty = Boolean(currentDirtyState.isDirty);
+      payload.hasDraft = Boolean(currentDirtyState.hasDraft);
+    }
+
     if (extraPatch && typeof extraPatch === 'object') {
       for (var k in extraPatch) {
         if (Object.prototype.hasOwnProperty.call(extraPatch, k)) {
@@ -580,6 +591,9 @@
           if (k === 'sheetId') currentContext.sheetId = String(extraPatch[k]);
           if (k === 'isCloud') currentContext.isCloud = Boolean(extraPatch[k]);
           if (k === 'title') currentContext.title = String(extraPatch[k]);
+          if (k === 'isDirty') currentDirtyState.isDirty = Boolean(extraPatch[k]);
+          if (k === 'hasDraft') currentDirtyState.hasDraft = Boolean(extraPatch[k]);
+          if (k === 'editorState') currentEditorState = extraPatch[k];
         }
       }
     }
@@ -1216,6 +1230,115 @@
     (global.document.head || global.document.documentElement).appendChild(style);
   }
 
+  function setEditorState(state, opts) {
+    if (state !== undefined) {
+      currentEditorState = state;
+    }
+    if (opts && typeof opts === 'object') {
+      if (opts.isDirty !== undefined) currentDirtyState.isDirty = Boolean(opts.isDirty);
+      if (opts.hasDraft !== undefined) currentDirtyState.hasDraft = Boolean(opts.hasDraft);
+    }
+    if (isHiddenOrCollapsed()) return;
+    if (opts && opts.immediate) {
+      if (editorStateTimer) {
+        global.clearTimeout(editorStateTimer);
+        editorStateTimer = null;
+      }
+      sendPresence('editor_state', {
+        editorState: currentEditorState,
+        isDirty: Boolean(currentDirtyState.isDirty),
+        hasDraft: Boolean(currentDirtyState.hasDraft)
+      });
+      return;
+    }
+    if (editorStateTimer) {
+      global.clearTimeout(editorStateTimer);
+    }
+    editorStateTimer = global.setTimeout(function () {
+      editorStateTimer = null;
+      if (!isHiddenOrCollapsed()) {
+        sendPresence('editor_state', {
+          editorState: currentEditorState,
+          isDirty: Boolean(currentDirtyState.isDirty),
+          hasDraft: Boolean(currentDirtyState.hasDraft)
+        });
+      }
+    }, 220);
+  }
+
+  function injectTextToChat(input) {
+    var payload = (typeof input === 'string')
+      ? { quote: input }
+      : (input && typeof input === 'object' ? Object.assign({}, input) : {});
+    var silentToast = Boolean(payload.silentToast);
+    if (Object.prototype.hasOwnProperty.call(payload, 'silentToast')) {
+      delete payload.silentToast;
+    }
+    var rawText = String(payload.quote || payload.text || '').trim();
+    if (!rawText) {
+      if (!silentToast) showInjectToast('Nessun testo selezionato.', true);
+      return Promise.resolve({ ok: false });
+    }
+    payload.clientId = payload.clientId || clientId;
+    return global.fetch(getApiUrl('api/inject-chat'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      if (data && data.ok) {
+        if (!silentToast) showInjectToast('Passaggio inserito in chat', false);
+        return data;
+      }
+      var fallbackText = (data && data.formatted) ? data.formatted : rawText;
+      var ctxAttached = Boolean(data && data.contextAttached);
+      if (global.navigator && global.navigator.clipboard && global.navigator.clipboard.writeText) {
+        return global.navigator.clipboard.writeText(fallbackText).then(function () {
+          if (!silentToast) showInjectToast('Passaggio copiato — premi Ctrl+V in chat', false);
+          return {
+            ok: true,
+            mode: 'clipboard',
+            contextAttached: ctxAttached,
+            formatted: fallbackText,
+            text: (data && data.text) || rawText
+          };
+        }).catch(function () {
+          if (!silentToast) showInjectToast('Impossibile inserire in chat.', true);
+          return {
+            ok: ctxAttached,
+            mode: 'context_only',
+            contextAttached: ctxAttached,
+            formatted: fallbackText,
+            text: (data && data.text) || rawText
+          };
+        });
+      }
+      if (!silentToast) showInjectToast('Impossibile inserire in chat.', true);
+      return {
+        ok: ctxAttached,
+        mode: 'context_only',
+        contextAttached: ctxAttached,
+        formatted: fallbackText,
+        text: (data && data.text) || rawText
+      };
+    }).catch(function () {
+      if (!silentToast) showInjectToast('Errore collegamento con la chat.', true);
+      return { ok: false };
+    });
+  }
+
+  function clearChatRef() {
+    try {
+      if (typeof global.fetch === 'function') {
+        return global.fetch(getApiUrl('api/clear-chat-ref'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clientId: clientId })
+        }).then(function (r) { return r.json().catch(function () { return { ok: r.ok }; }); }).catch(function () { return { ok: false }; });
+      }
+    } catch (_) {}
+    return Promise.resolve({ ok: false });
+  }
+
   function mountCiteInChatButton() {
     if (typeof global.document === 'undefined') return;
     updateResolvedContext();
@@ -1235,9 +1358,9 @@
     btn.id = 'agy-cite-chat-btn';
     btn.className = 'agy-cite-chat-btn';
     btn.type = 'button';
-    btn.title = 'Cita questo documento in chat';
-    btn.setAttribute('aria-label', 'Cita questo documento in chat');
-    btn.innerHTML = '<span class="agy-cite-chat-ico">💬</span><span class="agy-cite-chat-label">Cita</span>';
+    btn.title = 'Inserisci il riferimento di questo documento in chat';
+    btn.setAttribute('aria-label', 'Inserisci il riferimento di questo documento in chat');
+    btn.innerHTML = '<span class="agy-cite-chat-ico">💬</span><span class="agy-cite-chat-label">In chat</span>';
     btn.addEventListener('click', function () {
       updateResolvedContext();
       var targets = [];
@@ -1558,6 +1681,10 @@
     openSplit: openSplit,
     navigateTo: navigateTo,
     injectToChat: injectToChat,
+    injectTextToChat: injectTextToChat,
+    clearChatRef: clearChatRef,
+    setEditorState: setEditorState,
+    getEditorState: function () { return currentEditorState; },
     initZoom: initZoom,
     clientId: clientId,
     getContext: function () { return currentContext; },

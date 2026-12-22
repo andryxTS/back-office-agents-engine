@@ -168,6 +168,118 @@ class TestUniversalDocxEngine(unittest.TestCase):
         self.assertEqual(doc.paragraphs[0].text, "Titolo")
         self.assertEqual(doc.paragraphs[1].text, "Corpo testo")
 
+    def test_06_formatting_only_unbold_paragraph_and_table_cell(self):
+        src = self.tmp_dir / "bold.docx"
+        doc = Document()
+        p = doc.add_paragraph()
+        r = p.add_run("Paragrafo inizialmente in grassetto")
+        r.bold = True
+        tbl = doc.add_table(rows=1, cols=2)
+        tc_p = tbl.cell(0, 0).paragraphs[0]
+        tc_r = tc_p.add_run("Cella in grassetto")
+        tc_r.bold = True
+        tbl.cell(0, 1).text = "Valore"
+        doc.save(str(src))
+
+        # Simula HTML emesso da getNormalizedDocumentHtml() con data-bo-dirty="1" e data-bo-bold="0"
+        html = """
+        <div id="document-container">
+          <section class="docx"><article>
+            <p data-bo-dirty="1"><span data-bo-bold="0" data-bo-italic="0" data-bo-underline="0" data-bo-strike="0">Paragrafo inizialmente in grassetto</span></p>
+            <table>
+              <tr>
+                <td data-bo-dirty="1"><p data-bo-dirty="1"><span data-bo-bold="0" data-bo-italic="0" data-bo-underline="0" data-bo-strike="0">Cella in grassetto</span></p></td>
+                <td><p>Valore</p></td>
+              </tr>
+            </table>
+          </article></section>
+        </div>
+        """
+        ude.convert_html_to_docx(html, str(src), base_docx=str(src))
+
+        out = Document(str(src))
+        self.assertEqual(out.paragraphs[0].text, "Paragrafo inizialmente in grassetto")
+        self.assertFalse(out.paragraphs[0].runs[0].bold, "Il grassetto sul paragrafo deve essere rimosso (w:b w:val=0)")
+        b_el = out.paragraphs[0].runs[0]._r.rPr.find(qn("w:b"))
+        self.assertIsNotNone(b_el)
+        self.assertEqual(b_el.get(qn("w:val")), "0")
+
+        cell_run = out.tables[0].cell(0, 0).paragraphs[0].runs[0]
+        self.assertEqual(cell_run.text, "Cella in grassetto")
+        self.assertFalse(cell_run.bold, "Il grassetto nella cella deve essere rimosso")
+
+    def test_07_merge_3way_preserves_unbold_and_disjoint_edits(self):
+        base = self.tmp_dir / "base.docx"
+        ours = self.tmp_dir / "ours.docx"
+        theirs = self.tmp_dir / "theirs.docx"
+        out = self.tmp_dir / "merged.docx"
+
+        def make_base(path):
+            d = Document()
+            d.add_paragraph("P1 originale da riscrivere")
+            p2 = d.add_paragraph()
+            r2 = p2.add_run("P2 con grassetto di troppo")
+            r2.bold = True
+            d.add_paragraph("P3 invariato in base")
+            t = d.add_table(rows=1, cols=2)
+            cr = t.cell(0, 0).paragraphs[0].add_run("Etichetta bold")
+            cr.bold = True
+            t.cell(0, 1).text = "100"
+            d.save(str(path))
+
+        make_base(base)
+        # Ours (utente): toglie grassetto su P2, modifica P3, toglie grassetto cella (0,0)
+        d_o = Document(str(base))
+        d_o.paragraphs[1].runs[0].bold = False
+        d_o.paragraphs[2].text = "P3 modificato dall'utente"
+        d_o.tables[0].cell(0, 0).paragraphs[0].runs[0].bold = False
+        d_o.save(str(ours))
+
+        # Theirs (agente): modifica P1 e cella (0,1)
+        d_t = Document(str(base))
+        d_t.paragraphs[0].text = "P1 riscritto dall'agente"
+        d_t.tables[0].cell(0, 1).text = "250"
+        d_t.save(str(theirs))
+
+        res = ude.merge_docx_3way(str(base), str(ours), str(theirs), str(out))
+        self.assertTrue(res["success"])
+        self.assertEqual(res["conflicts"], 0)
+        self.assertGreaterEqual(res["ours_blocks_preserved"], 3)
+
+        m = Document(str(out))
+        self.assertEqual(m.paragraphs[0].text, "P1 riscritto dall'agente")
+        self.assertEqual(m.paragraphs[1].text, "P2 con grassetto di troppo")
+        self.assertFalse(m.paragraphs[1].runs[0].bold)
+        self.assertEqual(m.paragraphs[2].text, "P3 modificato dall'utente")
+        self.assertFalse(m.tables[0].cell(0, 0).paragraphs[0].runs[0].bold)
+        self.assertEqual(m.tables[0].cell(0, 1).text, "250")
+
+    def test_08_merge_3way_idempotent_same_edit_no_conflict(self):
+        base = self.tmp_dir / "b2.docx"
+        ours = self.tmp_dir / "o2.docx"
+        theirs = self.tmp_dir / "t2.docx"
+        out = self.tmp_dir / "m2.docx"
+
+        d = Document()
+        d.add_paragraph("P1")
+        d.add_paragraph("P2")
+        d.save(str(base))
+
+        d_o = Document(str(base))
+        d_o.paragraphs[1].text = "P2 uguale"
+        d_o.save(str(ours))
+
+        d_t = Document(str(base))
+        d_t.paragraphs[0].text = "P1 agente"
+        d_t.paragraphs[1].text = "P2 uguale"
+        d_t.save(str(theirs))
+
+        res = ude.merge_docx_3way(str(base), str(ours), str(theirs), str(out))
+        self.assertEqual(res["conflicts"], 0)
+        m = Document(str(out))
+        self.assertEqual(m.paragraphs[0].text, "P1 agente")
+        self.assertEqual(m.paragraphs[1].text, "P2 uguale")
+
 
 if __name__ == "__main__":
     unittest.main()

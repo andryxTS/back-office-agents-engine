@@ -317,14 +317,19 @@ export async function probeSuiteSidecarTier1(timeoutMs = 500) {
   const primaryPath = client.fullPath || client.resolvedPath || client.file;
   if (typeof primaryPath === 'string' && primaryPath.trim()) {
     const cleanPrimary = primaryPath.trim();
-    resolvedDocs.push({
+    const docEntry = {
       process_name: 'sidecar:3016',
       window_title: `Back-Office Suite :3016 (${client.view || 'doc'})`,
       candidate_name: path.basename(cleanPrimary.replace(/\//g, path.sep)),
       resolved_path: cleanPrimary,
       resolution_source: srcLabel,
       z_index: 0
-    });
+    };
+    if (client.workingPath && client.workingPath !== cleanPrimary) {
+      docEntry.working_path = client.workingPath;
+      docEntry.has_draft = Boolean(client.hasDraft);
+    }
+    resolvedDocs.push(docEntry);
   }
 
   for (const splitKey of ['left', 'right']) {
@@ -358,7 +363,12 @@ export async function probeSuiteSidecarTier1(timeoutMs = 500) {
   }
 
   const docLabel = primaryPath || (resolvedDocs[0] ? resolvedDocs[0].resolved_path : client.view);
-  const summary = `Tier 1 :3016 (${client.view || 'doc'}): ${docLabel} [focused=${Boolean(client.focused)}, ${res.timingMs}ms]`;
+  const draftTag = client.hasDraft ? ', draft=true' : '';
+  const selText = client.editorState && client.editorState.selection && client.editorState.selection.hasSelection
+    ? String(client.editorState.selection.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    : '';
+  const selTag = selText ? `, selected="${selText}"` : '';
+  const summary = `Tier 1 :3016 (${client.view || 'doc'}): ${docLabel} [focused=${Boolean(client.focused)}${draftTag}${selTag}, ${res.timingMs}ms]`;
 
   const tier1Sidecar = compactSidecarValue(
     {

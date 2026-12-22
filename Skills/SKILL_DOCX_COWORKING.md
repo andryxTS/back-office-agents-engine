@@ -257,10 +257,21 @@ Quando l'utente modifica il documento nella webview e preme `Ctrl+S`, il client 
 
 ---
 
-### 4.5.1 Rilevamento Presenza & Endpoint Active Context (`:3016/api/active-context`)
+### 4.5.1 Rilevamento Presenza, Contesto Live & Bozza di Lavoro Silente (`:3016/api/active-context`, `:3016/api/draft/ensure`)
 
-Per consentire all'agente AI (tramite il tool MCP `cu_observe` di `computer-use` / modulo `suite-integration.mjs` con `include_suite_context: true`, oppure tramite il fallback CLI [`tools/os_vision.py`](../tools/os_vision.py)) di conoscere in tempo reale e a latenza sub-millisecondo quale documento l'utente sta visualizzando o modificando nel Minibrowser/Auxiliary Pane, il sidecar `:3016` espone l'endpoint di stato:
-- **`GET /api/active-context`**: restituisce il documento attivo con visibilità reale, focus e metadati completi (`file`, `view`, `fullPath`, `visible`, `focused`, `stale`, `pingAgeMs`).
+Per consentire all'agente AI (tramite `python tools/active_context.py --json --flush-draft`, il tool MCP `cu_observe` con `include_suite: true`, oppure il fallback CLI [`tools/os_vision.py`](../tools/os_vision.py)) di collaborare **senza mai bloccare l'utente** sul badge `● Modificato` e conoscendo selezione, cursore e viewport in tempo reale:
+- **`GET /api/active-context`**: restituisce per ogni client attivo `file`, `view`, `fullPath`, `visible`, `focused`, `stale`, `pingAgeMs`, più:
+  - **Working Draft (Bozza temporanea `.draft.docx`)**: `isDirty`, `hasDraft`, `draftPath`, `workingPath`, `draftUpdatedAt`, `draftRevision`.
+  - **Contesto Live Editor (`editorState`)**: `selection` (testo selezionato, lunghezza, blocco, heading, pagina, cella tabella), `cursor` (paragrafo, testo prima/dopo il cursore, heading, pagina), `viewport` (pagina corrente, titoli visibili, anteprima testo visibile).
+  - **Ultima Citazione (`lastQuotedSelection`)**: testo integrale inviato dal pulsante discreto **`✨ Chiedi in chat`** o dal menu contestuale tasto destro.
+- **`POST /api/draft/ensure`**: forza il flush sincrono delle modifiche non ancora salvate dell'utente nella bozza temporanea `%TEMP%/backoffice_docx_drafts/*.draft.docx` (creandola dal file originale se assente) e restituisce `workingPath`.
+
+#### Protocollo Working Draft (Zero Blocchi `● Modificato`):
+1. **MAI** fermarsi a chiedere all'utente di premere `Ctrl+S` solo perché il badge mostra `● Modificato`!
+2. Prima di leggere o modificare un `.docx` aperto, eseguire `python tools/active_context.py --json --flush-draft` (o `POST http://127.0.0.1:3016/api/draft/ensure`) e lavorare sul percorso **`working_path`** (la bozza temporanea `.draft.docx`).
+3. Il watcher bozze di `:3016` rileva subito la modifica dell'agente tramite impronta stat/SHA-1 ed emette `draft_changed`: l'editor ricarica **in-place senza flash** preservando scroll, mantenendo `● Modificato` e aggiungendo lo step allo stack Undo (`Ctrl+Z`).
+4. Il file `.docx` definitivo su disco viene aggiornato **solo** quando l'utente salva esplicitamente (`Ctrl+S`), che promuove la bozza in modo atomico (con `.bak`) ed elimina il file temporaneo.
+5. **Pill Flottante & Menu Contestuale Word**: la selezione di testo mostra il tasto discreto **`Chiedi in chat`**; il tasto destro dentro il foglio apre il menu contestuale stile Word (Chiedi in chat, Taglia/Copia/Incolla/Incolla senza formattazione/Seleziona tutto, mini-barra B/I/U/S/Evidenzia/Rimuovi stile, allineamento/elenchi, azioni tabella/immagine/link, Annulla/Ripristina).
 
 #### Architettura del Watchdog Anti-Ghosting in `shared_nav.js`:
 1. **Loop `requestAnimationFrame` (`rafLoop`)**: monitora continuamente la frequenza di rendering della pagina webview. Quando il tab dell'Auxiliary Pane viene nascosto o minimizzato, il browser arresta o riduce drasticamente i callback `rAF`.

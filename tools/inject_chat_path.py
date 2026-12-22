@@ -204,13 +204,94 @@ def inject_paths(
     }
 
 
+def inject_text(text: str, allow_autostart: bool = False) -> Dict[str, Any]:
+    cleaned = str(text or "").replace("\x00", "")
+    if not cleaned.strip():
+        return {
+            "ok": False,
+            "error": "Nessun testo valido fornito.",
+            "text": "",
+            "formatted": "",
+            "length": 0,
+            "mode": "empty",
+        }
+
+    payload = "INJECT_TEXT|" + cleaned
+    hwnd = _find_ipc_hwnd()
+    mode = "hot_ipc"
+
+    if not hwnd and allow_autostart:
+        repo_root = Path(__file__).resolve().parent.parent
+        daemon_ahk = repo_root / "ahk_suite" / "backoffice_daemon.ahk"
+        ahk_exe = _resolve_ahk_exe()
+        if ahk_exe and daemon_ahk.is_file():
+            try:
+                subprocess.Popen(
+                    [str(ahk_exe), str(daemon_ahk)],
+                    cwd=str(daemon_ahk.parent),
+                    creationflags=0x08000000,
+                )
+                deadline = time.time() + 2.5
+                while time.time() < deadline:
+                    time.sleep(0.06)
+                    hwnd = _find_ipc_hwnd()
+                    if hwnd:
+                        mode = "cold_autostart_ipc"
+                        break
+            except Exception:
+                pass
+
+    if not hwnd:
+        return {
+            "ok": False,
+            "error": "Daemon Back-Office AHK non attivo su questo desktop.",
+            "text": cleaned,
+            "formatted": cleaned,
+            "length": len(cleaned),
+            "mode": "daemon_offline",
+        }
+
+    sent = _send_wm_copydata(hwnd, payload)
+    if not sent:
+        return {
+            "ok": False,
+            "error": "Invio IPC al daemon AHK fallito o scaduto.",
+            "text": cleaned,
+            "formatted": cleaned,
+            "length": len(cleaned),
+            "mode": "ipc_failed",
+        }
+
+    return {
+        "ok": True,
+        "text": cleaned,
+        "formatted": cleaned,
+        "length": len(cleaned),
+        "mode": mode,
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Inietta percorsi file/cartelle nella chat di Antigravity.")
+    parser = argparse.ArgumentParser(description="Inietta percorsi file/cartelle o testo nella chat di Antigravity.")
     parser.add_argument("paths", nargs="*", help="Percorsi assoluti di file o cartelle.")
     parser.add_argument("--explorer-selection", action="store_true", help="Inietta la selezione corrente di Esplora Risorse.")
+    parser.add_argument("--text", help="Testo/citazione da inserire nella chat di Antigravity.")
+    parser.add_argument("--text-stdin", action="store_true", help="Legge il testo UTF-8 da stdin.")
     parser.add_argument("--autostart", action="store_true", help="Avvia backoffice_daemon.ahk se non attivo.")
     parser.add_argument("--json", action="store_true", help="Output JSON strutturato.")
     args = parser.parse_args(argv)
+
+    if args.text is not None or args.text_stdin:
+        text_val = sys.stdin.read() if args.text_stdin else str(args.text or "")
+        result = inject_text(text_val, allow_autostart=args.autostart)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            if result["ok"]:
+                print(f"OK ({result['mode']}): {result['length']} caratteri inviati.")
+            else:
+                print(f"ERRORE ({result['mode']}): {result.get('error', 'Sconosciuto')}", file=sys.stderr)
+        return 0 if result["ok"] else 1
 
     result = inject_paths(
         args.paths,

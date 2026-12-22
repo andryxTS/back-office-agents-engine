@@ -23,6 +23,8 @@ global gOpenQueue := []
 global gIsProcessingOpen := false
 global gInjectQueue := []
 global gIsProcessingInject := false
+global gInjectTextQueue := []
+global gIsProcessingInjectText := false
 global gTrayIconHandle := 0
 global gTrayCustomActive := false
 global gTaskbarCreatedMsg := 0
@@ -249,6 +251,19 @@ OnCopyData(wParam, lParam, msg, hwnd) {
         return 1
     }
 
+    if (payload == "RELOAD") {
+        LogMsg("INFO", "IPC RELOAD received.")
+        SetTimer(() => Reload(), -50)
+        return 1
+    }
+
+    if (SubStr(payload, 1, 12) == "INJECT_TEXT|") {
+        rawText := SubStr(payload, 13)
+        SetTimer(() => EnqueueOrInjectText(rawText), -1)
+        LogMsg("INFO", "IPC INJECT_TEXT received (len=" StrLen(rawText) ")")
+        return 1
+    }
+
     if (SubStr(payload, 1, 12) == "INJECT_PATH|") {
         rawPaths := SubStr(payload, 13)
         SetTimer(() => EnqueueOrInjectChat(rawPaths), -1)
@@ -343,6 +358,44 @@ EnqueueOrInjectChat(rawPaths) {
     } finally {
         prevCritFin := Critical("On")
         gIsProcessingInject := false
+        Critical(prevCritFin)
+    }
+}
+
+EnqueueOrInjectText(rawText) {
+    global gInjectTextQueue, gIsProcessingInjectText
+
+    if (Trim(String(rawText), "`r`n`t ") = "")
+        return
+
+    prevCrit := Critical("On")
+    gInjectTextQueue.Push(String(rawText))
+    if (gIsProcessingInjectText) {
+        Critical(prevCrit)
+        return
+    }
+    gIsProcessingInjectText := true
+    Critical(prevCrit)
+
+    try {
+        while (true) {
+            prevCritLoop := Critical("On")
+            if (gInjectTextQueue.Length = 0) {
+                gIsProcessingInjectText := false
+                Critical(prevCritLoop)
+                break
+            }
+            nextText := gInjectTextQueue.RemoveAt(1)
+            Critical(prevCritLoop)
+            try {
+                HandleInjectTextInChat(nextText)
+            } catch as err {
+                LogMsg("ERROR", "Unhandled error in HandleInjectTextInChat: " err.Message)
+            }
+        }
+    } finally {
+        prevCritFin := Critical("On")
+        gIsProcessingInjectText := false
         Critical(prevCritFin)
     }
 }

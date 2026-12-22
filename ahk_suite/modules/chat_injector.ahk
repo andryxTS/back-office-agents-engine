@@ -13,6 +13,7 @@ global gInCopyPath := false
 global gComposerEditCond := 0
 global gComposerButtonCond := 0
 global UIA_AriaRolePropertyId := 30101
+global UIA_ComboBoxControlTypeId := 50003
 
 ; ------------------------------------------------------------------------------
 ; Smart Ctrl+V inside Antigravity.exe (intercepts ONLY CF_HDROP file copies)
@@ -184,12 +185,14 @@ ReadClipboardFilePaths() {
 
 EnsureComposerEditCond() {
     global gComposerEditCond, gComposerButtonCond, gIsOnscreenCond
-    global UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_ButtonControlTypeId, UIA_AriaRolePropertyId
+    global UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_ComboBoxControlTypeId, UIA_ButtonControlTypeId, UIA_AriaRolePropertyId
     EnsureUiaInitialized()
     if (!gComposerEditCond) {
         ctEdit := CreateIntPropertyCondition(UIA_ControlTypePropertyId, UIA_EditControlTypeId)
+        ctCombo := CreateIntPropertyCondition(UIA_ControlTypePropertyId, UIA_ComboBoxControlTypeId)
         ariaTb := CreateStringPropertyCondition(UIA_AriaRolePropertyId, "textbox")
-        gComposerEditCond := CreateAndCondition(CreateOrCondition(ctEdit, ariaTb), gIsOnscreenCond)
+        ariaCb := CreateStringPropertyCondition(UIA_AriaRolePropertyId, "combobox")
+        gComposerEditCond := CreateAndCondition(CreateOrCondition(CreateOrCondition(ctEdit, ctCombo), CreateOrCondition(ariaTb, ariaCb)), gIsOnscreenCond)
     }
     if (!gComposerButtonCond) {
         ctBtn := CreateIntPropertyCondition(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId)
@@ -198,32 +201,56 @@ EnsureComposerEditCond() {
     return gComposerEditCond
 }
 
-ResolveComposerClickTarget(root, agyHwnd) {
-    global gComposerButtonCond
+ResolveComposerClickTarget(root, agyHwnd, allowGeoFallback := true) {
+    global gComposerButtonCond, UIA_ComboBoxControlTypeId
     cond := EnsureComposerEditCond()
 
     winL := 0, winT := 0, winW := 0, winH := 0
     try WinGetPos(&winL, &winT, &winW, &winH, "ahk_id " agyHwnd)
 
-    ; Tier 1: UIA AriaRole="textbox" or ControlType=Edit (bottom-most wide control in chat area)
+    ; Tier 1: UIA ComboBox ("Message input") / Edit / AriaRole="textbox|combobox" in chat area
     if (root && cond) {
         matches := FindAll(root, cond)
         bestEl := 0
+        bestScore := -999999
         bestBottom := -999999
         bestWidth := -1
         for el in matches {
             if (GetIsOffscreen(el))
                 continue
             nm := GetElementName(el)
-            if (nm == "Search for content to open")
+            nmLow := StrLower(Trim(nm))
+            if (nmLow == "search for content to open" || nmLow == "foglio documento word"
+                || InStr(nmLow, "documento attivo") || InStr(nmLow, "stile paragrafo")
+                || InStr(nmLow, "famiglia carattere") || InStr(nmLow, "dimensione carattere")
+                || nmLow == "open ide") {
                 continue
+            }
             rc := GetBoundingRectangle(el)
-            if (!rc.ok || rc.width < 120 || rc.height < 16)
+            if (!rc.ok || rc.width < 120 || rc.height < 16 || rc.height > 280)
                 continue
-            if (winW > 750 && rc.left < (winL + 310) && rc.top < (winT + 260))
+            ; Exclude top toolbars / search bars
+            if (rc.top < (winT + 220))
+                continue
+            bonus := 0
+            if (nmLow == "message input" || InStr(nmLow, "message input")) {
+                bonus := 10000
+            } else if (InStr(nmLow, "ask") || InStr(nmLow, "chiedi") || InStr(nmLow, "message")
+                || InStr(nmLow, "messaggio") || InStr(nmLow, "prompt") || InStr(nmLow, "chat")
+                || InStr(nmLow, "follow")) {
+                bonus := 5000
+            }
+            ct := GetElementControlType(el)
+            ; Never pick an arbitrary ComboBox/<select> from a sidecar webview
+            if (ct = UIA_ComboBoxControlTypeId && bonus = 0)
+                continue
+            ; Without composer keyword, exclude large contenteditable areas or upper-half controls
+            if (bonus = 0 && (rc.height > 200 || rc.top < (winT + winH * 0.55)))
                 continue
             bottom := rc.top + rc.height
-            if (bottom > bestBottom || (bottom = bestBottom && rc.width > bestWidth)) {
+            score := bottom + bonus
+            if (score > bestScore || (score = bestScore && (bottom > bestBottom || (bottom = bestBottom && rc.width > bestWidth)))) {
+                bestScore := score
                 bestBottom := bottom
                 bestWidth := rc.width
                 bestEl := el
@@ -233,40 +260,49 @@ ResolveComposerClickTarget(root, agyHwnd) {
             rc := GetBoundingRectangle(bestEl)
             cx := Round(rc.left + Min(60, rc.width / 3.0))
             cy := Round(rc.top + rc.height / 2.0)
-            return { ok: true, tier: "uia_textbox", el: bestEl, cx: cx, cy: cy }
+            return { ok: true, tier: "uia_composer", el: bestEl, cx: cx, cy: cy }
         }
     }
 
-    ; Tier 2: UIA bottom composer button anchor (e.g. Send/Submit/Attach/Voice in bottom 150px)
+    ; Tier 2: UIA known chat composer toolbar buttons in bottom 150px (anchored to those buttons only)
     if (root && gComposerButtonCond && winW > 200 && winH > 200) {
         btns := FindAll(root, gComposerButtonCond)
-        bestBtnRect := 0
-        bestBtnY := -999999
+        minLeft := 999999
+        maxRight := -999999
+        anchorTop := 999999
+        foundCount := 0
         for b in btns {
             if (GetIsOffscreen(b))
+                continue
+            nmLow := StrLower(Trim(GetElementName(b)))
+            isComposerBtn := (InStr(nmLow, "add context") || InStr(nmLow, "select model")
+                || InStr(nmLow, "record voice memo") || InStr(nmLow, "start voice mode")
+                || InStr(nmLow, "cancel (ctrl+d)") || nmLow == "send" || nmLow == "submit"
+                || nmLow == "invia" || nmLow == "allega")
+            if (!isComposerBtn)
                 continue
             rc := GetBoundingRectangle(b)
             if (!rc.ok || rc.width <= 0 || rc.height <= 0)
                 continue
-            if (winW > 750 && rc.left < (winL + 310))
-                continue
             if (rc.top >= (winT + winH - 150) && rc.top <= (winT + winH - 12)) {
-                if (rc.top > bestBtnY) {
-                    bestBtnY := rc.top
-                    bestBtnRect := rc
-                }
+                foundCount++
+                if (rc.left < minLeft)
+                    minLeft := rc.left
+                if (rc.left + rc.width > maxRight)
+                    maxRight := rc.left + rc.width
+                if (rc.top < anchorTop)
+                    anchorTop := rc.top
             }
         }
-        if (bestBtnRect) {
-            chatLeft := (winW > 750) ? (winL + 320) : (winL + 24)
-            cx := Round(chatLeft + Max(80, (winL + winW - chatLeft) * 0.45))
-            cy := Max(winT + 120, Round(bestBtnRect.top - 36))
+        if (foundCount > 0 && maxRight > minLeft) {
+            cx := Round(minLeft + Max(36, Min(120, (maxRight - minLeft) * 0.25)))
+            cy := Max(winT + 120, Round(anchorTop - 28))
             return { ok: true, tier: "button_anchor", el: 0, cx: cx, cy: cy }
         }
     }
 
-    ; Tier 3: Smart geometric fallback on bottom-center of Antigravity chat column
-    if (winW > 200 && winH > 200) {
+    ; Tier 3: Smart geometric fallback (disabled for HandleInjectTextInChat to avoid pasting in sidecar docs)
+    if (allowGeoFallback && winW > 200 && winH > 200) {
         chatLeft := (winW > 750) ? (winL + 320) : (winL + 24)
         chatRight := winL + winW - 24
         cx := Round(chatLeft + (chatRight - chatLeft) * 0.5)
@@ -316,7 +352,7 @@ HandleInjectPathsInChat(rawPayload, targetHwnd := 0) {
     WaitForForeground(hwnd, 120)
 
     root := GetElementFromHandle(hwnd)
-    target := ResolveComposerClickTarget(root, hwnd)
+    target := ResolveComposerClickTarget(root, hwnd, false)
     if (!target.ok) {
         A_Clipboard := formatted
         ShowAutoHideTip("Percorso copiato — apri una chat e premi Ctrl+V", 2600)
@@ -343,6 +379,61 @@ HandleInjectPathsInChat(rawPayload, targetHwnd := 0) {
         elapsed := Round(QpcElapsedMs(tStart), 1)
         LogMsg("INFO", "HandleInjectPathsInChat OK | tier=" target.tier " | pt=" target.cx "," target.cy " | count=" paths.Length " | elapsedMs=" elapsed "ms")
         return { ok: true, mode: "injected", tier: target.tier, count: paths.Length, elapsedMs: elapsed }
+    } finally {
+        A_Clipboard := savedClip
+        gBypassSmartPaste := false
+    }
+}
+
+HandleInjectTextInChat(rawText, targetHwnd := 0) {
+    global gBypassSmartPaste
+    tStart := QpcNow()
+
+    textToPaste := String(rawText)
+    if (Trim(textToPaste, "`r`n`t ") = "") {
+        LogMsg("WARN", "HandleInjectTextInChat: empty text.")
+        return { ok: false, mode: "empty", length: 0 }
+    }
+
+    EnsureUiaInitialized()
+
+    hwnd := FocusAntigravityWindow(targetHwnd)
+    if (!hwnd || !WinExist("ahk_id " hwnd)) {
+        A_Clipboard := textToPaste
+        ShowAutoHideTip("Passaggio copiato — apri Antigravity e premi Ctrl+V", 2600)
+        LogMsg("WARN", "HandleInjectTextInChat: Antigravity window not found; copied to clipboard.")
+        return { ok: true, mode: "clipboard_fallback", length: StrLen(textToPaste) }
+    }
+    WaitForForeground(hwnd, 120)
+
+    root := GetElementFromHandle(hwnd)
+    target := ResolveComposerClickTarget(root, hwnd, false)
+    if (!target.ok) {
+        A_Clipboard := textToPaste
+        ShowAutoHideTip("Passaggio copiato — apri una chat e premi Ctrl+V", 2600)
+        LogMsg("WARN", "HandleInjectTextInChat: unable to resolve target coordinates; copied to clipboard.")
+        return { ok: true, mode: "clipboard_fallback", length: StrLen(textToPaste) }
+    }
+
+    savedClip := ClipboardAll()
+    gBypassSmartPaste := true
+    try {
+        if (target.el) {
+            TrySetUiaFocus(target.el)
+        }
+        FastClickPoint(target.cx, target.cy, hwnd)
+        Sleep 60
+
+        A_Clipboard := ""
+        A_Clipboard := textToPaste
+        if ClipWait(0.5) {
+            Send("^v")
+            Sleep 90
+        }
+        ShowAutoHideTip("Passaggio pronto in chat", 1300)
+        elapsed := Round(QpcElapsedMs(tStart), 1)
+        LogMsg("INFO", "HandleInjectTextInChat OK | tier=" target.tier " | pt=" target.cx "," target.cy " | len=" StrLen(textToPaste) " | elapsedMs=" elapsed "ms")
+        return { ok: true, mode: "injected", tier: target.tier, length: StrLen(textToPaste), elapsedMs: elapsed }
     } finally {
         A_Clipboard := savedClip
         gBypassSmartPaste := false

@@ -95,12 +95,41 @@ def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
                     "sheet_id": ac.get("sheetId"),
                     "visible": bool(ac.get("visible")),
                     "focused": bool(ac.get("focused")),
+                    "is_dirty": bool(ac.get("isDirty")),
+                    "has_draft": bool(ac.get("hasDraft")),
+                    "draft_path": ac.get("draftPath"),
+                    "working_path": ac.get("workingPath"),
+                    "draft_updated_at": ac.get("draftUpdatedAt"),
+                    "draft_revision": ac.get("draftRevision", 0),
+                    "editor_state": ac.get("editorState"),
+                    "last_quoted_selection": ac.get("lastQuotedSelection"),
                 }
                 if ac
                 else None,
             }
     except Exception:
         return {"online": False, "is_open": False, "active_client": None}
+
+
+def ensure_sidecar_draft(file_path: Optional[str] = None, timeout_sec: float = 4.0) -> Dict[str, Any]:
+    """Chiede al sidecar :3016 di fare flush e restituire il workingPath della bozza attiva (.draft.docx)."""
+    url = "http://127.0.0.1:3016/api/draft/ensure"
+    body_obj: Dict[str, Any] = {"flush": True, "createIfMissing": True}
+    if file_path:
+        body_obj["file"] = file_path
+    body_bytes = json.dumps(body_obj).encode("utf-8")
+    try:
+        req = urllib.request.Request(
+            url,
+            data=body_bytes,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def query_com_office_and_explorer() -> Dict[str, Any]:
@@ -271,7 +300,12 @@ def build_suggested_active_files(
     # 1. Sidecar :3016 visible document
     ac = sidecar.get("active_client") if isinstance(sidecar, dict) else None
     if ac and ac.get("visible") and ac.get("view") not in (None, "", "launcher"):
-        add(ac.get("full_path") or ac.get("resolved_path"), f"sidecar_3016:{ac.get('view')}")
+        canonical_path = ac.get("full_path") or ac.get("resolved_path")
+        working_path = ac.get("working_path")
+        add(canonical_path, f"sidecar_3016:{ac.get('view')}")
+        if working_path and canonical_path and working_path != canonical_path and suggestions:
+            suggestions[-1]["working_path"] = working_path
+            suggestions[-1]["has_draft"] = bool(ac.get("has_draft"))
 
     # 2. Office document matching last_work_exe
     last_exe = str(dock.get("last_work_exe") or "").lower()
@@ -333,15 +367,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Rileva il contesto attivo locale (documenti aperti, Explorer, :3016, Download).")
     parser.add_argument("--json", action="store_true", help="Stampa output JSON.")
     parser.add_argument("--recent-limit", type=int, default=8, help="Numero massimo di download recenti.")
+    parser.add_argument("--flush-draft", "--ensure-draft", dest="flush_draft", action="store_true", help="Chiede a :3016 il flush immediato della bozza Word attiva e restituisce working_path.")
     args = parser.parse_args(argv)
 
+    draft_ensure = None
+    if args.flush_draft:
+        draft_ensure = ensure_sidecar_draft()
+
     data = collect_active_context(recent_limit=max(1, min(args.recent_limit, 30)))
+    if draft_ensure is not None:
+        data["draft_ensure"] = draft_ensure
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
         print("Contesto attivo rilevato:")
         for s in data["suggested_active_files"]:
-            print(f" - [{s['reason']}] {s['path']}")
+            extra = f" [bozza: {s['working_path']}]" if s.get("working_path") else ""
+            print(f" - [{s['reason']}] {s['path']}{extra}")
     return 0
 
 

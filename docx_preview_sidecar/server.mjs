@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -552,6 +553,57 @@ function _isSubPath(candidate, rootDir) {
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+let _cachedWinShellFolders = null;
+
+function expandWinEnvVars(rawPath) {
+    if (!rawPath || typeof rawPath !== 'string') return '';
+    return rawPath.replace(/%([^%]+)%/g, (full, varName) => {
+        const lower = varName.toLowerCase();
+        for (const [k, v] of Object.entries(process.env)) {
+            if (k.toLowerCase() === lower && typeof v === 'string') return v;
+        }
+        return full;
+    });
+}
+
+function getWindowsUserShellFolders() {
+    if (process.platform !== 'win32') return [];
+    if (_cachedWinShellFolders !== null) return _cachedWinShellFolders;
+    const targetNames = new Set([
+        'personal',
+        'desktop',
+        '{374de290-123f-4565-9164-39c4925e467b}', // Downloads
+        '{f42ee2d3-909f-4907-8871-4c22fc0bf756}', // Local Documents
+        '{754ac886-df64-4cba-86b5-f7fbf4fbcef5}', // Local Desktop
+        '{7d83ee9b-2244-4e70-b1f5-5393042af1e4}', // Local Downloads
+        '{24d89e24-2f19-4534-9dde-6a6671fbb8fe}'  // OneDrive Documents
+    ]);
+    const out = [];
+    const seen = new Set();
+    try {
+        const stdout = execFileSync(
+            'reg',
+            ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders'],
+            { encoding: 'utf8', timeout: 3000, windowsHide: true }
+        );
+        for (const rawLine of stdout.split(/\r?\n/)) {
+            const m = rawLine.match(/^\s*(.+?)\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/i);
+            if (!m) continue;
+            const keyName = m[1].trim().toLowerCase();
+            if (!targetNames.has(keyName)) continue;
+            const expanded = expandWinEnvVars(m[2].trim());
+            if (!expanded || !isExistingDir(expanded)) continue;
+            const resolved = path.resolve(expanded);
+            const norm = resolved.toLowerCase();
+            if (seen.has(norm)) continue;
+            seen.add(norm);
+            out.push(resolved);
+        }
+    } catch (_) {}
+    _cachedWinShellFolders = out;
+    return out;
+}
+
 function getAllowedAccessRoots() {
     const homeDir = os.homedir();
     const rawRoots = [WORKSPACE_DIR, USER_DIR];
@@ -562,6 +614,7 @@ function getAllowedAccessRoots() {
         path.join(homeDir, 'Downloads'),
         path.join(homeDir, 'Desktop'),
         path.join(homeDir, 'Documents'),
+        ...getWindowsUserShellFolders(),
         path.join(homeDir, '.gemini', 'antigravity', 'brain'),
         os.tmpdir()
     ];
@@ -570,6 +623,7 @@ function getAllowedAccessRoots() {
         if (od && od.trim()) {
             personalDirs.push(path.join(od.trim(), 'Desktop'));
             personalDirs.push(path.join(od.trim(), 'Documents'));
+            personalDirs.push(path.join(od.trim(), 'Documenti'));
         }
     }
     for (const d of personalDirs) {
@@ -1075,8 +1129,27 @@ function getValidPendingNavigate({ consume = false } = {}) {
     return pending;
 }
 
-// Watcher multi-root con debounce per modifiche ai file supportati
-let watchDebounceTimer = null;
+// Stato condiviso stat/self-save dichiarato prima di fs.watch (evita TDZ)
+const activeFileStats = new Map();
+const activeDraftStats = new Map();
+const lastSelfSaveAt = new Map();
+const selfSavedFingerprints = new Map();
+let isLocalStatPolling = false;
+const watchFileDebouncers = new Map();
+
+function seedActiveFileStatIfMissing(absPath) {
+    if (!absPath) return;
+    try {
+        const key = normalizeStatKey(absPath);
+        if (activeFileStats.has(key)) return;
+        const st = fs.statSync(absPath);
+        if (st.isFile()) {
+            activeFileStats.set(key, { mtimeMs: st.mtimeMs, size: st.size });
+        }
+    } catch (_) {}
+}
+
+// Watcher multi-root con debounce per file per modifiche ai file supportati
 try {
     const rootsToWatch = [];
     for (const root of getConfiguredRoots()) {
@@ -1100,12 +1173,51 @@ try {
                 }
                 const ext = path.extname(baseName).toLowerCase();
                 if (SUPPORTED_EXTS.includes(ext)) {
-                    if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
-                    watchDebounceTimer = setTimeout(() => {
+                    const key = normalizeStatKey(fullChanged);
+                    const prevTimer = watchFileDebouncers.get(key);
+                    if (prevTimer) clearTimeout(prevTimer);
+                    watchFileDebouncers.set(key, setTimeout(async () => {
+                        watchFileDebouncers.delete(key);
+                        let st;
+                        try {
+                            st = await fs.promises.stat(fullChanged);
+                            if (!st.isFile()) return;
+                        } catch (_) {
+                            return;
+                        }
+                        const curr = { mtimeMs: st.mtimeMs, size: st.size };
+                        if ((Date.now() - (lastSelfSaveAt.get(key) || 0) < 1800) || isSelfSavedFile(fullChanged)) {
+                            if (activeFileStats.has(key)) {
+                                activeFileStats.set(key, curr);
+                            }
+                            return;
+                        }
+                        const prev = activeFileStats.get(key);
+                        if (prev && prev.mtimeMs === curr.mtimeMs && prev.size === curr.size) {
+                            return;
+                        }
+                        if (prev) {
+                            activeFileStats.set(key, curr);
+                        }
                         const displayFile = toDisplayPath(fullChanged);
+                        const extLower = ext.toLowerCase();
+                        if (extLower === '.docx') {
+                            const targetRes = await handleTargetDocxExternalChange(fullChanged);
+                            if (targetRes === 'merged' || targetRes === 'unchanged') {
+                                return;
+                            }
+                        }
                         console.log(`[BACKOFFICE SUITE] File [${root.label}] ${displayFile} modificato sul disco. Invio SSE...`);
-                        notifySSEClients({ event: 'file_changed', file: displayFile, ext, timestamp: Date.now() });
-                    }, 350);
+                        notifySSEClients({
+                            event: 'file_changed',
+                            file: displayFile,
+                            fullPath: fullChanged.replace(/\\/g, '/'),
+                            ext,
+                            mtimeMs: st.mtimeMs,
+                            size: st.size,
+                            timestamp: Date.now()
+                        });
+                    }, 350));
                 }
             });
             console.log(`[BACKOFFICE SUITE SERVER] Watcher SSE attivo su [${root.label}]: ${root.dir}`);
@@ -1119,9 +1231,606 @@ try {
 
 // Active Local File Stat Poller (1.5s): garantisce hot-reload SSE anche su file virtuali
 // (Google Drive G:\, SMB/NAS, percorsi esterni alle root configurate) dove fs.watch non emette eventi.
-const activeFileStats = new Map();
-const lastSelfSaveAt = new Map();
-let isLocalStatPolling = false;
+
+// --- WORKING DRAFT ENGINE (Shadow .docx in %TEMP%/backoffice_docx_drafts) ---
+const DRAFTS_DIR = path.join(os.tmpdir(), 'backoffice_docx_drafts');
+const activeDrafts = new Map(); // targetKey -> { targetPath, draftPath, metaPath, baseMtimeMs, updatedAt, updatedBy, revision, draftMtimeMs, draftSize }
+const docSaveLocks = new Map(); // targetKey -> Promise
+const pendingDraftFlushes = new Map(); // reqId -> { resolve, timer, targetKey }
+const draftWatchDebouncers = new Map(); // draftPathLower -> Timeout
+const DRAFT_ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function ensureDraftsDir() {
+    try {
+        if (!fs.existsSync(DRAFTS_DIR)) {
+            fs.mkdirSync(DRAFTS_DIR, { recursive: true });
+        }
+    } catch (_) {}
+    return DRAFTS_DIR;
+}
+
+function withDocLock(key, fn) {
+    const prev = docSaveLocks.get(key) || Promise.resolve();
+    const run = prev.then(() => fn(), () => fn());
+    const wrapped = run.finally(() => {
+        if (docSaveLocks.get(key) === wrapped) {
+            docSaveLocks.delete(key);
+        }
+    });
+    docSaveLocks.set(key, wrapped);
+    return run;
+}
+
+function getDraftPathsForTarget(targetDocxPath) {
+    const absTarget = path.resolve(targetDocxPath);
+    const key = normalizeStatKey(absTarget);
+    const hash = crypto.createHash('sha1').update(key).digest('hex').slice(0, 12);
+    const stem = (path.basename(absTarget, path.extname(absTarget))
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .slice(0, 48)) || 'doc';
+    return {
+        key,
+        stem,
+        hash,
+        targetPath: absTarget,
+        draftPath: path.join(DRAFTS_DIR, `${stem}__${hash}.draft.docx`),
+        metaPath: path.join(DRAFTS_DIR, `${stem}__${hash}.draft.meta.json`)
+    };
+}
+
+function getDraftRevPath(targetDocxPath, rev) {
+    const { stem, hash } = getDraftPathsForTarget(targetDocxPath);
+    return path.join(DRAFTS_DIR, `${stem}__${hash}.rev_${rev}.docx`);
+}
+
+function saveDraftRevisionSnapshot(targetDocxPath, rev, sourceDocxPath) {
+    try {
+        if (!sourceDocxPath || !fs.existsSync(sourceDocxPath)) return null;
+        ensureDraftsDir();
+        const revPath = getDraftRevPath(targetDocxPath, rev);
+        const tmpPath = `${revPath}.tmp.${process.pid}.${Date.now()}`;
+        fs.copyFileSync(sourceDocxPath, tmpPath);
+        fs.renameSync(tmpPath, revPath);
+        return revPath;
+    } catch (err) {
+        console.warn(`[DRAFT REV] Impossibile salvare snapshot rev_${rev}:`, err.message);
+        return null;
+    }
+}
+
+function resolveBaseSnapshotPath(targetDocxPath, rev) {
+    const r = Number(rev || 0);
+    if (r >= 0) {
+        const p = getDraftRevPath(targetDocxPath, r);
+        if (fs.existsSync(p)) return p;
+    }
+    const rev0 = getDraftRevPath(targetDocxPath, 0);
+    if (fs.existsSync(rev0)) return rev0;
+    return targetDocxPath;
+}
+
+function pruneDraftRevisionSnapshots(targetDocxPath, keepRevsSet = new Set(), maxKeep = 10) {
+    try {
+        ensureDraftsDir();
+        const { stem, hash } = getDraftPathsForTarget(targetDocxPath);
+        const prefix = `${stem}__${hash}.rev_`;
+        const entries = [];
+        for (const name of fs.readdirSync(DRAFTS_DIR)) {
+            if (!name.startsWith(prefix) || !name.endsWith('.docx')) continue;
+            const m = name.slice(prefix.length, -5);
+            const revNum = parseInt(m, 10);
+            if (!Number.isFinite(revNum)) continue;
+            entries.push({ rev: revNum, full: path.join(DRAFTS_DIR, name) });
+        }
+        entries.sort((a, b) => b.rev - a.rev);
+        const keep = new Set([0]);
+        for (const kr of keepRevsSet) {
+            if (Number.isFinite(Number(kr)) && Number(kr) >= 0) keep.add(Number(kr));
+        }
+        for (const item of entries.slice(0, maxKeep)) {
+            keep.add(item.rev);
+        }
+        for (const item of entries) {
+            if (!keep.has(item.rev)) {
+                try { fs.unlinkSync(item.full); } catch (_) {}
+            }
+        }
+    } catch (_) {}
+}
+
+function cleanupDraftRevisionSnapshots(targetDocxPath) {
+    try {
+        if (!fs.existsSync(DRAFTS_DIR)) return;
+        const { stem, hash } = getDraftPathsForTarget(targetDocxPath);
+        const prefix = `${stem}__${hash}.rev_`;
+        for (const name of fs.readdirSync(DRAFTS_DIR)) {
+            if (name.startsWith(prefix) && name.endsWith('.docx')) {
+                try { fs.unlinkSync(path.join(DRAFTS_DIR, name)); } catch (_) {}
+            }
+        }
+    } catch (_) {}
+}
+
+async function runDocx3WayMerge(basePath, oursPath, theirsPath, outPath) {
+    const res = await runPythonAsync(DOCX_ENGINE_SCRIPT, [
+        '--merge-base', basePath,
+        '--merge-ours', oursPath,
+        '--merge-theirs', theirsPath,
+        '--out', outPath
+    ], null, 20000);
+    const parsed = parseEngineJson(res.stdout);
+    if (res.code === 0 && parsed && parsed.success) {
+        return {
+            ok: true,
+            oursPreserved: Number(parsed.ours_blocks_preserved || 0),
+            theirsApplied: Number(parsed.theirs_blocks_applied || 0),
+            conflicts: Number(parsed.conflicts || 0)
+        };
+    }
+    return {
+        ok: false,
+        error: (parsed && parsed.error) || res.stderr || res.stdout || 'Errore merge 3-vie DOCX'
+    };
+}
+
+function recordAgentAnchorForTarget(targetDocxPath) {
+    try {
+        if (!targetDocxPath || !targetDocxPath.toLowerCase().endsWith('.docx')) return;
+        const draft = getActiveDraftForTarget(targetDocxPath);
+        if (!draft || !fs.existsSync(draft.draftPath)) return;
+        const revPath = getDraftRevPath(targetDocxPath, draft.revision || 0);
+        if (!fs.existsSync(revPath)) {
+            saveDraftRevisionSnapshot(targetDocxPath, draft.revision || 0, draft.draftPath);
+        }
+        draft.agentAnchorRevision = draft.revision || 0;
+        writeDraftMeta(draft);
+    } catch (_) {}
+}
+
+function computeFileFingerprint(absPath) {
+    try {
+        const st = fs.statSync(absPath);
+        if (!st.isFile()) return null;
+        let sha1 = null;
+        if (st.size <= 50 * 1024 * 1024) {
+            const buf = fs.readFileSync(absPath);
+            sha1 = crypto.createHash('sha1').update(buf).digest('hex');
+        }
+        return { mtimeMs: st.mtimeMs, size: st.size, sha1 };
+    } catch (_) {
+        return null;
+    }
+}
+
+function markSelfSavedFingerprint(absPath) {
+    if (!absPath) return;
+    try {
+        const key = normalizeStatKey(absPath);
+        const fp = computeFileFingerprint(absPath);
+        if (fp) {
+            selfSavedFingerprints.set(key, { ...fp, at: Date.now() });
+            if (key.endsWith('.draft.docx')) {
+                activeDraftStats.set(key, { mtimeMs: fp.mtimeMs, size: fp.size });
+            } else {
+                activeFileStats.set(key, { mtimeMs: fp.mtimeMs, size: fp.size });
+            }
+        }
+    } catch (_) {}
+}
+
+function isSelfSavedFile(absPath) {
+    if (!absPath) return false;
+    try {
+        const key = normalizeStatKey(absPath);
+        const saved = selfSavedFingerprints.get(key);
+        if (!saved) return false;
+        const curr = computeFileFingerprint(absPath);
+        if (!curr) return false;
+        if (curr.mtimeMs === saved.mtimeMs && curr.size === saved.size) return true;
+        if (curr.sha1 && saved.sha1 && curr.sha1 === saved.sha1) return true;
+        return false;
+    } catch (_) {
+        return false;
+    }
+}
+
+function writeDraftMeta(draft) {
+    if (!draft || !draft.metaPath) return;
+    try {
+        ensureDraftsDir();
+        const metaPayload = {
+            targetPath: draft.targetPath,
+            draftPath: draft.draftPath,
+            metaPath: draft.metaPath,
+            baseMtimeMs: draft.baseMtimeMs || 0,
+            updatedAt: draft.updatedAt || Date.now(),
+            updatedBy: draft.updatedBy || 'user',
+            revision: draft.revision || 1,
+            lastUserRevision: draft.lastUserRevision || 0,
+            lastAgentRevision: draft.lastAgentRevision || 0,
+            agentAnchorRevision: draft.agentAnchorRevision || 0,
+            draftMtimeMs: draft.draftMtimeMs || 0,
+            draftSize: draft.draftSize || 0
+        };
+        const tmpMeta = `${draft.metaPath}.tmp.${process.pid}`;
+        fs.writeFileSync(tmpMeta, JSON.stringify(metaPayload, null, 2), 'utf-8');
+        fs.renameSync(tmpMeta, draft.metaPath);
+    } catch (err) {
+        console.warn('[DRAFT META] Errore scrittura meta:', err.message);
+    }
+}
+
+function readDraftMetaFile(metaPath) {
+    try {
+        if (!metaPath || !fs.existsSync(metaPath)) return null;
+        const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+        if (parsed && parsed.targetPath && parsed.draftPath) {
+            return parsed;
+        }
+    } catch (_) {}
+    return null;
+}
+
+function cleanupDraftForTarget(targetDocxPath) {
+    if (!targetDocxPath) return;
+    const { key, draftPath, metaPath } = getDraftPathsForTarget(targetDocxPath);
+    activeDrafts.delete(key);
+    const dKey = normalizeStatKey(draftPath);
+    selfSavedFingerprints.delete(dKey);
+    activeDraftStats.delete(dKey);
+    activeFileStats.delete(dKey);
+    for (const p of [draftPath, metaPath]) {
+        try {
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch (_) {}
+    }
+    cleanupDraftRevisionSnapshots(targetDocxPath);
+}
+
+function getActiveDraftForTarget(targetDocxPath) {
+    if (!targetDocxPath || typeof targetDocxPath !== 'string') return null;
+    if (!targetDocxPath.toLowerCase().endsWith('.docx')) return null;
+    const { key, draftPath, metaPath } = getDraftPathsForTarget(targetDocxPath);
+    let draft = activeDrafts.get(key) || null;
+    if (!draft && fs.existsSync(draftPath) && fs.existsSync(metaPath)) {
+        const loaded = readDraftMetaFile(metaPath);
+        if (loaded) {
+            draft = loaded;
+            activeDrafts.set(key, draft);
+        }
+    }
+    if (!draft) return null;
+    if (!fs.existsSync(draft.draftPath)) {
+        cleanupDraftForTarget(targetDocxPath);
+        return null;
+    }
+    try {
+        if (fs.existsSync(targetDocxPath)) {
+            const targetStat = fs.statSync(targetDocxPath);
+            if (
+                draft.baseMtimeMs > 0 &&
+                targetStat.mtimeMs > (draft.updatedAt || 0) + 1500 &&
+                Math.abs(targetStat.mtimeMs - draft.baseMtimeMs) > 1500 &&
+                !resolveMatchingClientForFile(targetDocxPath)
+            ) {
+                console.log(`[DRAFT] Bozza obsoleta scartata (nessun client attivo e file su disco più recente): ${targetDocxPath}`);
+                cleanupDraftForTarget(targetDocxPath);
+                return null;
+            }
+        }
+    } catch (_) {}
+    return draft;
+}
+
+function findDraftByDraftPath(changedDraftPath) {
+    const changedKey = normalizeStatKey(changedDraftPath);
+    for (const draft of activeDrafts.values()) {
+        if (normalizeStatKey(draft.draftPath) === changedKey) {
+            return draft;
+        }
+    }
+    if (changedDraftPath.toLowerCase().endsWith('.draft.docx')) {
+        const metaPath = changedDraftPath.replace(/\.draft\.docx$/i, '.draft.meta.json');
+        const loaded = readDraftMetaFile(metaPath);
+        if (loaded && loaded.targetPath) {
+            const tKey = normalizeStatKey(loaded.targetPath);
+            activeDrafts.set(tKey, loaded);
+            return loaded;
+        }
+    }
+    return null;
+}
+
+async function reconcileExternalDraftWriteUnlocked(draft, draftPath, { emitSse = true } = {}) {
+    if (!draft || !draftPath || !fs.existsSync(draftPath)) return { changed: false };
+    const st = fs.statSync(draftPath);
+    if (!st.isFile() || st.size === 0) return { changed: false };
+    const dKey = normalizeStatKey(draftPath);
+    const prev = activeDraftStats.get(dKey);
+    if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
+        return { changed: false };
+    }
+    if (!prev && draft.draftMtimeMs && draft.draftSize && draft.draftMtimeMs === st.mtimeMs && draft.draftSize === st.size) {
+        activeDraftStats.set(dKey, { mtimeMs: st.mtimeMs, size: st.size });
+        return { changed: false };
+    }
+    if (isSelfSavedFile(draftPath)) {
+        activeDraftStats.set(dKey, { mtimeMs: st.mtimeMs, size: st.size });
+        return { changed: false };
+    }
+
+    let mergedUserEdits = false;
+    let oursPreserved = 0;
+    let conflicts = 0;
+    const userRev = draft.lastUserRevision || 0;
+    const anchorRev = draft.agentAnchorRevision || 0;
+
+    if (userRev > anchorRev) {
+        const oursPath = getDraftRevPath(draft.targetPath, userRev);
+        const basePath = resolveBaseSnapshotPath(draft.targetPath, anchorRev);
+        if (fs.existsSync(oursPath) && fs.existsSync(basePath)) {
+            const agentTempPath = path.join(os.tmpdir(), `_temp_agent_draft_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.docx`);
+            try {
+                fs.copyFileSync(draftPath, agentTempPath);
+                const mRes = await runDocx3WayMerge(basePath, oursPath, agentTempPath, draftPath);
+                if (mRes.ok) {
+                    markSelfSavedFingerprint(draftPath);
+                    oursPreserved = mRes.oursPreserved;
+                    conflicts = mRes.conflicts;
+                    mergedUserEdits = oursPreserved > 0;
+                    console.log(`[DRAFT MERGE] Auto-merge modifiche utente (rev ${userRev}, anchor ${anchorRev}) su ${path.basename(draft.targetPath)}: preserved=${oursPreserved}, conflicts=${conflicts}`);
+                } else {
+                    console.warn(`[DRAFT MERGE] Auto-merge fallito per ${draft.targetPath}: ${mRes.error}`);
+                }
+            } finally {
+                try { if (fs.existsSync(agentTempPath)) fs.unlinkSync(agentTempPath); } catch (_) {}
+            }
+        }
+    }
+
+    const stAfter = fs.statSync(draftPath);
+    activeDraftStats.set(dKey, { mtimeMs: stAfter.mtimeMs, size: stAfter.size });
+    draft.updatedAt = Date.now();
+    draft.updatedBy = 'agent';
+    draft.revision = (draft.revision || 0) + 1;
+    draft.lastAgentRevision = draft.revision;
+    draft.agentAnchorRevision = draft.revision;
+    draft.draftMtimeMs = stAfter.mtimeMs;
+    draft.draftSize = stAfter.size;
+    saveDraftRevisionSnapshot(draft.targetPath, draft.revision, draftPath);
+    pruneDraftRevisionSnapshots(draft.targetPath, new Set([draft.agentAnchorRevision, draft.lastUserRevision || 0, draft.lastAgentRevision || 0]));
+    writeDraftMeta(draft);
+
+    if (emitSse) {
+        const displayFile = toDisplayPath(draft.targetPath);
+        console.log(`[DRAFT WATCH] Bozza aggiornata dall'agente: ${displayFile} (rev ${draft.revision}, mergedUserEdits=${mergedUserEdits})`);
+        notifySSEClients({
+            event: 'draft_changed',
+            file: displayFile,
+            fullPath: draft.targetPath.replace(/\\/g, '/'),
+            draftPath: draft.draftPath.replace(/\\/g, '/'),
+            revision: draft.revision,
+            updatedBy: 'agent',
+            mergedUserEdits,
+            oursPreserved,
+            conflicts,
+            timestamp: Date.now()
+        });
+    }
+    return { changed: true, mergedUserEdits, oursPreserved, conflicts, revision: draft.revision };
+}
+
+async function handleDraftFileExternalChange(draftPath) {
+    try {
+        if (!draftPath || !fs.existsSync(draftPath)) return;
+        const draft = findDraftByDraftPath(draftPath);
+        if (!draft || !draft.targetPath) return;
+        const { key } = getDraftPathsForTarget(draft.targetPath);
+        await withDocLock(key, async () => {
+            const liveDraft = activeDrafts.get(key) || draft;
+            await reconcileExternalDraftWriteUnlocked(liveDraft, draftPath, { emitSse: true });
+        });
+    } catch (_) {}
+}
+
+async function handleTargetDocxExternalChange(targetDocxPath) {
+    try {
+        if (!targetDocxPath || !targetDocxPath.toLowerCase().endsWith('.docx')) return 'no_draft';
+        if (!fs.existsSync(targetDocxPath)) return 'no_draft';
+        const { key } = getDraftPathsForTarget(targetDocxPath);
+        const existingDraft = activeDrafts.get(key) || getActiveDraftForTarget(targetDocxPath);
+        if (!existingDraft || !fs.existsSync(existingDraft.draftPath)) return 'no_draft';
+
+        return await withDocLock(key, async () => {
+            const draft = activeDrafts.get(key) || existingDraft;
+            if (!draft || !fs.existsSync(draft.draftPath)) return 'no_draft';
+            const targetStat = fs.statSync(targetDocxPath);
+            const rev0Path = getDraftRevPath(targetDocxPath, 0);
+            const rev0Stat = fs.existsSync(rev0Path) ? fs.statSync(rev0Path) : null;
+
+            const mtimeSame = Boolean(draft.baseMtimeMs && Math.abs(targetStat.mtimeMs - draft.baseMtimeMs) <= 200);
+            const sizeSame = !rev0Stat || targetStat.size === rev0Stat.size;
+            if (mtimeSame && sizeSame) {
+                activeFileStats.set(key, { mtimeMs: targetStat.mtimeMs, size: targetStat.size });
+                return 'unchanged';
+            }
+            if (!rev0Stat) return 'merge_failed';
+
+            const mRes = await runDocx3WayMerge(rev0Path, draft.draftPath, targetDocxPath, draft.draftPath);
+            if (!mRes.ok) {
+                console.warn(`[TARGET MERGE] Merge fallito su scrittura diretta ${targetDocxPath}: ${mRes.error}`);
+                return 'merge_failed';
+            }
+
+            saveDraftRevisionSnapshot(targetDocxPath, 0, targetDocxPath);
+            draft.baseMtimeMs = targetStat.mtimeMs;
+            activeFileStats.set(key, { mtimeMs: targetStat.mtimeMs, size: targetStat.size });
+            markSelfSavedFingerprint(draft.draftPath);
+            const stAfter = fs.statSync(draft.draftPath);
+            activeDraftStats.set(normalizeStatKey(draft.draftPath), { mtimeMs: stAfter.mtimeMs, size: stAfter.size });
+            draft.updatedAt = Date.now();
+            draft.updatedBy = 'agent';
+            draft.revision = (draft.revision || 0) + 1;
+            draft.lastAgentRevision = draft.revision;
+            draft.agentAnchorRevision = draft.revision;
+            draft.draftMtimeMs = stAfter.mtimeMs;
+            draft.draftSize = stAfter.size;
+            saveDraftRevisionSnapshot(targetDocxPath, draft.revision, draft.draftPath);
+            pruneDraftRevisionSnapshots(targetDocxPath, new Set([draft.agentAnchorRevision, draft.lastUserRevision || 0, draft.lastAgentRevision || 0]));
+            writeDraftMeta(draft);
+
+            const displayFile = toDisplayPath(targetDocxPath);
+            console.log(`[TARGET MERGE] Scrittura diretta su ${displayFile} fusa con bozza utente (rev ${draft.revision}, preserved=${mRes.oursPreserved}, conflicts=${mRes.conflicts})`);
+            notifySSEClients({
+                event: 'draft_changed',
+                file: displayFile,
+                fullPath: targetDocxPath.replace(/\\/g, '/'),
+                draftPath: draft.draftPath.replace(/\\/g, '/'),
+                revision: draft.revision,
+                updatedBy: 'agent',
+                mergedUserEdits: true,
+                fromTargetDisk: true,
+                oursPreserved: mRes.oursPreserved,
+                conflicts: mRes.conflicts,
+                timestamp: Date.now()
+            });
+            return 'merged';
+        });
+    } catch (_) {
+        return 'merge_failed';
+    }
+}
+
+function cleanupOrphanDraftFiles() {
+    try {
+        ensureDraftsDir();
+        const now = Date.now();
+        const knownFiles = new Set();
+        for (const d of activeDrafts.values()) {
+            knownFiles.add(normalizeStatKey(d.draftPath));
+            knownFiles.add(normalizeStatKey(d.metaPath));
+        }
+        for (const name of fs.readdirSync(DRAFTS_DIR)) {
+            const full = path.join(DRAFTS_DIR, name);
+            if (knownFiles.has(normalizeStatKey(full))) continue;
+            try {
+                const st = fs.statSync(full);
+                if (st.isFile() && (now - st.mtimeMs) > DRAFT_ORPHAN_MAX_AGE_MS) {
+                    fs.unlinkSync(full);
+                }
+            } catch (_) {}
+        }
+    } catch (_) {}
+}
+
+function resolvePendingFlush(reqId, info = {}) {
+    if (!reqId) return false;
+    const entry = pendingDraftFlushes.get(reqId);
+    if (!entry) return false;
+    pendingDraftFlushes.delete(reqId);
+    try { clearTimeout(entry.timer); } catch (_) {}
+    try { entry.resolve({ ok: true, ...info }); } catch (_) {}
+    return true;
+}
+
+function resolveMatchingClientForFile(targetDocxPath, clientId = null) {
+    if (clientId && activeClients.has(clientId)) {
+        return activeClients.get(clientId);
+    }
+    const targetLower = path.resolve(targetDocxPath).toLowerCase();
+    for (const c of activeClients.values()) {
+        if (!c || c.isCloud || !c.fullPath) continue;
+        try {
+            if (path.resolve(c.fullPath).toLowerCase() === targetLower) {
+                return c;
+            }
+        } catch (_) {}
+    }
+    return null;
+}
+
+function sanitizeEditorState(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const capStr = (v, maxLen) => (typeof v === 'string' ? v.slice(0, maxLen) : (v == null ? null : String(v).slice(0, maxLen)));
+    const out = { updatedAt: Date.now() };
+    if (raw.selection && typeof raw.selection === 'object') {
+        const s = raw.selection;
+        out.selection = {
+            hasSelection: Boolean(s.hasSelection),
+            text: capStr(s.text || '', 2500),
+            length: Number(s.length) || 0,
+            blockIndex: typeof s.blockIndex === 'number' ? s.blockIndex : null,
+            blockTag: capStr(s.blockTag || '', 24),
+            blockText: capStr(s.blockText || '', 600),
+            startOffsetInBlock: typeof s.startOffsetInBlock === 'number' ? s.startOffsetInBlock : null,
+            endOffsetInBlock: typeof s.endOffsetInBlock === 'number' ? s.endOffsetInBlock : null,
+            heading: capStr(s.heading || '', 160),
+            page: typeof s.page === 'number' ? s.page : null,
+            inTable: Boolean(s.inTable),
+            tableCell: (s.tableCell && typeof s.tableCell === 'object') ? {
+                tableIndex: Number(s.tableCell.tableIndex) || 0,
+                row: Number(s.tableCell.row) || 0,
+                col: Number(s.tableCell.col) || 0
+            } : null
+        };
+    }
+    if (raw.cursor && typeof raw.cursor === 'object') {
+        const c = raw.cursor;
+        out.cursor = {
+            hasCursor: Boolean(c.hasCursor),
+            blockIndex: typeof c.blockIndex === 'number' ? c.blockIndex : null,
+            blockTag: capStr(c.blockTag || '', 24),
+            blockText: capStr(c.blockText || '', 600),
+            offsetInBlock: typeof c.offsetInBlock === 'number' ? c.offsetInBlock : null,
+            beforeCaret: capStr(c.beforeCaret || '', 160),
+            afterCaret: capStr(c.afterCaret || '', 160),
+            heading: capStr(c.heading || '', 160),
+            page: typeof c.page === 'number' ? c.page : null,
+            inTable: Boolean(c.inTable),
+            tableCell: (c.tableCell && typeof c.tableCell === 'object') ? {
+                tableIndex: Number(c.tableCell.tableIndex) || 0,
+                row: Number(c.tableCell.row) || 0,
+                col: Number(c.tableCell.col) || 0
+            } : null
+        };
+    }
+    if (raw.viewport && typeof raw.viewport === 'object') {
+        const v = raw.viewport;
+        out.viewport = {
+            scrollTop: Number(v.scrollTop) || 0,
+            scrollPercent: Number(v.scrollPercent) || 0,
+            currentPage: typeof v.currentPage === 'number' ? v.currentPage : 1,
+            pageCount: typeof v.pageCount === 'number' ? v.pageCount : 1,
+            firstVisibleBlockIndex: typeof v.firstVisibleBlockIndex === 'number' ? v.firstVisibleBlockIndex : null,
+            lastVisibleBlockIndex: typeof v.lastVisibleBlockIndex === 'number' ? v.lastVisibleBlockIndex : null,
+            visibleHeadings: Array.isArray(v.visibleHeadings) ? v.visibleHeadings.slice(0, 8).map(h => capStr(h, 140)) : [],
+            visibleTextPreview: capStr(v.visibleTextPreview || '', 1200)
+        };
+    }
+    return out;
+}
+
+ensureDraftsDir();
+cleanupOrphanDraftFiles();
+const draftCleanupTimer = setInterval(cleanupOrphanDraftFiles, 30 * 60 * 1000);
+if (typeof draftCleanupTimer.unref === 'function') draftCleanupTimer.unref();
+
+try {
+    fs.watch(DRAFTS_DIR, (eventType, filename) => {
+        if (!filename || !filename.toLowerCase().endsWith('.draft.docx')) return;
+        const fullDraft = path.join(DRAFTS_DIR, filename);
+        const key = fullDraft.toLowerCase();
+        const prevTimer = draftWatchDebouncers.get(key);
+        if (prevTimer) clearTimeout(prevTimer);
+        draftWatchDebouncers.set(key, setTimeout(() => {
+            draftWatchDebouncers.delete(key);
+            handleDraftFileExternalChange(fullDraft);
+        }, 200));
+    });
+    console.log(`[BACKOFFICE SUITE SERVER] Watcher bozze attivo su: ${DRAFTS_DIR}`);
+} catch (draftWatchErr) {
+    console.warn('[BACKOFFICE SERVER] Watcher bozze non disponibile:', draftWatchErr.message);
+}
 
 function normalizeStatKey(absPath) {
     return path.resolve(absPath).toLowerCase();
@@ -1175,8 +1884,15 @@ async function pollActiveLocalFiles() {
                     if (Date.now() - selfTs < 1800) {
                         continue;
                     }
+                    if (isSelfSavedFile(absPath)) {
+                        continue;
+                    }
                     const displayFile = toDisplayPath(absPath);
                     const ext = path.extname(absPath).toLowerCase();
+                    if (ext === '.docx') {
+                        const targetRes = await handleTargetDocxExternalChange(absPath);
+                        if (targetRes === 'merged' || targetRes === 'unchanged') continue;
+                    }
                     console.log(`[STAT POLLER] Modifica rilevata su file attivo ${displayFile}. Invio SSE...`);
                     notifySSEClients({
                         event: 'file_changed',
@@ -1190,6 +1906,18 @@ async function pollActiveLocalFiles() {
                 }
             } catch (_) {
                 // File temporaneamente in scrittura/lock: riprova al tick successivo
+            }
+        }
+        // Controlla anche eventuali bozze temporanee attive (.draft.docx)
+        const liveDraftKeys = new Set();
+        for (const draft of [...activeDrafts.values()]) {
+            if (!draft || !draft.draftPath) continue;
+            liveDraftKeys.add(normalizeStatKey(draft.draftPath));
+            await handleDraftFileExternalChange(draft.draftPath);
+        }
+        for (const key of [...activeDraftStats.keys()]) {
+            if (!liveDraftKeys.has(key)) {
+                activeDraftStats.delete(key);
             }
         }
     } finally {
@@ -2285,11 +3013,78 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
-    // 1f-bis. INJECT PATH IN ANTIGRAVITY CHAT (POST /api/inject-chat)
+    // 1f-bis. INJECT PATH OR SELECTED QUOTE IN ANTIGRAVITY CHAT (POST /api/inject-chat)
     if (pathname.endsWith('/api/inject-chat') && req.method === 'POST') {
         try {
             const rawBody = await readBody();
             const payload = rawBody && rawBody.trim() ? JSON.parse(rawBody) : {};
+            const injectScript = path.join(ENGINE_ROOT, 'tools', 'inject_chat_path.py');
+            const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+
+            // Modalità TESTO / CITAZIONE SELEZIONE ("Chiedi in chat")
+            const rawQuote = typeof payload.quote === 'string'
+                ? payload.quote
+                : (typeof payload.text === 'string' ? payload.text : '');
+            if (rawQuote && rawQuote.trim()) {
+                const fullQuote = rawQuote.replace(/\r\n/g, '\n').trim();
+                let formatted = '';
+                if (typeof payload.formatted === 'string' && payload.formatted.trim()) {
+                    formatted = payload.formatted;
+                } else {
+                    const baseName = payload.file ? path.basename(String(payload.file).replace(/\\/g, '/')) : '';
+                    const heading = payload.selection && payload.selection.heading
+                        ? String(payload.selection.heading).trim().slice(0, 80)
+                        : '';
+                    const isShort = fullQuote.length <= 240 && !fullQuote.includes('\n');
+                    const preview = fullQuote.length > 600 ? (fullQuote.slice(0, 597).trimEnd() + '…') : fullQuote;
+                    const headerParts = [];
+                    if (baseName) headerParts.push(`In "${baseName}"`);
+                    if (heading) headerParts.push(`(sezione «${heading}»)`);
+                    const prefix = headerParts.length > 0 ? headerParts.join(' ') : '';
+                    if (isShort) {
+                        formatted = prefix ? `${prefix}: «${preview}» ` : `«${preview}» `;
+                    } else {
+                        const quotedBody = preview.split('\n').map(line => `> ${line}`).join('\n');
+                        formatted = prefix ? `${prefix}:\n${quotedBody}\n\n` : `${quotedBody}\n\n`;
+                    }
+                }
+
+                // Salva l'ultima citazione sul client attivo (testo integrale non troncato)
+                let targetClient = (payload.clientId && activeClients.get(payload.clientId)) || null;
+                if (!targetClient) {
+                    const candidates = [...activeClients.values()].filter(c => !c.embed && c.visible !== false);
+                    candidates.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+                    targetClient = candidates[0] || null;
+                }
+                if (targetClient) {
+                    targetClient.lastQuotedSelection = {
+                        text: fullQuote.slice(0, 4000),
+                        formatted,
+                        file: payload.file || targetClient.file || null,
+                        selection: payload.selection || null,
+                        timestamp: Date.now()
+                    };
+                    if (!targetClient.isCloud && targetClient.fullPath && targetClient.fullPath.toLowerCase().endsWith('.docx')) {
+                        recordAgentAnchorForTarget(targetClient.fullPath);
+                    }
+                }
+
+                const pyRes = await runPythonAsync(injectScript, ['--text-stdin', '--json'], formatted, 5000);
+                let parsed = null;
+                try { parsed = JSON.parse((pyRes.stdout || '').trim()); } catch (_) {}
+                const execRes = (parsed && typeof parsed === 'object')
+                    ? parsed
+                    : {
+                        ok: pyRes.code === 0,
+                        error: pyRes.code !== 0 ? (pyRes.stderr || 'Errore IPC') : undefined,
+                        mode: pyRes.code !== 0 ? 'daemon_offline' : 'injected'
+                    };
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ...execRes, contextAttached: Boolean(targetClient), formatted, text: fullQuote }));
+                return;
+            }
+
+            // Modalità PERCORSI (file/cartelle)
             const inputPaths = Array.isArray(payload.paths)
                 ? payload.paths
                 : (payload.path ? [payload.path] : []);
@@ -2308,14 +3103,12 @@ const server = http.createServer(async (req, res) => {
             }
             if (resolvedPaths.length === 0) {
                 res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-                res.end(JSON.stringify({ ok: false, error: 'Nessun percorso fornito.' }));
+                res.end(JSON.stringify({ ok: false, error: 'Nessun percorso o testo fornito.' }));
                 return;
             }
             const formatted = resolvedPaths.length === 1
                 ? `"${resolvedPaths[0]}" `
                 : resolvedPaths.map(p => `"${p}"`).join('\n') + '\n';
-            const injectScript = path.join(ROOT_DIR, 'tools', 'inject_chat_path.py');
-            const pyBin = process.platform === 'win32' ? 'python' : 'python3';
             const execRes = await new Promise((resolveDone) => {
                 execFile(
                     pyBin,
@@ -2338,10 +3131,33 @@ const server = http.createServer(async (req, res) => {
                     }
                 );
             });
-            res.writeHead(execRes.ok ? 200 : 200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ ...execRes, paths: resolvedPaths, formatted }));
         } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : String(err) }));
+        }
+        return;
+    }
+
+    // 1f-ter. CLEAR LAST QUOTED SELECTION FOR CHAT (POST /api/clear-chat-ref)
+    if (pathname.endsWith('/api/clear-chat-ref') && req.method === 'POST') {
+        try {
+            const rawBody = await readBody();
+            const payload = rawBody && rawBody.trim() ? JSON.parse(rawBody) : {};
+            let targetClient = (payload.clientId && activeClients.get(payload.clientId)) || null;
+            if (!targetClient) {
+                const candidates = [...activeClients.values()].filter(c => !c.embed && c.visible !== false);
+                candidates.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+                targetClient = candidates[0] || null;
+            }
+            if (targetClient) {
+                targetClient.lastQuotedSelection = null;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: true, cleared: Boolean(targetClient) }));
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : String(err) }));
         }
         return;
@@ -2359,6 +3175,9 @@ const server = http.createServer(async (req, res) => {
             const effectiveFocused = effectiveVisible ? Boolean(c.focused) : false;
             const knownRevTitle = (c.docId || c.sheetId || c.file)
                 ? (cloudKnownRevisions.get(c.docId || c.sheetId || c.file)?.title || null)
+                : null;
+            const draftInfo = (!c.isCloud && c.fullPath && c.fullPath.toLowerCase().endsWith('.docx'))
+                ? getActiveDraftForTarget(c.fullPath)
                 : null;
 
             clientList.push({
@@ -2384,7 +3203,15 @@ const server = http.createServer(async (req, res) => {
                 lastSeenAt: c.lastSeenAt,
                 lastActivePingAt: c.lastActivePingAt || null,
                 uptimeMs: Math.max(0, now - (c.connectedAt || now)),
-                userAgent: c.userAgent || ''
+                userAgent: c.userAgent || '',
+                isDirty: Boolean(c.isDirty || draftInfo),
+                hasDraft: Boolean(draftInfo),
+                draftPath: draftInfo ? draftInfo.draftPath.replace(/\\/g, '/') : null,
+                workingPath: draftInfo ? draftInfo.draftPath.replace(/\\/g, '/') : (c.fullPath || c.resolvedPath || null),
+                draftUpdatedAt: draftInfo ? draftInfo.updatedAt : null,
+                draftRevision: draftInfo ? (draftInfo.revision || 0) : 0,
+                editorState: c.editorState || null,
+                lastQuotedSelection: c.lastQuotedSelection || null
             });
         }
 
@@ -2432,7 +3259,7 @@ const server = http.createServer(async (req, res) => {
             }
             const {
                 clientId, action, visible, focused, view, file, left, right, table, embed, rafAlive,
-                docId, sheetId, isCloud, title
+                docId, sheetId, isCloud, title, editorState, isDirty, hasDraft
             } = payload;
 
             if (!clientId) {
@@ -2467,6 +3294,9 @@ const server = http.createServer(async (req, res) => {
                 if (embed !== undefined) entry.embed = Boolean(embed);
                 if (left !== undefined) entry.left = left;
                 if (right !== undefined) entry.right = right;
+                if (editorState !== undefined) entry.editorState = sanitizeEditorState(editorState);
+                if (isDirty !== undefined) entry.isDirty = Boolean(isDirty);
+                if (hasDraft !== undefined) entry.hasDraft = Boolean(hasDraft);
 
                 if (hasCloudHint) {
                     entry.isCloud = true;
@@ -2506,6 +3336,7 @@ const server = http.createServer(async (req, res) => {
                             if (docPath) {
                                 entry.fullPath = path.resolve(docPath).replace(/\\/g, '/');
                                 entry.resolvedPath = toDisplayPath(docPath);
+                                seedActiveFileStatIfMissing(docPath);
                             } else {
                                 entry.fullPath = null;
                                 entry.resolvedPath = file;
@@ -2549,6 +3380,7 @@ const server = http.createServer(async (req, res) => {
                     if (docPath) {
                         fullPath = path.resolve(docPath).replace(/\\/g, '/');
                         resolvedPath = toDisplayPath(docPath);
+                        seedActiveFileStatIfMissing(docPath);
                     } else {
                         resolvedPath = file;
                     }
@@ -2576,7 +3408,11 @@ const server = http.createServer(async (req, res) => {
                     lastSeenAt: now,
                     lastActivePingAt: isClientVisible ? now : 0,
                     rafAlive: isRafAlive,
-                    userAgent: req.headers['user-agent'] || ''
+                    userAgent: req.headers['user-agent'] || '',
+                    editorState: editorState !== undefined ? sanitizeEditorState(editorState) : null,
+                    isDirty: isDirty !== undefined ? Boolean(isDirty) : false,
+                    hasDraft: hasDraft !== undefined ? Boolean(hasDraft) : false,
+                    lastQuotedSelection: null
                 });
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({ ok: true, found: false, created: true, action: action || 'update' }));
@@ -2708,7 +3544,11 @@ const server = http.createServer(async (req, res) => {
             lastSeenAt: now,
             lastActivePingAt: clientVisible !== false ? now : 0,
             rafAlive: clientVisible !== false,
-            userAgent: req.headers['user-agent'] || (existing ? existing.userAgent : '')
+            userAgent: req.headers['user-agent'] || (existing ? existing.userAgent : ''),
+            editorState: existing ? (existing.editorState || null) : null,
+            isDirty: existing ? Boolean(existing.isDirty) : false,
+            hasDraft: existing ? Boolean(existing.hasDraft) : false,
+            lastQuotedSelection: existing ? (existing.lastQuotedSelection || null) : null
         };
 
         const sseEntry = {
@@ -3445,7 +4285,456 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
-    // 3. API WORD: SALVATAGGIO UNIVERSALE (HTML -> .docx)
+    // 3a. API WORD: WORKING DRAFT AUTOSAVE (HTML -> temp .draft.docx)
+    if (pathname.endsWith('/api/save-draft') && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body || '{}');
+            const availableDocs = listWorkspaceDocs().filter(f => f.endsWith('.docx'));
+            const defaultFile = availableDocs[0] || 'documento.docx';
+            const targetFilename = payload.file || defaultFile;
+            const targetDocxPath = resolveWorkspaceFile(targetFilename);
+            if (!targetDocxPath || !isPathWithinAllowedRoots(targetDocxPath) || !targetDocxPath.toLowerCase().endsWith('.docx')) {
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ success: false, error: 'Percorso file non autorizzato o non valido' }));
+                return;
+            }
+            const htmlContent = payload.html || '';
+            const { key, draftPath, metaPath } = getDraftPathsForTarget(targetDocxPath);
+
+            const draftRes = await withDocLock(key, async () => {
+                ensureDraftsDir();
+                let existing = activeDrafts.get(key) || readDraftMetaFile(metaPath);
+
+                // Se l'agente ha scritto sulla bozza esterna prima dell'autosalvataggio utente, riconcilia prima
+                if (existing && fs.existsSync(draftPath) && !isSelfSavedFile(draftPath)) {
+                    await reconcileExternalDraftWriteUnlocked(existing, draftPath, { emitSse: false });
+                    existing = activeDrafts.get(key) || existing;
+                }
+
+                // Assicura snapshot rev_0 (stato originale del file su disco)
+                const rev0Path = getDraftRevPath(targetDocxPath, 0);
+                if (!fs.existsSync(rev0Path) && fs.existsSync(targetDocxPath)) {
+                    saveDraftRevisionSnapshot(targetDocxPath, 0, targetDocxPath);
+                }
+
+                const clientBaseRev = Number(payload.baseRevision || 0);
+                const needsMerge = Boolean(existing && (existing.lastAgentRevision || 0) > clientBaseRev && fs.existsSync(draftPath));
+                const nonce = Math.random().toString(36).slice(2, 8);
+                const tempHtmlPath = path.join(os.tmpdir(), `_temp_draft_${Date.now()}_${nonce}.html`);
+                fs.writeFileSync(tempHtmlPath, htmlContent, 'utf-8');
+
+                let mergedWithAgent = false;
+                let oursPreserved = 0;
+                let conflicts = 0;
+
+                if (needsMerge) {
+                    const basePath = resolveBaseSnapshotPath(targetDocxPath, clientBaseRev);
+                    const tempClientDocx = path.join(os.tmpdir(), `_temp_client_draft_${Date.now()}_${nonce}.docx`);
+                    const matRes = await runPythonAsync(DOCX_ENGINE_SCRIPT, [
+                        '--html-file', tempHtmlPath,
+                        '--out', tempClientDocx,
+                        '--base-docx', basePath
+                    ]);
+                    try { if (fs.existsSync(tempHtmlPath)) fs.unlinkSync(tempHtmlPath); } catch (_) {}
+                    if (matRes.code !== 0) {
+                        try { if (fs.existsSync(tempClientDocx)) fs.unlinkSync(tempClientDocx); } catch (_) {}
+                        return { ok: false, error: matRes.stderr || matRes.stdout || 'Errore materializzazione bozza client' };
+                    }
+                    const mRes = await runDocx3WayMerge(basePath, tempClientDocx, draftPath, draftPath);
+                    try { if (fs.existsSync(tempClientDocx)) fs.unlinkSync(tempClientDocx); } catch (_) {}
+                    if (!mRes.ok) {
+                        return { ok: false, error: mRes.error || 'Errore merge 3-vie bozza' };
+                    }
+                    mergedWithAgent = true;
+                    oursPreserved = mRes.oursPreserved;
+                    conflicts = mRes.conflicts;
+                } else {
+                    const baseDocx = fs.existsSync(draftPath) ? draftPath : targetDocxPath;
+                    const result = await runPythonAsync(DOCX_ENGINE_SCRIPT, [
+                        '--html-file', tempHtmlPath,
+                        '--out', draftPath,
+                        '--base-docx', baseDocx
+                    ]);
+                    try { if (fs.existsSync(tempHtmlPath)) fs.unlinkSync(tempHtmlPath); } catch (_) {}
+
+                    if (result.code !== 0) {
+                        return { ok: false, error: result.stderr || result.stdout || 'Errore autosalvataggio bozza' };
+                    }
+                }
+
+                markSelfSavedFingerprint(draftPath);
+                let baseMtimeMs = existing ? (existing.baseMtimeMs || 0) : 0;
+                if (!baseMtimeMs && fs.existsSync(targetDocxPath)) {
+                    try { baseMtimeMs = fs.statSync(targetDocxPath).mtimeMs; } catch (_) {}
+                }
+                let draftMtimeMs = 0;
+                let draftSize = 0;
+                try {
+                    const ds = fs.statSync(draftPath);
+                    draftMtimeMs = ds.mtimeMs;
+                    draftSize = ds.size;
+                } catch (_) {}
+                const nextRev = ((existing && existing.revision) || 0) + 1;
+                const nextDraft = {
+                    targetPath: path.resolve(targetDocxPath),
+                    draftPath,
+                    metaPath,
+                    baseMtimeMs,
+                    updatedAt: Date.now(),
+                    updatedBy: mergedWithAgent ? 'merged' : 'user',
+                    revision: nextRev,
+                    lastUserRevision: nextRev,
+                    lastAgentRevision: mergedWithAgent ? nextRev : ((existing && existing.lastAgentRevision) || 0),
+                    agentAnchorRevision: mergedWithAgent ? nextRev : ((existing && existing.agentAnchorRevision) || 0),
+                    draftMtimeMs,
+                    draftSize
+                };
+                saveDraftRevisionSnapshot(targetDocxPath, nextRev, draftPath);
+                pruneDraftRevisionSnapshots(targetDocxPath, new Set([nextDraft.agentAnchorRevision, nextDraft.lastUserRevision, nextDraft.lastAgentRevision]));
+                activeDrafts.set(key, nextDraft);
+                writeDraftMeta(nextDraft);
+
+                const matchedClient = resolveMatchingClientForFile(targetDocxPath, payload.clientId || null);
+                if (matchedClient) {
+                    matchedClient.isDirty = true;
+                    matchedClient.hasDraft = true;
+                }
+                return { ok: true, draft: nextDraft, mergedWithAgent, needsReload: mergedWithAgent, oursPreserved, conflicts };
+            });
+
+            if (payload.flushReqId) {
+                resolvePendingFlush(payload.flushReqId, { ok: draftRes.ok, hasDraft: draftRes.ok });
+            }
+
+            if (draftRes.ok) {
+                const displayFile = toDisplayPath(targetDocxPath);
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({
+                    success: true,
+                    file: displayFile,
+                    draftPath: draftRes.draft.draftPath.replace(/\\/g, '/'),
+                    revision: draftRes.draft.revision,
+                    mergedWithAgent: Boolean(draftRes.mergedWithAgent),
+                    needsReload: Boolean(draftRes.needsReload),
+                    oursPreserved: draftRes.oursPreserved || 0,
+                    conflicts: draftRes.conflicts || 0,
+                    timestamp: draftRes.draft.updatedAt
+                }));
+            } else {
+                res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ success: false, error: draftRes.error }));
+            }
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: err.message }));
+        }
+        return;
+    }
+
+    // 3a-bis. API WORD: MERGE CLIENT PENDING DOM EDITS WITH AGENT DRAFT (POST /api/draft/merge-client)
+    if (pathname.endsWith('/api/draft/merge-client') && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body || '{}');
+            const availableDocs = listWorkspaceDocs().filter(f => f.endsWith('.docx'));
+            const targetFilename = payload.file || availableDocs[0] || 'documento.docx';
+            const targetDocxPath = resolveWorkspaceFile(targetFilename);
+            if (!targetDocxPath || !isPathWithinAllowedRoots(targetDocxPath) || !targetDocxPath.toLowerCase().endsWith('.docx')) {
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ success: false, error: 'Percorso file non autorizzato o non valido' }));
+                return;
+            }
+            const htmlContent = payload.html || '';
+            const { key, draftPath, metaPath } = getDraftPathsForTarget(targetDocxPath);
+
+            const mergeRes = await withDocLock(key, async () => {
+                ensureDraftsDir();
+                let existing = activeDrafts.get(key) || readDraftMetaFile(metaPath);
+                if (existing && fs.existsSync(draftPath) && !isSelfSavedFile(draftPath)) {
+                    await reconcileExternalDraftWriteUnlocked(existing, draftPath, { emitSse: false });
+                    existing = activeDrafts.get(key) || existing;
+                }
+                const rev0Path = getDraftRevPath(targetDocxPath, 0);
+                if (!fs.existsSync(rev0Path) && fs.existsSync(targetDocxPath)) {
+                    saveDraftRevisionSnapshot(targetDocxPath, 0, targetDocxPath);
+                }
+
+                const basePath = resolveBaseSnapshotPath(targetDocxPath, Number(payload.baseRevision || 0));
+                const theirsPath = fs.existsSync(draftPath) ? draftPath : targetDocxPath;
+                const nonce = Math.random().toString(36).slice(2, 8);
+                const tempHtmlPath = path.join(os.tmpdir(), `_temp_merge_client_${Date.now()}_${nonce}.html`);
+                const tempClientDocx = path.join(os.tmpdir(), `_temp_merge_client_${Date.now()}_${nonce}.docx`);
+                fs.writeFileSync(tempHtmlPath, htmlContent, 'utf-8');
+
+                const matRes = await runPythonAsync(DOCX_ENGINE_SCRIPT, [
+                    '--html-file', tempHtmlPath,
+                    '--out', tempClientDocx,
+                    '--base-docx', basePath
+                ]);
+                try { if (fs.existsSync(tempHtmlPath)) fs.unlinkSync(tempHtmlPath); } catch (_) {}
+                if (matRes.code !== 0) {
+                    try { if (fs.existsSync(tempClientDocx)) fs.unlinkSync(tempClientDocx); } catch (_) {}
+                    return { ok: false, error: matRes.stderr || matRes.stdout || 'Errore materializzazione client' };
+                }
+
+                const mRes = await runDocx3WayMerge(basePath, tempClientDocx, theirsPath, draftPath);
+                try { if (fs.existsSync(tempClientDocx)) fs.unlinkSync(tempClientDocx); } catch (_) {}
+                if (!mRes.ok) {
+                    return { ok: false, error: mRes.error || 'Errore merge 3-vie client/agente' };
+                }
+
+                markSelfSavedFingerprint(draftPath);
+                let baseMtimeMs = existing ? (existing.baseMtimeMs || 0) : 0;
+                if (!baseMtimeMs && fs.existsSync(targetDocxPath)) {
+                    try { baseMtimeMs = fs.statSync(targetDocxPath).mtimeMs; } catch (_) {}
+                }
+                let draftMtimeMs = 0;
+                let draftSize = 0;
+                try {
+                    const ds = fs.statSync(draftPath);
+                    draftMtimeMs = ds.mtimeMs;
+                    draftSize = ds.size;
+                } catch (_) {}
+                const nextRev = ((existing && existing.revision) || 0) + 1;
+                const nextDraft = {
+                    targetPath: path.resolve(targetDocxPath),
+                    draftPath,
+                    metaPath,
+                    baseMtimeMs,
+                    updatedAt: Date.now(),
+                    updatedBy: 'merged',
+                    revision: nextRev,
+                    lastUserRevision: nextRev,
+                    lastAgentRevision: nextRev,
+                    agentAnchorRevision: nextRev,
+                    draftMtimeMs,
+                    draftSize
+                };
+                saveDraftRevisionSnapshot(targetDocxPath, nextRev, draftPath);
+                pruneDraftRevisionSnapshots(targetDocxPath, new Set([nextRev]));
+                activeDrafts.set(key, nextDraft);
+                writeDraftMeta(nextDraft);
+
+                const matchedClient = resolveMatchingClientForFile(targetDocxPath, payload.clientId || null);
+                if (matchedClient) {
+                    matchedClient.isDirty = true;
+                    matchedClient.hasDraft = true;
+                }
+                return { ok: true, draft: nextDraft, oursPreserved: mRes.oursPreserved, conflicts: mRes.conflicts };
+            });
+
+            if (mergeRes.ok) {
+                const displayFile = toDisplayPath(targetDocxPath);
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({
+                    success: true,
+                    file: displayFile,
+                    draftPath: mergeRes.draft.draftPath.replace(/\\/g, '/'),
+                    revision: mergeRes.draft.revision,
+                    merged: true,
+                    oursPreserved: mergeRes.oursPreserved || 0,
+                    conflicts: mergeRes.conflicts || 0,
+                    timestamp: mergeRes.draft.updatedAt
+                }));
+            } else {
+                res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ success: false, error: mergeRes.error }));
+            }
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ success: false, error: err.message }));
+        }
+        return;
+    }
+
+    // 3b. API WORD: ACK FLUSH BOZZA
+    if (pathname.endsWith('/api/draft/ack') && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body || '{}');
+            const resolved = resolvePendingFlush(payload.reqId, {
+                hasDraft: Boolean(payload.hasDraft),
+                isDirty: Boolean(payload.isDirty)
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: true, resolved }));
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+        return;
+    }
+
+    // 3c. API WORD: ENSURE / STATUS BOZZA DI LAVORO (POST /api/draft/ensure, GET /api/draft-status)
+    if ((pathname.endsWith('/api/draft/ensure') && req.method === 'POST') ||
+        (pathname.endsWith('/api/draft-status') && req.method === 'GET')) {
+        try {
+            let payload = {};
+            if (req.method === 'POST') {
+                const body = await readBody();
+                payload = body && body.trim() ? JSON.parse(body) : {};
+            } else {
+                payload = {
+                    file: parsedUrl.searchParams.get('file') || undefined,
+                    flush: parsedUrl.searchParams.get('flush') === '1',
+                    createIfMissing: parsedUrl.searchParams.get('create') === '1'
+                };
+            }
+            let fileParam = payload.file || null;
+            if (!fileParam) {
+                const candidates = [...activeClients.values()].filter(
+                    c => !c.embed && !c.isCloud && c.visible !== false && c.fullPath && c.fullPath.toLowerCase().endsWith('.docx')
+                );
+                candidates.sort((a, b) => (b.focused ? 1 : 0) - (a.focused ? 1 : 0) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+                if (candidates[0]) fileParam = candidates[0].fullPath;
+            }
+            if (!fileParam) {
+                res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Nessun documento Word attivo specificato' }));
+                return;
+            }
+            const targetDocxPath = resolveWorkspaceFile(fileParam);
+            if (!targetDocxPath || !isPathWithinAllowedRoots(targetDocxPath) || !targetDocxPath.toLowerCase().endsWith('.docx')) {
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Percorso file non autorizzato o non valido' }));
+                return;
+            }
+            if (!fs.existsSync(targetDocxPath)) {
+                res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: `File non trovato: ${fileParam}` }));
+                return;
+            }
+
+            const shouldFlush = payload.flush !== false;
+            const createIfMissing = req.method === 'POST' ? (payload.createIfMissing !== false) : Boolean(payload.createIfMissing);
+            const displayFile = toDisplayPath(targetDocxPath);
+            const { key, draftPath, metaPath } = getDraftPathsForTarget(targetDocxPath);
+
+            // Se un client visibile ha modifiche non salvate, chiedi flush sincrono via SSE (timeout 2.5s)
+            if (shouldFlush) {
+                const activeCl = resolveMatchingClientForFile(targetDocxPath);
+                if (activeCl && activeCl.visible !== false && activeCl.isDirty) {
+                    const reqId = `flush_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                    await new Promise((resolve) => {
+                        const timer = setTimeout(() => {
+                            pendingDraftFlushes.delete(reqId);
+                            resolve({ ok: false, timeout: true });
+                        }, 2500);
+                        pendingDraftFlushes.set(reqId, { resolve, timer, targetKey: key });
+                        notifySSEClients({
+                            event: 'flush_draft_request',
+                            reqId,
+                            file: displayFile,
+                            fullPath: targetDocxPath.replace(/\\/g, '/'),
+                            timestamp: Date.now()
+                        });
+                    });
+                }
+            }
+
+            const draft = await withDocLock(key, async () => {
+                let current = getActiveDraftForTarget(targetDocxPath);
+                if (!current && createIfMissing) {
+                    ensureDraftsDir();
+                    fs.copyFileSync(targetDocxPath, draftPath);
+                    saveDraftRevisionSnapshot(targetDocxPath, 0, targetDocxPath);
+                    saveDraftRevisionSnapshot(targetDocxPath, 1, draftPath);
+                    markSelfSavedFingerprint(draftPath);
+                    let baseMtimeMs = 0;
+                    try { baseMtimeMs = fs.statSync(targetDocxPath).mtimeMs; } catch (_) {}
+                    let draftMtimeMs = 0;
+                    let draftSize = 0;
+                    try {
+                        const ds = fs.statSync(draftPath);
+                        draftMtimeMs = ds.mtimeMs;
+                        draftSize = ds.size;
+                    } catch (_) {}
+                    current = {
+                        targetPath: path.resolve(targetDocxPath),
+                        draftPath,
+                        metaPath,
+                        baseMtimeMs,
+                        updatedAt: Date.now(),
+                        updatedBy: 'init',
+                        revision: 1,
+                        lastUserRevision: 0,
+                        lastAgentRevision: 0,
+                        agentAnchorRevision: 1,
+                        draftMtimeMs,
+                        draftSize
+                    };
+                    activeDrafts.set(key, current);
+                    writeDraftMeta(current);
+                } else if (current) {
+                    const revPath = getDraftRevPath(targetDocxPath, current.revision || 0);
+                    if (!fs.existsSync(revPath)) {
+                        saveDraftRevisionSnapshot(targetDocxPath, current.revision || 0, current.draftPath);
+                    }
+                    current.agentAnchorRevision = current.revision || 0;
+                    writeDraftMeta(current);
+                }
+                return current;
+            });
+
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({
+                ok: true,
+                file: displayFile,
+                targetPath: targetDocxPath.replace(/\\/g, '/'),
+                hasDraft: Boolean(draft),
+                draftPath: draft ? draft.draftPath.replace(/\\/g, '/') : null,
+                workingPath: (draft ? draft.draftPath : targetDocxPath).replace(/\\/g, '/'),
+                revision: draft ? (draft.revision || 0) : 0,
+                updatedAt: draft ? draft.updatedAt : null,
+                updatedBy: draft ? draft.updatedBy : null
+            }));
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+        return;
+    }
+
+    // 3d. API WORD: SCARTA BOZZA DI LAVORO (POST /api/draft/discard)
+    if (pathname.endsWith('/api/draft/discard') && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body || '{}');
+            const targetFilename = payload.file;
+            const targetDocxPath = resolveWorkspaceFile(targetFilename);
+            if (!targetDocxPath || !isPathWithinAllowedRoots(targetDocxPath)) {
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Percorso file non autorizzato o non valido' }));
+                return;
+            }
+            const { key } = getDraftPathsForTarget(targetDocxPath);
+            await withDocLock(key, async () => {
+                cleanupDraftForTarget(targetDocxPath);
+                const matchedClient = resolveMatchingClientForFile(targetDocxPath, payload.clientId || null);
+                if (matchedClient) {
+                    matchedClient.isDirty = false;
+                    matchedClient.hasDraft = false;
+                }
+            });
+            const displayFile = toDisplayPath(targetDocxPath);
+            notifySSEClients({
+                event: 'draft_discarded',
+                file: displayFile,
+                fullPath: targetDocxPath.replace(/\\/g, '/'),
+                originClientId: payload.clientId || null,
+                timestamp: Date.now()
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: true, file: displayFile }));
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+        return;
+    }
+
+    // 3. API WORD: SALVATAGGIO UNIVERSALE (HTML o commit diretto bozza -> .docx)
     if (pathname.endsWith('/api/save') && req.method === 'POST') {
         try {
             const body = await readBody();
@@ -3460,33 +4749,82 @@ const server = http.createServer(async (req, res) => {
                 return;
             }
             const htmlContent = payload.html || '';
+            const { key } = getDraftPathsForTarget(targetDocxPath);
 
-            console.log(`[WORD SAVE] Richiesta per: ${targetDocxPath} (${htmlContent.length} bytes HTML)`);
+            console.log(`[WORD SAVE] Richiesta per: ${targetDocxPath} (${htmlContent.length} bytes HTML, commitDraftDirectly=${Boolean(payload.commitDraftDirectly)})`);
 
-            if (fs.existsSync(targetDocxPath)) {
-                try {
-                    fs.copyFileSync(targetDocxPath, `${targetDocxPath}.bak`);
-                } catch (bakErr) {
-                    console.warn(`[WORD SAVE] Impossibile creare backup .bak per ${targetDocxPath}:`, bakErr.message);
+            const saveOutcome = await withDocLock(key, async () => {
+                if (fs.existsSync(targetDocxPath)) {
+                    try {
+                        fs.copyFileSync(targetDocxPath, `${targetDocxPath}.bak`);
+                    } catch (bakErr) {
+                        console.warn(`[WORD SAVE] Impossibile creare backup .bak per ${targetDocxPath}:`, bakErr.message);
+                    }
                 }
-            }
 
-            const nonce = Math.random().toString(36).slice(2, 8);
-            const tempHtmlPath = path.join(os.tmpdir(), `_temp_save_${Date.now()}_${nonce}.html`);
-            fs.writeFileSync(tempHtmlPath, htmlContent, 'utf-8');
+                const draft = getActiveDraftForTarget(targetDocxPath);
+                if (payload.commitDraftDirectly && draft && fs.existsSync(draft.draftPath)) {
+                    const tmpCommit = `${targetDocxPath}.tmp.${Date.now()}.${process.pid}`;
+                    fs.copyFileSync(draft.draftPath, tmpCommit);
+                    fs.renameSync(tmpCommit, targetDocxPath);
+                    cleanupDraftForTarget(targetDocxPath);
+                    return { ok: true, committedFromDraft: true };
+                }
 
-            const result = await runPythonAsync(DOCX_ENGINE_SCRIPT, [
-                '--html-file', tempHtmlPath,
-                '--out', targetDocxPath,
-                '--base-docx', targetDocxPath
-            ]);
+                const clientBaseRev = Number(payload.baseRevision || 0);
+                const needsMerge = Boolean(draft && (draft.lastAgentRevision || 0) > clientBaseRev && fs.existsSync(draft.draftPath));
+                const nonce = Math.random().toString(36).slice(2, 8);
+                const tempHtmlPath = path.join(os.tmpdir(), `_temp_save_${Date.now()}_${nonce}.html`);
+                fs.writeFileSync(tempHtmlPath, htmlContent, 'utf-8');
 
-            try { if (fs.existsSync(tempHtmlPath)) fs.unlinkSync(tempHtmlPath); } catch (_) {}
+                if (needsMerge) {
+                    const basePath = resolveBaseSnapshotPath(targetDocxPath, clientBaseRev);
+                    const tempClientDocx = path.join(os.tmpdir(), `_temp_save_client_${Date.now()}_${nonce}.docx`);
+                    const matRes = await runPythonAsync(DOCX_ENGINE_SCRIPT, [
+                        '--html-file', tempHtmlPath,
+                        '--out', tempClientDocx,
+                        '--base-docx', basePath
+                    ]);
+                    try { if (fs.existsSync(tempHtmlPath)) fs.unlinkSync(tempHtmlPath); } catch (_) {}
+                    if (matRes.code !== 0) {
+                        try { if (fs.existsSync(tempClientDocx)) fs.unlinkSync(tempClientDocx); } catch (_) {}
+                        return { ok: false, error: matRes.stderr || matRes.stdout || 'Errore materializzazione salvataggio Word' };
+                    }
+                    const mRes = await runDocx3WayMerge(basePath, tempClientDocx, draft.draftPath, targetDocxPath);
+                    try { if (fs.existsSync(tempClientDocx)) fs.unlinkSync(tempClientDocx); } catch (_) {}
+                    if (mRes.ok) {
+                        cleanupDraftForTarget(targetDocxPath);
+                        return { ok: true, committedFromDraft: true, mergedWithAgent: true };
+                    }
+                    return { ok: false, error: mRes.error || 'Errore merge salvataggio Word' };
+                }
 
-            if (result.code === 0) {
+                const baseDocx = (draft && fs.existsSync(draft.draftPath)) ? draft.draftPath : targetDocxPath;
+                const result = await runPythonAsync(DOCX_ENGINE_SCRIPT, [
+                    '--html-file', tempHtmlPath,
+                    '--out', targetDocxPath,
+                    '--base-docx', baseDocx
+                ]);
+
+                try { if (fs.existsSync(tempHtmlPath)) fs.unlinkSync(tempHtmlPath); } catch (_) {}
+
+                if (result.code === 0) {
+                    cleanupDraftForTarget(targetDocxPath);
+                    return { ok: true, committedFromDraft: Boolean(draft) };
+                }
+                return { ok: false, error: result.stderr || result.stdout || 'Errore salvataggio Word' };
+            });
+
+            if (saveOutcome.ok) {
                 markSelfSaved(targetDocxPath);
+                markSelfSavedFingerprint(targetDocxPath);
+                const matchedClient = resolveMatchingClientForFile(targetDocxPath, payload.clientId || null);
+                if (matchedClient) {
+                    matchedClient.isDirty = false;
+                    matchedClient.hasDraft = false;
+                }
                 const displayFile = toDisplayPath(targetDocxPath);
-                console.log(`[WORD SAVE] Salvato con successo: ${targetDocxPath}`);
+                console.log(`[WORD SAVE] Salvato con successo: ${targetDocxPath} (fromDraft=${saveOutcome.committedFromDraft})`);
                 notifySSEClients({
                     event: 'file_changed',
                     file: displayFile,
@@ -3496,11 +4834,16 @@ const server = http.createServer(async (req, res) => {
                     originClientId: payload.clientId || null
                 });
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ success: true, file: displayFile, timestamp: Date.now() }));
+                res.end(JSON.stringify({
+                    success: true,
+                    file: displayFile,
+                    committedFromDraft: saveOutcome.committedFromDraft,
+                    timestamp: Date.now()
+                }));
             } else {
-                console.error('[WORD SAVE] Errore Python:', result.stderr);
+                console.error('[WORD SAVE] Errore Python:', saveOutcome.error);
                 res.writeHead(500, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ success: false, error: result.stderr || 'Errore salvataggio Word' }));
+                res.end(JSON.stringify({ success: false, error: saveOutcome.error }));
             }
         } catch (err) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -3953,13 +5296,29 @@ const server = http.createServer(async (req, res) => {
                 '.7z': 'application/x-7z-compressed',
                 '.rar': 'application/vnd.rar'
             };
-            const stat = fs.statSync(targetPath);
+            const preferDraft = parsedUrl.searchParams.get('preferDraft') === '1';
+            let servePath = targetPath;
+            let sourceKind = 'disk';
+            let draftRevHeader = null;
+            if (preferDraft && ext === '.docx') {
+                const draft = getActiveDraftForTarget(targetPath);
+                if (draft && fs.existsSync(draft.draftPath)) {
+                    servePath = draft.draftPath;
+                    sourceKind = 'draft';
+                    draftRevHeader = String(draft.revision || 0);
+                }
+            }
+            const stat = fs.statSync(servePath);
             const headers = {
                 'Content-Type': mimeMap[ext] || 'application/octet-stream',
                 'Accept-Ranges': 'bytes',
                 'Cache-Control': 'no-cache, no-store, must-revalidate',
-                'X-File-Mtime': String(stat.mtimeMs)
+                'X-File-Mtime': String(stat.mtimeMs),
+                'X-Backoffice-Source': sourceKind
             };
+            if (draftRevHeader !== null) {
+                headers['X-Backoffice-Draft-Revision'] = draftRevHeader;
+            }
             const forceAttachment = parsedUrl.searchParams.get('attachment') === '1' ||
                                     parsedUrl.searchParams.get('download') === '1';
             const safeName = path.basename(targetPath).replace(/["\r\n]/g, '');
@@ -3981,11 +5340,11 @@ const server = http.createServer(async (req, res) => {
                 headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
                 headers['Content-Length'] = (end - start) + 1;
                 res.writeHead(206, headers);
-                fs.createReadStream(targetPath, { start, end }).pipe(res);
+                fs.createReadStream(servePath, { start, end }).pipe(res);
             } else {
                 headers['Content-Length'] = stat.size;
                 res.writeHead(200, headers);
-                fs.createReadStream(targetPath).pipe(res);
+                fs.createReadStream(servePath).pipe(res);
             }
         } else {
             res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -4691,12 +6050,16 @@ const server = http.createServer(async (req, res) => {
             htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_PREVIEW_CODE__*/', docxPreviewCode);
 
             if (docPath && fs.existsSync(docPath)) {
-                const docxBuffer = fs.readFileSync(docPath);
+                const activeDraft = getActiveDraftForTarget(docPath);
+                const readPath = (activeDraft && fs.existsSync(activeDraft.draftPath)) ? activeDraft.draftPath : docPath;
+                const docxBuffer = fs.readFileSync(readPath);
                 const docxBase64 = docxBuffer.toString('base64');
-                const inlineScript = `window.INITIAL_DOCX_BASE64 = "${docxBase64}"; window.INITIAL_DOCX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`;
+                const fromDraftFlag = activeDraft ? 'true' : 'false';
+                const draftRev = activeDraft ? Number(activeDraft.revision || 0) : 0;
+                const inlineScript = `window.INITIAL_DOCX_BASE64 = "${docxBase64}"; window.INITIAL_DOCX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))}; window.INITIAL_DOCX_FROM_DRAFT = ${fromDraftFlag}; window.INITIAL_DOCX_DRAFT_REVISION = ${draftRev};`;
                 htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_INLINE_DATA__*/', inlineScript);
             } else {
-                htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_INLINE_DATA__*/', `window.INITIAL_DOCX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))};`);
+                htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_INLINE_DATA__*/', `window.INITIAL_DOCX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))}; window.INITIAL_DOCX_FROM_DRAFT = false; window.INITIAL_DOCX_DRAFT_REVISION = 0;`);
             }
 
             htmlContent = injectInitialContext(htmlContent, makeViewerContext('docx'));
