@@ -432,6 +432,105 @@ def run_antigravity_update_check(
     return res
 
 
+def run_cloud_automations_refresh_check(
+    user_root: Path,
+    store: WatcherStateStore,
+    rules_cfg: Dict[str, Any],
+    logger: logging.Logger,
+    *,
+    dry_run: bool = False,
+    ui_base_url: Optional[str] = None,
+    meeting_active: bool = False,
+    force: bool = False,
+    browser_runner: Optional[Any] = None,
+    kv_checker: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Rinnova automaticamente le credenziali Cloud Automations (0 token) e notifica solo in caso di errore persistente."""
+    try:
+        from tools import cloud_automations_refresher as _ca_ref
+
+        res = _ca_ref.evaluate_for_watcher(
+            user_root=user_root,
+            rules_cfg=rules_cfg,
+            dry_run=dry_run,
+            force=force,
+            browser_runner=browser_runner,
+            kv_checker=kv_checker,
+        )
+    except Exception as exc:
+        logger.warning("Errore cloud_automations_refresher: %s", exc)
+        return {"ok": False, "error": str(exc)}
+
+    reset_ev_id = res.get("reset_notification_event_id")
+    if reset_ev_id and not dry_run:
+        try:
+            store.mark_read(int(reset_ev_id))
+            logger.info("Notifica rinnovo credenziali Telegram archiviata: event_id=%s", reset_ev_id)
+        except Exception as exc:
+            logger.warning("Errore reset notifica rinnovo credenziali Telegram: %s", exc)
+
+    if not res.get("should_notify") or dry_run:
+        return res
+
+    title = str(res.get("notification_title") or "Rinnovo accesso assistente Telegram richiesto")
+    body = str(res.get("notification_body") or "")
+    detail = str(res.get("notification_detail") or body)
+    action_url = str(res.get("action_url") or _ca_ref.AUTOMATIONS_URL)
+    steps = list(res.get("steps") or [])
+    external_id = str(res.get("external_id") or f"cloud_auto_refresh:{int(time.time())}")
+    base_ui = (ui_base_url or resolve_active_ui_url(user_root) or "").rstrip("/")
+    ev_id, created = store.record_event(
+        source="cloud_automations_refresh",
+        account="system",
+        external_id=external_id,
+        title=title,
+        action="notify_only",
+        rule_id="cloud_automations_refresh",
+        status="unread",
+        wakeup_status="none",
+        launch_url=base_ui or action_url,
+        payload={
+            "cloud_automations_refresh": {
+                "status": res.get("status") or "unknown_error",
+                "action_url": action_url,
+                "detail": detail,
+                "steps": steps,
+                "consecutive_failures": int(res.get("consecutive_failures") or 0),
+                "next_retry_at": res.get("next_retry_at") or "",
+            },
+            "signal": {
+                "subject": title,
+                "body_snippet": body,
+            },
+        },
+    )
+    try:
+        _ca_ref.mark_watcher_notified(Path(res["state_path"]), ev_id)
+    except Exception as exc:
+        logger.warning("Errore persistenza last_notify_event_id refresh credenziali: %s", exc)
+
+    res["event_id"] = ev_id
+    res["created"] = created
+    ev_url = f"{base_ui}/?event={ev_id}" if base_ui else action_url
+    if created and not is_quiet_hours(rules_cfg or {}):
+        try:
+            _send_or_defer_toast(
+                store,
+                logger,
+                event_id=ev_id,
+                rule_id="cloud_automations_refresh",
+                title=title,
+                body=body,
+                launch_url=ev_url or action_url,
+                buttons=_build_event_toast_buttons("Apri avviso", ev_url or action_url, ev_id, rules_cfg=rules_cfg),
+                defer_in_meeting=True,
+                meeting_active=meeting_active,
+            )
+        except Exception as exc:
+            logger.warning("Errore toast rinnovo credenziali Telegram: %s", exc)
+    return res
+
+
 def resolve_active_ui_url(user_root: Path) -> Optional[str]:
     runtime_dir = workspace_paths.get_runtime_dir(user_root=user_root)
     lock_path = runtime_dir / "watcher.lock"
@@ -5445,7 +5544,7 @@ def cmd_run(
             import datetime as _dt
 
             now_iso_str = _dt.datetime.now().isoformat(timespec="seconds")
-            if src_low in ("scadenziario", "scheduled_task", "calendar", "proactive_digest", "stale_followup", "auto_optimizer", "mailing_list_digest"):
+            if src_low in ("scadenziario", "scheduled_task", "calendar", "proactive_digest", "stale_followup", "auto_optimizer", "mailing_list_digest", "cloud_automations_refresh"):
                 if src_low == "auto_optimizer":
                     try:
                         opt_mod_d = _load_optimizer_engine_module(ENGINE_ROOT)
@@ -6565,6 +6664,7 @@ def cmd_run(
         last_auto_optimizer_wall = 0.0
         last_migrations_wall = time.time()
         last_ag_update_wall = time.time()
+        last_cloud_auto_refresh_wall = time.time()
         last_kross_sync_wall = 0.0
         last_sched_wall = 0.0
         last_cal_wall = 0.0
@@ -6578,6 +6678,7 @@ def cmd_run(
         auto_optimizer_lock = threading.Lock()
         migrations_lock = threading.Lock()
         ag_update_lock = threading.Lock()
+        cloud_auto_refresh_lock = threading.Lock()
 
         def _is_remote_paused_by_local_pc(now_w: float) -> bool:
             if not remote_telegram or ignore_presence:
@@ -6724,6 +6825,31 @@ def cmd_run(
             finally:
                 ag_update_lock.release()
 
+        def _trigger_cloud_automations_refresh() -> None:
+            if not cloud_auto_refresh_lock.acquire(blocking=False):
+                return
+            try:
+                cfg_now = load_watcher_rules(get_rules_path(user_root))
+                meeting_now = False
+                try:
+                    meeting_now = bool(detect_active_meeting(last_cal_events_ref[0]))
+                except Exception:
+                    meeting_now = False
+                r_res = run_cloud_automations_refresh_check(
+                    user_root=user_root,
+                    store=store,
+                    rules_cfg=cfg_now,
+                    logger=logger,
+                    dry_run=dry_run,
+                    meeting_active=meeting_now,
+                )
+                if r_res.get("should_notify") or r_res.get("reset_notification_event_id"):
+                    _sync_badge()
+            except Exception as exc:
+                logger.warning("Errore check rinnovo credenziali Cloud Automations: %s", exc)
+            finally:
+                cloud_auto_refresh_lock.release()
+
         if use_sidecar and not remote_telegram and not dry_run:
             threading.Thread(target=_send_presence_heartbeat, daemon=True).start()
             try:
@@ -6758,6 +6884,11 @@ def cmd_run(
                 if not stop_ev.wait(timeout=40.0):
                     _trigger_antigravity_update_check()
             threading.Thread(target=_startup_ag_update_check, daemon=True).start()
+
+            def _startup_cloud_auto_refresh() -> None:
+                if not stop_ev.wait(timeout=65.0):
+                    _trigger_cloud_automations_refresh()
+            threading.Thread(target=_startup_cloud_auto_refresh, daemon=True).start()
         step_sec = _compute_loop_step_seconds(use_tray, use_sidecar, remote_telegram, poll_sec)
         while not stop_ev.wait(timeout=step_sec):
             now_wall = time.time()
@@ -6984,6 +7115,9 @@ def cmd_run(
                 if now_wall - last_ag_update_wall >= 7200.0:
                     last_ag_update_wall = now_wall
                     threading.Thread(target=_trigger_antigravity_update_check, daemon=True).start()
+                if now_wall - last_cloud_auto_refresh_wall >= 3600.0:
+                    last_cloud_auto_refresh_wall = now_wall
+                    threading.Thread(target=_trigger_cloud_automations_refresh, daemon=True).start()
                 kross_cfg = _load_kross_watcher_config(user_root)
                 if kross_cfg is not None:
                     kross_sec = max(300, int(kross_cfg.get("watcher_sync_minutes") or 30) * 60)

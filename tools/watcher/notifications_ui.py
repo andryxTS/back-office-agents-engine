@@ -2811,6 +2811,10 @@ function isAntigravityUpdateEvent(ev) {
   return String((ev && ev.source) || '').toLowerCase() === 'antigravity_update';
 }
 
+function isCloudAutomationsRefreshEvent(ev) {
+  return String((ev && ev.source) || '').toLowerCase() === 'cloud_automations_refresh';
+}
+
 function formatItalianDate(isoStr) {
   const raw = String(isoStr || '').trim();
   if (!raw) return '';
@@ -2908,6 +2912,11 @@ function humanStatus(ev) {
   if (isAntigravityUpdateEvent(ev)) {
     if (payload.dismissed_at) return { text: 'Archiviato', cls: 'badge-ok', working: false };
     if (ev.status === 'unread') return { text: 'Aggiornamento disponibile', cls: 'badge-warn', working: false };
+    return { text: 'Letto', cls: 'badge-ok', working: false };
+  }
+  if (isCloudAutomationsRefreshEvent(ev)) {
+    if (payload.dismissed_at) return { text: 'Archiviato', cls: 'badge-ok', working: false };
+    if (ev.status === 'unread') return { text: 'Rinnovo richiesto', cls: 'badge-warn', working: false };
     return { text: 'Letto', cls: 'badge-ok', working: false };
   }
   if (ev.action === 'notify_only') {
@@ -4016,6 +4025,54 @@ function renderAntigravityUpdateDetail(ev) {
   `;
 }
 
+function renderCloudAutomationsRefreshDetail(ev) {
+  const evId = Number(ev.id);
+  const payload = ev.payload || {};
+  const sig = payload.signal || {};
+  const info = payload.cloud_automations_refresh || {};
+  const st = humanStatus(ev);
+  const title = ev.title || sig.subject || 'Rinnovo accesso assistente Telegram richiesto';
+  const bodyText = String(sig.body_snippet || info.detail || '').trim();
+  const actionUrl = String(info.action_url || 'https://antigravity.google.com/remote/sidecars').trim();
+  const steps = Array.isArray(info.steps) && info.steps.length
+    ? info.steps
+    : [
+        'Apri la pagina delle automazioni remote tramite il pulsante qui sotto.',
+        'Controlla di essere collegato all\'account Google dell\'assistente Telegram.',
+        'Clicca «Refresh all credentials» in alto a destra.'
+      ];
+  const dateFmt = formatItalianDate(ev.created_at);
+  return `
+    <div class="detail-pane">
+      <div class="detail-card">
+        <div class="detail-head">
+          <div>
+            <div class="eyebrow">Assistente Telegram</div>
+            <h2 class="detail-title">${esc(title)}</h2>
+            ${dateFmt ? `<div class="meta-line">${esc(dateFmt)}</div>` : ''}
+          </div>
+          <span class="pill ${esc(st.cls)}"><span class="dot"></span>${esc(st.text)}</span>
+        </div>
+        <div class="detail-body" style="margin-top:14px;">
+          <p style="margin:0 0 10px 0;line-height:1.5;">${esc(bodyText)}</p>
+          <div style="margin-top:12px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-soft, rgba(127,127,127,0.06));font-size:0.88rem;">
+            <strong>Come fare:</strong>
+            <ol style="margin:6px 0 0 18px;padding:0;line-height:1.55;">
+              ${steps.map(s => `<li>${esc(s)}</li>`).join('')}
+            </ol>
+          </div>
+        </div>
+        <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <a href="${esc(actionUrl)}" target="_blank" rel="noopener" class="btn-doc btn-primary">Apri Automazioni Web ↗</a>
+          <button type="button" class="btn-secondary btn-sm" onclick="return openInChromeBackOffice('${esc(actionUrl)}', this)">Apri nel browser dedicato</button>
+          ${ev.status === 'unread' ? `<button type="button" class="btn-ghost btn-sm" onclick="ackOne(${evId})">${svgIcon('check')}Segna come letto</button>` : ''}
+          ${!payload.dismissed_at ? `<button type="button" class="btn-ghost btn-sm" onclick="dismissEvent(${evId})">${svgIcon('trash')}Archivia</button>` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderDetail(ev, baseArchiveUrl) {
   if (isScadenziarioEvent(ev)) {
     return renderScadenziarioDetail(ev, baseArchiveUrl);
@@ -4031,6 +4088,9 @@ function renderDetail(ev, baseArchiveUrl) {
   }
   if (isAntigravityUpdateEvent(ev)) {
     return renderAntigravityUpdateDetail(ev);
+  }
+  if (isCloudAutomationsRefreshEvent(ev)) {
+    return renderCloudAutomationsRefreshDetail(ev);
   }
   const evId = Number(ev.id);
   const sig = (ev.payload && ev.payload.signal) || {};
@@ -4509,6 +4569,7 @@ function render(data) {
             const isPro = isProactiveEvent(ev);
             const isOpt = isAutoOptimizerEvent(ev);
             const isAgUpd = isAntigravityUpdateEvent(ev);
+            const isCloudRef = isCloudAutomationsRefreshEvent(ev);
             const optRev = (ev.live && ev.live.optimizer_review) || (ev.payload && ev.payload.optimizer_review) || null;
             const q = ev.live && ev.live.quote;
             const scad = ev.live && ev.live.scadenziario;
@@ -4523,7 +4584,9 @@ function render(data) {
                   ? 'Ottimizzazione sistema'
                   : (isAgUpd
                       ? 'Aggiornamento Antigravity'
-                      : (isPro ? proactiveEyebrowLabel(ev) : (sig.sender_name || ev.sender || 'Mittente'))));
+                      : (isCloudRef
+                          ? 'Assistente Telegram'
+                          : (isPro ? proactiveEyebrowLabel(ev) : (sig.sender_name || ev.sender || 'Mittente')))));
             const subj = sig.subject || ev.title || 'Richiesta';
             const datePart = formatItalianShortTime(ev.created_at);
             return `
@@ -4739,7 +4802,7 @@ async function ackOne(id) {
 
 async function dismissEvent(id) {
   const ev = ((lastState && lastState.events) || []).find(item => Number(item.id) === Number(id));
-  const isNonEmail = isScadenziarioEvent(ev) || isAutoOptimizerEvent(ev) || isMailingListDigestEvent(ev) || isProactiveEvent(ev) || isAntigravityUpdateEvent(ev);
+  const isNonEmail = isScadenziarioEvent(ev) || isAutoOptimizerEvent(ev) || isMailingListDigestEvent(ev) || isProactiveEvent(ev) || isAntigravityUpdateEvent(ev) || isCloudAutomationsRefreshEvent(ev);
   showMsg(isNonEmail ? 'Archiviazione avviso in corso...' : 'Scarto email in corso...');
   const res = await postJson('api/event-action', { id: Number(id), action: 'dismiss' });
   delete mlDraftDecisions[String(id)];
