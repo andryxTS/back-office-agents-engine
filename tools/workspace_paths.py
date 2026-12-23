@@ -264,6 +264,14 @@ def get_optimizer_workpack_path(
     return get_runtime_dir(user_root=user_root, engine_root=engine_root) / "optimizer_workpack.json"
 
 
+def get_antigravity_update_state_path(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Path:
+    """Restituisce il percorso dello stato del promemoria aggiornamenti `runtime/antigravity_update_state.json` (gitignored)."""
+    return get_runtime_dir(user_root=user_root, engine_root=engine_root) / "antigravity_update_state.json"
+
+
 def get_engine_proposals_dir(
     user_root: Path | str | None = None,
     engine_root: Path | str | None = None,

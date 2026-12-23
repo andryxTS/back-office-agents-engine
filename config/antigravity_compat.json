@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.0",
+  "min_antigravity_version": "",
+  "urgent_reason": "",
+  "cooldown_days": 10,
+  "burst_max_reminders": 3,
+  "burst_gap_days": 2,
+  "remote_stale_fallback_days": 20
+}

@@ -7,5 +7,14 @@
         "timeout": 10
       }
     ]
+  },
+  "backoffice-antigravity-update": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python hooks\\antigravity_update_hook.py",
+        "timeout": 10
+      }
+    ]
   }
 }

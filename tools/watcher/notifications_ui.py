@@ -2807,6 +2807,10 @@ function isAutoOptimizerEvent(ev) {
   return src === 'auto_optimizer' || rid === 'sys004_blocked';
 }
 
+function isAntigravityUpdateEvent(ev) {
+  return String((ev && ev.source) || '').toLowerCase() === 'antigravity_update';
+}
+
 function formatItalianDate(isoStr) {
   const raw = String(isoStr || '').trim();
   if (!raw) return '';
@@ -2900,6 +2904,11 @@ function humanStatus(ev) {
     if (payload.dismissed_at) return { text: 'Archiviata', cls: 'badge-ok', working: false };
     if (ev.status === 'unread') return { text: 'Corsia Gialla · In attesa', cls: 'badge-warn', working: false };
     return { text: 'In attesa di decisione', cls: 'badge-warn', working: false };
+  }
+  if (isAntigravityUpdateEvent(ev)) {
+    if (payload.dismissed_at) return { text: 'Archiviato', cls: 'badge-ok', working: false };
+    if (ev.status === 'unread') return { text: 'Aggiornamento disponibile', cls: 'badge-warn', working: false };
+    return { text: 'Letto', cls: 'badge-ok', working: false };
   }
   if (ev.action === 'notify_only') {
     if (phase === 'working' || phase === 'starting') return { text: 'Analisi in corso...', cls: 'badge-unread', working: true };
@@ -3966,6 +3975,47 @@ async function openOptimizerInChat(evId, btn) {
   });
 }
 
+function renderAntigravityUpdateDetail(ev) {
+  const evId = Number(ev.id);
+  const payload = ev.payload || {};
+  const sig = payload.signal || {};
+  const info = payload.antigravity_update || {};
+  const st = humanStatus(ev);
+  const title = ev.title || sig.subject || 'Aggiornamento di Antigravity disponibile';
+  const detailText = String(info.detail || sig.body_snippet || '').trim();
+  const detailHtml = detailText
+    ? detailText.split(/\n{2,}/).map(p => `<p style="margin:0 0 10px 0;line-height:1.5;">${esc(p).replace(/\n/g, '<br>')}</p>`).join('')
+    : '<p style="margin:0;">Ti consigliamo di installare l\'aggiornamento per mantenere allineati gli strumenti Back-Office e le protezioni di sicurezza.</p>';
+  const btnStep = info.cta_mode === 'button'
+    ? 'Pulsante in alto a destra nella barra superiore della finestra'
+    : 'Chiudi e riapri Antigravity appena possibile';
+  const dateFmt = formatItalianDate(ev.created_at);
+  return `
+    <div class="detail-pane">
+      <div class="detail-card">
+        <div class="detail-head">
+          <div>
+            <div class="eyebrow">Aggiornamento Antigravity</div>
+            <h2 class="detail-title">${esc(title)}</h2>
+            ${dateFmt ? `<div class="meta-line">${esc(dateFmt)}</div>` : ''}
+          </div>
+          <span class="pill ${esc(st.cls)}"><span class="dot"></span>${esc(st.text)}</span>
+        </div>
+        <div class="detail-body" style="margin-top:14px;">
+          ${detailHtml}
+          <div style="margin-top:12px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-soft, rgba(127,127,127,0.06));font-size:0.88rem;">
+            <strong>Come fare:</strong> ${esc(btnStep)}
+          </div>
+        </div>
+        <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          ${ev.status === 'unread' ? `<button type="button" class="btn-primary" onclick="ackOne(${evId})">${svgIcon('check')}Segna come letto</button>` : ''}
+          ${!payload.dismissed_at ? `<button type="button" class="btn-ghost btn-sm" onclick="dismissEvent(${evId})">${svgIcon('trash')}Archivia</button>` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderDetail(ev, baseArchiveUrl) {
   if (isScadenziarioEvent(ev)) {
     return renderScadenziarioDetail(ev, baseArchiveUrl);
@@ -3978,6 +4028,9 @@ function renderDetail(ev, baseArchiveUrl) {
   }
   if (isAutoOptimizerEvent(ev)) {
     return renderAutoOptimizerDetail(ev, baseArchiveUrl);
+  }
+  if (isAntigravityUpdateEvent(ev)) {
+    return renderAntigravityUpdateDetail(ev);
   }
   const evId = Number(ev.id);
   const sig = (ev.payload && ev.payload.signal) || {};
@@ -4455,6 +4508,7 @@ function render(data) {
             const isScad = isScadenziarioEvent(ev);
             const isPro = isProactiveEvent(ev);
             const isOpt = isAutoOptimizerEvent(ev);
+            const isAgUpd = isAntigravityUpdateEvent(ev);
             const optRev = (ev.live && ev.live.optimizer_review) || (ev.payload && ev.payload.optimizer_review) || null;
             const q = ev.live && ev.live.quote;
             const scad = ev.live && ev.live.scadenziario;
@@ -4467,7 +4521,9 @@ function render(data) {
               ? 'Controllo scadenziario'
               : (isOpt
                   ? 'Ottimizzazione sistema'
-                  : (isPro ? proactiveEyebrowLabel(ev) : (sig.sender_name || ev.sender || 'Mittente')));
+                  : (isAgUpd
+                      ? 'Aggiornamento Antigravity'
+                      : (isPro ? proactiveEyebrowLabel(ev) : (sig.sender_name || ev.sender || 'Mittente'))));
             const subj = sig.subject || ev.title || 'Richiesta';
             const datePart = formatItalianShortTime(ev.created_at);
             return `
@@ -4683,7 +4739,7 @@ async function ackOne(id) {
 
 async function dismissEvent(id) {
   const ev = ((lastState && lastState.events) || []).find(item => Number(item.id) === Number(id));
-  const isNonEmail = isScadenziarioEvent(ev) || isAutoOptimizerEvent(ev) || isMailingListDigestEvent(ev) || isProactiveEvent(ev);
+  const isNonEmail = isScadenziarioEvent(ev) || isAutoOptimizerEvent(ev) || isMailingListDigestEvent(ev) || isProactiveEvent(ev) || isAntigravityUpdateEvent(ev);
   showMsg(isNonEmail ? 'Archiviazione avviso in corso...' : 'Scarto email in corso...');
   const res = await postJson('api/event-action', { id: Number(id), action: 'dismiss' });
   delete mlDraftDecisions[String(id)];

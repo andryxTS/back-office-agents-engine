@@ -337,6 +337,101 @@ def _run_kross_sync_job(user_root: Path, logger: logging.Logger) -> Dict[str, An
         return {"ok": False, "error": str(exc)}
 
 
+def run_antigravity_update_check(
+    user_root: Path,
+    store: WatcherStateStore,
+    rules_cfg: Dict[str, Any],
+    logger: logging.Logger,
+    *,
+    dry_run: bool = False,
+    ui_base_url: Optional[str] = None,
+    meeting_active: bool = False,
+    snapshot_override: Optional[Dict[str, Any]] = None,
+    remote_fetcher: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Controlla aggiornamenti di Antigravity App e notifica al massimo una volta per ciclo."""
+    try:
+        from tools import antigravity_update_reminder as _ag_upd
+
+        res = _ag_upd.evaluate_for_watcher(
+            engine_root=ENGINE_ROOT,
+            user_root=user_root,
+            snapshot_override=snapshot_override,
+            remote_fetcher=remote_fetcher,
+            dry_run=dry_run,
+        )
+    except Exception as exc:
+        logger.warning("Errore antigravity_update_reminder: %s", exc)
+        return {"ok": False, "error": str(exc)}
+
+    reset_ev_id = res.get("reset_notification_event_id")
+    if reset_ev_id and not dry_run:
+        try:
+            store.mark_read(int(reset_ev_id))
+            logger.info("Notifica aggiornamento Antigravity precedente archiviata: event_id=%s", reset_ev_id)
+        except Exception as exc:
+            logger.warning("Errore reset notifica aggiornamento Antigravity: %s", exc)
+
+    if not res.get("should_notify") or dry_run:
+        return res
+
+    title = str(res.get("notification_title") or "Aggiornamento di Antigravity disponibile")
+    body = str(res.get("notification_body") or "")
+    detail = str(res.get("notification_detail") or body)
+    cycle_index = int(res.get("cycle_index") or 0)
+    external_id = str(res.get("external_id") or f"ag_update:latest:c{cycle_index}")
+    base_ui = (ui_base_url or resolve_active_ui_url(user_root) or "").rstrip("/")
+    ev_id, created = store.record_event(
+        source="antigravity_update",
+        account="system",
+        external_id=external_id,
+        title=title,
+        action="notify_only",
+        rule_id="antigravity_update_reminder",
+        status="unread",
+        wakeup_status="none",
+        launch_url=base_ui,
+        payload={
+            "antigravity_update": {
+                "target_version": res.get("target_version") or "",
+                "cta_mode": res.get("cta_mode") or "button",
+                "urgent_bypass": bool(res.get("urgent_bypass")),
+                "cycle_index": cycle_index,
+                "detail": detail,
+            },
+            "signal": {
+                "subject": title,
+                "body_snippet": body,
+            },
+        },
+    )
+    try:
+        _ag_upd.mark_watcher_notified(Path(res["state_path"]), cycle_index, ev_id)
+    except Exception as exc:
+        logger.warning("Errore persistenza last_notify_cycle: %s", exc)
+
+    res["event_id"] = ev_id
+    res["created"] = created
+    ev_url = f"{base_ui}/?event={ev_id}" if base_ui else ""
+    if created and not is_quiet_hours(rules_cfg or {}):
+        try:
+            _send_or_defer_toast(
+                store,
+                logger,
+                event_id=ev_id,
+                rule_id="antigravity_update_reminder",
+                title=title,
+                body=body,
+                launch_url=ev_url or None,
+                buttons=_build_event_toast_buttons("Apri avviso", ev_url or None, ev_id, rules_cfg=rules_cfg),
+                defer_in_meeting=True,
+                meeting_active=meeting_active,
+            )
+        except Exception as exc:
+            logger.warning("Errore toast aggiornamento Antigravity: %s", exc)
+    return res
+
+
 def resolve_active_ui_url(user_root: Path) -> Optional[str]:
     runtime_dir = workspace_paths.get_runtime_dir(user_root=user_root)
     lock_path = runtime_dir / "watcher.lock"
@@ -6469,6 +6564,7 @@ def cmd_run(
         last_memory_digest_wall = time.time()
         last_auto_optimizer_wall = 0.0
         last_migrations_wall = time.time()
+        last_ag_update_wall = time.time()
         last_kross_sync_wall = 0.0
         last_sched_wall = 0.0
         last_cal_wall = 0.0
@@ -6481,6 +6577,7 @@ def cmd_run(
         memory_digest_lock = threading.Lock()
         auto_optimizer_lock = threading.Lock()
         migrations_lock = threading.Lock()
+        ag_update_lock = threading.Lock()
 
         def _is_remote_paused_by_local_pc(now_w: float) -> bool:
             if not remote_telegram or ignore_presence:
@@ -6602,6 +6699,31 @@ def cmd_run(
             finally:
                 migrations_lock.release()
 
+        def _trigger_antigravity_update_check() -> None:
+            if not ag_update_lock.acquire(blocking=False):
+                return
+            try:
+                cfg_now = load_watcher_rules(get_rules_path(user_root))
+                meeting_now = False
+                try:
+                    meeting_now = bool(detect_active_meeting(last_cal_events_ref[0]))
+                except Exception:
+                    meeting_now = False
+                u_res = run_antigravity_update_check(
+                    user_root=user_root,
+                    store=store,
+                    rules_cfg=cfg_now,
+                    logger=logger,
+                    dry_run=dry_run,
+                    meeting_active=meeting_now,
+                )
+                if u_res.get("should_notify") or u_res.get("reset_notification_event_id"):
+                    _sync_badge()
+            except Exception as exc:
+                logger.warning("Errore check aggiornamento Antigravity: %s", exc)
+            finally:
+                ag_update_lock.release()
+
         if use_sidecar and not remote_telegram and not dry_run:
             threading.Thread(target=_send_presence_heartbeat, daemon=True).start()
             try:
@@ -6631,6 +6753,11 @@ def cmd_run(
                 if not stop_ev.wait(timeout=25.0):
                     _trigger_post_update_migrations()
             threading.Thread(target=_startup_migrations_check, daemon=True).start()
+
+            def _startup_ag_update_check() -> None:
+                if not stop_ev.wait(timeout=40.0):
+                    _trigger_antigravity_update_check()
+            threading.Thread(target=_startup_ag_update_check, daemon=True).start()
         step_sec = _compute_loop_step_seconds(use_tray, use_sidecar, remote_telegram, poll_sec)
         while not stop_ev.wait(timeout=step_sec):
             now_wall = time.time()
@@ -6854,6 +6981,9 @@ def cmd_run(
                 if now_wall - last_migrations_wall >= 21600.0:
                     last_migrations_wall = now_wall
                     threading.Thread(target=_trigger_post_update_migrations, daemon=True).start()
+                if now_wall - last_ag_update_wall >= 7200.0:
+                    last_ag_update_wall = now_wall
+                    threading.Thread(target=_trigger_antigravity_update_check, daemon=True).start()
                 kross_cfg = _load_kross_watcher_config(user_root)
                 if kross_cfg is not None:
                     kross_sec = max(300, int(kross_cfg.get("watcher_sync_minutes") or 30) * 60)
