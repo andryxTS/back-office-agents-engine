@@ -207,6 +207,7 @@ class TestCloudAutomationsRefresher(unittest.TestCase):
 
     def test_watcher_integration_records_and_resets_notification(self) -> None:
         import logging
+        from unittest import mock
 
         if str(SUITE_ROOT) not in sys.path:
             sys.path.insert(0, str(SUITE_ROOT))
@@ -219,53 +220,56 @@ class TestCloudAutomationsRefresher(unittest.TestCase):
         logger.addHandler(logging.NullHandler())
 
         fail_runner = lambda **_kw: {"ok": False, "status": "login_required"}
-        # 1° tentativo: backoff, nessuna notifica
-        r1 = bw.run_cloud_automations_refresh_check(
-            self.user_root,
-            store,
-            {"cloud_automations_refresh": {"enabled": True, "max_retries": 2}, "quiet_hours": {"enabled": False}},
-            logger,
-            force=True,
-            browser_runner=fail_runner,
-        )
-        self.assertFalse(r1["should_notify"])
+        with mock.patch.object(bw, "_send_or_defer_toast") as mock_toast:
+            # 1° tentativo: backoff, nessuna notifica
+            r1 = bw.run_cloud_automations_refresh_check(
+                self.user_root,
+                store,
+                {"cloud_automations_refresh": {"enabled": True, "max_retries": 2}, "quiet_hours": {"enabled": False}},
+                logger,
+                force=True,
+                browser_runner=fail_runner,
+            )
+            self.assertFalse(r1["should_notify"])
+            mock_toast.assert_not_called()
 
-        # 2° tentativo: raggiunge soglia -> crea evento notify_only nel store
-        r2 = bw.run_cloud_automations_refresh_check(
-            self.user_root,
-            store,
-            {"cloud_automations_refresh": {"enabled": True, "max_retries": 2}, "quiet_hours": {"enabled": False}},
-            logger,
-            force=True,
-            browser_runner=fail_runner,
-        )
-        self.assertTrue(r2["should_notify"])
-        ev_id = int(r2["event_id"])
-        ev = store.get_event(ev_id)
-        self.assertIsNotNone(ev)
-        self.assertEqual(ev["source"], "cloud_automations_refresh")
-        self.assertEqual(ev["action"], "notify_only")
-        self.assertEqual(ev["status"], "unread")
-        self.assertEqual(ev["payload"]["cloud_automations_refresh"]["action_url"], car.AUTOMATIONS_URL)
+            # 2° tentativo: raggiunge soglia -> crea evento notify_only nel store
+            r2 = bw.run_cloud_automations_refresh_check(
+                self.user_root,
+                store,
+                {"cloud_automations_refresh": {"enabled": True, "max_retries": 2}, "quiet_hours": {"enabled": False}},
+                logger,
+                force=True,
+                browser_runner=fail_runner,
+            )
+            self.assertTrue(r2["should_notify"])
+            mock_toast.assert_called_once()
+            ev_id = int(r2["event_id"])
+            ev = store.get_event(ev_id)
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev["source"], "cloud_automations_refresh")
+            self.assertEqual(ev["action"], "notify_only")
+            self.assertEqual(ev["status"], "unread")
+            self.assertEqual(ev["payload"]["cloud_automations_refresh"]["action_url"], car.AUTOMATIONS_URL)
 
-        # Successo successivo -> archivia automaticamente la vecchia notifica
-        ok_runner = lambda **_kw: {
-            "ok": True,
-            "status": "refreshed_ok",
-            "toast_text": "Refreshed credentials for all automations.",
-        }
-        r3 = bw.run_cloud_automations_refresh_check(
-            self.user_root,
-            store,
-            {"cloud_automations_refresh": {"enabled": True, "max_retries": 2}},
-            logger,
-            force=True,
-            browser_runner=ok_runner,
-        )
-        self.assertTrue(r3["ok"])
-        self.assertEqual(r3["reset_notification_event_id"], ev_id)
-        ev_after = store.get_event(ev_id)
-        self.assertEqual(ev_after["status"], "read")
+            # Successo successivo -> archivia automaticamente la vecchia notifica
+            ok_runner = lambda **_kw: {
+                "ok": True,
+                "status": "refreshed_ok",
+                "toast_text": "Refreshed credentials for all automations.",
+            }
+            r3 = bw.run_cloud_automations_refresh_check(
+                self.user_root,
+                store,
+                {"cloud_automations_refresh": {"enabled": True, "max_retries": 2}},
+                logger,
+                force=True,
+                browser_runner=ok_runner,
+            )
+            self.assertTrue(r3["ok"])
+            self.assertEqual(r3["reset_notification_event_id"], ev_id)
+            ev_after = store.get_event(ev_id)
+            self.assertEqual(ev_after["status"], "read")
 
 
 if __name__ == "__main__":
