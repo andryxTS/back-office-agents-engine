@@ -395,7 +395,7 @@
 
     /* Popover Timbri */
     .stamp-popover {
-      position: absolute;
+      position: fixed;
       top: 66px;
       background: #ffffff;
       border: 1px solid #cbd5e1;
@@ -405,7 +405,7 @@
       display: none;
       flex-direction: column;
       gap: 6px;
-      z-index: 120;
+      z-index: 2600;
       width: 170px;
     }
 
@@ -949,9 +949,11 @@
 
     <!-- Gruppo 2: Zoom -->
     <div class="ribbon-group">
-      <button id="btnZoomOut" class="ribbon-btn" title="Riduci Zoom (Ctrl -)">-</button>
-      <span id="zoomDisplay" class="zoom-display" style="cursor: pointer;" title="Ripristina zoom 100% (Ctrl 0)">100%</span>
-      <button id="btnZoomIn" class="ribbon-btn" title="Aumenta Zoom (Ctrl +)">+</button>
+      <span class="agy-tb-unit" data-tb-weight="3">
+        <button id="btnZoomOut" class="ribbon-btn" title="Riduci Zoom (Ctrl -)">-</button>
+        <span id="zoomDisplay" class="zoom-display" style="cursor: pointer;" title="Ripristina zoom 100% (Ctrl 0)">100%</span>
+        <button id="btnZoomIn" class="ribbon-btn" title="Aumenta Zoom (Ctrl +)">+</button>
+      </span>
       <button id="btnFitWidth" class="ribbon-btn" title="Adatta Larghezza Finestra">Adatta</button>
     </div>
 
@@ -959,16 +961,19 @@
 
     <!-- Gruppo 3: Navigazione Pagine -->
     <div class="ribbon-group">
-      <button id="btnPrevPage" class="ribbon-btn" title="Pagina Precedente">◀</button>
-      <span id="pageIndicator" class="page-indicator">1 / 1</span>
-      <button id="btnNextPage" class="ribbon-btn" title="Pagina Successiva">▶</button>
+      <span class="agy-tb-unit" data-tb-weight="3">
+        <button id="btnPrevPage" class="ribbon-btn" title="Pagina Precedente">◀</button>
+        <span id="pageIndicator" class="page-indicator">1 / 1</span>
+        <button id="btnNextPage" class="ribbon-btn" title="Pagina Successiva">▶</button>
+      </span>
     </div>
 
     <div class="ribbon-sep"></div>
 
-    <!-- Gruppo 4: Salva Modifiche -->
+    <!-- Gruppo 4: Salva & Scarica -->
     <div class="ribbon-group">
       <button id="btnMainSave" class="ribbon-btn primary-save" title="Salva tutte le modifiche sul PDF (Ctrl+S)">💾 Salva</button>
+      <button type="button" id="btnStudioDownload" class="ribbon-btn" title="Scarica PDF nella cartella Download">⬇️ Scarica</button>
     </div>
   </nav>
 
@@ -985,13 +990,17 @@
        ======================================================================== -->
   <div id="nativePdfContainer" class="native-pdf-container">
     <div class="pdfjs-toolbar">
-      <button type="button" id="pdfjsPrevPage" class="ribbon-btn" title="Pagina Precedente">◀</button>
-      <span id="pdfjsPageIndicator" class="page-indicator">1 / 1</span>
-      <button type="button" id="pdfjsNextPage" class="ribbon-btn" title="Pagina Successiva">▶</button>
+      <span class="agy-tb-unit" data-tb-weight="3">
+        <button type="button" id="pdfjsPrevPage" class="ribbon-btn" title="Pagina Precedente">◀</button>
+        <span id="pdfjsPageIndicator" class="page-indicator">1 / 1</span>
+        <button type="button" id="pdfjsNextPage" class="ribbon-btn" title="Pagina Successiva">▶</button>
+      </span>
       <div class="ribbon-sep"></div>
-      <button type="button" id="pdfjsZoomOut" class="ribbon-btn" title="Riduci Zoom (Ctrl -)">-</button>
-      <span id="pdfjsZoomDisplay" class="zoom-display" style="cursor: pointer;" title="Ripristina zoom 100% (Ctrl 0)">100%</span>
-      <button type="button" id="pdfjsZoomIn" class="ribbon-btn" title="Aumenta Zoom (Ctrl +)">+</button>
+      <span class="agy-tb-unit" data-tb-weight="3">
+        <button type="button" id="pdfjsZoomOut" class="ribbon-btn" title="Riduci Zoom (Ctrl -)">-</button>
+        <span id="pdfjsZoomDisplay" class="zoom-display" style="cursor: pointer;" title="Ripristina zoom 100% (Ctrl 0)">100%</span>
+        <button type="button" id="pdfjsZoomIn" class="ribbon-btn" title="Aumenta Zoom (Ctrl +)">+</button>
+      </span>
       <button type="button" id="pdfjsFitWidth" class="ribbon-btn" title="Adatta Larghezza">Adatta</button>
       <div class="ribbon-sep"></div>
       <button type="button" id="pdfjsDownload" class="ribbon-btn" title="Scarica PDF originale">⬇️ Scarica</button>
@@ -2259,46 +2268,42 @@
           }
         });
       }
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initAdaptiveToolbar === 'function') {
+        window.__pdfStudioAdaptiveToolbar = window.AntigravitySidecarNav.initAdaptiveToolbar('.pdf-ribbon', {
+          wrapThreshold: 0.35,
+          accent: '#b30b00'
+        });
+        window.__pdfJsAdaptiveToolbar = window.AntigravitySidecarNav.initAdaptiveToolbar('.pdfjs-toolbar', {
+          wrapThreshold: 0.35,
+          accent: '#b30b00'
+        });
+      }
+
       document.getElementById('pdfjsFitWidth')?.addEventListener('click', () => fitPdfjsWidth());
-      document.getElementById('pdfjsDownload')?.addEventListener('click', async () => {
-        const btn = document.getElementById('pdfjsDownload');
-        const origText = btn ? btn.textContent : '⬇️ Scarica';
-        if (state.currentFile) {
-          try {
-            const resp = await fetch(getApiUrl(`api/copy-downloads?file=${encodeURIComponent(state.currentFile)}`));
-            const data = await resp.json().catch(() => ({}));
-            if (resp.ok && data.ok) {
-              if (statusInfo) statusInfo.textContent = `✅ Salvato in Download: ${data.dest_name || state.currentFile}`;
-              if (btn) {
-                btn.textContent = '✓ Salvato';
-                setTimeout(() => { btn.textContent = origText; }, 2200);
-              }
-              return;
+      function handlePdfDownload(btn) {
+        if (!state.currentFile) return;
+        const fallbackUrl = getApiUrl(`api/pdf?file=${encodeURIComponent(state.currentFile)}&download=1`);
+        const fileName = (state.currentFile || 'documento.pdf').split(/[\\/]/).pop();
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.downloadFile === 'function') {
+          window.AntigravitySidecarNav.downloadFile(state.currentFile, {
+            button: btn,
+            fallbackUrl,
+            filename: fileName,
+            onSuccess: (data) => {
+              if (statusInfo) statusInfo.textContent = `Salvato in Download: ${data.dest_name || fileName}`;
             }
-          } catch (_) {}
+          });
+          return;
         }
-        try {
-          const resp = await fetch(getApiUrl(`api/pdf?file=${encodeURIComponent(state.currentFile)}&download=1`));
-          if (resp.ok) {
-            const blob = await resp.blob();
-            const objUrl = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = objUrl;
-            a.download = (state.currentFile || 'documento.pdf').split(/[\\/]/).pop();
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
-            return;
-          }
-        } catch (_) {}
         const a = document.createElement('a');
-        a.href = getApiUrl(`api/pdf?file=${encodeURIComponent(state.currentFile)}&download=1`);
-        a.download = (state.currentFile || 'documento.pdf').split(/[\\/]/).pop();
+        a.href = fallbackUrl;
+        a.download = fileName;
         document.body.appendChild(a);
         a.click();
         a.remove();
-      });
+      }
+      document.getElementById('pdfjsDownload')?.addEventListener('click', (e) => handlePdfDownload(e.currentTarget));
+      document.getElementById('btnStudioDownload')?.addEventListener('click', (e) => handlePdfDownload(e.currentTarget));
       document.getElementById('pdfjsPrint')?.addEventListener('click', async () => {
         const isEmbeddedHost = window.self !== window.top || /\/gateway\/v\d+\/sidecars\//i.test(window.location.pathname);
         if (isEmbeddedHost && state.currentFile) {
@@ -2326,6 +2331,10 @@
         state.currentFile = filename;
         syncDocSelector(filename);
         document.body.classList.add('pdf-view-mode');
+        requestAnimationFrame(() => {
+          window.__pdfStudioAdaptiveToolbar?.relayout();
+          window.__pdfJsAdaptiveToolbar?.relayout();
+        });
         if (saveStatus) {
           saveStatus.textContent = '👁️ Sola Lettura';
           saveStatus.className = 'save-status-badge saved';
@@ -2397,6 +2406,10 @@
         state.currentFile = filename;
         syncDocSelector(filename);
         document.body.classList.remove('pdf-view-mode');
+        requestAnimationFrame(() => {
+          window.__pdfStudioAdaptiveToolbar?.relayout();
+          window.__pdfJsAdaptiveToolbar?.relayout();
+        });
         showLoading(`Preparazione modalità Modifica PDF Studio per ${filename}... (può richiedere alcuni secondi per documenti lunghi)`);
         try {
           const resp = await fetch(getApiUrl(`api/pdf-inspect?file=${encodeURIComponent(filename)}`));

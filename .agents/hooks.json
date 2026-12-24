@@ -16,5 +16,14 @@
         "timeout": 10
       }
     ]
+  },
+  "backoffice-sidecar-context": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python hooks\\sidecar_context_hook.py",
+        "timeout": 5
+      }
+    ]
   }
 }

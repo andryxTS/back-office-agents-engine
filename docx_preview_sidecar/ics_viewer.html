@@ -1100,7 +1100,12 @@
 
     function downloadCurrentIcs() {
       if (!currentIcsFilename) return;
-      window.location.href = getApiUrl(`/api/download?file=${encodeURIComponent(currentIcsFilename)}`);
+      const fallbackUrl = getApiUrl(`/api/download?file=${encodeURIComponent(currentIcsFilename)}`);
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.downloadFile === 'function') {
+        window.AntigravitySidecarNav.downloadFile(currentIcsFilename, { fallbackUrl });
+        return;
+      }
+      window.location.href = fallbackUrl;
     }
 
     async function fetchAndRenderIcs(filename) {

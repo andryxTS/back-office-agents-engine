@@ -667,6 +667,177 @@ class TestDocxCoworkingUx(unittest.TestCase):
         )
         http_json(f"{self.base_url}/api/draft/discard", method="POST", body={"file": file_str, "clientId": client_id})
 
+    def test_07_server_backed_undo_redo_across_reload_and_agent_edits(self):
+        import re
+
+        doc_path = Path(self.temp_dir) / "History_Test.docx"
+        d = Document()
+        d.add_paragraph("Riga iniziale su disco.")
+        d.add_paragraph("Seconda riga su disco.")
+        d.save(str(doc_path))
+
+        file_str = str(doc_path)
+        client_id = "test_client_history"
+        http_json(
+            f"{self.base_url}/api/client-presence",
+            method="POST",
+            body={
+                "clientId": client_id,
+                "action": "editor_state",
+                "view": "docx",
+                "file": file_str,
+                "visible": True,
+                "focused": True,
+            },
+        )
+
+        # 1. Edit utente -> rev_1
+        _, u_res = http_json(
+            f"{self.base_url}/api/save-draft",
+            method="POST",
+            body={
+                "file": file_str,
+                "html": """
+                <div id="document-container"><section class="docx"><article>
+                  <p data-bo-dirty="1">Riga iniziale editata utente.</p>
+                  <p>Seconda riga su disco.</p>
+                </article></section></div>
+                """,
+                "baseRevision": 0,
+                "clientId": client_id,
+            },
+            timeout=10.0,
+        )
+        self.assertTrue(u_res.get("success"))
+        draft_path = Path(u_res["draftPath"])
+        self.assertTrue(u_res["history"]["canUndo"])
+        self.assertFalse(u_res["history"]["canRedo"])
+        self.assertEqual(u_res["history"]["historyLength"], 2)
+
+        # 2. Edit agente sulla bozza -> rev_2
+        d_ag = Document(str(draft_path))
+        d_ag.paragraphs[1].text = "Seconda riga aggiornata agente."
+        d_ag.save(str(draft_path))
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            _, ctx = http_json(f"{self.base_url}/api/active-context")
+            ac = ctx.get("activeClient") or {}
+            if ac.get("draftHistory", {}).get("historyLength") == 3:
+                break
+            time.sleep(0.25)
+
+        # 3. GET /?file=... deve iniettare window.INITIAL_DOCX_DRAFT_HISTORY con canUndo=true
+        page_url = f"{self.base_url}/?file={urllib.parse.quote(file_str)}"
+        with urllib.request.urlopen(page_url, timeout=5) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+        m = re.search(r"window\.INITIAL_DOCX_DRAFT_HISTORY\s*=\s*(\{.*?\});", html)
+        self.assertIsNotNone(m, "Atteso window.INITIAL_DOCX_DRAFT_HISTORY iniettato da GET /")
+        init_hist = json.loads(m.group(1))
+        self.assertTrue(init_hist["canUndo"])
+        self.assertFalse(init_hist["canRedo"])
+        self.assertEqual(init_hist["historyLength"], 3)
+
+        # 4. 1° Undo torna lossless a rev_1 (annulla modifica agente)
+        _, undo1 = http_json(
+            f"{self.base_url}/api/draft/undo",
+            method="POST",
+            body={"file": file_str, "clientId": client_id},
+        )
+        self.assertTrue(undo1["success"])
+        self.assertFalse(undo1["noop"])
+        self.assertEqual(undo1["undoneBy"], "agent")
+        self.assertTrue(undo1["history"]["canUndo"])
+        self.assertTrue(undo1["history"]["canRedo"])
+        self.assertFalse(undo1["history"]["atDiskState"])
+        texts_u1 = self._read_doc_texts(draft_path)
+        self.assertEqual(texts_u1, ["Riga iniziale editata utente.", "Seconda riga su disco."])
+
+        # 5. 2° Undo torna lossless a rev_0 (stato salvato su disco)
+        _, undo2 = http_json(
+            f"{self.base_url}/api/draft/undo",
+            method="POST",
+            body={"file": file_str, "clientId": client_id},
+        )
+        self.assertTrue(undo2["success"])
+        self.assertFalse(undo2["noop"])
+        self.assertFalse(undo2["history"]["canUndo"])
+        self.assertTrue(undo2["history"]["canRedo"])
+        self.assertTrue(undo2["history"]["atDiskState"])
+        texts_u2 = self._read_doc_texts(draft_path)
+        self.assertEqual(texts_u2, ["Riga iniziale su disco.", "Seconda riga su disco."])
+
+        # 6. Redo x2 ripristina rev_1 poi rev_2 (modifica agente)
+        _, redo1 = http_json(
+            f"{self.base_url}/api/draft/redo",
+            method="POST",
+            body={"file": file_str, "clientId": client_id},
+        )
+        self.assertTrue(redo1["success"])
+        self.assertEqual(self._read_doc_texts(draft_path), ["Riga iniziale editata utente.", "Seconda riga su disco."])
+
+        _, redo2 = http_json(
+            f"{self.base_url}/api/draft/redo",
+            method="POST",
+            body={"file": file_str, "clientId": client_id},
+        )
+        self.assertTrue(redo2["success"])
+        self.assertEqual(redo2["restoredBy"], "agent")
+        self.assertEqual(self._read_doc_texts(draft_path), ["Riga iniziale editata utente.", "Seconda riga aggiornata agente."])
+
+        # 7. Branching: undo a rev_1 poi nuovo save-draft con baseRevision=1 -> tronca redo senza merge spurio
+        _, undo_branch = http_json(
+            f"{self.base_url}/api/draft/undo",
+            method="POST",
+            body={"file": file_str, "clientId": client_id},
+        )
+        branch_rev = undo_branch["revision"]
+        _, br_res = http_json(
+            f"{self.base_url}/api/save-draft",
+            method="POST",
+            body={
+                "file": file_str,
+                "html": """
+                <div id="document-container"><section class="docx"><article>
+                  <p data-bo-dirty="1">Riga iniziale editata utente.</p>
+                  <p data-bo-dirty="1">Seconda riga ramo alternativo.</p>
+                </article></section></div>
+                """,
+                "baseRevision": branch_rev,
+                "clientId": client_id,
+            },
+            timeout=10.0,
+        )
+        self.assertTrue(br_res["success"])
+        self.assertFalse(br_res.get("mergedWithAgent"))
+        self.assertTrue(br_res["history"]["canUndo"])
+        self.assertFalse(br_res["history"]["canRedo"])
+        self.assertEqual(self._read_doc_texts(draft_path), ["Riga iniziale editata utente.", "Seconda riga ramo alternativo."])
+
+        # 8. Backfill legacy: rimuovi history/historyIndex dal meta.json e verifica ricostruzione automatica
+        meta_path = draft_path.with_name(draft_path.name.replace(".draft.docx", ".draft.meta.json"))
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        for k in ("history", "historyIndex", "activeRev", "maxRevision"):
+            meta.pop(k, None)
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+        # Forza rilettura tramite GET / (invalida? activeDrafts ha oggetto in RAM: rimuoviamo e verifichiamo via undo o nuova istanza meta)
+        # Aggiorniamo solo verifica con endpoint undo su bozza fresca dopo header check:
+        with urllib.request.urlopen(page_url, timeout=5) as resp:
+            html_bf = resp.read().decode("utf-8", errors="replace")
+        m_bf = re.search(r"window\.INITIAL_DOCX_DRAFT_HISTORY\s*=\s*(\{.*?\});", html_bf)
+        self.assertIsNotNone(m_bf)
+        self.assertTrue(json.loads(m_bf.group(1))["canUndo"])
+
+        # 9. Save definitivo pulisce bozza e snapshot
+        _, save_res = http_json(
+            f"{self.base_url}/api/save",
+            method="POST",
+            body={"file": file_str, "html": "", "clientId": client_id, "commitDraftDirectly": True},
+        )
+        self.assertTrue(save_res["success"])
+        self.assertFalse(draft_path.exists())
+        self.assertEqual(self._read_doc_texts(doc_path), ["Riga iniziale editata utente.", "Seconda riga ramo alternativo."])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

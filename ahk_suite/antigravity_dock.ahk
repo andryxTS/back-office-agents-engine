@@ -19,6 +19,7 @@ global INI_FILE := A_ScriptDir "\dock_settings.ini"
 global STATE_FILE := A_ScriptDir "\dock_state.json"
 global CMD_FILE := A_ScriptDir "\dock_cmd.json"
 
+#Include "%A_ScriptDir%\modules\shell_drop_utils.ahk"
 #Include "%A_ScriptDir%\modules\drop_zone.ahk"
 
 global TRAY_UID := 0x4251 ; 16977 (distinct from backoffice_daemon.ahk 0x424F)
@@ -3135,6 +3136,13 @@ DispatchDockCommand(payload, cmdId := "") {
         SetTimer(() => Reload(), -50)
         return 1
     }
+    if (upper == "RELOAD_DAEMON") {
+        ok := SendIpcToBackofficeDaemon("RELOAD")
+        gLastCmdResult := ok ? "ok" : "daemon_reload_failed"
+        if (cmdId != "")
+            SetTimer(WriteStateJson, -1)
+        return ok ? 1 : 0
+    }
     if (upper == "ON") {
         gLastCmdResult := "ok"
         SetTimer(() => SetDockEnabled(true, true), -1)
@@ -3301,6 +3309,7 @@ OnDockExit(ExitReason, ExitCode) {
     if (gEnabled && (ExitReason == "Exit" || ExitReason == "Close" || ExitReason == "Menu")) {
         RestoreAllSnapshots(true)
     }
+    CleanupDropZone()
     RemoveTrayIconAndFree()
     return 0
 }

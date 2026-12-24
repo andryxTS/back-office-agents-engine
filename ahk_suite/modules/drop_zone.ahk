@@ -13,15 +13,18 @@ global gDropZoneEnabled := true
 global gDropZoneVisible := false
 global gDropZoneTrackActive := false
 global gDropZoneHoverSide := "" ; "" | "chat" | "preview"
+global gDzOleActiveSide := ""   ; "" | "chat" | "preview"
 global gDzLButtonUpTick := 0
 global gDzLastUnoccludedTick := 0
 
 global gDzChatGui := 0
 global gDzChatTitle := 0
 global gDzChatSub := 0
+global gDzChatDropTarget := 0
 global gDzPreviewGui := 0
 global gDzPreviewTitle := 0
 global gDzPreviewSub := 0
+global gDzPreviewDropTarget := 0
 
 global gDzLastChatRect := { x: 0, y: 0, w: 0, h: 0 }
 global gDzLastPrevRect := { x: 0, y: 0, w: 0, h: 0 }
@@ -29,6 +32,17 @@ global gDzLastPrevRect := { x: 0, y: 0, w: 0, h: 0 }
 global DZ_COLOR_IDLE_CHAT := "1E293B"
 global DZ_COLOR_IDLE_PREV := "162033"
 global DZ_COLOR_ACTIVE := "2563EB"
+global DZ_ALPHA_IDLE := 218
+global DZ_ALPHA_ACTIVE := 250
+
+global DZ_CHAT_TITLE_IDLE := "Allega in Chat"
+global DZ_CHAT_SUB_IDLE := "Trascina qui sopra per file, cartelle e >20 MB`nZero upload · Alt per allegato nativo"
+global DZ_CHAT_TITLE_ACTIVE := "✓ Rilascia in Chat"
+global DZ_CHAT_SUB_ACTIVE := "Pronto: incolla percorso senza upload`nRilascia ora per allegare in chat"
+global DZ_PREV_TITLE_IDLE := "Anteprima"
+global DZ_PREV_SUB_IDLE := "Word, Excel, PDF`nXML, EML, DB"
+global DZ_PREV_TITLE_ACTIVE := "✓ Rilascia in Anteprima"
+global DZ_PREV_SUB_ACTIVE := "Pronto: apre nella`nfinestra di anteprima"
 
 global DZ_PREVIEW_EXTS := Map(
     ".docx", true, ".xlsx", true, ".csv", true, ".pdf", true,
@@ -68,80 +82,194 @@ StopDropZoneTracking() {
 }
 
 EnsureDropZoneGuis() {
-    global gDzChatGui, gDzChatTitle, gDzChatSub
-    global gDzPreviewGui, gDzPreviewTitle, gDzPreviewSub
+    global gDzChatGui, gDzChatTitle, gDzChatSub, gDzChatDropTarget
+    global gDzPreviewGui, gDzPreviewTitle, gDzPreviewSub, gDzPreviewDropTarget
     global DZ_COLOR_IDLE_CHAT, DZ_COLOR_IDLE_PREV
+    global DZ_CHAT_TITLE_IDLE, DZ_CHAT_SUB_IDLE, DZ_PREV_TITLE_IDLE, DZ_PREV_SUB_IDLE
 
     if (!gDzChatGui) {
-        gDzChatGui := Gui("+AlwaysOnTop +ToolWindow -Caption +Border +E0x10 -DPIScale", "AntigravityDropZoneChat")
+        gDzChatGui := Gui("+AlwaysOnTop +ToolWindow -Caption +Border -DPIScale", "AntigravityDropZoneChat")
         gDzChatGui.BackColor := DZ_COLOR_IDLE_CHAT
         gDzChatGui.MarginX := 0
         gDzChatGui.MarginY := 0
         gDzChatGui.SetFont("s18 Bold cFFFFFF", "Segoe UI")
-        gDzChatTitle := gDzChatGui.AddText("x10 y32 w260 h38 Center Background" DZ_COLOR_IDLE_CHAT, "Allega in Chat")
+        gDzChatTitle := gDzChatGui.AddText("x10 y32 w260 h38 Center Background" DZ_COLOR_IDLE_CHAT, DZ_CHAT_TITLE_IDLE)
         gDzChatGui.SetFont("s11 Norm cE2E8F0", "Segoe UI")
-        gDzChatSub := gDzChatGui.AddText("x10 y76 w260 h52 Center Background" DZ_COLOR_IDLE_CHAT, "Rilascia qui per file, cartelle e >20 MB`nZero upload · Alt per allegato nativo")
-        gDzChatGui.OnEvent("DropFiles", OnDropChatFiles)
+        gDzChatSub := gDzChatGui.AddText("x10 y76 w260 h52 Center Background" DZ_COLOR_IDLE_CHAT, DZ_CHAT_SUB_IDLE)
+        gDzChatDropTarget := OleDropTarget(gDzChatGui.Hwnd, OnDropChatPaths, () => OnDropZoneOleEnter("chat"), () => OnDropZoneOleLeave("chat"))
+        hrChat := gDzChatDropTarget.Register()
+        if (hrChat = 0) {
+            LogMsg("INFO", "DropZone Chat OLE IDropTarget registered (hwnd=" gDzChatGui.Hwnd ").")
+        } else {
+            LogMsg("WARN", "DropZone Chat RegisterDragDrop failed (hr=" Format("0x{:08X}", hrChat & 0xFFFFFFFF) "); falling back to WM_DROPFILES.")
+            gDzChatDropTarget.Dispose()
+            gDzChatDropTarget := 0
+            try WinSetExStyle("+0x10", "ahk_id " gDzChatGui.Hwnd)
+            gDzChatGui.OnEvent("DropFiles", OnDropChatFiles)
+        }
     }
 
     if (!gDzPreviewGui) {
-        gDzPreviewGui := Gui("+AlwaysOnTop +ToolWindow -Caption +Border +E0x10 -DPIScale", "AntigravityDropZonePreview")
+        gDzPreviewGui := Gui("+AlwaysOnTop +ToolWindow -Caption +Border -DPIScale", "AntigravityDropZonePreview")
         gDzPreviewGui.BackColor := DZ_COLOR_IDLE_PREV
         gDzPreviewGui.MarginX := 0
         gDzPreviewGui.MarginY := 0
         gDzPreviewGui.SetFont("s18 Bold cFFFFFF", "Segoe UI")
-        gDzPreviewTitle := gDzPreviewGui.AddText("x8 y32 w120 h38 Center Background" DZ_COLOR_IDLE_PREV, "Anteprima")
+        gDzPreviewTitle := gDzPreviewGui.AddText("x8 y32 w120 h38 Center Background" DZ_COLOR_IDLE_PREV, DZ_PREV_TITLE_IDLE)
         gDzPreviewGui.SetFont("s10.5 Norm cE2E8F0", "Segoe UI")
-        gDzPreviewSub := gDzPreviewGui.AddText("x8 y76 w120 h52 Center Background" DZ_COLOR_IDLE_PREV, "Word, Excel, PDF`nXML, EML, DB")
-        gDzPreviewGui.OnEvent("DropFiles", OnDropPreviewFiles)
+        gDzPreviewSub := gDzPreviewGui.AddText("x8 y76 w120 h52 Center Background" DZ_COLOR_IDLE_PREV, DZ_PREV_SUB_IDLE)
+        gDzPreviewDropTarget := OleDropTarget(gDzPreviewGui.Hwnd, OnDropPreviewPaths, () => OnDropZoneOleEnter("preview"), () => OnDropZoneOleLeave("preview"))
+        hrPrev := gDzPreviewDropTarget.Register()
+        if (hrPrev = 0) {
+            LogMsg("INFO", "DropZone Preview OLE IDropTarget registered (hwnd=" gDzPreviewGui.Hwnd ").")
+        } else {
+            LogMsg("WARN", "DropZone Preview RegisterDragDrop failed (hr=" Format("0x{:08X}", hrPrev & 0xFFFFFFFF) "); falling back to WM_DROPFILES.")
+            gDzPreviewDropTarget.Dispose()
+            gDzPreviewDropTarget := 0
+            try WinSetExStyle("+0x10", "ahk_id " gDzPreviewGui.Hwnd)
+            gDzPreviewGui.OnEvent("DropFiles", OnDropPreviewFiles)
+        }
     }
 }
 
-PaintSingleDropGui(guiObj, titleCtrl, subCtrl, hexColor) {
+OnDropZoneOleEnter(side) {
+    global gDropZoneVisible, gDzOleActiveSide
+    if (!gDropZoneVisible)
+        return
+    gDzOleActiveSide := side
+    UpdateDropZoneHover(side)
+}
+
+OnDropZoneOleLeave(side) {
+    global gDzOleActiveSide
+    if (gDzOleActiveSide == side) {
+        gDzOleActiveSide := ""
+        UpdateDropZoneHover("")
+    }
+}
+
+CleanupDropZone() {
+    global gDzChatDropTarget, gDzPreviewDropTarget
+    StopDropZoneTracking()
+    if (gDzChatDropTarget) {
+        gDzChatDropTarget.Dispose()
+        gDzChatDropTarget := 0
+    }
+    if (gDzPreviewDropTarget) {
+        gDzPreviewDropTarget.Dispose()
+        gDzPreviewDropTarget := 0
+    }
+    ShutdownOleIfNeeded()
+}
+
+PaintSingleDropGui(guiObj, titleCtrl, subCtrl, hexColor, alpha, titleText, subText) {
     if (!guiObj)
         return
     try {
+        if (titleCtrl.Value != titleText)
+            titleCtrl.Value := titleText
+        if (subCtrl.Value != subText)
+            subCtrl.Value := subText
         guiObj.BackColor := hexColor
         titleCtrl.Opt("Background" hexColor)
         subCtrl.Opt("Background" hexColor)
+        try WinSetTransparent(alpha, "ahk_id " guiObj.Hwnd)
         DllCall("User32\RedrawWindow", "Ptr", guiObj.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0185) ; RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW
     } catch {
     }
 }
 
-UpdateDropZoneHover(side) {
+UpdateDropZoneHover(side, force := false) {
     global gDropZoneHoverSide
     global gDzChatGui, gDzChatTitle, gDzChatSub
     global gDzPreviewGui, gDzPreviewTitle, gDzPreviewSub
     global DZ_COLOR_IDLE_CHAT, DZ_COLOR_IDLE_PREV, DZ_COLOR_ACTIVE
+    global DZ_ALPHA_IDLE, DZ_ALPHA_ACTIVE
+    global DZ_CHAT_TITLE_IDLE, DZ_CHAT_SUB_IDLE, DZ_CHAT_TITLE_ACTIVE, DZ_CHAT_SUB_ACTIVE
+    global DZ_PREV_TITLE_IDLE, DZ_PREV_SUB_IDLE, DZ_PREV_TITLE_ACTIVE, DZ_PREV_SUB_ACTIVE
 
-    if (side == gDropZoneHoverSide)
+    if (!force && side == gDropZoneHoverSide)
         return
     gDropZoneHoverSide := side
 
-    chatCol := (side == "chat") ? DZ_COLOR_ACTIVE : DZ_COLOR_IDLE_CHAT
-    prevCol := (side == "preview") ? DZ_COLOR_ACTIVE : DZ_COLOR_IDLE_PREV
+    chatActive := (side == "chat")
+    prevActive := (side == "preview")
 
-    PaintSingleDropGui(gDzChatGui, gDzChatTitle, gDzChatSub, chatCol)
-    PaintSingleDropGui(gDzPreviewGui, gDzPreviewTitle, gDzPreviewSub, prevCol)
+    PaintSingleDropGui(
+        gDzChatGui, gDzChatTitle, gDzChatSub,
+        chatActive ? DZ_COLOR_ACTIVE : DZ_COLOR_IDLE_CHAT,
+        chatActive ? DZ_ALPHA_ACTIVE : DZ_ALPHA_IDLE,
+        chatActive ? DZ_CHAT_TITLE_ACTIVE : DZ_CHAT_TITLE_IDLE,
+        chatActive ? DZ_CHAT_SUB_ACTIVE : DZ_CHAT_SUB_IDLE
+    )
+    PaintSingleDropGui(
+        gDzPreviewGui, gDzPreviewTitle, gDzPreviewSub,
+        prevActive ? DZ_COLOR_ACTIVE : DZ_COLOR_IDLE_PREV,
+        prevActive ? DZ_ALPHA_ACTIVE : DZ_ALPHA_IDLE,
+        prevActive ? DZ_PREV_TITLE_ACTIVE : DZ_PREV_TITLE_IDLE,
+        prevActive ? DZ_PREV_SUB_ACTIVE : DZ_PREV_SUB_IDLE
+    )
+}
+
+SetOverlayExactTopmostRect(hwnd, x, y, w, h, showFlag := false) {
+    if (!hwnd)
+        return
+    ; HWND_TOPMOST = -1, SWP_NOACTIVATE = 0x0010, SWP_SHOWWINDOW = 0x0040
+    flags := showFlag ? 0x0050 : 0x0010
+    DllCall("User32\SetWindowPos", "Ptr", hwnd, "Ptr", -1, "Int", x, "Int", y, "Int", w, "Int", h, "UInt", flags)
+}
+
+IsPointStrictlyInsideWindow(hwnd, mx, my) {
+    if (!hwnd)
+        return false
+    rc := Buffer(16, 0)
+    if (!DllCall("User32\GetWindowRect", "Ptr", hwnd, "Ptr", rc.Ptr, "Int"))
+        return false
+    l := NumGet(rc, 0, "Int")
+    t := NumGet(rc, 4, "Int")
+    r := NumGet(rc, 8, "Int")
+    b := NumGet(rc, 12, "Int")
+    return (mx >= l && mx < r && my >= t && my < b)
+}
+
+GetRootWindowAtPoint(mx, my) {
+    if (A_PtrSize = 8) {
+        pt64 := (mx & 0xFFFFFFFF) | ((my & 0xFFFFFFFF) << 32)
+        hPt := DllCall("User32\WindowFromPoint", "Int64", pt64, "Ptr")
+    } else {
+        hPt := DllCall("User32\WindowFromPoint", "Int", mx, "Int", my, "Ptr")
+    }
+    if (!hPt)
+        return 0
+    hRoot := DllCall("User32\GetAncestor", "Ptr", hPt, "UInt", 2, "Ptr") ; GA_ROOT
+    return hRoot ? hRoot : hPt
+}
+
+IsCursorOverOverlayHwnd(targetHwnd, mx, my) {
+    if (!targetHwnd)
+        return false
+    if (!IsPointStrictlyInsideWindow(targetHwnd, mx, my))
+        return false
+    return (GetRootWindowAtPoint(mx, my) = targetHwnd)
 }
 
 ShowDropZoneAt(agyRect, mx, my) {
-    global gDropZoneVisible
-    global gDzChatGui, gDzChatTitle, gDzChatSub
-    global gDzPreviewGui, gDzPreviewTitle, gDzPreviewSub
+    global gDropZoneVisible, gDzOleActiveSide
+    global gDzChatGui, gDzChatTitle, gDzChatSub, gDzChatDropTarget
+    global gDzPreviewGui, gDzPreviewTitle, gDzPreviewSub, gDzPreviewDropTarget
     global gDzLastChatRect, gDzLastPrevRect
+    global DZ_ALPHA_IDLE
 
     EnsureDropZoneGuis()
 
-    margin := 14
-    gap := 8
+    margin := 10
+    gap := 0
     totalW := Max(280, agyRect.w - (margin * 2))
     h := Min(190, Max(138, Round(agyRect.h * 0.25)))
     x := agyRect.l + margin
     y := agyRect.t + agyRect.h - h - margin
 
-    leftW := Round((totalW - gap) * 0.68)
+    leftW := Round(totalW * 0.68)
     rightW := totalW - gap - leftW
     rightX := x + leftW + gap
 
@@ -162,31 +290,60 @@ ShowDropZoneAt(agyRect, mx, my) {
     }
 
     if (!gDropZoneVisible) {
-        gDzChatGui.Show(Format("x{1} y{2} w{3} h{4} NoActivate", x, y, leftW, h))
-        gDzPreviewGui.Show(Format("x{1} y{2} w{3} h{4} NoActivate", rightX, y, rightW, h))
-        try WinSetTransparent(244, "ahk_id " gDzChatGui.Hwnd)
-        try WinSetTransparent(244, "ahk_id " gDzPreviewGui.Hwnd)
+        gDzOleActiveSide := ""
+        UpdateDropZoneHover("", true)
+        gDzChatGui.Show("NA")
+        gDzPreviewGui.Show("NA")
+        SetOverlayExactTopmostRect(gDzChatGui.Hwnd, x, y, leftW, h, true)
+        SetOverlayExactTopmostRect(gDzPreviewGui.Hwnd, rightX, y, rightW, h, true)
+        try WinSetTransparent(DZ_ALPHA_IDLE, "ahk_id " gDzChatGui.Hwnd)
+        try WinSetTransparent(DZ_ALPHA_IDLE, "ahk_id " gDzPreviewGui.Hwnd)
         gDropZoneVisible := true
+
+        ; Stationary-cursor OLE handoff: trigger immediate hit-test re-evaluation
+        if (IsCursorOverOverlayHwnd(gDzChatGui.Hwnd, mx, my) || IsCursorOverOverlayHwnd(gDzPreviewGui.Hwnd, mx, my)) {
+            DllCall("User32\SetCursorPos", "Int", mx, "Int", my)
+        }
     } else {
         if (chatMoved)
-            gDzChatGui.Move(x, y, leftW, h)
+            SetOverlayExactTopmostRect(gDzChatGui.Hwnd, x, y, leftW, h, false)
         if (prevMoved)
-            gDzPreviewGui.Move(rightX, y, rightW, h)
+            SetOverlayExactTopmostRect(gDzPreviewGui.Hwnd, rightX, y, rightW, h, false)
     }
 
-    ; Pixel-exact hover hit-testing against real GUI screen rects (keep state in 8px gap)
-    inY := (my >= y - 6 && my <= y + h + 6)
-    if (inY && mx >= rightX && mx <= rightX + rightW + 6) {
-        UpdateDropZoneHover("preview")
-    } else if (inY && mx >= x - 6 && mx <= x + leftW) {
-        UpdateDropZoneHover("chat")
-    } else if (!inY || mx < x - 6 || mx > rightX + rightW + 6) {
-        UpdateDropZoneHover("")
+    ; Honest hover reconciliation: OLE IDropTarget is the single source of truth
+    if (gDzChatDropTarget && gDzPreviewDropTarget) {
+        if (gDzOleActiveSide == "chat") {
+            if (!IsCursorOverOverlayHwnd(gDzChatGui.Hwnd, mx, my)) {
+                gDzOleActiveSide := ""
+                UpdateDropZoneHover("")
+            } else {
+                UpdateDropZoneHover("chat")
+            }
+        } else if (gDzOleActiveSide == "preview") {
+            if (!IsCursorOverOverlayHwnd(gDzPreviewGui.Hwnd, mx, my)) {
+                gDzOleActiveSide := ""
+                UpdateDropZoneHover("")
+            } else {
+                UpdateDropZoneHover("preview")
+            }
+        } else {
+            UpdateDropZoneHover("")
+        }
+    } else {
+        ; WM_DROPFILES fallback: strict top-Z-order hit-test with 0px padding
+        if (IsCursorOverOverlayHwnd(gDzPreviewGui.Hwnd, mx, my))
+            UpdateDropZoneHover("preview")
+        else if (IsCursorOverOverlayHwnd(gDzChatGui.Hwnd, mx, my))
+            UpdateDropZoneHover("chat")
+        else
+            UpdateDropZoneHover("")
     }
 }
 
 HideDropZone() {
-    global gDzChatGui, gDzPreviewGui, gDropZoneVisible, gDropZoneHoverSide, gDzLastUnoccludedTick
+    global gDzChatGui, gDzPreviewGui, gDropZoneVisible, gDropZoneHoverSide, gDzOleActiveSide, gDzLastUnoccludedTick
+    gDzOleActiveSide := ""
     if (gDropZoneVisible) {
         if (gDzChatGui) {
             try gDzChatGui.Hide()
@@ -195,8 +352,11 @@ HideDropZone() {
             try gDzPreviewGui.Hide()
         }
     }
+    if (gDzChatGui || gDzPreviewGui)
+        UpdateDropZoneHover("", true)
+    else
+        gDropZoneHoverSide := ""
     gDropZoneVisible := false
-    gDropZoneHoverSide := ""
     gDzLastUnoccludedTick := 0
 }
 
@@ -435,6 +595,8 @@ IsPointNearDropZoneOverlays(mx, my, pad := 22) {
 DropZoneTrackTick() {
     global gDropZoneEnabled, gDropZoneVisible, gDzLButtonUpTick, gDzLastUnoccludedTick
 
+    EnsurePerMonitorDpi()
+
     if (!gDropZoneEnabled || GetKeyState("Esc", "P")) {
         StopDropZoneTracking()
         return
@@ -442,12 +604,12 @@ DropZoneTrackTick() {
 
     lbtnDown := (DllCall("User32\GetAsyncKeyState", "Int", 0x01, "Short") & 0x8000) != 0
     if (!lbtnDown) {
-        ; Grace period (140ms) so WM_DROPFILES arrives cleanly before hiding
+        ; Grace period (200ms) so OLE Drop() / WM_DROPFILES arrives cleanly before hiding
         if (!gDzLButtonUpTick) {
             gDzLButtonUpTick := A_TickCount
             return
         }
-        if ((A_TickCount - gDzLButtonUpTick) >= 140) {
+        if ((A_TickCount - gDzLButtonUpTick) >= 200) {
             StopDropZoneTracking()
         }
         return
@@ -502,7 +664,7 @@ DropZoneTrackTick() {
     }
 }
 
-OnDropChatFiles(guiObj, guiCtrl, fileArray, x, y) {
+OnDropChatPaths(fileArray) {
     StopDropZoneTracking()
 
     if (!IsObject(fileArray) || fileArray.Length = 0)
@@ -510,7 +672,40 @@ OnDropChatFiles(guiObj, guiCtrl, fileArray, x, y) {
 
     joined := ""
     for fp in fileArray {
-        s := Trim(String(fp), " `"'")
+        s := NormalizeShellFilePath(fp)
+        if (s != "")
+            joined .= (joined = "" ? "" : "`n") s
+    }
+    if (joined != "") {
+        SendIpcToBackofficeDaemon("INJECT_PATH|" joined)
+    }
+}
+
+OnDropChatFiles(guiObj, guiCtrl, fileArray, x, y) {
+    OnDropChatPaths(fileArray)
+}
+
+OnDropPreviewPaths(fileArray) {
+    global DZ_PREVIEW_EXTS
+    StopDropZoneTracking()
+
+    if (!IsObject(fileArray) || fileArray.Length = 0)
+        return
+
+    if (fileArray.Length = 1) {
+        fp := NormalizeShellFilePath(fileArray[1])
+        SplitPath(fp, , , &ext)
+        extDot := (ext != "") ? ("." StrLower(ext)) : ""
+        if (DZ_PREVIEW_EXTS.Has(extDot) && !SafeDirExist(fp)) {
+            SendIpcToBackofficeDaemon("OPEN|" fp)
+            return
+        }
+    }
+
+    ; Fallback to chat path injection for folders, multi-file, or non-preview extensions
+    joined := ""
+    for fp in fileArray {
+        s := NormalizeShellFilePath(fp)
         if (s != "")
             joined .= (joined = "" ? "" : "`n") s
     }
@@ -520,32 +715,7 @@ OnDropChatFiles(guiObj, guiCtrl, fileArray, x, y) {
 }
 
 OnDropPreviewFiles(guiObj, guiCtrl, fileArray, x, y) {
-    global DZ_PREVIEW_EXTS
-    StopDropZoneTracking()
-
-    if (!IsObject(fileArray) || fileArray.Length = 0)
-        return
-
-    if (fileArray.Length = 1) {
-        fp := Trim(String(fileArray[1]), " `"'")
-        SplitPath(fp, , , &ext)
-        extDot := (ext != "") ? ("." StrLower(ext)) : ""
-        if (DZ_PREVIEW_EXTS.Has(extDot) && !DirExist(fp)) {
-            SendIpcToBackofficeDaemon("OPEN|" fp)
-            return
-        }
-    }
-
-    ; Fallback to chat path injection for folders, multi-file, or non-preview extensions
-    joined := ""
-    for fp in fileArray {
-        s := Trim(String(fp), " `"'")
-        if (s != "")
-            joined .= (joined = "" ? "" : "`n") s
-    }
-    if (joined != "") {
-        SendIpcToBackofficeDaemon("INJECT_PATH|" joined)
-    }
+    OnDropPreviewPaths(fileArray)
 }
 
 SendIpcToBackofficeDaemon(payload) {

@@ -2493,7 +2493,7 @@ function Invoke-WizardStep {
                         'if [ -f "$CM" ]; then',
                         "  BACKOFFICE_SECRETS_KEY='$secValSafe' python3 `"`$CM`" unlock >> `"`$LOG`" 2>&1",
                         'fi',
-                        'python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG" 2>&1 || true'
+                        'python3 -m pip install --user --break-system-packages -q pymupdf openpyxl python-docx >> "$LOG" 2>&1 || true'
                     ) -join "`n"
                     try {
                         Set-ClipboardTextSafe -Text $setupBash

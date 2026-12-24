@@ -297,7 +297,7 @@
       position: absolute;
       top: calc(100% + 4px);
       left: 0;
-      z-index: 2000;
+      z-index: 2600;
       background: #ffffff;
       border: 1px solid #cbd5e1;
       border-radius: 6px;
@@ -1100,6 +1100,9 @@
       <button id="btnReload" class="btn-top" title="Ricarica da disco">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
         Ricarica
+      </button>
+      <button type="button" id="btnDownload" class="btn-top" title="Scarica copia nella cartella Download">
+        ⬇️ Scarica
       </button>
       <button id="btnSave" class="btn-top btn-save" title="Salva modifiche (Ctrl+S)">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
@@ -3526,6 +3529,23 @@
         }
       });
 
+      document.getElementById('btnDownload')?.addEventListener('click', (e) => {
+        if (state.isCloudGsheet) return;
+        const target = state.filepath || state.filename;
+        if (!target) return;
+        const fallbackUrl = getApiUrl(`api/download?file=${encodeURIComponent(target)}`);
+        const fileName = String(target).split(/[\\/]/).pop();
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.downloadFile === 'function') {
+          window.AntigravitySidecarNav.downloadFile(target, {
+            button: e.currentTarget,
+            fallbackUrl,
+            filename: fileName
+          });
+          return;
+        }
+        window.location.href = fallbackUrl;
+      });
+
       document.getElementById('btnToastReloadGsheet')?.addEventListener('click', () => {
         hideCloudUpdateToast();
         fetchGsheet(state.gsheetId);
@@ -3601,6 +3621,7 @@
         const docSel = document.getElementById('docSelector');
         const btnBrowse = document.getElementById('btnBrowseNative');
         const btnSplit = document.getElementById('btnSplitView');
+        const btnDownload = document.getElementById('btnDownload');
         const btnReload = document.getElementById('btnReload');
 
         if (cloudBadge) cloudBadge.style.display = 'inline-flex';
@@ -3608,6 +3629,7 @@
         if (docSel) docSel.style.display = 'none';
         if (btnBrowse) btnBrowse.style.display = 'none';
         if (btnSplit) btnSplit.style.display = 'none';
+        if (btnDownload) btnDownload.style.display = 'none';
         if (btnReload) btnReload.title = 'Ricarica da Google Sheets';
 
         applyCloudHeaderMetadata(
@@ -3740,6 +3762,13 @@
           min: 0.5,
           max: 2.0,
           step: 0.1
+        });
+      }
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initAdaptiveToolbar === 'function') {
+        window.__excelAdaptiveToolbar = window.AntigravitySidecarNav.initAdaptiveToolbar('.excel-toolbar', {
+          wrapThreshold: 0.35,
+          accent: '#107c41'
         });
       }
     });

@@ -900,7 +900,12 @@
 
     function downloadCurrentVcf() {
       if (!currentVcfFilename) return;
-      window.location.href = getApiUrl(`/api/download?file=${encodeURIComponent(currentVcfFilename)}`);
+      const fallbackUrl = getApiUrl(`/api/download?file=${encodeURIComponent(currentVcfFilename)}`);
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.downloadFile === 'function') {
+        window.AntigravitySidecarNav.downloadFile(currentVcfFilename, { fallbackUrl });
+        return;
+      }
+      window.location.href = fallbackUrl;
     }
 
     async function fetchAndRenderVcf(filename) {

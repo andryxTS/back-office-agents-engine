@@ -314,12 +314,9 @@
     .ribbon-select,
     .btn-top-icon,
     .btn-gridlines,
-    .more-tools-btn,
     .doc-select-title,
     #doc-selector,
     #docSelector,
-    #more-tools-popover button,
-    #more-tools-popover select,
     a {
       cursor: pointer;
     }
@@ -349,87 +346,6 @@
       width: 100%;
       height: 100%;
       cursor: pointer;
-    }
-
-    /* PULSANTE "⋯" (MORE TOOLS GOOGLE DOCS STYLE) SEMPRE VISIBILE */
-    .more-tools-btn {
-      width: 26px;
-      height: 24px;
-      min-width: 26px;
-      border-radius: 3px;
-      background: #e2e8f0;
-      border: 1px solid #cbd5e1;
-      color: #0f172a;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-weight: 700;
-      font-size: 13px;
-      margin-left: auto;
-      flex-shrink: 0;
-      transition: all 0.15s ease;
-      z-index: 95;
-    }
-
-    .more-tools-btn:hover, .more-tools-btn.active {
-      background-color: var(--word-blue);
-      color: #ffffff;
-      border-color: var(--word-blue);
-    }
-
-    /* STRUMENTI SEMPRE VISIBILI: IL WRAP MULTI-RIGA GESTISCE LO SPAZIO AUTOMATICAMENTE SENZA SCROLL */
-    .hide-md, .hide-sm, .hide-xs {
-      display: inline-flex !important;
-    }
-
-    /* POPOVER GOOGLE DOCS STYLE CON TUTTI GLI ALTRI STRUMENTI */
-    #more-tools-popover {
-      display: none;
-      position: absolute;
-      top: 64px;
-      right: 8px;
-      background: #ffffff;
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.15);
-      z-index: 1000;
-      padding: 8px 10px;
-      flex-direction: column;
-      gap: 8px;
-      max-width: 320px;
-      animation: popoverFadeIn 0.12s ease-out;
-    }
-
-    #more-tools-popover.open {
-      display: flex;
-    }
-
-    @keyframes popoverFadeIn {
-      from { opacity: 0; transform: translateY(-4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .popover-row {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex-wrap: wrap;
-    }
-
-    .popover-label {
-      font-size: 10.5px;
-      font-weight: 600;
-      color: #64748b;
-      margin-bottom: 2px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-    }
-
-    .popover-divider {
-      height: 1px;
-      background-color: #e2e8f0;
-      margin: 2px 0;
     }
 
     /* 3. DESK / WORKSPACE CONTAINER */
@@ -732,19 +648,9 @@
     }
 
     body.embed-mode .word-ribbon {
-      flex-wrap: nowrap !important;
-      overflow-x: auto !important;
-      overflow-y: hidden !important;
-      scrollbar-width: none;
-      height: 30px !important;
-      min-height: 30px !important;
-      max-height: 30px !important;
-      padding: 2px 6px !important;
-      gap: 2px !important;
-    }
-
-    body.embed-mode .word-ribbon::-webkit-scrollbar {
-      display: none;
+      min-height: 28px;
+      padding: 2px 6px;
+      gap: 2px 4px;
     }
 
     body.embed-mode .ribbon-group {
@@ -1628,7 +1534,7 @@
 
     /* PRINT */
     @media print {
-      .word-titlebar, .word-ribbon, .word-statusbar, #toast, #more-tools-popover, .gdoc-remote-banner, .gdoc-conflict-overlay, #selection-ask-pill, #doc-context-menu, #local-conflict-banner, #pinned-selection-overlay, #chat-context-bar { display: none !important; }
+      .word-titlebar, .word-ribbon, .word-statusbar, #toast, .gdoc-remote-banner, .gdoc-conflict-overlay, #selection-ask-pill, #doc-context-menu, #local-conflict-banner, #pinned-selection-overlay, #chat-context-bar { display: none !important; }
       .word-workspace { padding: 0 !important; background: transparent !important; }
       .docx-wrapper > section.docx { box-shadow: none !important; margin: 0 !important; }
 
@@ -1726,8 +1632,8 @@
       </button>
     </div>
     
-    <!-- STILI PARAGRAFO (Nascosto su < 760px, disponibile in ⋯) -->
-    <div class="ribbon-group hide-md">
+    <!-- STILI PARAGRAFO -->
+    <div class="ribbon-group">
       <select id="style-select" class="ribbon-select" onchange="applyParagraphStyle(this.value)" style="width: 76px;" title="Stile paragrafo">
         <option value="Normal">Normale</option>
         <option value="H1">Titolo 1</option>
@@ -1737,8 +1643,8 @@
       </select>
     </div>
 
-    <!-- FONT (Nascosto su < 620px, disponibile in ⋯) -->
-    <div class="ribbon-group hide-sm">
+    <!-- FONT -->
+    <div class="ribbon-group">
       <select id="font-family-select" class="ribbon-select" onchange="applyFontFamily(this.value)" style="width: 82px;" title="Famiglia carattere">
         <option value="Calibri" selected>Calibri</option>
         <option value="Aptos">Aptos</option>
@@ -1750,8 +1656,8 @@
       </select>
     </div>
 
-    <!-- DIMENSIONE CARATTERE (Nascosta su < 480px) -->
-    <div class="ribbon-group hide-xs">
+    <!-- DIMENSIONE CARATTERE -->
+    <div class="ribbon-group">
       <select id="font-size-select" class="ribbon-select" onchange="applyFontSize(this.value)" style="width: 38px;" title="Dimensione carattere">
         <option value="1">9</option>
         <option value="2">10</option>
@@ -1786,8 +1692,15 @@
         </svg>
       </button>
 
+      <!-- BARRATO -->
+      <button class="ribbon-btn" data-cmd="strikeThrough" onmousedown="event.preventDefault()" onclick="execCmd('strikeThrough')" title="Barrato">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" y1="12" x2="20" y2="12"/>
+        </svg>
+      </button>
+
       <!-- COLORE TESTO -->
-      <label class="ribbon-btn color-picker-wrapper hide-xs" title="Colore testo">
+      <label class="ribbon-btn color-picker-wrapper" title="Colore testo">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M5 19L11.5 4h1L19 19"/><path d="M7.5 14h9"/><line x1="3" y1="22" x2="21" y2="22" stroke="#ef4444" stroke-width="3.5"/>
         </svg>
@@ -1795,7 +1708,7 @@
       </label>
 
       <!-- EVIDENZIATORE -->
-      <label class="ribbon-btn color-picker-wrapper hide-xs" title="Evidenziatore">
+      <label class="ribbon-btn color-picker-wrapper" title="Evidenziatore">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="m9 11-6 6v3h3l6-6"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>
         </svg>
@@ -1834,84 +1747,11 @@
       </button>
     </div>
 
-    <!-- ELENCO PUNTATO (SEMPRE NELLA TOOLBAR PRINCIPALE) -->
+    <!-- ELENCHI & CHECKBOX -->
     <div class="ribbon-group">
       <button class="ribbon-btn" data-cmd="insertUnorderedList" onmousedown="event.preventDefault()" onclick="execCmd('insertUnorderedList')" title="Elenco puntato">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1.5" fill="currentColor"/><circle cx="3.5" cy="12" r="1.5" fill="currentColor"/><circle cx="3.5" cy="18" r="1.5" fill="currentColor"/>
-        </svg>
-      </button>
-    </div>
-
-    <!-- ZOOM DOCUMENTO (SEMPRE NELLA TOOLBAR PRINCIPALE) -->
-    <div class="ribbon-group">
-      <!-- ZOOM OUT -->
-      <button class="ribbon-btn" onclick="adjustZoom(-0.1)" title="Zoom indietro (Ctrl -)">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/>
-        </svg>
-      </button>
-      
-      <!-- ZOOM PERCENTUALE / RESET -->
-      <button id="zoom-level-btn" class="ribbon-btn" onclick="resetZoom()" style="width: auto; min-width: 32px; padding: 0 4px; font-size: 10px; font-weight: 600;" title="Ripristina zoom 100% (Ctrl 0)">100%</button>
-
-      <!-- ZOOM IN -->
-      <button class="ribbon-btn" onclick="adjustZoom(+0.1)" title="Zoom avanti (Ctrl +)">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>
-        </svg>
-      </button>
-    </div>
-
-    <!-- STRUMENTO VISUALIZZA GRIGLIA (WORD TABLE GRIDLINES) -->
-    <div class="ribbon-group">
-      <button id="btn-toggle-gridlines" class="ribbon-btn btn-gridlines active" onclick="toggleTableGridlines()" title="Mostra/Nascondi griglia tabella (stile Word)" aria-label="Mostra/Nascondi griglia tabella">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/>
-          <line x1="3" y1="9" x2="21" y2="9" stroke-dasharray="3 3"/>
-          <line x1="3" y1="15" x2="21" y2="15" stroke-dasharray="3 3"/>
-          <line x1="9" y1="3" x2="9" y2="21" stroke-dasharray="3 3"/>
-          <line x1="15" y1="3" x2="15" y2="21" stroke-dasharray="3 3"/>
-        </svg>
-      </button>
-    </div>
-
-    <!-- PULSANTE "⋯" (ALTRI STRUMENTI - GOOGLE DOCS STYLE, SEMPRE VISIBILE) -->
-    <button id="more-tools-btn" class="more-tools-btn" onclick="toggleMoreTools(event)" title="Altri strumenti (Tabelle, interruzioni, elenchi avanzati)">
-      ⋯
-    </button>
-
-  </div>
-
-  <!-- POPOVER GOOGLE DOCS STYLE FLOTTANTE -->
-  <div id="more-tools-popover">
-    
-    <!-- SEZIONE FORMATTAZIONE AVANZATA -->
-    <div class="popover-label">Formattazione & Stile</div>
-    <div class="popover-row">
-      <!-- Selettori per schermi piccoli -->
-      <select id="popover-style-select" class="ribbon-select" onchange="applyParagraphStyle(this.value)" style="width: 80px;" title="Stile paragrafo">
-        <option value="Normal">Normale</option>
-        <option value="H1">Titolo 1</option>
-        <option value="H2">Titolo 2</option>
-        <option value="H3">Titolo 3</option>
-        <option value="Quote">Citazione</option>
-      </select>
-
-      <select id="popover-font-select" class="ribbon-select" onchange="applyFontFamily(this.value)" style="width: 90px;" title="Famiglia carattere">
-        <option value="Calibri" selected>Calibri</option>
-        <option value="Aptos">Aptos</option>
-        <option value="Segoe UI">Segoe UI</option>
-        <option value="Arial">Arial</option>
-        <option value="Times New Roman">Times New Roman</option>
-        <option value="Georgia">Georgia</option>
-        <option value="Consolas">Consolas</option>
-      </select>
-
-      <!-- BARRATO -->
-      <button class="ribbon-btn" data-cmd="strikeThrough" onmousedown="event.preventDefault()" onclick="execCmd('strikeThrough')" title="Barrato">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" y1="12" x2="20" y2="12"/>
         </svg>
       </button>
 
@@ -1930,13 +1770,31 @@
       </button>
     </div>
 
-    <div class="popover-divider"></div>
+    <!-- ZOOM DOCUMENTO -->
+    <div class="ribbon-group">
+      <span class="agy-tb-unit" data-tb-weight="3">
+        <!-- ZOOM OUT -->
+        <button class="ribbon-btn" onclick="adjustZoom(-0.1)" title="Zoom indietro (Ctrl -)">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/>
+          </svg>
+        </button>
+        
+        <!-- ZOOM PERCENTUALE / RESET -->
+        <button id="zoom-level-btn" class="ribbon-btn" onclick="resetZoom()" style="width: auto; min-width: 32px; padding: 0 4px; font-size: 10px; font-weight: 600;" title="Ripristina zoom 100% (Ctrl 0)">100%</button>
 
-    <!-- SEZIONE TABELLE & STRUTTURA -->
-    <div class="popover-label">Tabelle & Interruzioni</div>
-    <div class="popover-row">
-      <!-- VISUALIZZA GRIGLIA -->
-      <button id="popover-gridlines-btn" class="ribbon-btn active" onclick="toggleTableGridlines()" title="Visualizza/Nascondi griglia tabella (stile Word)" style="width: auto; padding: 0 6px; gap: 4px;">
+        <!-- ZOOM IN -->
+        <button class="ribbon-btn" onclick="adjustZoom(+0.1)" title="Zoom avanti (Ctrl +)">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>
+          </svg>
+        </button>
+      </span>
+    </div>
+
+    <!-- TABELLE & STRUTTURA (GRIGLIA, TABELLA, RIGA, INTERRUZIONE, LINEA) -->
+    <div class="ribbon-group">
+      <button id="btn-toggle-gridlines" class="ribbon-btn btn-gridlines active" onclick="toggleTableGridlines()" title="Mostra/Nascondi griglia tabella (stile Word)" aria-label="Mostra/Nascondi griglia tabella">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/>
           <line x1="3" y1="9" x2="21" y2="9" stroke-dasharray="3 3"/>
@@ -1944,7 +1802,6 @@
           <line x1="9" y1="3" x2="9" y2="21" stroke-dasharray="3 3"/>
           <line x1="15" y1="3" x2="15" y2="21" stroke-dasharray="3 3"/>
         </svg>
-        <span style="font-size: 11px; font-weight: 600;">Griglia</span>
       </button>
 
       <!-- INSERISCI TABELLA -->
@@ -2192,10 +2049,13 @@
     let initialBlockHtmlMap = new WeakMap();
     let domMutationSeq = 0;
     let agentDraftReloadChain = Promise.resolve();
+    let pendingOptimisticOpId = null;
+    let isApplyingOptimistic = false;
     let cachedSelectionState = null;
     let cachedCursorState = null;
     let lastSavedRange = null;
     let pinnedChatRef = null;
+    let recentChatQuoteInjection = null;
     let selectionPillTimer = null;
     let editorStateSyncRaf = null;
     let editorScrollDebounceTimer = null;
@@ -2205,6 +2065,18 @@
     let redoStack = [];
     let currentSnapshot = null;
     let savedSnapshot = null;
+    let syncedDraftSnapshot = null;
+    let serverHistoryState = {
+      activeRev: 0,
+      historyIndex: -1,
+      historyLength: 0,
+      canUndo: false,
+      canRedo: false,
+      atDiskState: true,
+      lastActionBy: null
+    };
+    let serverHistoryInFlight = false;
+    let serverHistoryChain = Promise.resolve();
     let historyDebounceTimer = null;
     let isRestoringHistory = false;
     const MAX_HISTORY_STEPS = 100;
@@ -2262,11 +2134,48 @@
       return true;
     }
 
+    function applyServerHistoryMeta(meta) {
+      if (meta && typeof meta === "object") {
+        serverHistoryState = {
+          activeRev: Number(meta.activeRev || 0),
+          historyIndex: Number.isFinite(Number(meta.historyIndex)) ? Number(meta.historyIndex) : -1,
+          historyLength: Number(meta.historyLength || 0),
+          canUndo: Boolean(meta.canUndo),
+          canRedo: Boolean(meta.canRedo),
+          atDiskState: meta.atDiskState !== undefined ? Boolean(meta.atDiskState) : (Number(meta.activeRev || 0) === 0),
+          lastActionBy: meta.lastActionBy || null
+        };
+      } else {
+        serverHistoryState = {
+          activeRev: 0,
+          historyIndex: -1,
+          historyLength: 0,
+          canUndo: false,
+          canRedo: false,
+          atDiskState: true,
+          lastActionBy: null
+        };
+      }
+      updateUndoRedoButtons();
+    }
+
+    function canUndoNow() {
+      return undoStack.length > 0 || (!isGdocMode && hasActiveDraft && Boolean(serverHistoryState.canUndo));
+    }
+
+    function canRedoNow() {
+      return redoStack.length > 0 || (!isGdocMode && hasActiveDraft && !draftPendingSync && Boolean(serverHistoryState.canRedo));
+    }
+
     function updateUndoRedoButtons() {
       const btnUndo = document.getElementById("btn-undo");
       const btnRedo = document.getElementById("btn-redo");
-      if (btnUndo) btnUndo.disabled = undoStack.length === 0;
-      if (btnRedo) btnRedo.disabled = redoStack.length === 0;
+      const canUndo = !serverHistoryInFlight && canUndoNow();
+      const canRedo = !serverHistoryInFlight && canRedoNow();
+      if (btnUndo) btnUndo.disabled = !canUndo;
+      if (btnRedo) btnRedo.disabled = !canRedo;
+      document.getElementById("ctx-undo")?.classList.toggle("disabled", !canUndo);
+      document.getElementById("ctx-redo")?.classList.toggle("disabled", !canRedo);
     }
 
     function resetHistory() {
@@ -2278,6 +2187,7 @@
       redoStack = [];
       currentSnapshot = captureDocSnapshot();
       savedSnapshot = currentSnapshot;
+      syncedDraftSnapshot = currentSnapshot;
       updateUndoRedoButtons();
     }
 
@@ -2335,62 +2245,98 @@
         if (isGdocMode) scheduleGdocPageGuidesUpdate();
         else scheduleDocxPageBreaksUpdate();
         currentSnapshot = snapshot;
-        setSaveStatus(snapshotsEqual(snapshot, savedSnapshot) ? "saved" : "unsaved");
+        if (!isGdocMode && syncedDraftSnapshot && snapshotsEqual(snapshot, syncedDraftSnapshot)) {
+          cancelDraftAutosaveTimer();
+          draftPendingSync = false;
+          domMatchesDraft = true;
+          setSaveStatus(serverHistoryState.atDiskState ? "saved" : "unsaved", { skipDraftAutosave: true });
+        } else if (!isGdocMode && hasActiveDraft) {
+          setSaveStatus(savedSnapshot && snapshotsEqual(snapshot, savedSnapshot) ? "saved" : "unsaved");
+        } else {
+          setSaveStatus(snapshotsEqual(snapshot, savedSnapshot) ? "saved" : "unsaved");
+        }
       } finally {
         isRestoringHistory = false;
         updateUndoRedoButtons();
       }
     }
 
+    function performServerDraftHistoryStep(direction) {
+      if (isGdocMode || !currentDocxFilename) return Promise.resolve();
+      const endpoint = direction === "redo" ? "api/draft/redo" : "api/draft/undo";
+      serverHistoryChain = serverHistoryChain.then(async () => {
+        cancelDraftAutosaveTimer();
+        if (draftSaveInFlightPromise) {
+          try { await draftSaveInFlightPromise; } catch (_) {}
+        }
+        serverHistoryInFlight = true;
+        updateUndoRedoButtons();
+        try {
+          const myClientId = (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || window.__AGY_CLIENT_ID || "";
+          const resp = await fetch(getApiUrl(endpoint), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ file: currentDocxFilename, clientId: myClientId })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.success) {
+            showToast(data.error || "Impossibile ripristinare lo stato precedente", "⚠️", 3000);
+            return;
+          }
+          if (data.history) {
+            applyServerHistoryMeta(data.history);
+          }
+          if (!data.noop && data.docxBase64) {
+            await renderDocxFromBase64(data.docxBase64, currentDocxFilename, {
+              fromHistoryStep: direction,
+              draftRevision: data.revision,
+              historyMeta: data.history,
+              undoneBy: data.undoneBy || null,
+              restoredBy: data.restoredBy || null
+            });
+          }
+        } catch (err) {
+          showToast("Errore cronologia: " + (err && err.message ? err.message : "connessione"), "⚠️", 3000);
+        } finally {
+          serverHistoryInFlight = false;
+          updateUndoRedoButtons();
+        }
+      }).catch(() => {
+        serverHistoryInFlight = false;
+        updateUndoRedoButtons();
+      });
+      return serverHistoryChain;
+    }
+
     function performUndo() {
       flushPendingHistory();
-      if (undoStack.length === 0) return;
-      if (currentSnapshot !== null) {
-        redoStack.push(currentSnapshot);
+      if (undoStack.length > 0) {
+        if (currentSnapshot !== null) {
+          redoStack.push(currentSnapshot);
+        }
+        const prevSnapshot = undoStack.pop();
+        restoreDocSnapshot(prevSnapshot);
+        return;
       }
-      const prevSnapshot = undoStack.pop();
-      restoreDocSnapshot(prevSnapshot);
+      if (!isGdocMode && hasActiveDraft && serverHistoryState.canUndo) {
+        performServerDraftHistoryStep("undo");
+      }
     }
 
     function performRedo() {
       flushPendingHistory();
-      if (redoStack.length === 0) return;
-      if (currentSnapshot !== null) {
-        undoStack.push(currentSnapshot);
-      }
-      const nextSnapshot = redoStack.pop();
-      restoreDocSnapshot(nextSnapshot);
-    }
-
-    // POPOVER GOOGLE DOCS STYLE TOGGLE
-    function toggleMoreTools(e) {
-      if (e) e.stopPropagation();
-      const popover = document.getElementById("more-tools-popover");
-      const btn = document.getElementById("more-tools-btn");
-      popover.classList.toggle("open");
-      btn.classList.toggle("active", popover.classList.contains("open"));
-    }
-
-    // CHIUDI POPOVER CLICCANDO FUORI O CON ESC
-    window.addEventListener("click", (e) => {
-      const popover = document.getElementById("more-tools-popover");
-      const btn = document.getElementById("more-tools-btn");
-      if (popover && popover.classList.contains("open") && !popover.contains(e.target) && e.target !== btn) {
-        popover.classList.remove("open");
-        btn.classList.remove("active");
-      }
-    });
-
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        const popover = document.getElementById("more-tools-popover");
-        const btn = document.getElementById("more-tools-btn");
-        if (popover && popover.classList.contains("open")) {
-          popover.classList.remove("open");
-          btn.classList.remove("active");
+      if (redoStack.length > 0) {
+        if (currentSnapshot !== null) {
+          undoStack.push(currentSnapshot);
         }
+        const nextSnapshot = redoStack.pop();
+        restoreDocSnapshot(nextSnapshot);
+        return;
       }
-    });
+      if (!isGdocMode && hasActiveDraft && !draftPendingSync && serverHistoryState.canRedo) {
+        performServerDraftHistoryStep("redo");
+      }
+    }
 
     // HELPER PERCORSI RELATIVI AL PROXY DEL GATEWAY (STANDARD W3C URL RESOLUTION)
     function getFallbackBasePath() {
@@ -2555,16 +2501,21 @@
         }
       }
       if (btnDiscard) {
-        btnDiscard.style.display = (!isGdocMode && (isDirty || hasActiveDraft)) ? "inline-flex" : "none";
+        btnDiscard.style.display = (!isGdocMode && (isDirty || (hasActiveDraft && !serverHistoryState.atDiskState))) ? "inline-flex" : "none";
       }
-      if (!isGdocMode && status === "unsaved" && !opts.skipDraftAutosave) {
+      if (!isGdocMode && status === "unsaved" && !opts.skipDraftAutosave && !isApplyingOptimistic) {
         domMutationSeq += 1;
         domMatchesDraft = false;
         draftPendingSync = true;
         scheduleDraftAutosave();
+        updateUndoRedoButtons();
       }
       if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.setEditorState === "function") {
-        window.AntigravitySidecarNav.setEditorState(undefined, { isDirty, hasDraft: hasActiveDraft });
+        window.AntigravitySidecarNav.setEditorState(undefined, {
+          isDirty,
+          hasDraft: hasActiveDraft,
+          draftPendingSync: Boolean(draftPendingSync)
+        });
       }
     }
 
@@ -2702,16 +2653,30 @@
             if (typeof data.revision === "number") {
               lastDraftRevision = Math.max(lastDraftRevision, data.revision);
             }
+            if (data.history) {
+              applyServerHistoryMeta(data.history);
+            }
             domMatchesDraft = !draftSaveQueued && !draftPendingSync;
+            if (domMatchesDraft && !data.needsReload) {
+              syncedDraftSnapshot = captureDocSnapshot() || currentSnapshot;
+              undoStack = [];
+              redoStack = [];
+              updateUndoRedoButtons();
+            }
             const btnDiscard = document.getElementById("btn-discard-draft");
             if (btnDiscard && !isGdocMode) btnDiscard.style.display = "inline-flex";
             if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.setEditorState === "function") {
-              window.AntigravitySidecarNav.setEditorState(undefined, { isDirty, hasDraft: true });
+              window.AntigravitySidecarNav.setEditorState(undefined, {
+                isDirty,
+                hasDraft: true,
+                draftPendingSync: Boolean(draftPendingSync)
+              });
             }
             if (data.needsReload) {
               await fetchAndRenderDocx(currentDocxFilename, {
                 fromAgentDraft: true,
                 draftRevision: data.revision,
+                historyMeta: data.history,
                 mergedUserEdits: Boolean(data.mergedWithAgent)
               });
             }
@@ -2776,6 +2741,10 @@
       domMatchesDraft = false;
       draftPendingSync = false;
       lastDraftRevision = 0;
+      applyServerHistoryMeta(null);
+      undoStack = [];
+      redoStack = [];
+      updateUndoRedoButtons();
       clearPinnedChatRef({ notifyServer: true });
       dismissLocalConflictBanner();
       await fetchAndRenderDocx(currentDocxFilename, { forceDisk: true });
@@ -2878,6 +2847,13 @@
       });
     }
 
+    if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initAdaptiveToolbar === 'function') {
+      window.__wordAdaptiveToolbar = window.AntigravitySidecarNav.initAdaptiveToolbar('.word-ribbon', {
+        wrapThreshold: 0.35,
+        accent: '#185abd'
+      });
+    }
+
     // TABLE GRIDLINES (STILE MICROSOFT WORD)
     function getGridlinesPreference() {
       const val = localStorage.getItem('word_preview_gridlines');
@@ -2901,18 +2877,15 @@
     function applyTableGridlinesState(enabled = getGridlinesPreference()) {
       const docContainer = document.getElementById("document-container");
       const ribbonBtn = document.getElementById("btn-toggle-gridlines");
-      const popoverBtn = document.getElementById("popover-gridlines-btn");
 
       if (enabled) {
         document.body.classList.add("show-gridlines");
         if (docContainer) docContainer.classList.add("show-gridlines");
         if (ribbonBtn) ribbonBtn.classList.add("active");
-        if (popoverBtn) popoverBtn.classList.add("active");
       } else {
         document.body.classList.remove("show-gridlines");
         if (docContainer) docContainer.classList.remove("show-gridlines");
         if (ribbonBtn) ribbonBtn.classList.remove("active");
-        if (popoverBtn) popoverBtn.classList.remove("active");
       }
 
       if (docContainer) {
@@ -2964,11 +2937,9 @@
       else if (style === "Quote") document.execCommand('formatBlock', false, '<blockquote>');
       else document.execCommand('formatBlock', false, '<p>');
       
-      // Sincronizza i select
+      // Sincronizza il select
       const s1 = document.getElementById("style-select");
-      const s2 = document.getElementById("popover-style-select");
       if (s1) s1.value = style;
-      if (s2) s2.value = style;
 
       setSaveStatus("unsaved");
       commitHistorySnapshot();
@@ -2978,9 +2949,7 @@
       flushPendingHistory();
       document.execCommand('fontName', false, font);
       const f1 = document.getElementById("font-family-select");
-      const f2 = document.getElementById("popover-font-select");
       if (f1) f1.value = font;
-      if (f2) f2.value = font;
 
       setSaveStatus("unsaved");
       commitHistorySnapshot();
@@ -3091,11 +3060,12 @@
     // RENDER GENERICO DI UN ARRAY BUFFER DOCX TRAMITE docx-preview
     async function renderDocxBuffer(buffer, filename, opts = {}) {
       const fromAgentDraft = Boolean(opts.fromAgentDraft);
+      const fromHistoryStep = opts.fromHistoryStep || null;
+      const isAtomicReload = Boolean(fromAgentDraft || fromHistoryStep);
       const initialFromDraft = Boolean(opts.initialFromDraft);
       const workspace = document.getElementById("word-workspace");
       const prevScrollTop = workspace ? workspace.scrollTop : 0;
       const prevScrollLeft = workspace ? workspace.scrollLeft : 0;
-      const prevAgentSnapshot = fromAgentDraft ? captureDocSnapshot() : null;
 
       if (isGdocMode) {
         isGdocMode = false;
@@ -3116,13 +3086,13 @@
       clearImageSelection();
       hideSelectionPill();
       hideDocContextMenu();
-      if (fromAgentDraft) {
+      if (isAtomicReload) {
         clearPinnedChatRef({ notifyServer: true });
       }
       const loading = document.getElementById("loading");
       const container = document.getElementById("document-container");
-      const renderTarget = fromAgentDraft ? document.createElement("div") : container;
-      if (!fromAgentDraft) {
+      const renderTarget = isAtomicReload ? document.createElement("div") : container;
+      if (!isAtomicReload) {
         loading.style.display = "flex";
         container.innerHTML = "";
       }
@@ -3270,8 +3240,8 @@
           }
         });
 
-        // 4. SWAP ATOMICO SE HOT-RELOAD DA BOZZA AGENTE (ZERO FLASH BIANCO)
-        if (fromAgentDraft) {
+        // 4. SWAP ATOMICO SE HOT-RELOAD DA BOZZA AGENTE O UNDO/REDO SERVER (ZERO FLASH BIANCO)
+        if (isAtomicReload) {
           container.replaceChildren(...renderTarget.childNodes);
         }
 
@@ -3298,51 +3268,98 @@
         });
 
         loading.style.display = "none";
-        if (fromAgentDraft) {
-          if (prevAgentSnapshot) {
-            undoStack.push(prevAgentSnapshot);
-            if (undoStack.length > MAX_HISTORY_STEPS) undoStack.shift();
-          }
-          currentSnapshot = captureDocSnapshot();
+        if (fromHistoryStep) {
+          undoStack = [];
           redoStack = [];
-          updateUndoRedoButtons();
+          currentSnapshot = captureDocSnapshot();
+          syncedDraftSnapshot = currentSnapshot;
           hasActiveDraft = true;
           domMatchesDraft = true;
           draftPendingSync = false;
           if (typeof opts.draftRevision === "number") {
-            lastDraftRevision = Math.max(lastDraftRevision, opts.draftRevision);
+            lastDraftRevision = Number(opts.draftRevision || 0);
           }
-          setSaveStatus("unsaved", { skipDraftAutosave: true });
+          applyServerHistoryMeta(opts.historyMeta || null);
+          savedSnapshot = serverHistoryState.atDiskState ? currentSnapshot : null;
+          setSaveStatus(serverHistoryState.atDiskState ? "saved" : "unsaved", { skipDraftAutosave: true });
           if (workspace) {
             workspace.scrollTop = prevScrollTop;
             workspace.scrollLeft = prevScrollLeft;
           }
-          showToast(
-            opts.mergedUserEdits
-              ? "Aggiornato dall'assistente (tue modifiche mantenute — Ctrl+S per salvare)"
-              : "Aggiornato dall'assistente (Ctrl+S per salvare)",
-            "✨",
-            0,
-            { dismissible: true, autoDismissOnActiveMs: 7000 }
-          );
+          let histMsg = fromHistoryStep === "redo" ? "Modifica ripristinata" : "Modifica annullata";
+          if (fromHistoryStep === "undo") {
+            if (opts.undoneBy === "agent") histMsg = "Annullata modifica dell'assistente";
+            else if (serverHistoryState.atDiskState) histMsg = "Ripristinato allo stato salvato su disco";
+          } else if (fromHistoryStep === "redo" && opts.restoredBy === "agent") {
+            histMsg = "Ripristinata modifica dell'assistente";
+          }
+          showToast(histMsg, fromHistoryStep === "redo" ? "↷" : "↶", 2200);
+          updateUndoRedoButtons();
+        } else if (fromAgentDraft) {
+          undoStack = [];
+          redoStack = [];
+          currentSnapshot = captureDocSnapshot();
+          syncedDraftSnapshot = currentSnapshot;
+          savedSnapshot = null;
+          hasActiveDraft = true;
+          domMatchesDraft = true;
+          draftPendingSync = false;
+          if (typeof opts.draftRevision === "number") {
+            lastDraftRevision = opts.fromHistory
+              ? Number(opts.draftRevision || 0)
+              : Math.max(lastDraftRevision, Number(opts.draftRevision || 0));
+          }
+          applyServerHistoryMeta(opts.historyMeta || { canUndo: true, canRedo: false, atDiskState: false });
+          if (serverHistoryState.atDiskState) {
+            savedSnapshot = currentSnapshot;
+            setSaveStatus("saved", { skipDraftAutosave: true });
+          } else {
+            setSaveStatus("unsaved", { skipDraftAutosave: true });
+          }
+          if (workspace) {
+            workspace.scrollTop = prevScrollTop;
+            workspace.scrollLeft = prevScrollLeft;
+          }
+          if (!opts.fromHistory && !opts.silentReconcile) {
+            showToast(
+              opts.mergedUserEdits
+                ? "Aggiornato dall'assistente (tue modifiche mantenute — Ctrl+S per salvare)"
+                : "Aggiornato dall'assistente (Ctrl+S per salvare)",
+              "✨",
+              0,
+              { dismissible: true, autoDismissOnActiveMs: 7000 }
+            );
+          }
+          updateUndoRedoButtons();
         } else if (initialFromDraft) {
           hasActiveDraft = true;
           domMatchesDraft = true;
           draftPendingSync = false;
           lastDraftRevision = Number(opts.draftRevision || window.INITIAL_DOCX_DRAFT_REVISION || 0);
           resetHistory();
-          setSaveStatus("unsaved", { skipDraftAutosave: true });
+          syncedDraftSnapshot = currentSnapshot;
+          applyServerHistoryMeta(opts.historyMeta || window.INITIAL_DOCX_DRAFT_HISTORY || null);
+          if (serverHistoryState.atDiskState) {
+            savedSnapshot = currentSnapshot;
+            setSaveStatus("saved", { skipDraftAutosave: true });
+          } else {
+            savedSnapshot = null;
+            setSaveStatus("unsaved", { skipDraftAutosave: true });
+          }
+          updateUndoRedoButtons();
         } else {
           hasActiveDraft = false;
           domMatchesDraft = false;
           draftPendingSync = false;
           lastDraftRevision = 0;
+          applyServerHistoryMeta(null);
           setSaveStatus("saved");
           resetHistory();
+          syncedDraftSnapshot = currentSnapshot;
         }
 
         updateWordCount();
-        normalizeDocxPreviewLineHeight(renderTarget);
+        normalizeDocxPreviewLineHeight(isAtomicReload ? container : renderTarget);
         updateDocxPageBreaks();
         if (!userOverrodeZoom) {
           currentZoom = computeReadableAutoZoom();
@@ -3379,7 +3396,7 @@
     async function fetchAndRenderDocx(filename, opts = {}) {
       const loading = document.getElementById("loading");
       const fromAgentDraft = Boolean(opts.fromAgentDraft);
-      if (!fromAgentDraft) {
+      if (!fromAgentDraft && !opts.silentReconcile) {
         loading.style.display = "flex";
       }
 
@@ -3391,10 +3408,16 @@
         const srcHeader = response.headers.get("X-Backoffice-Source");
         const revHeaderRaw = response.headers.get("X-Backoffice-Draft-Revision");
         const revHeader = revHeaderRaw ? Number(revHeaderRaw) : undefined;
+        let historyHeader = null;
+        try {
+          const histRaw = response.headers.get("X-Backoffice-Draft-History");
+          if (histRaw) historyHeader = JSON.parse(histRaw);
+        } catch (_) {}
         const buffer = await response.arrayBuffer();
         await renderDocxBuffer(buffer, filename || currentDocxFilename, {
           ...opts,
           draftRevision: opts.draftRevision !== undefined ? opts.draftRevision : revHeader,
+          historyMeta: opts.historyMeta || historyHeader,
           initialFromDraft: !fromAgentDraft && srcHeader === "draft"
         });
         if (new URLSearchParams(window.location.search).get("autoprint") === "1" && window.self === window.top && !window._agyAutoPrinted) {
@@ -4371,8 +4394,13 @@
           domMatchesDraft = false;
           draftPendingSync = false;
           lastDraftRevision = 0;
+          applyServerHistoryMeta(null);
+          undoStack = [];
+          redoStack = [];
+          updateUndoRedoButtons();
           dismissLocalConflictBanner();
           savedSnapshot = captureDocSnapshot() || currentSnapshot;
+          syncedDraftSnapshot = savedSnapshot;
           setSaveStatus("saved");
           showToast(`Salvato: ${currentDocxFilename}`);
         } else {
@@ -4572,7 +4600,21 @@
           return;
         }
 
+        if (evType === "optimistic_ops" && matchedLocal) {
+          applyOptimisticOps(data);
+          return;
+        }
+
+        if (evType === "optimistic_rollback" && matchedLocal) {
+          handleOptimisticRollback(data);
+          return;
+        }
+
         if (evType === "draft_changed" && matchedLocal) {
+          const myClientId = (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || window.__AGY_CLIENT_ID || '';
+          if (data.originClientId && myClientId && data.originClientId === myClientId) {
+            return;
+          }
           agentDraftReloadChain = agentDraftReloadChain
             .then(() => handleIncomingAgentDraftChange(data))
             .catch(() => {});
@@ -4610,13 +4652,21 @@
 
     async function handleIncomingAgentDraftChange(data) {
       if (isGdocMode || !currentDocxFilename) return;
-      if (data && data.revision && data.revision <= lastDraftRevision) {
+      const isFromHistory = Boolean(data && data.fromHistory);
+      const isOptimisticReconcile = Boolean(
+        data && data.optimisticReconcile && data.opId && pendingOptimisticOpId && data.opId === pendingOptimisticOpId
+      );
+      if (isOptimisticReconcile) {
+        pendingOptimisticOpId = null;
+      }
+      if (!isFromHistory && data && data.revision && data.revision <= lastDraftRevision) {
+        if (isOptimisticReconcile) setSaveStatus("unsaved", { skipDraftAutosave: true });
         return;
       }
       cancelDraftAutosaveTimer();
       if (draftSaveInFlightPromise) {
         try { await draftSaveInFlightPromise; } catch (_) {}
-        if (data && data.revision && data.revision <= lastDraftRevision) {
+        if (!isFromHistory && data && data.revision && data.revision <= lastDraftRevision) {
           return;
         }
       }
@@ -4625,7 +4675,7 @@
       let mergedAny = Boolean(data && data.mergedUserEdits);
 
       for (let attempt = 0; attempt < 2; attempt++) {
-        if (draftPendingSync) {
+        if (!isFromHistory && draftPendingSync) {
           const seqBefore = domMutationSeq;
           const htmlSnapshot = getNormalizedDocumentHtml();
           draftPendingSync = false;
@@ -4650,6 +4700,7 @@
               await fetchAndRenderDocx(currentDocxFilename, {
                 fromAgentDraft: true,
                 draftRevision: mergeData.revision,
+                historyMeta: mergeData.history || null,
                 mergedUserEdits: true
               });
               return;
@@ -4667,14 +4718,22 @@
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const revHeaderRaw = response.headers.get("X-Backoffice-Draft-Revision");
             const revHeader = revHeaderRaw ? Number(revHeaderRaw) : (data && data.revision);
+            let historyHeader = null;
+            try {
+              const histRaw = response.headers.get("X-Backoffice-Draft-History");
+              if (histRaw) historyHeader = JSON.parse(histRaw);
+            } catch (_) {}
             const buffer = await response.arrayBuffer();
-            if (domMutationSeq !== seqBefore) {
+            if (!isFromHistory && domMutationSeq !== seqBefore) {
               draftPendingSync = true;
               continue;
             }
             await renderDocxBuffer(buffer, currentDocxFilename, {
               fromAgentDraft: true,
+              fromHistory: isFromHistory,
+              silentReconcile: isOptimisticReconcile,
               draftRevision: revHeader,
+              historyMeta: historyHeader || (data && data.history) || null,
               mergedUserEdits: mergedAny
             });
             return;
@@ -4688,17 +4747,18 @@
     async function downloadCurrentDocx(event) {
       if (isGdocMode || !currentDocxFilename) return;
       if (event) event.preventDefault();
-      try {
-        const resp = await fetch(getApiUrl(`api/copy-downloads?file=${encodeURIComponent(currentDocxFilename)}`));
-        const data = await resp.json().catch(() => ({}));
-        if (resp.ok && data.ok) {
-          showToast(`Salvato in Download: ${data.dest_name || getDocBasename(currentDocxFilename)}`, "✓", 3000);
-          return;
-        }
-      } catch (_) {}
+      const fallbackUrl = getApiUrl(`api/docx?file=${encodeURIComponent(currentDocxFilename)}&download=1`);
+      const fileName = getDocBasename(currentDocxFilename) || "Documento.docx";
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.downloadFile === "function") {
+        window.AntigravitySidecarNav.downloadFile(currentDocxFilename, {
+          fallbackUrl,
+          filename: fileName
+        });
+        return;
+      }
       const a = document.createElement("a");
-      a.href = getApiUrl(`api/docx?file=${encodeURIComponent(currentDocxFilename)}&download=1`);
-      a.download = getDocBasename(currentDocxFilename) || "Documento.docx";
+      a.href = fallbackUrl;
+      a.download = fileName;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -4734,6 +4794,12 @@
           sse.addEventListener('draft_changed', (event) => {
             handleIncomingSseEvent(event && event.data, 'draft_changed');
           });
+          sse.addEventListener('optimistic_ops', (event) => {
+            handleIncomingSseEvent(event && event.data, 'optimistic_ops');
+          });
+          sse.addEventListener('optimistic_rollback', (event) => {
+            handleIncomingSseEvent(event && event.data, 'optimistic_rollback');
+          });
           sse.addEventListener('flush_draft_request', (event) => {
             handleIncomingSseEvent(event && event.data, 'flush_draft_request');
           });
@@ -4744,6 +4810,8 @@
           window.AntigravitySidecarNav.onSse('file_changed', (data) => handleIncomingSseEvent(data, 'file_changed'));
           window.AntigravitySidecarNav.onSse('cloud_changed', (data) => handleIncomingSseEvent(data, 'cloud_changed'));
           window.AntigravitySidecarNav.onSse('draft_changed', (data) => handleIncomingSseEvent(data, 'draft_changed'));
+          window.AntigravitySidecarNav.onSse('optimistic_ops', (data) => handleIncomingSseEvent(data, 'optimistic_ops'));
+          window.AntigravitySidecarNav.onSse('optimistic_rollback', (data) => handleIncomingSseEvent(data, 'optimistic_rollback'));
           window.AntigravitySidecarNav.onSse('flush_draft_request', (data) => handleIncomingSseEvent(data, 'flush_draft_request'));
           window.AntigravitySidecarNav.onSse('draft_discarded', (data) => handleIncomingSseEvent(data, 'draft_discarded'));
         }
@@ -5023,9 +5091,7 @@
         else if (tag === "BLOCKQUOTE") styleVal = "Quote";
       }
       const s1 = document.getElementById("style-select");
-      const s2 = document.getElementById("popover-style-select");
       if (s1 && s1.value !== styleVal) s1.value = styleVal;
-      if (s2 && s2.value !== styleVal) s2.value = styleVal;
 
       let fontVal = "";
       try { fontVal = document.queryCommandValue("fontName") || ""; } catch (_) {}
@@ -5034,12 +5100,10 @@
       }
       const primaryFont = fontVal.split(",")[0].replace(/['"]/g, "").trim().toLowerCase();
       const f1 = document.getElementById("font-family-select");
-      const f2 = document.getElementById("popover-font-select");
       if (f1 && primaryFont) {
         const matchedOpt = Array.from(f1.options).find(o => o.value.toLowerCase() === primaryFont);
         if (matchedOpt) {
           f1.value = matchedOpt.value;
-          if (f2) f2.value = matchedOpt.value;
         }
       }
 
@@ -5074,6 +5138,394 @@
           sizeSelect.value = sizeIdx;
         }
       }
+    }
+
+    // =========================================================================
+    // OPTIMISTIC DOM PATCHER (aggiornamento istantaneo <25ms prima della scrittura OOXML)
+    // =========================================================================
+    function _boNormQuote(s) {
+      return String(s || "")
+        .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
+        .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
+        .replace(/\u00a0/g, " ");
+    }
+
+    function _boFindSpans(haystack, needle, caseSensitive) {
+      if (!needle) return [];
+      const h = caseSensitive ? _boNormQuote(haystack) : _boNormQuote(haystack).toLowerCase();
+      const n = caseSensitive ? _boNormQuote(needle) : _boNormQuote(needle).toLowerCase();
+      const out = [];
+      let pos = 0;
+      const step = Math.max(1, n.length);
+      while (true) {
+        const idx = h.indexOf(n, pos);
+        if (idx === -1) break;
+        out.push([idx, idx + n.length]);
+        pos = idx + step;
+      }
+      return out;
+    }
+
+    function _boFilterSpans(spans, occ) {
+      if (!spans.length) return [];
+      const m = String(occ || "all").toLowerCase();
+      if (m === "first") return [spans[0]];
+      if (m === "last") return [spans[spans.length - 1]];
+      return spans;
+    }
+
+    function _boApplyInlineStyles(el, op) {
+      if (!el || !el.style) return;
+      if (op.bold !== undefined && op.bold !== null) el.style.fontWeight = op.bold ? "700" : "400";
+      if (op.italic !== undefined && op.italic !== null) el.style.fontStyle = op.italic ? "italic" : "normal";
+      const decos = [];
+      if (op.underline === true) decos.push("underline");
+      if (op.strike === true) decos.push("line-through");
+      if (decos.length) el.style.textDecoration = decos.join(" ");
+      else if (op.underline === false && op.strike === false) el.style.textDecoration = "none";
+      if (op.color) el.style.color = String(op.color).startsWith("#") ? op.color : String(op.color);
+      if (op.highlight !== undefined && op.highlight !== null) {
+        const hl = String(op.highlight).toLowerCase();
+        el.style.backgroundColor = (hl === "none" || hl === "clear" || hl === "nessuno") ? "transparent" : hl;
+      }
+      if (op.font_name) el.style.fontFamily = String(op.font_name);
+      if (op.font_size) el.style.fontSize = String(op.font_size) + "pt";
+    }
+
+    function _boHasExplicitScope(op) {
+      if (!op || typeof op !== "object") return false;
+      if (op.section || op.contains || op.equals) return true;
+      if (Array.isArray(op.contains_any) && op.contains_any.some(x => String(x || "").trim())) return true;
+      if (op.paragraph_index !== undefined && op.paragraph_index !== null) return true;
+      if (op.find !== undefined && op.find !== null && String(op.find).trim() !== "") return true;
+      return false;
+    }
+
+    function _boSelectionLines(selection) {
+      if (!selection || typeof selection !== "object") return [];
+      const raw = String(selection.text || "");
+      if (!raw.trim()) return [];
+      return raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    }
+
+    function _boLineMatchesPara(lineNormLow, paraNormLow) {
+      if (!lineNormLow || !paraNormLow) return false;
+      return paraNormLow.includes(lineNormLow) || lineNormLow.includes(paraNormLow);
+    }
+
+    function _boResolveSelectionTargets(op, selection) {
+      const selLines = _boSelectionLines(selection);
+      if (!selLines.length) return [];
+      const blocks = getOrderedDocBlocks();
+      const nonEmpty = [];
+      for (const b of blocks) {
+        const txt = _boNormQuote(b.innerText || b.textContent || "").trim();
+        if (txt) nonEmpty.push({ block: b, txt, low: txt.toLowerCase() });
+      }
+
+      if (selLines.length >= 2) {
+        const selNormLow = selLines.map(l => _boNormQuote(l).trim().toLowerCase());
+        const nSel = selNormLow.length;
+        for (let i = 0; i <= nonEmpty.length - nSel; i++) {
+          let ok = true;
+          for (let k = 0; k < nSel; k++) {
+            if (!_boLineMatchesPara(selNormLow[k], nonEmpty[i + k].low)) { ok = false; break; }
+          }
+          if (ok) {
+            const pairs = [];
+            for (let k = 0; k < nSel; k++) {
+              const item = nonEmpty[i + k];
+              const fullMatch = item.low === selNormLow[k] || selNormLow[k].includes(item.low);
+              pairs.push({ block: item.block, findStr: fullMatch ? "" : selLines[k] });
+            }
+            return pairs;
+          }
+        }
+        // Fallback: sottosequenza ordinata
+        const sub = [];
+        let cursor = 0;
+        for (let k = 0; k < nSel; k++) {
+          for (let j = cursor; j < nonEmpty.length; j++) {
+            if (_boLineMatchesPara(selNormLow[k], nonEmpty[j].low)) {
+              const fullMatch = nonEmpty[j].low === selNormLow[k] || selNormLow[k].includes(nonEmpty[j].low);
+              sub.push({ block: nonEmpty[j].block, findStr: fullMatch ? "" : selLines[k] });
+              cursor = j + 1;
+              break;
+            }
+          }
+        }
+        if (sub.length) return sub;
+        // Fallback: match parziale (mai tutto il documento)
+        const anyMatch = [];
+        for (const item of nonEmpty) {
+          for (let k = 0; k < nSel; k++) {
+            if (selNormLow[k] && item.low.includes(selNormLow[k])) {
+              anyMatch.push({ block: item.block, findStr: item.low === selNormLow[k] ? "" : selLines[k] });
+              break;
+            }
+          }
+        }
+        return anyMatch;
+      }
+
+      // Selezione su riga singola
+      const needle = selLines[0];
+      const needleLow = _boNormQuote(needle).trim().toLowerCase();
+      const btLow = selection && selection.blockText ? _boNormQuote(selection.blockText).trim().toLowerCase() : "";
+      let matched = [];
+      if (btLow) {
+        matched = nonEmpty.filter(item => item.low === btLow && item.low.includes(needleLow));
+      }
+      if (!matched.length && selection && selection.heading) {
+        const sq = _boNormQuote(selection.heading).trim().toLowerCase();
+        let startIdx = -1;
+        for (let i = 0; i < blocks.length; i++) {
+          const txt = _boNormQuote(blocks[i].innerText || blocks[i].textContent || "").trim().toLowerCase();
+          if (txt.includes(sq)) { startIdx = i; if (isHeadingElement(blocks[i])) break; }
+        }
+        if (startIdx >= 0) {
+          let endIdx = blocks.length;
+          for (let j = startIdx + 1; j < blocks.length; j++) {
+            if (isHeadingElement(blocks[j])) { endIdx = j; break; }
+          }
+          const secBlocks = blocks.slice(startIdx, endIdx);
+          matched = secBlocks.map(b => {
+            const txt = _boNormQuote(b.innerText || b.textContent || "").trim();
+            return { block: b, txt, low: txt.toLowerCase() };
+          }).filter(item => item.low.includes(needleLow));
+        }
+      }
+      if (!matched.length) {
+        matched = nonEmpty.filter(item => item.low.includes(needleLow));
+      }
+      return matched.map(item => ({ block: item.block, findStr: item.low === needleLow ? "" : needle }));
+    }
+
+    function _boResolveTargetBlocks(op, selection) {
+      if (op && op.use_selection && !_boHasExplicitScope(op)) {
+        return _boResolveSelectionTargets(op, selection).map(x => x.block);
+      }
+      const blocks = getOrderedDocBlocks();
+      const sectionQ = op.section || (op.use_selection && selection && selection.heading) || "";
+      let pool = blocks;
+      if (sectionQ) {
+        const sq = _boNormQuote(sectionQ).trim().toLowerCase();
+        let startIdx = -1;
+        for (let i = 0; i < blocks.length; i++) {
+          const txt = _boNormQuote(blocks[i].innerText || blocks[i].textContent || "").trim().toLowerCase();
+          if (txt.includes(sq)) {
+            startIdx = i;
+            if (isHeadingElement(blocks[i])) break;
+          }
+        }
+        if (startIdx >= 0) {
+          let endIdx = blocks.length;
+          for (let j = startIdx + 1; j < blocks.length; j++) {
+            if (isHeadingElement(blocks[j])) { endIdx = j; break; }
+          }
+          pool = blocks.slice(op.include_heading ? startIdx : startIdx + 1, endIdx);
+        }
+      }
+      if (op.equals) {
+        const eq = _boNormQuote(op.equals).trim().toLowerCase();
+        pool = pool.filter(b => _boNormQuote(b.innerText || b.textContent || "").trim().toLowerCase() === eq);
+      }
+      if (op.contains) {
+        const cq = _boNormQuote(op.contains).trim().toLowerCase();
+        pool = pool.filter(b => _boNormQuote(b.innerText || b.textContent || "").toLowerCase().includes(cq));
+      }
+      if (Array.isArray(op.contains_any) && op.contains_any.length) {
+        const needles = op.contains_any.map(x => _boNormQuote(x).trim().toLowerCase()).filter(Boolean);
+        if (needles.length) {
+          pool = pool.filter(b => {
+            const bt = _boNormQuote(b.innerText || b.textContent || "").toLowerCase();
+            return needles.some(n => bt.includes(n));
+          });
+        }
+      }
+      return pool;
+    }
+
+    function _boGetTextNodes(blockEl, includeHyperlinks) {
+      const nodes = [];
+      const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+          if (!includeHyperlinks && node.parentElement && node.parentElement.closest("a")) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      let n;
+      while ((n = walker.nextNode())) nodes.push(n);
+      return nodes;
+    }
+
+    function applyOptimisticOps(data) {
+      if (isGdocMode || !data || !Array.isArray(data.ops) || !data.ops.length) return;
+      const container = document.getElementById("document-container");
+      if (!container || !container.querySelector("section.docx")) return;
+
+      isApplyingOptimistic = true;
+      pendingOptimisticOpId = data.opId || ("opt_" + Date.now());
+      let patchedAny = false;
+
+      try {
+        const badge = document.getElementById("save-status");
+        if (badge) {
+          badge.className = "save-status-badge saving";
+          badge.innerText = "● Sincronizzazione...";
+        }
+
+        const selection = data.selection || null;
+        for (const op of data.ops) {
+          const opType = String(op.op || op.type || "").trim().toLowerCase();
+          const occ = op.occurrence || "all";
+          const caseSens = op.case_sensitive !== false;
+          const includeHl = Boolean(op.include_hyperlinks);
+          const hasExplicit = _boHasExplicitScope(op);
+          const selLines = _boSelectionLines(selection);
+
+          if (op.use_selection && !hasExplicit && !selLines.length) continue;
+          if (["format_text", "replace_paragraph", "delete_paragraph"].includes(opType) && !op.all_document && !op.use_selection && !hasExplicit) continue;
+
+          if (opType === "format_text") {
+            const targetPairs = (op.use_selection && !hasExplicit)
+              ? _boResolveSelectionTargets(op, selection)
+              : _boResolveTargetBlocks(op, selection).map(b => ({ block: b, findStr: op.find || "" }));
+            for (const { block, findStr } of targetPairs) {
+              const tNodes = _boGetTextNodes(block, includeHl);
+              if (!findStr) {
+                if (tNodes.length) {
+                  _boApplyInlineStyles(block, op);
+                  patchedAny = true;
+                }
+                continue;
+              }
+              const full = tNodes.map(n => n.nodeValue).join("");
+              const spans = _boFilterSpans(_boFindSpans(full, findStr, caseSens), occ);
+              for (let si = spans.length - 1; si >= 0; si--) {
+                const [sOff, eOff] = spans[si];
+                let cursor = 0;
+                const offsets = [];
+                for (const tn of tNodes) {
+                  offsets.push([tn, cursor, cursor + tn.nodeValue.length]);
+                  cursor += tn.nodeValue.length;
+                }
+                for (let oi = offsets.length - 1; oi >= 0; oi--) {
+                  const [tn, ns, ne] = offsets[oi];
+                  if (ne <= sOff || ns >= eOff || !tn.parentNode) continue;
+                  const localS = Math.max(sOff, ns) - ns;
+                  const localE = Math.min(eOff, ne) - ns;
+                  let mid = tn;
+                  if (localE < mid.nodeValue.length) mid.splitText(localE);
+                  if (localS > 0) mid = mid.splitText(localS);
+                  const span = document.createElement("span");
+                  span.setAttribute("data-bo-optimistic", pendingOptimisticOpId);
+                  _boApplyInlineStyles(span, op);
+                  mid.parentNode.replaceChild(span, mid);
+                  span.appendChild(mid);
+                  patchedAny = true;
+                }
+              }
+            }
+          } else if (opType === "replace_text") {
+            const findStr = op.find || (op.use_selection && selection && selection.text) || "";
+            const repStr = op.replace !== undefined ? String(op.replace) : String(op.text || "");
+            if (!findStr) continue;
+            const targets = _boResolveTargetBlocks(op, selection);
+            for (const block of targets) {
+              const tNodes = _boGetTextNodes(block, includeHl);
+              const full = tNodes.map(n => n.nodeValue).join("");
+              const spans = _boFilterSpans(_boFindSpans(full, findStr, caseSens), occ);
+              for (let si = spans.length - 1; si >= 0; si--) {
+                const [sOff, eOff] = spans[si];
+                let cursor = 0;
+                let replaced = false;
+                for (const tn of tNodes) {
+                  const ns = cursor;
+                  const ne = cursor + tn.nodeValue.length;
+                  cursor = ne;
+                  if (ne <= sOff || ns >= eOff) continue;
+                  const localS = Math.max(sOff, ns) - ns;
+                  const localE = Math.min(eOff, ne) - ns;
+                  tn.nodeValue = tn.nodeValue.slice(0, localS) + (replaced ? "" : repStr) + tn.nodeValue.slice(localE);
+                  replaced = true;
+                  patchedAny = true;
+                }
+              }
+            }
+          } else if (opType === "replace_paragraph" && op.text !== undefined) {
+            const targets = _boResolveTargetBlocks(op, selection);
+            if (targets.length) {
+              const chosen = occ === "last" ? [targets[targets.length - 1]] : (occ === "all" ? targets : [targets[0]]);
+              for (const b of chosen) {
+                b.textContent = String(op.text);
+                _boApplyInlineStyles(b, op);
+                patchedAny = true;
+              }
+            }
+          } else if (opType === "insert_paragraph" && op.text !== undefined) {
+            const targets = _boResolveTargetBlocks(op, selection);
+            if (targets.length) {
+              const pos = String(op.position || "after").toLowerCase();
+              const anchor = pos === "before" ? targets[0] : targets[targets.length - 1];
+              const clone = anchor.cloneNode(false);
+              clone.textContent = String(op.text);
+              clone.setAttribute("data-bo-optimistic", pendingOptimisticOpId);
+              _boApplyInlineStyles(clone, op);
+              anchor.parentNode.insertBefore(clone, pos === "before" ? anchor : anchor.nextSibling);
+              patchedAny = true;
+            }
+          } else if (opType === "delete_paragraph") {
+            const targets = _boResolveTargetBlocks(op, selection);
+            const chosen = occ === "first" ? targets.slice(0, 1) : (occ === "last" ? targets.slice(-1) : targets);
+            for (const b of chosen) {
+              b.style.display = "none";
+              b.setAttribute("data-bo-optimistic-hidden", pendingOptimisticOpId);
+              patchedAny = true;
+            }
+          } else if (opType === "edit_table_cell") {
+            const tables = Array.from(container.querySelectorAll("section.docx table"));
+            if (op.table_index !== undefined && op.row !== undefined && op.col !== undefined) {
+              const tbl = tables[Number(op.table_index)];
+              if (tbl) {
+                const realRows = Array.from(tbl.rows).filter(r => !r.classList.contains("bo-page-spacer-row"));
+                const row = realRows[Number(op.row)];
+                const cell = row && row.cells[Number(op.col)];
+                if (cell) {
+                  if (op.text !== undefined) cell.textContent = String(op.text);
+                  _boApplyInlineStyles(cell, op);
+                  patchedAny = true;
+                }
+              }
+            }
+          }
+        }
+        if (patchedAny) {
+          updateWordCount();
+        }
+      } catch (e) {
+        console.warn("[OPTIMISTIC] Patch DOM saltato (fail-open):", e);
+      } finally {
+        isApplyingOptimistic = false;
+      }
+    }
+
+    function handleOptimisticRollback(data) {
+      if (!data || (pendingOptimisticOpId && data.opId && data.opId !== pendingOptimisticOpId)) {
+        return;
+      }
+      pendingOptimisticOpId = null;
+      if (currentDocxFilename) {
+        fetchAndRenderDocx(currentDocxFilename, { preferDraft: true, silentReconcile: true });
+      }
+      showToast(
+        data && data.error ? `Modifica non applicata: ${data.error}` : "Modifica non applicata",
+        "⚠️",
+        3500
+      );
     }
 
     // =========================================================================
@@ -5319,6 +5771,7 @@
         window.AntigravitySidecarNav.setEditorState(state, {
           isDirty,
           hasDraft: hasActiveDraft,
+          draftPendingSync: Boolean(draftPendingSync),
           immediate: Boolean(opts.immediate)
         });
       }
@@ -5531,18 +5984,32 @@
       }
 
       const trimmedQuote = quote.trim();
-      if (pinnedRange && pinnedRange.startContainer && pinnedRange.startContainer.isConnected && document.hasFocus()) {
-        try {
-          const selNow = window.getSelection();
-          if (selNow) {
-            selNow.removeAllRanges();
-            selNow.addRange(pinnedRange.cloneRange());
-          }
-          lastSavedRange = pinnedRange.cloneRange();
-        } catch (_) {}
-      }
-
       const fileLabel = isGdocMode ? (currentGdocTitle || currentGdocId) : currentDocxFilename;
+
+      recentChatQuoteInjection = {
+        raw: trimmedQuote,
+        formatted: "",
+        at: Date.now(),
+        file: fileLabel
+      };
+      setPinnedChatRef({
+        range: pinnedRange ? pinnedRange.cloneRange() : null,
+        text: trimmedQuote,
+        file: fileLabel,
+        heading: (meta && meta.heading) || "",
+        mode: "injecting"
+      });
+
+      try {
+        const selClear = window.getSelection();
+        if (selClear) selClear.removeAllRanges();
+      } catch (_) {}
+      try {
+        if (document.activeElement && typeof document.activeElement.blur === "function") {
+          document.activeElement.blur();
+        }
+      } catch (_) {}
+
       let res = null;
       if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.injectTextToChat === "function") {
         res = await window.AntigravitySidecarNav.injectTextToChat({
@@ -5553,16 +6020,12 @@
         });
       }
 
-      if (pinnedRange && pinnedRange.startContainer && pinnedRange.startContainer.isConnected && document.hasFocus()) {
-        try {
-          const selAfter = window.getSelection();
-          if (selAfter) {
-            selAfter.removeAllRanges();
-            selAfter.addRange(pinnedRange.cloneRange());
-          }
-          lastSavedRange = pinnedRange.cloneRange();
-        } catch (_) {}
-      }
+      recentChatQuoteInjection = {
+        raw: trimmedQuote,
+        formatted: (res && res.formatted) || "",
+        at: Date.now(),
+        file: fileLabel
+      };
 
       setPinnedChatRef({
         range: pinnedRange ? pinnedRange.cloneRange() : null,
@@ -5577,6 +6040,32 @@
         renderPinnedSelectionOverlay();
       }
     }
+
+    document.addEventListener("paste", (e) => {
+      if (!recentChatQuoteInjection) return;
+      const ageMs = Date.now() - (recentChatQuoteInjection.at || 0);
+      if (ageMs > 3000) {
+        recentChatQuoteInjection = null;
+        return;
+      }
+      const targetEl = e.target && (e.target.nodeType === Node.TEXT_NODE ? e.target.parentElement : e.target);
+      if (!targetEl || !targetEl.closest || !targetEl.closest("#document-container")) return;
+      const pasted = ((e.clipboardData && e.clipboardData.getData("text/plain")) || "").replace(/\r\n/g, "\n").trim();
+      if (!pasted) return;
+      const expectedFormatted = String(recentChatQuoteInjection.formatted || "").replace(/\r\n/g, "\n").trim();
+      const expectedRaw = String(recentChatQuoteInjection.raw || "").replace(/\r\n/g, "\n").trim();
+      const rawHead = expectedRaw.split("\n")[0].trim().slice(0, 60);
+      const looksLikeQuoteEcho =
+        (expectedFormatted && pasted === expectedFormatted) ||
+        (pasted.startsWith('In "') && rawHead && pasted.includes(rawHead)) ||
+        (expectedRaw && (pasted === `«${expectedRaw}»` || pasted === `> ${expectedRaw}`));
+      if (looksLikeQuoteEcho) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        recentChatQuoteInjection = null;
+        showToast("Passaggio copiato — clicca la chat e premi Ctrl+V", "ℹ️");
+      }
+    }, true);
 
     // WORD-STYLE RIGHT-CLICK CONTEXT MENU
     function hideDocContextMenu() {
@@ -5637,11 +6126,8 @@
 
       e.preventDefault();
       hideSelectionPill();
-      const morePop = document.getElementById("more-tools-popover");
-      const moreBtn = document.getElementById("more-tools-btn");
-      if (morePop && morePop.classList.contains("open")) {
-        morePop.classList.remove("open");
-        if (moreBtn) moreBtn.classList.remove("active");
+      if (window.__wordAdaptiveToolbar) {
+        window.__wordAdaptiveToolbar.close();
       }
 
       const clickedImg = e.target.closest("section.docx img");
@@ -5691,8 +6177,8 @@
 
       document.getElementById("ctx-cut")?.classList.toggle("disabled", !hasSelection);
       document.getElementById("ctx-copy")?.classList.toggle("disabled", !hasSelection);
-      document.getElementById("ctx-undo")?.classList.toggle("disabled", undoStack.length === 0);
-      document.getElementById("ctx-redo")?.classList.toggle("disabled", redoStack.length === 0);
+      document.getElementById("ctx-undo")?.classList.toggle("disabled", serverHistoryInFlight || !canUndoNow());
+      document.getElementById("ctx-redo")?.classList.toggle("disabled", serverHistoryInFlight || !canRedoNow());
 
       const fmtMap = [
         ["ctx-fmt-bold", "bold"],
@@ -6338,7 +6824,8 @@
           const filename = currentDocxFilename || window.INITIAL_DOCX_FILENAME;
           renderDocxFromBase64(window.INITIAL_DOCX_BASE64, filename, {
             initialFromDraft: Boolean(window.INITIAL_DOCX_FROM_DRAFT),
-            draftRevision: Number(window.INITIAL_DOCX_DRAFT_REVISION || 0)
+            draftRevision: Number(window.INITIAL_DOCX_DRAFT_REVISION || 0),
+            historyMeta: window.INITIAL_DOCX_DRAFT_HISTORY || null
           });
         } else {
           console.log("[WORD APP] Fetch fallback per file:", currentDocxFilename);

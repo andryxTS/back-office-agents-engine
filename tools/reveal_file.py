@@ -61,6 +61,7 @@ def copy_to_downloads(abs_path: str) -> dict:
         "downloads_dir": downloads_dir,
         "dest_path": dest_path,
         "dest_name": os.path.basename(dest_path),
+        "size": os.path.getsize(dest_path),
     }
 
 

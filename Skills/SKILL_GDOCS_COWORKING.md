@@ -52,8 +52,8 @@ Nell'IDE l'utente beneficia della massima integrazione visiva nello spazio di la
 
 ---
 
-### Scenario B: In Antigravity 2.0 (Webview A4 Cloud Suite HTTP `:3016` + Live Sync SSE)
-In Antigravity 2.0 (dove non si applicano gli script di docking geometrico AHK dell'IDE), l'utente dispone della visualizzazione Google Docs integrata direttamente nella **Unified Back-Office Suite (`http://127.0.0.1:3016`)**, che permette di aprire, visualizzare e modificare i veri documenti Google Docs direttamente nel pannello laterale (Auxiliary Pane) o nel browser in formato **Foglio A4 WYSIWYG** con sincronizzazione bidirezionale reale sul Cloud senza richiedere un demone separato:
+### Scenario B: In Antigravity 2.0 (Webview A4 Cloud Suite `sidecar://` / HTTP `:3016` + Live Sync SSE)
+In Antigravity 2.0 (dove non si applicano gli script di docking geometrico AHK dell'IDE), l'utente dispone della visualizzazione Google Docs integrata direttamente nella **Unified Back-Office Suite (`sidecar://backoffice-suite/docx_preview/` / `:3016`)**, che permette di aprire, visualizzare e modificare i veri documenti Google Docs direttamente nella Finestra di anteprima in Antigravity (Auxiliary Pane) o nel browser in formato **Foglio A4 WYSIWYG** con sincronizzazione bidirezionale reale sul Cloud senza richiedere un demone separato:
 
 1. **Architettura Google Docs integrata in `:3016`**:
    - **Demone Unificato HTTP + SSE (`docx_preview_sidecar/server.mjs`)**: Server Node.js attivo in background a zero finestre (`MainWindowHandle == 0`) sulla porta **`3016`**, gestito tramite Windows Task Scheduler (`AntigravityWordServer` / `launch_hidden.pyw`).
@@ -72,9 +72,11 @@ In Antigravity 2.0 (dove non si applicano gli script di docking geometrico AHK d
      ```powershell
      schtasks /run /tn "AntigravityWordServer"
      ```
-   - Fornire SEMPRE all'utente il link HTTP standard cliccabile al 100% in formato Markdown singolo ed elegante (il browser interno / Auxiliary Pane funziona alla perfezione, bando a schemi `sidecar://` e divieto assoluto di link di fallback grezzi o URL duplicati in chiaro):
-     * 👉 **[Apri e Modifica su Google Docs Cloud A4](http://127.0.0.1:3016/?gdoc=<DOC_ID>)**
-     *(sostituendo `<DOC_ID>` con l'ID estratto dall'URL `docs.google.com/document/d/<DOC_ID>/edit`)*
+   - **Protocollo Link (`sidecar://` vs `:3016`)**:
+     * **Singolo documento / documento principale** *(default — auto-apre automaticamente nella Finestra di anteprima in Antigravity senza clic utente e senza `POST /api/navigate`)*:
+       👉 **[Apri e Modifica su Google Docs Cloud A4](sidecar://backoffice-suite/docx_preview/?gdoc=<DOC_ID>)**
+       *(sostituendo `<DOC_ID>` con l'ID estratto dall'URL `docs.google.com/document/d/<DOC_ID>/edit`)*
+     * **Liste multi-file (2+ documenti nella stessa risposta), link secondari o esterni**: usare `http://127.0.0.1:3016/?gdoc=<DOC_ID>` per tutti i documenti secondari (o per l'intera lista), evitando sovrascritture ripetute del pannello laterale. Divieto assoluto di link `file:///` e di URL grezzi o duplicati in chiaro.
 
 3. **Coworking a 4 Mani & Live Hot-Reload Bidirezionale (SSE)**:
    - **Modifiche Utente ➔ Cloud**: L'utente modifica il testo o le tabelle nel foglio A4 (`:3016`) e preme **`Ctrl+S`**. Il documento viene sincronizzato istantaneamente sul vero Google Doc nel Cloud; l'agente può leggerlo subito con `gdocs readonly read <docId>` o `/api/gdoc/pull`.

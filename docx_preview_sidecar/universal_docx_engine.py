@@ -209,6 +209,9 @@ def extract_inline_runs(element, inherited_fmt: Optional[Dict[str, Any]] = None)
                 if rgb:
                     cur_fmt['color'] = rgb
 
+            if tag_name == 'a' and child.get('href'):
+                cur_fmt['href'] = str(child.get('href')).strip()
+
             # Explicit editor data-bo-* flags override CSS/tag inference on dirty blocks
             _apply_bo_data_attrs(child, cur_fmt)
 
@@ -413,6 +416,18 @@ def _ooxml_run_fmt(rPr) -> Dict[str, Any]:
 _FMT_KEYS = ('bold', 'italic', 'underline', 'strike', 'color', 'font_size', 'font_family')
 
 
+def _iter_paragraph_text_runs(p_el):
+    """Itera i run <w:r> di testo in ordine di documento, inclusi quelli dentro <w:hyperlink>."""
+    for child in p_el:
+        if child.tag == qn('w:r'):
+            if not _has_non_text_run_content(child):
+                yield child
+        elif child.tag == qn('w:hyperlink'):
+            for sub in child:
+                if sub.tag == qn('w:r') and not _has_non_text_run_content(sub):
+                    yield sub
+
+
 def _paragraph_formatting_changed(p_el, html_runs: List[Tuple[str, Dict[str, Any]]]) -> bool:
     """Rileva se html_runs introduce modifiche di sola formattazione rispetto a p_el."""
     explicit_keys = set()
@@ -440,11 +455,7 @@ def _paragraph_formatting_changed(p_el, html_runs: List[Tuple[str, Dict[str, Any
         return False
 
     o_sig: List[Tuple[str, Tuple[Tuple[str, Any], ...]]] = []
-    for child in p_el:
-        if child.tag != qn('w:r'):
-            continue
-        if _has_non_text_run_content(child):
-            continue
+    for child in _iter_paragraph_text_runs(p_el):
         txt = ''.join((t.text or '') for t in child.iter(qn('w:t')))
         nt = _norm_ws(txt)
         if not nt:
@@ -599,10 +610,13 @@ def _build_w_run(text: str, base_rpr=None, fmt: Optional[Dict[str, Any]] = None)
     return r_el
 
 
-def _patch_paragraph_inplace(p_el, html_runs: List[Tuple[str, Dict[str, Any]]], prefix: str = '') -> None:
-    """Sostituisce solo i run di testo del paragrafo preservando <w:pPr>, <w:rPr> originale e drawing/hyperlink."""
+def _patch_paragraph_inplace(p_el, html_runs: List[Tuple[str, Dict[str, Any]]], prefix: str = '', rels=None) -> None:
+    """Sostituisce i run di testo e gli hyperlink preservando <w:pPr>, <w:rPr>, drawing e r:id."""
     base_rpr = None
-    removable_runs = []
+    removable_nodes = []
+    saved_hyperlinks = []
+    r_id_attr = qn('r:id')
+
     for child in list(p_el):
         if child.tag == qn('w:r'):
             if _has_non_text_run_content(child):
@@ -611,17 +625,71 @@ def _patch_paragraph_inplace(p_el, html_runs: List[Tuple[str, Dict[str, Any]]], 
                 found_rpr = child.find(qn('w:rPr'))
                 if found_rpr is not None:
                     base_rpr = copy.deepcopy(found_rpr)
-            removable_runs.append(child)
+            removable_nodes.append(child)
+        elif child.tag == qn('w:hyperlink'):
+            has_non_text = any(
+                _has_non_text_run_content(sub)
+                for sub in child
+                if sub.tag == qn('w:r')
+            )
+            if has_non_text:
+                continue
+            r_id = child.attrib.get(r_id_attr)
+            target = None
+            if rels is not None and r_id and r_id in rels:
+                try:
+                    target = str(rels[r_id]._target)
+                except Exception:
+                    target = None
+            hl_rpr = None
+            for sub in child:
+                if sub.tag == qn('w:r'):
+                    found_rpr = sub.find(qn('w:rPr'))
+                    if found_rpr is not None:
+                        hl_rpr = copy.deepcopy(found_rpr)
+                        break
+            saved_hyperlinks.append({
+                'attrib': dict(child.attrib),
+                'text': _norm_ws(''.join((t.text or '') for t in child.iter(qn('w:t')))),
+                'target': target,
+                'rpr': hl_rpr,
+                'used': False,
+            })
+            removable_nodes.append(child)
 
-    for r_el in removable_runs:
-        p_el.remove(r_el)
+    for node in removable_nodes:
+        p_el.remove(node)
 
     runs_to_write = list(html_runs)
     if prefix:
         runs_to_write.insert(0, (prefix, {}))
     for txt, fmt in _merge_adjacent_runs(runs_to_write):
-        if txt:
-            p_el.append(_build_w_run(txt, base_rpr=base_rpr, fmt=fmt))
+        if not txt:
+            continue
+        href = fmt.get('href')
+        clean_fmt = {k: v for k, v in fmt.items() if k != 'href'} if 'href' in fmt else fmt
+        if href:
+            matched_hl = None
+            for hl in saved_hyperlinks:
+                if not hl['used'] and hl['target'] is not None and hl['target'] == href:
+                    matched_hl = hl
+                    break
+            if matched_hl is None:
+                norm_txt = _norm_ws(txt)
+                for hl in saved_hyperlinks:
+                    if not hl['used'] and hl['text'] == norm_txt:
+                        matched_hl = hl
+                        break
+            if matched_hl is not None:
+                matched_hl['used'] = True
+                hl_el = OxmlElement('w:hyperlink')
+                for k, v in matched_hl['attrib'].items():
+                    hl_el.set(k, v)
+                hl_base_rpr = matched_hl['rpr'] if matched_hl['rpr'] is not None else base_rpr
+                hl_el.append(_build_w_run(txt, base_rpr=hl_base_rpr, fmt=clean_fmt))
+                p_el.append(hl_el)
+                continue
+        p_el.append(_build_w_run(txt, base_rpr=base_rpr, fmt=clean_fmt))
 
 
 def _is_vmerge_continuation(tc_el) -> bool:
@@ -635,7 +703,7 @@ def _is_vmerge_continuation(tc_el) -> bool:
     return val is None or val == 'continue'
 
 
-def _patch_table_inplace(tbl_el, html_rows: List[List[Dict[str, Any]]]) -> None:
+def _patch_table_inplace(tbl_el, html_rows: List[List[Dict[str, Any]]], rels=None) -> None:
     """Aggiorna chirurgicamente solo le celle modificate preservando bordi, griglia, shading e merge."""
     tr_els = [c for c in tbl_el if c.tag == qn('w:tr')]
     if not tr_els:
@@ -668,14 +736,15 @@ def _patch_table_inplace(tbl_el, html_rows: List[List[Dict[str, Any]]]) -> None:
                         base_rpr = copy.deepcopy(r.find(qn('w:rPr')))
                         break
             for p_i in range(min(len(p_els), len(h_paras))):
-                _patch_paragraph_inplace(p_els[p_i], h_paras[p_i]['runs'])
+                _patch_paragraph_inplace(p_els[p_i], h_paras[p_i]['runs'], rels=rels)
             if len(h_paras) > len(p_els):
                 for hp in h_paras[len(p_els):]:
                     new_p = OxmlElement('w:p')
                     if base_ppr is not None:
                         new_p.append(copy.deepcopy(base_ppr))
                     for txt, fmt in _merge_adjacent_runs(hp['runs']):
-                        new_p.append(_build_w_run(txt, base_rpr=base_rpr, fmt=fmt))
+                        clean_fmt = {k: v for k, v in fmt.items() if k != 'href'} if 'href' in fmt else fmt
+                        new_p.append(_build_w_run(txt, base_rpr=base_rpr, fmt=clean_fmt))
                     tc_el.append(new_p)
             elif len(p_els) > len(h_paras):
                 for extra_p in p_els[len(h_paras):]:
@@ -691,7 +760,7 @@ def _patch_table_inplace(tbl_el, html_rows: List[List[Dict[str, Any]]]) -> None:
                 p_els = [p for p in tc_el if p.tag == qn('w:p')]
                 runs = h_cells[c_idx]['paras'][0]['runs'] if c_idx < len(h_cells) and h_cells[c_idx]['paras'] else []
                 if p_els:
-                    _patch_paragraph_inplace(p_els[0], runs)
+                    _patch_paragraph_inplace(p_els[0], runs, rels=rels)
                     for extra_p in p_els[1:]:
                         tc_el.remove(extra_p)
             tbl_el.append(new_tr)
@@ -804,6 +873,7 @@ def _block_sig(kind: str, text: str) -> str:
 
 def _patch_document_inplace(doc: Document, html_blocks: List[Dict[str, Any]]) -> None:
     body_el = doc.element.body
+    rels = getattr(doc.part, 'rels', None)
     orig_blocks = _collect_body_blocks(body_el)
 
     orig_sigs = [_block_sig(k, txt) for k, _, txt in orig_blocks]
@@ -826,11 +896,11 @@ def _patch_document_inplace(doc: Document, html_blocks: List[Dict[str, Any]]) ->
                 if o_kind == 'p' and h_kind == 'p':
                     runs = h_blk.get('runs') or []
                     if h_blk.get('dirty') or _paragraph_formatting_changed(o_el, runs):
-                        _patch_paragraph_inplace(o_el, runs, prefix=h_blk.get('prefix') or '')
+                        _patch_paragraph_inplace(o_el, runs, prefix=h_blk.get('prefix') or '', rels=rels)
                 elif o_kind == 'tbl' and h_kind == 'tbl':
                     rows = h_blk.get('rows') or []
                     if h_blk.get('dirty') or _table_has_formatting_changes(o_el, rows):
-                        _patch_table_inplace(o_el, rows)
+                        _patch_table_inplace(o_el, rows, rels=rels)
             continue
 
         anchor_el = orig_blocks[i2][1] if i2 < len(orig_blocks) else None
@@ -856,9 +926,9 @@ def _patch_document_inplace(doc: Document, html_blocks: List[Dict[str, Any]]) ->
                 h_blk = html_slice[k]
                 h_kind = 'p' if h_blk['kind'] == 'hr' else h_blk['kind']
                 if o_kind == 'p' and h_kind == 'p':
-                    _patch_paragraph_inplace(o_el, h_blk.get('runs') or [], prefix=h_blk.get('prefix') or '')
+                    _patch_paragraph_inplace(o_el, h_blk.get('runs') or [], prefix=h_blk.get('prefix') or '', rels=rels)
                 elif o_kind == 'tbl' and h_kind == 'tbl':
-                    _patch_table_inplace(o_el, h_blk.get('rows') or [])
+                    _patch_table_inplace(o_el, h_blk.get('rows') or [], rels=rels)
                 else:
                     _insert_before_anchor(body_el, o_el, make_new_el(h_blk))
                     if o_el.getparent() is body_el and o_el.tag != qn('w:sectPr'):
@@ -995,13 +1065,26 @@ def _merge_table_3way(b_tbl, o_tbl, t_tbl) -> Tuple[int, int]:
     return ours_preserved, conflicts
 
 
-def _map_base_index(base_idx: int, ops: List[Tuple[str, int, int, int, int]], other_len: int) -> int:
+def _map_base_boundary(
+    base_idx: int,
+    ops: List[Tuple[str, int, int, int, int]],
+    other_len: int,
+    include_insert_at_boundary: bool,
+) -> int:
     delta = 0
     for _, b1, b2, x1, x2 in ops:
-        if b2 <= base_idx:
-            delta += (x2 - x1) - (b2 - b1)
-        else:
-            break
+        if b1 == b2:  # pure insert at gap b1
+            if b1 < base_idx or (include_insert_at_boundary and b1 == base_idx):
+                delta += (x2 - x1)
+            elif b1 > base_idx:
+                break
+        else:  # delete or replace on [b1, b2)
+            if b2 <= base_idx:
+                delta += (x2 - x1) - (b2 - b1)
+            elif b1 < base_idx < b2:
+                return max(0, min(other_len, x2 if include_insert_at_boundary else x1))
+            else:
+                break
     return max(0, min(other_len, base_idx + delta))
 
 
@@ -1011,14 +1094,13 @@ def _slice_for_base_range(
     ops: List[Tuple[str, int, int, int, int]],
     other_blocks: List[Tuple[str, Any, str]],
 ) -> List[Any]:
-    """Estrae gli elementi di `other` corrispondenti all'intervallo base [b_start, b_end)."""
-    x_start = _map_base_index(b_start, ops, len(other_blocks))
-    x_end = _map_base_index(b_end, ops, len(other_blocks))
-    # Assicura che gli insert sul confine [b_start, b_end) siano inclusi quando la regione coincide
-    for tag, b1, b2, x1, x2 in ops:
-        if b1 >= b_start and b2 <= b_end:
-            x_start = min(x_start, x1)
-            x_end = max(x_end, x2)
+    """Estrae gli elementi di `other` corrispondenti all'intervallo base [b_start, b_end) o al gap puro (k, k)."""
+    if b_start == b_end:
+        x_start = _map_base_boundary(b_start, ops, len(other_blocks), include_insert_at_boundary=False)
+        x_end = _map_base_boundary(b_end, ops, len(other_blocks), include_insert_at_boundary=True)
+    else:
+        x_start = _map_base_boundary(b_start, ops, len(other_blocks), include_insert_at_boundary=True)
+        x_end = _map_base_boundary(b_end, ops, len(other_blocks), include_insert_at_boundary=False)
     return [other_blocks[k][1] for k in range(max(0, x_start), min(len(other_blocks), x_end))]
 
 
@@ -1059,7 +1141,7 @@ def merge_docx_3way(base_path: str, ours_path: str, theirs_path: str, output_pat
             regions.append((b1, b2, side == 'o', side == 't'))
             continue
         prev_b1, prev_b2, prev_o, prev_t = regions[-1]
-        overlaps = (b1 < prev_b2) or (b1 == b2 and prev_b1 == prev_b2 and b1 == prev_b1) or (b1 == prev_b1 and prev_b1 == prev_b2)
+        overlaps = (b1 < prev_b2) or (b1 == b2 and prev_b1 == prev_b2 and b1 == prev_b1)
         if overlaps:
             regions[-1] = (prev_b1, max(prev_b2, b2), prev_o or (side == 'o'), prev_t or (side == 't'))
         else:

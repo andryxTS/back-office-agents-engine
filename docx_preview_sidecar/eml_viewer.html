@@ -1232,7 +1232,12 @@
 
     function downloadCurrentEml() {
       if (!currentEmlFilename) return;
-      window.location.href = getApiUrl(`/api/download?file=${encodeURIComponent(currentEmlFilename)}`);
+      const fallbackUrl = getApiUrl(`/api/download?file=${encodeURIComponent(currentEmlFilename)}`);
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.downloadFile === 'function') {
+        window.AntigravitySidecarNav.downloadFile(currentEmlFilename, { fallbackUrl });
+        return;
+      }
+      window.location.href = fallbackUrl;
     }
 
     // CARICAMENTO VIA API

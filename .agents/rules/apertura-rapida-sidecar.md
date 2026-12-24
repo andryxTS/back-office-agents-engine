@@ -39,7 +39,7 @@ trigger: always_on
 
 ## 2. Launcher Documenti (`sidecar://` & `:3016` — Solo su Richiesta Esplicita)
 - **MAI** inserire il link al Launcher Documenti (`http://127.0.0.1:3016/` o `sidecar://backoffice-suite/docx_preview/`) in automatico in coda al primo messaggio di sessione o in risposte che non riguardano l'apertura/gestione di documenti locali: un link estraneo confonde l'utente non tecnico.
-- Mostra il link al Launcher (`👉 **[Apri Launcher Documenti](sidecar://backoffice-suite/docx_preview/)**`) **solo** quando l'utente chiede esplicitamente di aprire il launcher/scrivania documenti (es. `/apri` senza file, *"apri i documenti"*, *"mostrami la scrivania documenti"*).
+- Mostra il link al Launcher (`👉 **[Apri Launcher Documenti](sidecar://backoffice-suite/docx_preview/?view=launcher)**`) **solo** quando l'utente chiede esplicitamente di aprire il launcher/scrivania documenti (es. `/apri` senza file, *"apri i documenti"*, *"mostrami la scrivania documenti"*).
 
 ## 3. Card Inline Minimali (`bo_file_card`) & Zero Doppio Passaggio
 - **Documenti e guide `.html` da aprire in anteprima nel side pane (1 clic / auto-open a 0 clic)**: usa direttamente il link `sidecar://backoffice-suite/docx_preview/?file=<path>` (apre automaticamente il side pane su quel file senza passaggi intermedi; usa `http://127.0.0.1:3016/...` per liste multi-file o se non vuoi l'auto-apertura del pannello). **MAI** usare link `/api/reveal` per aprire documenti in anteprima (evita il doppio passaggio link → side pane → clic).

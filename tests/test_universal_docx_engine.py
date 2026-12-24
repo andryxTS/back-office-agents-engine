@@ -280,6 +280,180 @@ class TestUniversalDocxEngine(unittest.TestCase):
         self.assertEqual(m.paragraphs[0].text, "P1 agente")
         self.assertEqual(m.paragraphs[1].text, "P2 uguale")
 
+    def test_09_merge_3way_insert_at_end_no_duplication(self):
+        base = self.tmp_dir / "b9.docx"
+        ours = self.tmp_dir / "o9.docx"
+        theirs = self.tmp_dir / "t9.docx"
+        out = self.tmp_dir / "m9.docx"
+
+        d = Document()
+        d.add_paragraph("P0 originale")
+        d.add_paragraph("P1 invariato")
+        d.add_paragraph("P2 finale base")
+        d.save(str(base))
+
+        # Ours: modifica P0 (disgiunta rispetto all'inserimento finale)
+        d_o = Document(str(base))
+        d_o.paragraphs[0].text = "P0 utente"
+        d_o.save(str(ours))
+
+        # Theirs: aggiunge 5. Conclusioni + corpo in fondo
+        d_t = Document(str(base))
+        d_t.add_paragraph("5. Conclusioni")
+        d_t.add_paragraph("Corpo delle conclusioni di test.")
+        d_t.save(str(theirs))
+
+        res = ude.merge_docx_3way(str(base), str(ours), str(theirs), str(out))
+        self.assertTrue(res["success"])
+        self.assertEqual(res["conflicts"], 0)
+
+        m = Document(str(out))
+        texts = [p.text for p in m.paragraphs]
+        self.assertEqual(texts, [
+            "P0 utente",
+            "P1 invariato",
+            "P2 finale base",
+            "5. Conclusioni",
+            "Corpo delle conclusioni di test.",
+        ])
+        self.assertEqual(texts.count("5. Conclusioni"), 1)
+        self.assertEqual(texts.count("Corpo delle conclusioni di test."), 1)
+
+    def test_10_merge_3way_insert_at_start_and_middle_no_duplication(self):
+        base = self.tmp_dir / "b10.docx"
+        ours = self.tmp_dir / "o10.docx"
+        theirs = self.tmp_dir / "t10.docx"
+        out = self.tmp_dir / "m10.docx"
+
+        d = Document()
+        d.add_paragraph("A")
+        d.add_paragraph("B")
+        d.add_paragraph("C")
+        d.save(str(base))
+
+        # Ours: modifica B (adiacente all'insert di theirs tra A e B)
+        d_o = Document(str(base))
+        d_o.paragraphs[1].text = "B utente"
+        d_o.save(str(ours))
+
+        # Theirs: inserisce HEAD prima di A e MID tra A e B
+        d_t = Document()
+        d_t.add_paragraph("HEAD agente")
+        d_t.add_paragraph("A")
+        d_t.add_paragraph("MID agente")
+        d_t.add_paragraph("B")
+        d_t.add_paragraph("C")
+        d_t.save(str(theirs))
+
+        res = ude.merge_docx_3way(str(base), str(ours), str(theirs), str(out))
+        self.assertTrue(res["success"])
+        self.assertEqual(res["conflicts"], 0)
+
+        m = Document(str(out))
+        texts = [p.text for p in m.paragraphs]
+        self.assertEqual(texts, [
+            "HEAD agente",
+            "A",
+            "MID agente",
+            "B utente",
+            "C",
+        ])
+
+    def test_11_merge_3way_both_sides_insert_same_gap(self):
+        base = self.tmp_dir / "b11.docx"
+        ours = self.tmp_dir / "o11.docx"
+        theirs = self.tmp_dir / "t11.docx"
+        out = self.tmp_dir / "m11.docx"
+
+        d = Document()
+        d.add_paragraph("P0")
+        d.add_paragraph("P1")
+        d.save(str(base))
+
+        d_o = Document(str(base))
+        d_o.add_paragraph("INS utente")
+        d_o.save(str(ours))
+
+        d_t = Document(str(base))
+        d_t.add_paragraph("INS agente")
+        d_t.save(str(theirs))
+
+        res = ude.merge_docx_3way(str(base), str(ours), str(theirs), str(out))
+        self.assertTrue(res["success"])
+        self.assertEqual(res["conflicts"], 0)
+
+        m = Document(str(out))
+        texts = [p.text for p in m.paragraphs]
+        self.assertEqual(texts, ["P0", "P1", "INS utente", "INS agente"])
+
+    def test_12_hyperlink_paragraph_untouched_and_edited_no_duplication(self):
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+
+        def _make_hyperlink_doc(path: Path):
+            d = Document()
+            d.add_paragraph("Paragrafo introduttivo")
+            p = d.add_paragraph()
+            p.add_run("Scrivere a ")
+            r_email = d.part.relate_to("mailto:collaudo@alfa.it", RT.HYPERLINK, is_external=True)
+            hl_email = parse_xml(
+                f'<w:hyperlink {nsdecls("w", "r")} r:id="{r_email}">'
+                '<w:r><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr>'
+                '<w:t>collaudo@alfa.it</w:t></w:r>'
+                '</w:hyperlink>'
+            )
+            p._p.append(hl_email)
+            p.add_run(" oppure visitare ")
+            r_url = d.part.relate_to("https://www.alfa.it/collaudi", RT.HYPERLINK, is_external=True)
+            hl_url = parse_xml(
+                f'<w:hyperlink {nsdecls("w", "r")} r:id="{r_url}">'
+                '<w:r><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr>'
+                '<w:t>https://www.alfa.it/collaudi</w:t></w:r>'
+                '</w:hyperlink>'
+            )
+            p._p.append(hl_url)
+            p.add_run(".")
+            d.save(str(path))
+            return r_email, r_url
+
+        # Caso A: paragrafo con link NON modificato, altro paragrafo modificato
+        src_a = self.tmp_dir / "hl_a.docx"
+        r_email_a, r_url_a = _make_hyperlink_doc(src_a)
+        html_a = """
+        <div id="document-container">
+          <section class="docx"><article>
+            <p data-bo-dirty="1"><span data-bo-bold="0" data-bo-italic="0" data-bo-underline="0" data-bo-strike="0">Paragrafo introduttivo modificato</span></p>
+            <p>Scrivere a <a href="mailto:collaudo@alfa.it"><u>collaudo@alfa.it</u></a> oppure visitare <a href="https://www.alfa.it/collaudi"><u>https://www.alfa.it/collaudi</u></a>.</p>
+          </article></section>
+        </div>
+        """
+        ude.convert_html_to_docx(html_a, str(src_a), base_docx=str(src_a))
+        out_a = Document(str(src_a))
+        self.assertEqual(out_a.paragraphs[0].text, "Paragrafo introduttivo modificato")
+        p_link_a = out_a.paragraphs[1]._p
+        full_a = "".join(t.text or "" for t in p_link_a.iter(qn("w:t")))
+        self.assertEqual(full_a, "Scrivere a collaudo@alfa.it oppure visitare https://www.alfa.it/collaudi.")
+        hls_a = [c for c in p_link_a if c.tag == qn("w:hyperlink")]
+        self.assertEqual([h.get(qn("r:id")) for h in hls_a], [r_email_a, r_url_a])
+
+        # Caso B: testo attorno ai link nello stesso paragrafo modificato
+        src_b = self.tmp_dir / "hl_b.docx"
+        r_email_b, r_url_b = _make_hyperlink_doc(src_b)
+        html_b = """
+        <div id="document-container">
+          <section class="docx"><article>
+            <p>Paragrafo introduttivo</p>
+            <p data-bo-dirty="1">Contattare <a href="mailto:collaudo@alfa.it"><u>collaudo@alfa.it</u></a> oppure aprire <a href="https://www.alfa.it/collaudi"><u>https://www.alfa.it/collaudi</u></a> subito.</p>
+          </article></section>
+        </div>
+        """
+        ude.convert_html_to_docx(html_b, str(src_b), base_docx=str(src_b))
+        out_b = Document(str(src_b))
+        p_link_b = out_b.paragraphs[1]._p
+        full_b = "".join(t.text or "" for t in p_link_b.iter(qn("w:t")))
+        self.assertEqual(full_b, "Contattare collaudo@alfa.it oppure aprire https://www.alfa.it/collaudi subito.")
+        hls_b = [c for c in p_link_b if c.tag == qn("w:hyperlink")]
+        self.assertEqual([h.get(qn("r:id")) for h in hls_b], [r_email_b, r_url_b])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -405,6 +405,11 @@ body {
   border-radius: 8px;
   color: var(--color-text-secondary, #6e6e73);
   background: var(--color-background-secondary, #f5f5f7);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .fc-status.ok {
@@ -415,4 +420,47 @@ body {
 .fc-status.err {
   color: var(--color-text-danger, #c92a2a);
   background: var(--color-background-danger, #fff0f0);
+}
+
+.fc-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fc-mini-btn {
+  appearance: none;
+  border: 1px solid rgba(27, 127, 70, 0.28);
+  background: rgba(255, 255, 255, 0.85);
+  color: #15803d;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.fc-mini-btn:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: rgba(27, 127, 70, 0.5);
+}
+
+.fc-mini-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+:root[data-theme="dark"] .fc-mini-btn {
+  background: rgba(255, 255, 255, 0.08);
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.34);
 }

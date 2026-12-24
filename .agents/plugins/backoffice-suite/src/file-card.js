@@ -16,6 +16,8 @@ const state = {
   busy: false,
   statusText: "",
   statusTone: "", // "ok" | "err" | ""
+  downloadedPath: "",
+  downloadedName: "",
   videoStarted: false,
   videoEnded: false,
   videoFailed: false,
@@ -118,28 +120,57 @@ function extractPayload(result) {
   return null;
 }
 
-function setStatus(text, tone = "ok") {
+function setStatus(text, tone = "ok", opts = {}) {
   state.statusText = text;
   state.statusTone = tone;
+  if (opts.downloadedPath !== undefined) {
+    state.downloadedPath = opts.downloadedPath || "";
+    state.downloadedName = opts.downloadedName || "";
+  } else {
+    state.downloadedPath = "";
+    state.downloadedName = "";
+  }
   renderStatusOnly();
   if (statusTimer) clearTimeout(statusTimer);
   if (text) {
+    const ttl = opts.ttlMs || (state.downloadedPath ? 10000 : 4500);
     statusTimer = setTimeout(() => {
       state.statusText = "";
       state.statusTone = "";
+      state.downloadedPath = "";
+      state.downloadedName = "";
       renderStatusOnly();
-    }, 4500);
+    }, ttl);
   }
+}
+
+function renderStatusHtml() {
+  if (!state.statusText) return "";
+  const actionsHtml = state.downloadedPath
+    ? `<span class="fc-status-actions">
+        <button class="fc-mini-btn" id="btnDlOpen" type="button" title="Apri file scaricato">Apri</button>
+        <button class="fc-mini-btn" id="btnDlReveal" type="button" title="Apri cartella Download">Cartella</button>
+      </span>`
+    : "";
+  return `<div class="fc-status ${esc(state.statusTone)}"><span class="fc-status-text" title="${esc(state.downloadedPath || state.statusText)}">${esc(state.statusText)}</span>${actionsHtml}</div>`;
+}
+
+function bindStatusActions() {
+  document.getElementById("btnDlOpen")?.addEventListener("click", () => {
+    if (!state.downloadedPath) return;
+    runAction("bo_app_open_native", "File scaricato aperto", state.downloadedPath);
+  });
+  document.getElementById("btnDlReveal")?.addEventListener("click", () => {
+    if (!state.downloadedPath) return;
+    runAction("bo_app_reveal_file", "Cartella Download aperta", state.downloadedPath);
+  });
 }
 
 function renderStatusOnly() {
   const el = document.getElementById("fcStatusSlot");
   if (!el) return;
-  if (!state.statusText) {
-    el.innerHTML = "";
-    return;
-  }
-  el.innerHTML = `<div class="fc-status ${esc(state.statusTone)}">${esc(state.statusText)}</div>`;
+  el.innerHTML = renderStatusHtml();
+  bindStatusActions();
 }
 
 function setBusyButtons(busy) {
@@ -174,19 +205,24 @@ async function trySelfHealPreview() {
   return false;
 }
 
-async function runAction(toolName, successMsg) {
-  if (!state.file || !state.file.path || state.busy) return;
+async function runAction(toolName, successMsg, overridePath = "") {
+  const targetPath = overridePath || state.file?.path || "";
+  if (!targetPath || state.busy) return;
   setBusyButtons(true);
   try {
     const res = await app.callServerTool({
       name: toolName,
-      arguments: { path: state.file.path },
+      arguments: { path: targetPath },
     });
     const payload = extractPayload(res);
     if (res?.isError || payload?.ok === false) {
       setStatus(payload?.error || "Operazione non riuscita", "err");
     } else if (toolName === "bo_app_copy_to_downloads" && (payload?.dest_path || payload?.dest_name)) {
-      setStatus(`Scaricato: ${payload.dest_name || payload.dest_path}`, "ok");
+      setStatus(`Salvato in Download: ${payload.dest_name || payload.dest_path}`, "ok", {
+        downloadedPath: payload.dest_path || "",
+        downloadedName: payload.dest_name || "",
+        ttlMs: 10000,
+      });
     } else {
       setStatus(successMsg, "ok");
     }
@@ -413,13 +449,14 @@ function render() {
           <div class="fc-actions">
             ${actionsHtml}
           </div>
-          <div id="fcStatusSlot">${state.statusText ? `<div class="fc-status ${esc(state.statusTone)}">${esc(state.statusText)}</div>` : ""}</div>
+          <div id="fcStatusSlot">${renderStatusHtml()}</div>
         </div>
       </div>
     </div>
   `;
 
   bindPreviewEvents();
+  bindStatusActions();
 
   document.getElementById("btnReveal")?.addEventListener("click", () =>
     runAction("bo_app_reveal_file", "Aperto in Esplora Risorse")

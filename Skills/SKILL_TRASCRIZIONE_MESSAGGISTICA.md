@@ -44,6 +44,7 @@ Ogni estrazione di chat deve seguire rigorosamente questi 4 passaggi:
   - Apri il blocco con intestazione chiara: `# Transcript <Canale>: <Nome Chat>` + riga di metadati (`Intervallo` e `Messaggi`).
   - Inserisci sempre sotto-intestazioni cronologiche `### YYYY-MM-DD` (anche per conversazioni di un solo giorno, così la data è sempre inequivocabile).
 - **Formato Messaggi**:
+  - **Nome dell'utente (al posto di `Tu`)**: sostituisci sempre il mittente generico `Tu` (restituito dai tool per i messaggi inviati dall'utente) con il **nome di battesimo dell'utente**, ricavabile da `<USER_ROOT>/config/profilo_azienda.json` (es. `anagrafica.rappresentante_legale` o `anagrafica.ragione_sociale`) o dal contesto operativo (es. `Luca` invece di `Tu`). Usa `Tu` solo come fallback se il nome non è noto.
   - **Messaggio semplice**: `**[HH:MM] Mittente:** Testo del messaggio`
   - **Messaggio con risposta/citazione**:
     ```markdown
@@ -65,7 +66,7 @@ Intervallo: 2026-12-01 → 2026-12-02 · Messaggi: 4
 
 **[17:42] Mario Rossi:** Ciao, ti ho mandato la fattura aggiornata.
 
-**[17:45] Tu:**
+**[17:45] Luca:**
 > ↩️ *"Ciao, ti ho mandato la fattura aggiornata."*
 Perfetto, la controllo subito.
 

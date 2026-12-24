@@ -95,8 +95,8 @@ Quando è richiesto il login:
    - L'utente visualizza le celle in tempo reale al centro dell'IDE.
    - L'agente esegue letture, scritture e formattazioni tramite la CLI `gsheets`. Il foglio si aggiorna all'istante a video sul monitor dell'utente.
 
-### Scenario B: In Antigravity 2.0 (Webview Grid Cloud Suite HTTP `:3016` + Live Sync SSE)
-In Antigravity 2.0 l'utente dispone della griglia Google Sheets integrata direttamente nella **Unified Back-Office Suite (`http://127.0.0.1:3016`)** con l'editor interattivo **Google Sheets Cloud (`sheets_editor.html`)**, utilizzabile direttamente nel pannello laterale (Auxiliary Pane) o nel browser e collegato in tempo reale ai veri fogli Google Sheets nel Cloud senza richiedere un secondo demone:
+### Scenario B: In Antigravity 2.0 (Webview Grid Cloud Suite `sidecar://` / HTTP `:3016` + Live Sync SSE)
+In Antigravity 2.0 l'utente dispone della griglia Google Sheets integrata direttamente nella **Unified Back-Office Suite (`sidecar://backoffice-suite/docx_preview/` / `:3016`)** con l'editor interattivo **Google Sheets Cloud (`sheets_editor.html`)**, utilizzabile direttamente nella Finestra di anteprima in Antigravity (Auxiliary Pane) o nel browser e collegato in tempo reale ai veri fogli Google Sheets nel Cloud senza richiedere un secondo demone:
 
 1. **Architettura Google Sheets Cloud integrata in `:3016`**:
    - **Demone Unificato HTTP + SSE (`docx_preview_sidecar/server.mjs`)**: Attivo in background a zero finestre (`MainWindowHandle == 0`) sulla porta **`3016`** tramite il task pianificato `AntigravityWordServer` (`launch_hidden.pyw`).
@@ -115,9 +115,11 @@ In Antigravity 2.0 l'utente dispone della griglia Google Sheets integrata dirett
      ```powershell
      schtasks /run /tn "AntigravityWordServer"
      ```
-   - Fornire SEMPRE all'utente il link HTTP standard cliccabile al 100% in formato Markdown singolo ed elegante (il browser interno / Auxiliary Pane funziona ora alla perfezione, bando a schemi `sidecar://` e divieto assoluto di link di fallback grezzi o URL duplicati in chiaro):
-     * 👉 **[Apri e Modifica su Google Sheets Cloud Grid](http://127.0.0.1:3016/?gsheet=<SHEET_ID>)**
-     *(sostituendo `<SHEET_ID>` con l'ID estratto dall'URL `docs.google.com/spreadsheets/d/<SHEET_ID>/edit`)*
+   - **Protocollo Link (`sidecar://` vs `:3016`)**:
+     * **Singolo foglio / documento principale** *(default — auto-apre automaticamente nella Finestra di anteprima in Antigravity senza clic utente e senza `POST /api/navigate`)*:
+       👉 **[Apri e Modifica su Google Sheets Cloud Grid](sidecar://backoffice-suite/docx_preview/?gsheet=<SHEET_ID>)**
+       *(sostituendo `<SHEET_ID>` con l'ID estratto dall'URL `docs.google.com/spreadsheets/d/<SHEET_ID>/edit`)*
+     * **Liste multi-file (2+ fogli/documenti nella stessa risposta), link secondari o esterni**: usare `http://127.0.0.1:3016/?gsheet=<SHEET_ID>` per tutti i documenti secondari (o per l'intera lista), evitando sovrascritture ripetute del pannello laterale. Divieto assoluto di link `file:///` e di URL grezzi o duplicati in chiaro.
 
 3. **Coworking a 4 Mani & Live Hot-Reload Bidirezionale (SSE)**:
    - **Modifiche Utente ➔ Cloud**: L'utente modifica celle/formule nella griglia web e preme **`Ctrl+S`**. Le modifiche vengono salvate sul vero Google Sheet nel Cloud (`USER_ENTERED`).

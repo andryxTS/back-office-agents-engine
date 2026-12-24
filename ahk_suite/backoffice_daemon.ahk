@@ -12,6 +12,7 @@ Persistent true
 global LOG_FILE := A_ScriptDir "\ahk_daemon.log"
 
 #Include "%A_ScriptDir%\modules\sidecar_opener.ahk"
+#Include "%A_ScriptDir%\modules\shell_drop_utils.ahk"
 #Include "%A_ScriptDir%\modules\chat_injector.ahk"
 
 global TRAY_UID := 0x424F ; 16975 (distinto dal 1028 nativo AHK per chiave NotifyIconSettings separata)
@@ -44,6 +45,12 @@ InitDaemon() {
     SetWinDelay(-1)
     CoordMode "Mouse", "Screen"
     CoordMode "ToolTip", "Screen"
+
+    try {
+        EnsureOleInitialized()
+    } catch as err {
+        LogMsg("WARN", "Failed to initialize OLE: " err.Message)
+    }
 
     ; Pre-initialize IUIAutomation COM object + cached conditions once at startup
     try {
@@ -206,6 +213,7 @@ ShowTrayContextMenu(*) {
 
 OnDaemonExit(ExitReason, ExitCode) {
     RemoveCustomTrayIcon()
+    ShutdownOleIfNeeded()
     return 0
 }
 

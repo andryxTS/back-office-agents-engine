@@ -1801,7 +1801,7 @@ if [ -f "$CM" ]; then
 else
   echo "ERROR: credentials_manager.py non trovato" >> "$LOG"
 fi
-python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG" 2>&1 || true
+python3 -m pip install --user --break-system-packages -q pymupdf openpyxl python-docx >> "$LOG" 2>&1 || true
 ```
 *(La passphrase rimane effimera solo durante l'esecuzione del Setup script al boot della uVM e non persiste nell'ambiente della chat: `credentials_manager.py status` mostrerà comunque **`cache_ready: true`** / `State: UNLOCKED` anche con `key_configured: false`, quindi l'agente può usare subito tutte le credenziali senza chiedere alcuna password all'utente.)*
 

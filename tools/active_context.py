@@ -81,6 +81,7 @@ def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
             raw = resp.read().decode("utf-8", errors="replace")
             data = json.loads(raw)
             ac = data.get("activeClient") or {}
+            lad = data.get("lastActiveDocument") or {}
             return {
                 "online": True,
                 "is_open": bool(data.get("isOpen")),
@@ -93,10 +94,13 @@ def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
                     "is_cloud": bool(ac.get("isCloud")),
                     "doc_id": ac.get("docId"),
                     "sheet_id": ac.get("sheetId"),
+                    "left": ac.get("left"),
+                    "right": ac.get("right"),
                     "visible": bool(ac.get("visible")),
                     "focused": bool(ac.get("focused")),
                     "is_dirty": bool(ac.get("isDirty")),
                     "has_draft": bool(ac.get("hasDraft")),
+                    "draft_pending_sync": ac.get("draftPendingSync"),
                     "draft_path": ac.get("draftPath"),
                     "working_path": ac.get("workingPath"),
                     "draft_updated_at": ac.get("draftUpdatedAt"),
@@ -106,9 +110,32 @@ def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
                 }
                 if ac
                 else None,
+                "last_active_document": {
+                    "view": lad.get("view"),
+                    "full_path": lad.get("fullPath"),
+                    "resolved_path": lad.get("resolvedPath"),
+                    "file": lad.get("file"),
+                    "title": lad.get("title"),
+                    "is_cloud": bool(lad.get("isCloud")),
+                    "doc_id": lad.get("docId"),
+                    "sheet_id": lad.get("sheetId"),
+                    "left": lad.get("left"),
+                    "right": lad.get("right"),
+                    "is_dirty": bool(lad.get("isDirty")),
+                    "has_draft": bool(lad.get("hasDraft")),
+                    "draft_path": lad.get("draftPath"),
+                    "working_path": lad.get("workingPath"),
+                    "draft_updated_at": lad.get("draftUpdatedAt"),
+                    "draft_revision": lad.get("draftRevision", 0),
+                    "editor_state": lad.get("editorState"),
+                    "last_quoted_selection": lad.get("lastQuotedSelection"),
+                    "age_ms": lad.get("ageMs"),
+                }
+                if lad
+                else None,
             }
     except Exception:
-        return {"online": False, "is_open": False, "active_client": None}
+        return {"online": False, "is_open": False, "active_client": None, "last_active_document": None}
 
 
 def ensure_sidecar_draft(file_path: Optional[str] = None, timeout_sec: float = 4.0) -> Dict[str, Any]:
@@ -297,15 +324,29 @@ def build_suggested_active_files(
         seen.add(key)
         suggestions.append({"path": path, "reason": reason})
 
-    # 1. Sidecar :3016 visible document
+    # 1. Sidecar :3016 visible document (with recent handoff fallback during remount)
     ac = sidecar.get("active_client") if isinstance(sidecar, dict) else None
+    added_sidecar_doc = False
     if ac and ac.get("visible") and ac.get("view") not in (None, "", "launcher"):
         canonical_path = ac.get("full_path") or ac.get("resolved_path")
         working_path = ac.get("working_path")
         add(canonical_path, f"sidecar_3016:{ac.get('view')}")
+        if canonical_path:
+            added_sidecar_doc = True
         if working_path and canonical_path and working_path != canonical_path and suggestions:
             suggestions[-1]["working_path"] = working_path
             suggestions[-1]["has_draft"] = bool(ac.get("has_draft"))
+
+    if not added_sidecar_doc and isinstance(sidecar, dict):
+        if not ac or not ac.get("visible") or ac.get("view") != "launcher":
+            lad = sidecar.get("last_active_document")
+            if lad and lad.get("view") not in (None, "", "launcher"):
+                canonical_path = lad.get("full_path") or lad.get("resolved_path")
+                working_path = lad.get("working_path")
+                add(canonical_path, f"sidecar_3016_recent:{lad.get('view')}")
+                if working_path and canonical_path and working_path != canonical_path and suggestions:
+                    suggestions[-1]["working_path"] = working_path
+                    suggestions[-1]["has_draft"] = bool(lad.get("has_draft"))
 
     # 2. Office document matching last_work_exe
     last_exe = str(dock.get("last_work_exe") or "").lower()
@@ -337,17 +378,24 @@ def build_suggested_active_files(
     return suggestions
 
 
-def collect_active_context(recent_limit: int = 8) -> Dict[str, Any]:
-    dock = read_dock_state()
+def collect_active_context(recent_limit: int = 8, sidecar_only: bool = False) -> Dict[str, Any]:
+    dock = {} if sidecar_only else read_dock_state()
     sidecar = query_sidecar_3016()
-    com_data = query_com_office_and_explorer()
-    downloads = list_recent_downloads(limit=recent_limit)
+    if sidecar_only:
+        office_docs: List[Dict[str, str]] = []
+        explorer_windows: List[Dict[str, Any]] = []
+        downloads: List[Dict[str, Any]] = []
+    else:
+        com_data = query_com_office_and_explorer()
+        office_docs = com_data.get("office_documents", [])
+        explorer_windows = com_data.get("explorer_windows", [])
+        downloads = list_recent_downloads(limit=recent_limit)
 
     suggestions = build_suggested_active_files(
         dock=dock,
         sidecar=sidecar,
-        office_docs=com_data.get("office_documents", []),
-        explorer_windows=com_data.get("explorer_windows", []),
+        office_docs=office_docs,
+        explorer_windows=explorer_windows,
         recent_downloads=downloads,
     )
 
@@ -356,8 +404,8 @@ def collect_active_context(recent_limit: int = 8) -> Dict[str, Any]:
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "dock_last_window": dock,
         "sidecar_3016": sidecar,
-        "office_documents": com_data.get("office_documents", []),
-        "explorer_windows": com_data.get("explorer_windows", []),
+        "office_documents": office_docs,
+        "explorer_windows": explorer_windows,
         "recent_downloads": downloads,
         "suggested_active_files": suggestions,
     }
@@ -368,15 +416,40 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Stampa output JSON.")
     parser.add_argument("--recent-limit", type=int, default=8, help="Numero massimo di download recenti.")
     parser.add_argument("--flush-draft", "--ensure-draft", dest="flush_draft", action="store_true", help="Chiede a :3016 il flush immediato della bozza Word attiva e restituisce working_path.")
+    parser.add_argument("--sidecar-only", action="store_true", help="Interroga solo :3016 saltando probe COM/Download (~80ms).")
+    parser.add_argument("--full", action="store_true", help="Forza scansione completa (COM + Download) anche con --flush-draft.")
     args = parser.parse_args(argv)
 
     draft_ensure = None
     if args.flush_draft:
         draft_ensure = ensure_sidecar_draft()
 
-    data = collect_active_context(recent_limit=max(1, min(args.recent_limit, 30)))
+    use_sidecar_only = bool(args.sidecar_only or (args.flush_draft and not args.full))
+    data = collect_active_context(recent_limit=max(1, min(args.recent_limit, 30)), sidecar_only=use_sidecar_only)
     if draft_ensure is not None:
         data["draft_ensure"] = draft_ensure
+
+    if isinstance(draft_ensure, dict) and draft_ensure.get("ok"):
+        data["file_path"] = draft_ensure.get("targetPath")
+        data["working_path"] = draft_ensure.get("workingPath")
+    else:
+        sc = data.get("sidecar_3016") if isinstance(data.get("sidecar_3016"), dict) else {}
+        ac = sc.get("active_client") if isinstance(sc.get("active_client"), dict) else None
+        lad = sc.get("last_active_document") if isinstance(sc.get("last_active_document"), dict) else None
+        chosen = None
+        if ac and ac.get("visible") and str(ac.get("view") or "").lower() not in ("", "launcher", "home"):
+            chosen = ac
+        elif lad and str(lad.get("view") or "").lower() not in ("", "launcher", "home"):
+            chosen = lad
+        if chosen:
+            fp = chosen.get("full_path") or chosen.get("resolved_path")
+            wp = chosen.get("working_path") or fp
+            data["file_path"] = fp
+            data["working_path"] = wp
+        else:
+            data["file_path"] = None
+            data["working_path"] = None
+
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:

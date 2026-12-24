@@ -86,21 +86,25 @@ HandleOpenInSidecar(filePath, targetHwnd := 0) {
         asyncNav := StartNavigateAsync(cleanPath)
 
         tUia0 := QpcNow()
-        paneRes := EnsureSidecarPaneOpen(targetHwnd)
+        paneRes := EnsureSidecarPaneOpen(targetHwnd, true)
         uiaMs := Round(QpcElapsedMs(tUia0), 1)
 
         tHttp0 := QpcNow()
         navRes := FinishNavigateAsync(asyncNav, cleanPath)
+        if (paneRes.HasProp("launched") && paneRes.launched && paneRes.ok) {
+            navRes := NavigateSidecarHttp(cleanPath, 30000)
+        }
         httpWaitMs := Round(QpcElapsedMs(tHttp0), 1)
 
         totalMs := Round(QpcElapsedMs(tStart), 1)
         hwndVal := paneRes.HasProp("hwnd") ? paneRes.hwnd : 0
         focusMs := paneRes.HasProp("focusMs") ? paneRes.focusMs : 0.0
         snapMs := paneRes.HasProp("snapMs") ? paneRes.snapMs : 0.0
+        launchedVal := (paneRes.HasProp("launched") && paneRes.launched) ? 1 : 0
         LogMsg(
             (paneRes.ok && navRes.ok) ? "INFO" : "WARN",
-            Format("HandleOpenInSidecar completed | paneStatus={1} paneOk={2} hwnd={3} httpOk={4} httpStatus={5} focusMs={6} snapMs={7} uiaMs={8} httpWaitMs={9} elapsedMs={10}ms | path='{11}'",
-                paneRes.status, paneRes.ok ? 1 : 0, hwndVal, navRes.ok ? 1 : 0, navRes.status, focusMs, snapMs, uiaMs, httpWaitMs, totalMs, cleanPath)
+            Format("HandleOpenInSidecar completed | paneStatus={1} paneOk={2} launched={3} hwnd={4} httpOk={5} httpStatus={6} focusMs={7} snapMs={8} uiaMs={9} httpWaitMs={10} elapsedMs={11}ms | path='{12}'",
+                paneRes.status, paneRes.ok ? 1 : 0, launchedVal, hwndVal, navRes.ok ? 1 : 0, navRes.status, focusMs, snapMs, uiaMs, httpWaitMs, totalMs, cleanPath)
         )
         return { ok: (paneRes.ok && navRes.ok), pane: paneRes, nav: navRes, elapsedMs: totalMs }
     } finally {
@@ -108,17 +112,22 @@ HandleOpenInSidecar(filePath, targetHwnd := 0) {
     }
 }
 
-EnsureSidecarPaneOpen(targetHwnd := 0) {
+EnsureSidecarPaneOpen(targetHwnd := 0, allowLaunch := true) {
     global gTargetPid, gExtBtnCond
     tStart := QpcNow()
     EnsureUiaInitialized()
 
     tFocus0 := QpcNow()
     hwnd := FocusAntigravityWindow(targetHwnd)
+    wasLaunched := false
+    if ((!hwnd || !WinExist("ahk_id " hwnd)) && allowLaunch && targetHwnd = 0) {
+        hwnd := LaunchOrWakeAntigravityAndWait(20000)
+        wasLaunched := (hwnd != 0)
+    }
     focusMs := Round(QpcElapsedMs(tFocus0), 1)
     if (!hwnd || !WinExist("ahk_id " hwnd)) {
-        LogMsg("ERROR", "EnsureSidecarPaneOpen: Antigravity window not found (targetHwnd=" targetHwnd ", hwnd=0).")
-        return { ok: false, code: 2, status: "NO_WINDOW", hwnd: 0, focusMs: focusMs, snapMs: 0.0, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
+        LogMsg("ERROR", "EnsureSidecarPaneOpen: Antigravity window not found (targetHwnd=" targetHwnd ", hwnd=0, allowLaunch=" (allowLaunch ? 1 : 0) ").")
+        return { ok: false, code: 2, status: "NO_WINDOW", hwnd: 0, launched: false, focusMs: focusMs, snapMs: 0.0, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
     }
 
     try {
@@ -130,224 +139,392 @@ EnsureSidecarPaneOpen(targetHwnd := 0) {
     root := GetElementFromHandle(hwnd)
     if (!root) {
         LogMsg("ERROR", "EnsureSidecarPaneOpen: ElementFromHandle failed for hwnd=" hwnd)
-        return { ok: false, code: 1, status: "NO_ROOT", hwnd: hwnd, focusMs: focusMs, snapMs: 0.0, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
+        return { ok: false, code: 1, status: "NO_ROOT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: 0.0, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
     }
 
     ; Fast-path: single strict FindFirst check before full 6-anchor snapshot
     if (IsSidecarVisibleStrictQuick(root)) {
         ms := Round(QpcElapsedMs(tStart), 1)
         LogMsg("INFO", "ALREADY_VISIBLE (fast FindFirst, hwnd=" hwnd ", elapsedMs=" ms "ms)")
-        return { ok: true, code: 0, status: "ALREADY_VISIBLE", hwnd: hwnd, focusMs: focusMs, snapMs: 0.0, elapsedMs: ms }
+        return { ok: true, code: 0, status: "ALREADY_VISIBLE", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: 0.0, elapsedMs: ms }
     }
 
-    ; Warmup Chromium rapido: single-pass snapshot; poll 15ms up to 1500ms only if zero anchors
+    ; Warmup Chromium rapido: single-pass snapshot; poll up to 1500ms (15000ms after cold launch/wake)
     tSnap0 := QpcNow()
-    snap := TakeUiSnapshot(root)
+    snap := TakeUiSnapshot(root, hwnd)
     if (!snap.anyAnchor) {
-        LogMsg("INFO", "Chromium UIA snapshot empty at t=0 (hwnd=" hwnd "); polling every 15ms up to 1500ms.")
-        deadline := A_TickCount + 1500
+        warmupMaxMs := wasLaunched ? 15000 : 1500
+        LogMsg("INFO", "Chromium UIA snapshot empty at t=0 (hwnd=" hwnd ", launched=" (wasLaunched ? 1 : 0) "); polling up to " warmupMaxMs "ms.")
+        tWarmStart := A_TickCount
+        deadline := tWarmStart + warmupMaxMs
         while (!snap.anyAnchor && A_TickCount < deadline) {
-            Sleep 15
-            snap := TakeUiSnapshot(root)
+            Sleep ((A_TickCount - tWarmStart) < 1500 ? 15 : 100)
+            snap := TakeUiSnapshot(root, hwnd)
         }
         if (!snap.anyAnchor) {
-            LogMsg("WARN", "Chromium UIA warmup timed out after 1500ms (no anchor found, hwnd=" hwnd ").")
+            LogMsg("WARN", "Chromium UIA warmup timed out after " warmupMaxMs "ms (no anchor found, hwnd=" hwnd ").")
+        } else if (wasLaunched) {
+            ShowDiscreteTip("Apertura in Back-Office Suite...")
         }
+    } else if (wasLaunched) {
+        ShowDiscreteTip("Apertura in Back-Office Suite...")
+    }
+    if (wasLaunched && snap.anyAnchor && !snap.sidecarVisible) {
+        ; After cold start / wake, Antigravity may mount the titlebar ('Toggle Side Panel')
+        ; before restoring a previously-open Side Panel (or its Back-Office Document Suite tab).
+        ; Poll briefly so we never prematurely toggle-close a restoring Side Panel.
+        settleMaxMs := snap.auxOpen ? 500 : 1000
+        tSettle0 := A_TickCount
+        deadlineSettle := tSettle0 + settleMaxMs
+        settleReason := "timeout"
+        while (A_TickCount < deadlineSettle) {
+            Sleep 40
+            snap := TakeUiSnapshot(root, hwnd)
+            if (snap.sidecarVisible) {
+                settleReason := "sidecarVisible"
+                break
+            }
+            if (snap.auxOpen) {
+                if (snap.tabBtn) {
+                    settleReason := "auxTabBtn"
+                    break
+                }
+                if (settleMaxMs = 1000) {
+                    settleMaxMs := 350
+                    deadlineSettle := Min(deadlineSettle, A_TickCount + 350)
+                }
+                continue
+            }
+            if (snap.toggleBtn && GetExpandCollapseState(snap.toggleBtn) = 1) {
+                settleReason := "toggleExpanded"
+                break
+            }
+        }
+        LogMsg("INFO", "Post-launch restore settle | reason=" settleReason " elapsedMs=" (A_TickCount - tSettle0) " sidecar=" (snap.sidecarVisible ? 1 : 0) " auxOpen=" (snap.auxOpen ? 1 : 0) " hasToggle=" (snap.toggleBtn ? 1 : 0) " (hwnd=" hwnd ").")
     }
     snapMs := Round(QpcElapsedMs(tSnap0), 1)
 
-    ; Step 1: Already active and visible
-    if (snap.sidecarVisible) {
-        ms := Round(QpcElapsedMs(tStart), 1)
-        LogMsg("INFO", "ALREADY_VISIBLE (hwnd=" hwnd ", elapsedMs=" ms "ms)")
-        return { ok: true, code: 0, status: "ALREADY_VISIBLE", hwnd: hwnd, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
-    }
-
-    ; Step 2: Aux Pane closed -> open it via Toggle Side Panel or Ctrl+Shift+B
-    auxJustOpened := false
-    if (!snap.auxOpen) {
-        auxJustOpened := true
-        if (snap.toggleBtn) {
-            ecs := GetExpandCollapseState(snap.toggleBtn)
-            if (ecs = 1) {
-                LogMsg("INFO", "Aux Pane already expanded (ExpandCollapseState=1, hwnd=" hwnd "); waiting for inner controls.")
-            } else {
-                LogMsg("INFO", "Aux Pane closed; clicking 'Toggle Side Panel' (ExpandCollapseState=" ecs ", hwnd=" hwnd ").")
-                if (DllCall("User32\GetForegroundWindow", "Ptr") != hwnd || DllCall("User32\IsIconic", "Ptr", hwnd, "Int")) {
-                    FocusAntigravityWindow(hwnd)
-                    WaitForForeground(hwnd, 80)
-                }
-                FastClickElement(snap.toggleBtn, hwnd, "Toggle Side Panel")
-            }
-
-            tAuxStart := A_TickCount
-            deadlineAux := tAuxStart + 2800
-            sentExpandFallback := (ecs = 1)
-            sentFallback := (ecs = 1)
-            while (A_TickCount < deadlineAux) {
-                Sleep 15
-                if (IsAuxPaneOpenFast(root)) {
-                    snap := TakeUiSnapshot(root)
-                    if (snap.auxOpen)
-                        break
-                }
-                curEcs := GetExpandCollapseState(snap.toggleBtn)
-                if (curEcs = 1) {
-                    snap := TakeUiSnapshot(root)
-                    if (snap.auxOpen)
-                        break
-                }
-                elapsedAux := A_TickCount - tAuxStart
-                if (!sentExpandFallback && curEcs != 1 && elapsedAux >= 350) {
-                    sentExpandFallback := true
-                    if (TryExpandElement(snap.toggleBtn)) {
-                        LogMsg("INFO", "Aux Pane still closed after " elapsedAux "ms (hwnd=" hwnd "); invoked UIA ExpandCollapsePattern.Expand() on 'Toggle Side Panel'.")
-                    }
-                }
-                if (!sentFallback && elapsedAux >= 900) {
-                    curEcs := GetExpandCollapseState(snap.toggleBtn)
-                    if (curEcs != 1 && !IsAuxPaneOpenFast(root)) {
-                        sentFallback := true
-                        LogMsg("WARN", "Aux Pane still closed after " elapsedAux "ms (hwnd=" hwnd "); sending Ctrl+Shift+B fallback.")
-                        if (DllCall("User32\GetForegroundWindow", "Ptr") != hwnd || DllCall("User32\IsIconic", "Ptr", hwnd, "Int")) {
-                            FocusAntigravityWindow(hwnd)
-                            WaitForForeground(hwnd, 80)
-                        }
-                        Send("^+b")
-                        deadlineAux := Max(deadlineAux, A_TickCount + 1400)
-                    } else {
-                        sentFallback := true
-                    }
-                }
-            }
-        } else {
-            LogMsg("INFO", "'Toggle Side Panel' not found (Home view?, hwnd=" hwnd "); sending Ctrl+Shift+B.")
-            if (DllCall("User32\GetForegroundWindow", "Ptr") != hwnd || DllCall("User32\IsIconic", "Ptr", hwnd, "Int"))
-                FocusAntigravityWindow(hwnd)
-            Send("^+b")
-            deadlineAux := A_TickCount + 2800
-            while (A_TickCount < deadlineAux) {
-                Sleep 15
-                if (IsAuxPaneOpenFast(root)) {
-                    snap := TakeUiSnapshot(root)
-                    if (snap.auxOpen)
-                        break
-                }
-            }
+    maxAttempts := wasLaunched ? 3 : 2
+    attempt := 0
+    while (attempt < maxAttempts) {
+        attempt += 1
+        if (attempt > 1) {
+            Sleep 250
+            snap := TakeUiSnapshot(root, hwnd)
         }
 
+        ; Step 1: Already active and visible
+        if (snap.sidecarVisible) {
+            ms := Round(QpcElapsedMs(tStart), 1)
+            LogMsg("INFO", "ALREADY_VISIBLE (hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+            return { ok: true, code: 0, status: "ALREADY_VISIBLE", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+        }
+
+        ; Step 2: Aux Pane closed -> open it via Toggle Side Panel or Ctrl+Shift+B
+        if (!snap.auxOpen && !snap.toggleBtn && wasLaunched) {
+            tWaitToggle0 := A_TickCount
+            deadlineToggle := tWaitToggle0 + 1500
+            while (!snap.sidecarVisible && !snap.auxOpen && !snap.toggleBtn && A_TickCount < deadlineToggle) {
+                Sleep 50
+                snap := TakeUiSnapshot(root, hwnd)
+            }
+            if (snap.sidecarVisible || snap.auxOpen) {
+                LogMsg("INFO", "Side Panel appeared while waiting for 'Toggle Side Panel' (elapsedMs=" (A_TickCount - tWaitToggle0) ", sidecar=" (snap.sidecarVisible ? 1 : 0) ", auxOpen=" (snap.auxOpen ? 1 : 0) ", attempt=" attempt "/" maxAttempts ", hwnd=" hwnd ").")
+            }
+        }
+        auxJustOpened := false
         if (!snap.auxOpen) {
-            LogMsg("ERROR", "Timed out waiting for Aux Pane to open (hwnd=" hwnd ").")
-            DumpUiaTree(root, 80)
-            return { ok: false, code: 3, status: "AUX_PANE_TIMEOUT", hwnd: hwnd, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
+            auxJustOpened := true
+            if (snap.toggleBtn) {
+                ecs := GetExpandCollapseState(snap.toggleBtn)
+                if (ecs = 1) {
+                    LogMsg("INFO", "Aux Pane already expanded (ExpandCollapseState=1, attempt=" attempt "/" maxAttempts ", hwnd=" hwnd "); waiting for inner controls.")
+                } else {
+                    LogMsg("INFO", "Aux Pane closed; clicking 'Toggle Side Panel' (ExpandCollapseState=" ecs ", rect=" FormatElementRect(snap.toggleBtn) ", attempt=" attempt "/" maxAttempts ", hwnd=" hwnd ").")
+                    if (DllCall("User32\GetForegroundWindow", "Ptr") != hwnd || DllCall("User32\IsIconic", "Ptr", hwnd, "Int")) {
+                        FocusAntigravityWindow(hwnd)
+                        WaitForForeground(hwnd, 80)
+                    }
+                    FastClickElement(snap.toggleBtn, hwnd, "Toggle Side Panel")
+                }
+
+                tAuxStart := A_TickCount
+                auxWaitTimeoutMs := wasLaunched ? 3400 : 2800
+                expandFallbackMs := wasLaunched ? 1100 : 550
+                hotkeyFallbackMs := wasLaunched ? 2000 : 1200
+                deadlineAux := tAuxStart + auxWaitTimeoutMs
+                sentExpandFallback := (ecs = 1)
+                sentFallback := (ecs = 1)
+                while (A_TickCount < deadlineAux) {
+                    Sleep 15
+                    if (IsAuxPaneOpenFast(root)) {
+                        snap := TakeUiSnapshot(root, hwnd)
+                        if (snap.auxOpen)
+                            break
+                    }
+                    curEcs := GetExpandCollapseState(snap.toggleBtn)
+                    if (curEcs = 1) {
+                        snap := TakeUiSnapshot(root, hwnd)
+                        if (snap.auxOpen)
+                            break
+                    }
+                    elapsedAux := A_TickCount - tAuxStart
+                    if (!sentExpandFallback && curEcs != 1 && elapsedAux >= expandFallbackMs) {
+                        sentExpandFallback := true
+                        freshAux := TakeUiSnapshot(root, hwnd)
+                        if (freshAux.sidecarVisible || freshAux.auxOpen) {
+                            snap := freshAux
+                            break
+                        }
+                        activeToggle := freshAux.toggleBtn ? freshAux.toggleBtn : snap.toggleBtn
+                        if (GetExpandCollapseState(activeToggle) != 1 && TryExpandElement(activeToggle)) {
+                            LogMsg("INFO", "Aux Pane still closed after " elapsedAux "ms (hwnd=" hwnd "); invoked UIA ExpandCollapsePattern.Expand() on 'Toggle Side Panel'.")
+                        }
+                    }
+                    if (!sentFallback && elapsedAux >= hotkeyFallbackMs) {
+                        freshAux := TakeUiSnapshot(root, hwnd)
+                        if (freshAux.sidecarVisible || freshAux.auxOpen) {
+                            snap := freshAux
+                            break
+                        }
+                        activeToggle := freshAux.toggleBtn ? freshAux.toggleBtn : snap.toggleBtn
+                        if (GetExpandCollapseState(activeToggle) != 1 && !IsAuxPaneOpenFast(root)) {
+                            sentFallback := true
+                            LogMsg("WARN", "Aux Pane still closed after " elapsedAux "ms (hwnd=" hwnd "); sending Ctrl+Shift+B fallback.")
+                            if (DllCall("User32\GetForegroundWindow", "Ptr") != hwnd || DllCall("User32\IsIconic", "Ptr", hwnd, "Int")) {
+                                FocusAntigravityWindow(hwnd)
+                                WaitForForeground(hwnd, 80)
+                            }
+                            Send("^+b")
+                            deadlineAux := Max(deadlineAux, A_TickCount + 1400)
+                        } else {
+                            sentFallback := true
+                        }
+                    }
+                }
+            } else {
+                LogMsg("INFO", "'Toggle Side Panel' not found (Home view?, attempt=" attempt "/" maxAttempts ", hwnd=" hwnd "); sending Ctrl+Shift+B.")
+                if (DllCall("User32\GetForegroundWindow", "Ptr") != hwnd || DllCall("User32\IsIconic", "Ptr", hwnd, "Int"))
+                    FocusAntigravityWindow(hwnd)
+                Send("^+b")
+                deadlineAux := A_TickCount + 2800
+                while (A_TickCount < deadlineAux) {
+                    Sleep 15
+                    if (IsAuxPaneOpenFast(root)) {
+                        snap := TakeUiSnapshot(root, hwnd)
+                        if (snap.auxOpen)
+                            break
+                    }
+                }
+            }
+
+            if (!snap.auxOpen) {
+                if (attempt < maxAttempts && wasLaunched) {
+                    LogMsg("WARN", "Aux Pane open timed out on attempt " attempt "/" maxAttempts " (hwnd=" hwnd "); retrying.")
+                    continue
+                }
+                LogMsg("ERROR", "Timed out waiting for Aux Pane to open (hwnd=" hwnd ").")
+                DumpUiaTree(root, 80)
+                return { ok: false, code: 3, status: "AUX_PANE_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
+            }
         }
-    }
 
-    ; Step 3: Aux Pane is open -> activate Back-Office Document Suite
-    if (snap.sidecarVisible) {
-        ms := Round(QpcElapsedMs(tStart), 1)
-        LogMsg("INFO", "DONE_AFTER_OPEN (hwnd=" hwnd ", elapsedMs=" ms "ms)")
-        return { ok: true, code: 0, status: "DONE_AFTER_OPEN", hwnd: hwnd, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
-    }
+        ; Step 3: Aux Pane is open -> activate Back-Office Document Suite
+        if (snap.sidecarVisible) {
+            ms := Round(QpcElapsedMs(tStart), 1)
+            LogMsg("INFO", "DONE_AFTER_OPEN (hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+            return { ok: true, code: 0, status: "DONE_AFTER_OPEN", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+        }
 
-    ; 3a: Tab button already in strip (exact match)
-    if (snap.tabBtn) {
-        LogMsg("INFO", "Found tab button 'Back-Office Document Suite' (hwnd=" hwnd "); FastClickElement.")
-        FastClickElement(snap.tabBtn, hwnd, "Tab Back-Office Document Suite")
+        ; 3a: Tab button already in strip (exact match)
+        if (snap.tabBtn) {
+            LogMsg("INFO", "Found tab button 'Back-Office Document Suite' (rect=" FormatElementRect(snap.tabBtn) ", hwnd=" hwnd "); FastClickElement.")
+            FastClickElement(snap.tabBtn, hwnd, "Tab Back-Office Document Suite")
+            if (WaitUntilFast((*) => IsSidecarVisibleFast(root), 1500, 15)) {
+                ms := Round(QpcElapsedMs(tStart), 1)
+                LogMsg("INFO", "DONE_TAB_CLICK (hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+                return { ok: true, code: 0, status: "DONE_TAB_CLICK", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+            }
+            if (attempt < maxAttempts && wasLaunched) {
+                LogMsg("WARN", "Clicked tab 'Back-Office Document Suite' timeout on attempt " attempt "/" maxAttempts " (hwnd=" hwnd "); retrying.")
+                continue
+            }
+            LogMsg("ERROR", "Clicked tab 'Back-Office Document Suite' but pane did not become visible within 1500ms (hwnd=" hwnd ").")
+            DumpUiaTree(root, 80)
+            return { ok: false, code: 4, status: "TAB_CLICK_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
+        }
+
+        ; 3b: Ensure "Extensions" button is visible (clear search or activate "New tab" if needed)
+        if (!snap.extBtn) {
+            ntRes := ActivateNewTabForExtensions(root, snap, hwnd, auxJustOpened)
+            if (!ntRes.ok) {
+                if (attempt < maxAttempts && wasLaunched) {
+                    LogMsg("WARN", "ActivateNewTabForExtensions failed (" ntRes.status ") on attempt " attempt "/" maxAttempts " (hwnd=" hwnd "); retrying.")
+                    continue
+                }
+                DumpUiaTree(root, 80)
+                return { ok: false, code: 4, status: ntRes.status, hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
+            }
+            snap.extBtn := ntRes.extEl
+        }
+
+        ; 3c: Click 'Plugins/Extensions' directly (stabilizing rect for BOTH when Aux Pane just opened)
+        if ((auxJustOpened || wasLaunched) && snap.extBtn) {
+            stabRes := WaitForStableAuxExtBtn(root, snap.extBtn, hwnd, 450, 35)
+            if (stabRes.el)
+                snap.extBtn := stabRes.el
+        }
+        extRcCheck := GetBoundingRectangle(snap.extBtn)
+        if (!extRcCheck.ok || extRcCheck.width <= 0 || extRcCheck.height <= 0) {
+            freshExt := FindAuxExtButton(root, hwnd)
+            if (freshExt)
+                snap.extBtn := freshExt
+        }
+        LogMsg("INFO", "Clicking '" GetElementName(snap.extBtn) "' button directly (rect=" FormatElementRect(snap.extBtn) ", attempt=" attempt "/" maxAttempts ", hwnd=" hwnd ").")
+        FastClickElement(snap.extBtn, hwnd, "Plugins/Extensions")
+
+        ; 3d: Poll MenuItem 'Back-Office Document Suite' every 25ms with rapid retries and early aux-closed restart
+        menuItem := 0
+        auxClosedDuringWait := false
+        tMenuStart := A_TickCount
+        if (wasLaunched) {
+            maxMenuWaitMs := (attempt = 1) ? 2200 : ((attempt = 2) ? 3000 : 4500)
+        } else {
+            maxMenuWaitMs := (attempt = 1) ? 2800 : 2200
+        }
+        retriedExt1 := false
+        retriedExt2 := false
+        retriedExt3 := false
+        while (true) {
+            menuItem := FindMenuItemExactFast(root, "Back-Office Document Suite", hwnd)
+            if (menuItem)
+                break
+
+            elapsedMenu := A_TickCount - tMenuStart
+            if (elapsedMenu >= maxMenuWaitMs)
+                break
+
+            if (!retriedExt1 && elapsedMenu >= 320) {
+                retriedExt1 := true
+                freshSnap := TakeUiSnapshot(root, hwnd)
+                if (freshSnap.sidecarVisible) {
+                    ms := Round(QpcElapsedMs(tStart), 1)
+                    LogMsg("INFO", "DONE_MENU_CLICK (sidecar already visible during poll, hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+                    return { ok: true, code: 0, status: "DONE_MENU_CLICK", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+                }
+                if (freshSnap.tabBtn) {
+                    FastClickElement(freshSnap.tabBtn, hwnd, "Tab Back-Office Document Suite (poll retry 1)")
+                    if (WaitUntilFast((*) => IsSidecarVisibleFast(root), 1500, 15)) {
+                        ms := Round(QpcElapsedMs(tStart), 1)
+                        LogMsg("INFO", "DONE_TAB_CLICK (hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+                        return { ok: true, code: 0, status: "DONE_TAB_CLICK", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+                    }
+                }
+                if (!freshSnap.auxOpen) {
+                    LogMsg("WARN", "Aux Pane closed during MenuItem wait (elapsed=" elapsedMenu "ms, attempt=" attempt "/" maxAttempts ", hwnd=" hwnd "); restarting open sequence.")
+                    auxClosedDuringWait := true
+                    break
+                }
+                if (freshSnap.extBtn) {
+                    snap.extBtn := freshSnap.extBtn
+                    LogMsg("INFO", "MenuItem not found after " elapsedMenu "ms; rapid retry click 1 on 'Plugins/Extensions' (rect=" FormatElementRect(snap.extBtn) ", hwnd=" hwnd ").")
+                    FastClickElement(snap.extBtn, hwnd, "Plugins/Extensions (rapid retry 1)")
+                }
+            } else if (!retriedExt2 && elapsedMenu >= 680) {
+                retriedExt2 := true
+                freshSnap := TakeUiSnapshot(root, hwnd)
+                if (freshSnap.sidecarVisible) {
+                    ms := Round(QpcElapsedMs(tStart), 1)
+                    LogMsg("INFO", "DONE_MENU_CLICK (sidecar already visible during poll, hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+                    return { ok: true, code: 0, status: "DONE_MENU_CLICK", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+                }
+                if (freshSnap.tabBtn) {
+                    FastClickElement(freshSnap.tabBtn, hwnd, "Tab Back-Office Document Suite (poll retry 2)")
+                    if (WaitUntilFast((*) => IsSidecarVisibleFast(root), 1500, 15)) {
+                        ms := Round(QpcElapsedMs(tStart), 1)
+                        LogMsg("INFO", "DONE_TAB_CLICK (hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+                        return { ok: true, code: 0, status: "DONE_TAB_CLICK", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+                    }
+                }
+                if (!freshSnap.auxOpen) {
+                    LogMsg("WARN", "Aux Pane closed during MenuItem wait (elapsed=" elapsedMenu "ms, attempt=" attempt "/" maxAttempts ", hwnd=" hwnd "); restarting open sequence.")
+                    auxClosedDuringWait := true
+                    break
+                }
+                if (freshSnap.extBtn) {
+                    snap.extBtn := freshSnap.extBtn
+                    LogMsg("INFO", "MenuItem not found after " elapsedMenu "ms; rapid retry click 2 on 'Plugins/Extensions' (rect=" FormatElementRect(snap.extBtn) ", hwnd=" hwnd ").")
+                    FastClickElement(snap.extBtn, hwnd, "Plugins/Extensions (rapid retry 2)")
+                }
+            } else if (wasLaunched && !retriedExt3 && elapsedMenu >= 1350) {
+                retriedExt3 := true
+                freshSnap := TakeUiSnapshot(root, hwnd)
+                if (freshSnap.sidecarVisible) {
+                    ms := Round(QpcElapsedMs(tStart), 1)
+                    LogMsg("INFO", "DONE_MENU_CLICK (sidecar already visible during poll, hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+                    return { ok: true, code: 0, status: "DONE_MENU_CLICK", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+                }
+                if (freshSnap.tabBtn) {
+                    FastClickElement(freshSnap.tabBtn, hwnd, "Tab Back-Office Document Suite (poll retry 3)")
+                    if (WaitUntilFast((*) => IsSidecarVisibleFast(root), 1500, 15)) {
+                        ms := Round(QpcElapsedMs(tStart), 1)
+                        LogMsg("INFO", "DONE_TAB_CLICK (hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+                        return { ok: true, code: 0, status: "DONE_TAB_CLICK", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+                    }
+                }
+                if (!freshSnap.auxOpen) {
+                    LogMsg("WARN", "Aux Pane closed during MenuItem wait (elapsed=" elapsedMenu "ms, attempt=" attempt "/" maxAttempts ", hwnd=" hwnd "); restarting open sequence.")
+                    auxClosedDuringWait := true
+                    break
+                }
+                if (freshSnap.extBtn) {
+                    snap.extBtn := freshSnap.extBtn
+                    LogMsg("INFO", "MenuItem not found after " elapsedMenu "ms; rapid retry click 3 on 'Plugins/Extensions' (rect=" FormatElementRect(snap.extBtn) ", hwnd=" hwnd ").")
+                    FastClickElement(snap.extBtn, hwnd, "Plugins/Extensions (rapid retry 3)")
+                }
+            }
+
+            Sleep 25
+        }
+
+        if (!menuItem) {
+            if (attempt < maxAttempts) {
+                if (!auxClosedDuringWait)
+                    LogMsg("WARN", "MenuItem 'Back-Office Document Suite' not found on attempt " attempt "/" maxAttempts " (" maxMenuWaitMs "ms, hwnd=" hwnd "); retrying.")
+                continue
+            }
+            LogMsg("ERROR", "Timed out waiting for MenuItem 'Back-Office Document Suite' (" maxMenuWaitMs "ms, hwnd=" hwnd ").")
+            DumpUiaTree(root, 80)
+            return { ok: false, code: 4, status: "MENU_ITEM_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
+        }
+
+        ; 3e: Click MenuItem directly
+        LogMsg("INFO", "Clicking MenuItem 'Back-Office Document Suite' directly (rect=" FormatElementRect(menuItem) ", attempt=" attempt "/" maxAttempts ", hwnd=" hwnd ").")
+        FastClickElement(menuItem, hwnd, "MenuItem Back-Office Document Suite")
+
         if (WaitUntilFast((*) => IsSidecarVisibleFast(root), 1500, 15)) {
             ms := Round(QpcElapsedMs(tStart), 1)
-            LogMsg("INFO", "DONE_TAB_CLICK (hwnd=" hwnd ", elapsedMs=" ms "ms)")
-            return { ok: true, code: 0, status: "DONE_TAB_CLICK", hwnd: hwnd, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
+            LogMsg("INFO", "DONE_MENU_CLICK (hwnd=" hwnd ", attempt=" attempt "/" maxAttempts ", elapsedMs=" ms "ms)")
+            return { ok: true, code: 0, status: "DONE_MENU_CLICK", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
         }
-        LogMsg("ERROR", "Clicked tab 'Back-Office Document Suite' but pane did not become visible within 1500ms (hwnd=" hwnd ").")
+
+        if (attempt < maxAttempts && wasLaunched) {
+            LogMsg("WARN", "Clicked MenuItem 'Back-Office Document Suite' timeout on attempt " attempt "/" maxAttempts " (hwnd=" hwnd "); retrying.")
+            continue
+        }
+        LogMsg("ERROR", "Clicked MenuItem 'Back-Office Document Suite' but pane did not become visible within 1500ms (hwnd=" hwnd ").")
         DumpUiaTree(root, 80)
-        return { ok: false, code: 4, status: "TAB_CLICK_TIMEOUT", hwnd: hwnd, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
+        return { ok: false, code: 5, status: "SIDECAR_SHOW_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
     }
-
-    ; 3b: Ensure "Extensions" button is visible (clear search or activate "New tab" if needed)
-    if (!snap.extBtn) {
-        ntRes := ActivateNewTabForExtensions(root, snap, hwnd, auxJustOpened)
-        if (!ntRes.ok) {
-            DumpUiaTree(root, 80)
-            return { ok: false, code: 4, status: ntRes.status, hwnd: hwnd, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
-        }
-        snap.extBtn := ntRes.extEl
-    }
-
-    ; 3c: Click 'Plugins/Extensions' directly (stabilizing rect if Aux Pane just opened)
-    if (auxJustOpened && snap.extBtn && GetElementName(snap.extBtn) == "Extensions") {
-        stabRes := WaitForStableElementRect(root, gExtBtnCond, snap.extBtn, 450, 25, "Extensions", hwnd)
-        if (stabRes.el)
-            snap.extBtn := stabRes.el
-    } else if (auxJustOpened && snap.extBtn) {
-        Sleep 80
-    }
-    LogMsg("INFO", "Clicking '" GetElementName(snap.extBtn) "' button directly (hwnd=" hwnd ").")
-    FastClickElement(snap.extBtn, hwnd, "Plugins/Extensions")
-
-    ; 3d: Poll MenuItem 'Back-Office Document Suite' every 25ms up to 2800ms with rapid retries
-    menuItem := 0
-    tMenuStart := A_TickCount
-    maxMenuWaitMs := 2800
-    retriedExt1 := false
-    retriedExt2 := false
-    while (true) {
-        menuItem := FindMenuItemExactFast(root, "Back-Office Document Suite", hwnd)
-        if (menuItem)
-            break
-
-        elapsedMenu := A_TickCount - tMenuStart
-        if (elapsedMenu >= maxMenuWaitMs)
-            break
-
-        if (!retriedExt1 && elapsedMenu >= 320) {
-            retriedExt1 := true
-            freshSnap := TakeUiSnapshot(root)
-            if (freshSnap.extBtn) {
-                snap.extBtn := freshSnap.extBtn
-                LogMsg("INFO", "MenuItem not found after " elapsedMenu "ms; rapid retry click 1 on 'Plugins/Extensions' (hwnd=" hwnd ").")
-                FastClickElement(snap.extBtn, hwnd, "Plugins/Extensions (rapid retry 1)")
-            }
-        } else if (!retriedExt2 && elapsedMenu >= 680) {
-            retriedExt2 := true
-            freshSnap := TakeUiSnapshot(root)
-            if (freshSnap.extBtn) {
-                snap.extBtn := freshSnap.extBtn
-                LogMsg("INFO", "MenuItem not found after " elapsedMenu "ms; rapid retry click 2 on 'Plugins/Extensions' (hwnd=" hwnd ").")
-                FastClickElement(snap.extBtn, hwnd, "Plugins/Extensions (rapid retry 2)")
-            }
-        }
-
-        Sleep 25
-    }
-
-    if (!menuItem) {
-        LogMsg("ERROR", "Timed out waiting for MenuItem 'Back-Office Document Suite' (2800ms, hwnd=" hwnd ").")
-        DumpUiaTree(root, 80)
-        return { ok: false, code: 4, status: "MENU_ITEM_TIMEOUT", hwnd: hwnd, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
-    }
-
-    ; 3e: Click MenuItem directly
-    LogMsg("INFO", "Clicking MenuItem 'Back-Office Document Suite' directly (hwnd=" hwnd ").")
-    FastClickElement(menuItem, hwnd, "MenuItem Back-Office Document Suite")
-
-    if (WaitUntilFast((*) => IsSidecarVisibleFast(root), 1500, 15)) {
-        ms := Round(QpcElapsedMs(tStart), 1)
-        LogMsg("INFO", "DONE_MENU_CLICK (hwnd=" hwnd ", elapsedMs=" ms "ms)")
-        return { ok: true, code: 0, status: "DONE_MENU_CLICK", hwnd: hwnd, focusMs: focusMs, snapMs: snapMs, elapsedMs: ms }
-    }
-
-    LogMsg("ERROR", "Clicked MenuItem 'Back-Office Document Suite' but pane did not become visible within 1500ms (hwnd=" hwnd ").")
-    DumpUiaTree(root, 80)
-    return { ok: false, code: 5, status: "SIDECAR_SHOW_TIMEOUT", hwnd: hwnd, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
+    return { ok: false, code: 4, status: "MENU_ITEM_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
 }
 
 ; ==============================================================================
 ; WinHTTP Navigate Client (:3016/api/navigate)
 ; ==============================================================================
 
-StartNavigateAsync(filePath) {
-    body := '{"path":"' JsonEscape(filePath) '","persistPending":true}'
+StartNavigateAsync(filePath, keepPendingMs := 60000) {
+    body := '{"path":"' JsonEscape(filePath) '","persistPending":true,"alwaysKeepPendingMs":' Integer(keepPendingMs) '}'
     try {
         req := ComObject("WinHttp.WinHttpRequest.5.1")
         req.SetTimeouts(1000, 1000, 2000, 2000)
@@ -416,8 +593,8 @@ FinishNavigateAsync(asyncState, filePath) {
     return TryPostNavigate(body)
 }
 
-NavigateSidecarHttp(filePath) {
-    body := '{"path":"' JsonEscape(filePath) '","persistPending":true}'
+NavigateSidecarHttp(filePath, keepPendingMs := 45000) {
+    body := '{"path":"' JsonEscape(filePath) '","persistPending":true,"alwaysKeepPendingMs":' Integer(keepPendingMs) '}'
     res := TryPostNavigate(body)
     if (res.ok) {
         return res
@@ -523,6 +700,87 @@ JsonEscape(str) {
 ; ==============================================================================
 ; Win32 Focus & Window Resolution (mirrors send_to_sidecar.ps1)
 ; ==============================================================================
+
+ResolveAntigravityExePath() {
+    localAppData := EnvGet("LOCALAPPDATA")
+    if (localAppData != "") {
+        for rel in ["\Programs\antigravity\Antigravity.exe", "\Antigravity\Antigravity.exe"] {
+            cand := localAppData rel
+            if (FileExist(cand))
+                return cand
+        }
+    }
+
+    programFiles := EnvGet("ProgramFiles")
+    if (programFiles != "") {
+        cand := programFiles "\Antigravity\Antigravity.exe"
+        if (FileExist(cand))
+            return cand
+    }
+
+    pid := ProcessExist("Antigravity.exe")
+    if (pid > 0) {
+        try {
+            p := ProcessGetPath(pid)
+            if (p != "" && FileExist(p))
+                return p
+        } catch {
+        }
+    }
+
+    pathEnv := EnvGet("PATH")
+    if (pathEnv != "") {
+        for dir in StrSplit(pathEnv, ";") {
+            cleanDir := RTrim(Trim(dir, ' "'), "\/")
+            if (cleanDir = "")
+                continue
+            cand := cleanDir "\Antigravity.exe"
+            if (FileExist(cand))
+                return cand
+        }
+    }
+
+    return ""
+}
+
+LaunchOrWakeAntigravityAndWait(maxWaitMs := 20000) {
+    exePath := ResolveAntigravityExePath()
+    if (exePath = "") {
+        LogMsg("ERROR", "LaunchOrWakeAntigravityAndWait: Antigravity.exe not found.")
+        return 0
+    }
+
+    mode := (ProcessExist("Antigravity.exe") > 0) ? "wake_background" : "cold_start"
+    LogMsg("INFO", "LaunchOrWakeAntigravityAndWait: mode=" mode " exe='" exePath "' maxWaitMs=" maxWaitMs)
+    ShowDiscreteTip("Avvio Antigravity...")
+
+    t0 := QpcNow()
+    try {
+        DllCall("User32\AllowSetForegroundWindow", "Int", -1) ; ASFW_ANY
+        Run('"' exePath '"')
+    } catch as err {
+        LogMsg("ERROR", "LaunchOrWakeAntigravityAndWait: Run failed (" err.Message ").")
+        return 0
+    }
+
+    deadline := A_TickCount + maxWaitMs
+    while (A_TickCount < deadline) {
+        Sleep 150
+        hwnd := FindBestAntigravityWindow()
+        if (hwnd && DllCall("User32\IsWindowVisible", "Ptr", hwnd, "Int")) {
+            wx := 0, wy := 0, ww := 0, wh := 0
+            try WinGetPos(&wx, &wy, &ww, &wh, "ahk_id " hwnd)
+            if (ww > 100 && wh > 100) {
+                FocusAntigravityWindow(hwnd)
+                LogMsg("INFO", "LaunchOrWakeAntigravityAndWait: window ready (mode=" mode ", hwnd=" hwnd ", elapsedMs=" Round(QpcElapsedMs(t0), 1) "ms).")
+                return hwnd
+            }
+        }
+    }
+
+    LogMsg("WARN", "LaunchOrWakeAntigravityAndWait: timed out after " maxWaitMs "ms (mode=" mode ").")
+    return 0
+}
 
 ResolveTargetHwnd(hwndArg := 0) {
     if (hwndArg > 0) {
@@ -797,7 +1055,52 @@ GetMenuItemPidCond(pid) {
     return gMenuItemPidCond
 }
 
-TakeUiSnapshot(root) {
+FormatElementRect(el) {
+    rc := GetBoundingRectangle(el)
+    return rc.ok ? Format("{:.0f},{:.0f},{:.0f}x{:.0f}", rc.left, rc.top, rc.width, rc.height) : "none"
+}
+
+IsRightSideAuxRect(rc, hwnd := 0) {
+    if (!rc.ok)
+        return false
+    if (hwnd = 0)
+        return true
+    wx := 0, wy := 0, ww := 0, wh := 0
+    try {
+        WinGetPos(&wx, &wy, &ww, &wh, "ahk_id " hwnd)
+    } catch {
+        return true
+    }
+    if (ww > 600)
+        return (rc.left >= wx + 320)
+    return true
+}
+
+FindAuxExtButton(root, hwnd := 0) {
+    global gExtBtnCond
+    if (!root || !gExtBtnCond)
+        return 0
+    bestEl := 0
+    bestLeft := -1000000.0
+    matches := FindAll(root, gExtBtnCond)
+    for item in matches {
+        if (GetIsOffscreen(item))
+            continue
+        nm := GetElementName(item)
+        rc := GetBoundingRectangle(item)
+        if (!rc.ok || rc.width <= 0 || rc.height <= 0)
+            continue
+        if (nm == "Extensions" || (nm == "Plugins" && rc.width >= 140 && IsRightSideAuxRect(rc, hwnd))) {
+            if (!bestEl || rc.left > bestLeft) {
+                bestEl := item
+                bestLeft := rc.left
+            }
+        }
+    }
+    return bestEl
+}
+
+TakeUiSnapshot(root, hwnd := 0) {
     global gSnapshotCond
     global UIA_ButtonControlTypeId, UIA_EditControlTypeId, UIA_MenuItemControlTypeId
     global UIA_GroupControlTypeId, UIA_DocumentControlTypeId, UIA_PaneControlTypeId
@@ -814,10 +1117,9 @@ TakeUiSnapshot(root) {
         menuItem: 0,
         auxOpen: false
     }
+    bestExtLeft := -1000000.0
 
     matches := FindAll(root, gSnapshotCond)
-    if (matches.Length > 0)
-        snap.anyAnchor := true
 
     for el in matches {
         if (GetIsOffscreen(el))
@@ -840,8 +1142,12 @@ TakeUiSnapshot(root) {
                 snap.toggleBtn := el
             else if (nm == "New tab" && !snap.newTabBtn)
                 snap.newTabBtn := el
-            else if ((nm == "Extensions" || (nm == "Plugins" && rc.width >= 140)) && !snap.extBtn)
-                snap.extBtn := el
+            else if (nm == "Extensions" || (nm == "Plugins" && rc.width >= 140 && IsRightSideAuxRect(rc, hwnd))) {
+                if (!snap.extBtn || rc.left > bestExtLeft) {
+                    snap.extBtn := el
+                    bestExtLeft := rc.left
+                }
+            }
             else if (nm == "Clear search" && !snap.clearSearchBtn)
                 snap.clearSearchBtn := el
         } else if (ct = UIA_EditControlTypeId) {
@@ -854,6 +1160,7 @@ TakeUiSnapshot(root) {
     }
 
     snap.auxOpen := (snap.newTabBtn != 0 || snap.extBtn != 0 || snap.clearSearchBtn != 0 || snap.tabBtn != 0 || snap.searchEdit != 0 || snap.sidecarVisible)
+    snap.anyAnchor := (snap.sidecarVisible || snap.auxOpen || snap.toggleBtn != 0)
     return snap
 }
 
@@ -1115,12 +1422,43 @@ WaitForStableElementRect(root, cond, fallbackEl, maxWaitMs := 550, intervalMs :=
     return { el: el, rect: prevRc, stable: stable, reads: reads }
 }
 
-PollNewTabReveal(root, timeoutMs) {
-    global gExtBtnCond, gClearSearchBtnCond
+WaitForStableAuxExtBtn(root, fallbackEl, hwnd, maxWaitMs := 450, intervalMs := 25) {
+    t0 := QpcNow()
+    el := FindAuxExtButton(root, hwnd)
+    if (!el)
+        el := fallbackEl
+    prevRc := GetBoundingRectangle(el)
+    deadline := A_TickCount + maxWaitMs
+    reads := 1
+    stable := false
+
+    while (A_TickCount < deadline) {
+        Sleep intervalMs
+        curEl := FindAuxExtButton(root, hwnd)
+        if (curEl)
+            el := curEl
+        curRc := GetBoundingRectangle(el)
+        reads += 1
+        if (prevRc.ok && curRc.ok && curRc.width > 0 && curRc.height > 0 && RectsEqualPx(prevRc, curRc)) {
+            prevRc := curRc
+            stable := true
+            break
+        }
+        prevRc := curRc
+    }
+
+    rectStr := prevRc.ok ? Format("{:.0f},{:.0f},{:.0f}x{:.0f}", prevRc.left, prevRc.top, prevRc.width, prevRc.height) : "none"
+    elapsed := Round(QpcElapsedMs(t0), 1)
+    LogMsg(stable ? "INFO" : "WARN", "Stabilized 'Plugins/Extensions' rect | stable=" (stable ? 1 : 0) " reads=" reads " elapsedMs=" elapsed " rect=" rectStr " (hwnd=" hwnd ").")
+    return { el: el, rect: prevRc, stable: stable, reads: reads }
+}
+
+PollNewTabReveal(root, timeoutMs, hwnd := 0) {
+    global gClearSearchBtnCond
     t0 := QpcNow()
     deadline := A_TickCount + timeoutMs
     while (true) {
-        extEl := FindVisibleButtonStrict(root, gExtBtnCond)
+        extEl := FindAuxExtButton(root, hwnd)
         if (extEl)
             return { kind: "EXT", el: extEl, elapsedMs: Round(QpcElapsedMs(t0), 1) }
         clrEl := FindVisibleButtonStrict(root, gClearSearchBtnCond)
@@ -1133,7 +1471,7 @@ PollNewTabReveal(root, timeoutMs) {
 }
 
 ClearSearchAndWaitForExtensions(root, clearEl, hwnd, auxJustOpened := false) {
-    global gClearSearchBtnCond, gExtBtnCond
+    global gClearSearchBtnCond
     targetEl := clearEl
     if (auxJustOpened) {
         stab := WaitForStableElementRect(root, gClearSearchBtnCond, targetEl, 550, 35, "Clear search", hwnd)
@@ -1149,7 +1487,7 @@ ClearSearchAndWaitForExtensions(root, clearEl, hwnd, auxJustOpened := false) {
     deadlineClear := A_TickCount + 500
     while (A_TickCount < deadlineClear) {
         Sleep 15
-        extEl := FindVisibleButtonStrict(root, gExtBtnCond)
+        extEl := FindAuxExtButton(root, hwnd)
         if (extEl) {
             LogMsg("INFO", "'Extensions' appeared after clicking 'Clear search' (hwnd=" hwnd ").")
             return extEl
@@ -1200,7 +1538,7 @@ FocusSidePanelAndSendCtrlT(root, newTabEl, hwnd) {
 }
 
 ActivateNewTabForExtensions(root, snap, hwnd, auxJustOpened := false) {
-    global gNewTabBtnCond, gExtBtnCond
+    global gNewTabBtnCond
 
     if (snap.clearSearchBtn) {
         extEl := ClearSearchAndWaitForExtensions(root, snap.clearSearchBtn, hwnd, auxJustOpened)
@@ -1218,7 +1556,7 @@ ActivateNewTabForExtensions(root, snap, hwnd, auxJustOpened := false) {
         stab := WaitForStableElementRect(root, gNewTabBtnCond, newTabEl, 550, 35, "New tab", hwnd)
         if (stab.el)
             newTabEl := stab.el
-        extEl := FindVisibleButtonStrict(root, gExtBtnCond)
+        extEl := FindAuxExtButton(root, hwnd)
         if (extEl) {
             LogMsg("INFO", "'Extensions' already visible after 'New tab' rect stabilization (hwnd=" hwnd ").")
             return { ok: true, extEl: extEl, status: "OK_AFTER_STABILIZE" }
@@ -1228,7 +1566,7 @@ ActivateNewTabForExtensions(root, snap, hwnd, auxJustOpened := false) {
     ; Tentativo 1: UIA InvokePattern (independent of animating screen coordinates)
     invoked := TryInvokeElement(newTabEl)
     LogMsg("INFO", "New tab Tentativo 1 (InvokePattern): invoked=" (invoked ? 1 : 0) " (hwnd=" hwnd ").")
-    poll1 := PollNewTabReveal(root, 350)
+    poll1 := PollNewTabReveal(root, 350, hwnd)
     if (poll1.kind = "EXT") {
         LogMsg("INFO", "New tab Tentativo 1 succeeded: 'Extensions' visible in " poll1.elapsedMs "ms (hwnd=" hwnd ").")
         return { ok: true, extEl: poll1.el, status: "OK_INVOKE" }
@@ -1249,7 +1587,7 @@ ActivateNewTabForExtensions(root, snap, hwnd, auxJustOpened := false) {
     rectStr := rcFresh.ok ? Format("{:.0f},{:.0f},{:.0f}x{:.0f}", rcFresh.left, rcFresh.top, rcFresh.width, rcFresh.height) : "none"
     LogMsg("INFO", "New tab Tentativo 2 (FastClickElement fresh coords): rect=" rectStr " (hwnd=" hwnd ").")
     if (FastClickElement(newTabEl, hwnd, "New tab")) {
-        poll2 := PollNewTabReveal(root, 450)
+        poll2 := PollNewTabReveal(root, 450, hwnd)
         if (poll2.kind = "EXT") {
             LogMsg("INFO", "New tab Tentativo 2 succeeded: 'Extensions' visible in " poll2.elapsedMs "ms (hwnd=" hwnd ").")
             return { ok: true, extEl: poll2.el, status: "OK_FASTCLICK" }
@@ -1267,7 +1605,7 @@ ActivateNewTabForExtensions(root, snap, hwnd, auxJustOpened := false) {
 
     ; Tentativo 3: Focus right Side Panel area + Send('^t')
     FocusSidePanelAndSendCtrlT(root, newTabEl, hwnd)
-    poll3 := PollNewTabReveal(root, 900)
+    poll3 := PollNewTabReveal(root, 900, hwnd)
     if (poll3.kind = "EXT") {
         LogMsg("INFO", "New tab Tentativo 3 (Ctrl+T) succeeded: 'Extensions' visible in " poll3.elapsedMs "ms (hwnd=" hwnd ").")
         return { ok: true, extEl: poll3.el, status: "OK_CTRL_T" }

@@ -154,7 +154,7 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
    - Verifica in **Settings → Agent → Permissions** (voce *Remote*) che sia attivo **Always proceed (Turbo)**.
    - **OBBLIGATORIO — Allowlist Rete (`Read URLs`)**: nella stessa schermata **Settings → Permissions → Remote → Network access rules → Read URLs → Add (`Allow`)** aggiungi i **6 domini standard** (`read_url` copre automaticamente tutti i sottodomini): `api.telegram.org`, `github.com`, `googleapis.com`, `pypi.org`, `pythonhosted.org`, `workers.dev`.
    - **Modelli Orchestratore su Remote (`Models & Usage`)**: su `https://antigravity.google.com/` apri **Settings → Models & Usage → Orchestrator Settings** e imposta **Orchestratore → `Neon Medium`** ed **Esecutore → `Helium Medium`** (stessa scelta di Antigravity locale).
-   - Infine apri **Settings → Projects → Back-Office Remoto → Environment → Setup script**, incolla lo script di boot automatico (clona l'Engine pubblico se assente, sblocca il Vault con `BACKOFFICE_SECRETS_KEY` e installa `pypdf`/`openpyxl`) e clicca **Save**:
+   - Infine apri **Settings → Projects → Back-Office Remoto → Environment → Setup script**, incolla lo script di boot automatico (clona l'Engine pubblico se assente, sblocca il Vault con `BACKOFFICE_SECRETS_KEY` e installa `pymupdf`/`openpyxl`/`python-docx`) e clicca **Save**:
      ```bash
      LOG="/tmp/backoffice_setup.log"
      echo "ts=$(date -u +%FT%TZ) user=$(whoami) home=$HOME pwd=$PWD" > "$LOG"
@@ -176,7 +176,7 @@ Se l'utente vuole usare il Back-Office anche da smartphone (e ricevere avvisi/ri
      if [ -f "$CM" ]; then
        BACKOFFICE_SECRETS_KEY='<PassphraseAltaEntropia20+Char>' python3 "$CM" unlock >> "$LOG" 2>&1
      fi
-     python3 -m pip install --user --break-system-packages -q pypdf openpyxl >> "$LOG" 2>&1 || true
+     python3 -m pip install --user --break-system-packages -q pymupdf openpyxl python-docx >> "$LOG" 2>&1 || true
      ```
 5. **Creazione delle 4 Automazioni della Staffetta del Listener Telegram (`08:00 / 12:00 / 16:00 / 20:00 → 22:58`, Opzione C — OBBLIGATORIO perché il bot risponda)**:
    - *(Controllo preliminare: se le 4 Automazioni sono già state create allo Step `6.7` dell'Installer GUI, verifica solo che risultino attive su `Remote` / `Back-Office Remoto` / `Flash` senza duplicarle.)*
