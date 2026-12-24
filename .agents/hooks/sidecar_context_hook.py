@@ -49,6 +49,7 @@ def _load_state(state_path: Optional[Path]) -> Dict[str, Any]:
         "last_doc_key": None,
         "last_user_dirty": False,
         "last_sel_text": "",
+        "last_mirror_sel_range": "",
         "skip_service_chat": None,
     }
     if not state_path or not state_path.is_file():
@@ -144,7 +145,71 @@ def _extract_delta_state(target: Dict[str, Any]) -> Tuple[bool, str, str, Dict[s
     return user_dirty, sel_text, sel_norm, sel
 
 
-def _build_delta_message(target: Dict[str, Any], became_user_dirty: bool, new_selection: bool) -> str:
+def _format_mirror_lines(target: Dict[str, Any]) -> list:
+    mirror = target.get("mirror")
+    if not isinstance(mirror, dict) or not mirror.get("mirrorPath"):
+        return []
+    out = []
+    m_path = str(mirror["mirrorPath"])
+    total_lines = int(mirror.get("totalLines") or 0)
+    out.append(f"Mirror HTML editabile: `{m_path}` ({total_lines} righe)")
+
+    outline = mirror.get("outline")
+    if isinstance(outline, list) and outline:
+        parts = []
+        used = 0
+        for item in outline:
+            if not isinstance(item, dict):
+                continue
+            s_ln = item.get("startLine")
+            e_ln = item.get("endLine")
+            title = str(item.get("title") or "").strip()
+            if not s_ln or not e_ln or not title:
+                continue
+            if len(title) > 48:
+                title = title[:45] + "..."
+            seg = f'L{s_ln}-L{e_ln} "{title}"'
+            if used + len(seg) + 3 > 1200 and parts:
+                parts.append("...")
+                break
+            parts.append(seg)
+            used += len(seg) + 3
+        if parts:
+            out.append("Indice sezioni (righe): " + " | ".join(parts))
+
+    sel_range = mirror.get("selectionRange")
+    vp_range = mirror.get("viewportRange")
+    if isinstance(sel_range, dict) and sel_range.get("startLine") and sel_range.get("endLine"):
+        out.append(f"Selezione attiva nel mirror: L{sel_range['startLine']}-L{sel_range['endLine']}")
+        snippet = sel_range.get("snippet")
+        if isinstance(snippet, str) and snippet.strip():
+            out.append("```html\n" + snippet + "\n```")
+    elif isinstance(vp_range, dict) and vp_range.get("startLine") and vp_range.get("endLine"):
+        out.append(f"Area visibile a schermo: ~L{vp_range['startLine']}-L{vp_range['endLine']}")
+
+    out.append(
+        "Per MODIFICHE sul documento aperto modifica direttamente il Mirror HTML con `edit_file`: "
+        "se lo snippet della selezione/sezione è già qui sopra puoi chiamare `edit_file` subito senza leggere altri file o skill "
+        "(altrimenti leggi solo le righe `StartLine`-`EndLine` della sezione). "
+        "Mantieni `id=\"pN\"` / `id=\"tN_rR_cC\"`; inserisci `<p>`/`<tr>` senza `id` per aggiungere; elimina la riga per rimuovere. "
+        "Inline supportati: `<b>`, `<i>`, `<u>`, `<s>`, `<a data-rid=\"...\">`, `<a href=\"...\">`, `<span data-c=\"#RRGGBB\">` "
+        "(per formattare un link metti `<b>`/`<i>` dentro `<a>`). Il salvataggio sincronizza bozza e anteprima automaticamente."
+    )
+    return out
+
+
+def _mirror_sel_key(target: Dict[str, Any]) -> str:
+    mirror = target.get("mirror")
+    if not isinstance(mirror, dict):
+        return ""
+    sr = mirror.get("selectionRange")
+    if not isinstance(sr, dict) or not sr.get("startLine") or not sr.get("endLine"):
+        return ""
+    snip = str(sr.get("snippet") or "")[:80]
+    return f"{sr['startLine']}-{sr['endLine']}:{snip}"
+
+
+def _build_delta_message(target: Dict[str, Any], became_user_dirty: bool, new_selection: bool, new_mirror_sel: bool = False) -> str:
     view = str(target.get("view") or "documento").strip().lower()
     lines = [f"[BACKOFFICE_PREVIEW_UPDATE | view={view}]"]
     if became_user_dirty:
@@ -153,7 +218,8 @@ def _build_delta_message(target: Dict[str, Any], became_user_dirty: bool, new_se
             "per MODIFICHE standard usa direttamente `python tools/docx_edit.py --live ...` "
             "(gestisce automaticamente flush bozza + optimistic refresh + sync OOXML); "
             "per leggere il testo modificato non salvato o per ristrutturazioni OOXML complesse esegui "
-            "`python tools/active_context.py --json --flush-draft` e usa `working_path`."
+            "`python tools/active_context.py --json --flush-draft` e usa `working_path` "
+            "(alias `draft_ensure.workingPath`)."
         )
     if new_selection:
         _, sel_text, _, sel = _extract_delta_state(target)
@@ -165,6 +231,16 @@ def _build_delta_message(target: Dict[str, Any], became_user_dirty: bool, new_se
             meta_parts.append(f"pag={sel.get('page')}")
         meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
         lines.append(f"Selezione utente attiva{meta}: {snippet!r}")
+    if new_mirror_sel:
+        mirror = target.get("mirror") if isinstance(target.get("mirror"), dict) else {}
+        sr = mirror.get("selectionRange") if isinstance(mirror.get("selectionRange"), dict) else {}
+        if mirror.get("mirrorPath") and sr.get("startLine") and sr.get("endLine"):
+            lines.append(
+                f"Mirror HTML `{mirror['mirrorPath']}` — selezione attiva: L{sr['startLine']}-L{sr['endLine']}"
+            )
+            snip = sr.get("snippet")
+            if isinstance(snip, str) and snip.strip():
+                lines.append("```html\n" + snip + "\n```")
     return "\n".join(lines)
 
 
@@ -194,36 +270,63 @@ def _build_system_message(target: Dict[str, Any], source: str) -> str:
     if view == "docx" and not is_cloud:
         client_dirty = bool(target.get("clientDirty")) if "clientDirty" in target else bool(target.get("isDirty"))
         draft_updated_by = str(target.get("draftUpdatedBy") or "").strip().lower()
+        user_dirty = client_dirty and draft_updated_by != "agent"
+        has_mirror = isinstance(target.get("mirror"), dict) and bool(target["mirror"].get("mirrorPath"))
         wp_note = f" | workingPath={working_path}" if working_path else ""
-        if client_dirty:
-            lines.append(
-                f"Stato bozza: modifiche non salvate nell'editor (clientDirty=True, hasDraft={has_draft}){wp_note}."
-            )
-            lines.append(
-                "Per MODIFICHE standard (formattazione, predicati stile, sostituzioni, paragrafi, tabelle) "
-                "usa direttamente in 1 comando `python tools/docx_edit.py --live ...` "
-                "(gestisce flush bozza + optimistic refresh + sync OOXML). "
-                "Per leggere il testo modificato non salvato o per ristrutturazioni OOXML complesse esegui "
-                "`python tools/active_context.py --json --flush-draft` e usa `working_path` "
-                "(alias `draft_ensure.workingPath`)."
-            )
-        elif has_draft and draft_updated_by != "init":
-            read_target = working_path or primary_path
-            lines.append(f"Stato bozza: bozza aggiornata su disco (workingPath={read_target}).")
-            lines.append(
-                f"Per domande o lettura leggi direttamente `{read_target}` con `read_file` "
-                "(NON eseguire `--flush-draft`). Per MODIFICHE standard (formattazione, sostituzioni, paragrafi, tabelle) "
-                "usa in 1 solo comando `python tools/docx_edit.py --live ...` (optimistic refresh istantaneo); "
-                "usa `python tools/active_context.py --json --flush-draft` solo per ristrutturazioni OOXML complesse."
-            )
+        if has_mirror:
+            if user_dirty:
+                lines.append(
+                    f"Stato bozza: modifiche manuali non salvate nell'editor (clientDirty=True, hasDraft={has_draft}){wp_note}."
+                )
+                lines.append(
+                    "Solo per leggere modifiche manuali appena fatte o per ristrutturazioni OOXML complesse esegui "
+                    "`python tools/active_context.py --json --flush-draft` e usa `working_path` "
+                    "(alias `draft_ensure.workingPath`)."
+                )
+            elif has_draft and draft_updated_by != "init":
+                read_target = working_path or primary_path
+                lines.append(f"Stato bozza: bozza aggiornata su disco (workingPath={read_target}).")
+                lines.append(
+                    f"Per domande o lettura leggi direttamente `{read_target}` con `read_file` "
+                    "(NON eseguire `--flush-draft`)."
+                )
+            else:
+                lines.append("Stato bozza: nessuna modifica non salvata.")
+                lines.append(
+                    f"Per domande o lettura leggi direttamente `{primary_path}` con `read_file` "
+                    "(NON eseguire `--flush-draft`)."
+                )
+            lines.extend(_format_mirror_lines(target))
         else:
-            lines.append("Stato bozza: nessuna modifica non salvata.")
-            lines.append(
-                f"Per domande o lettura leggi direttamente `{primary_path}` con `read_file` "
-                "(NON eseguire `--flush-draft`). Per MODIFICHE standard (formattazione, sostituzioni, paragrafi, tabelle) "
-                "usa in 1 solo comando `python tools/docx_edit.py --live ...` (optimistic refresh istantaneo); "
-                "usa `python tools/active_context.py --json --flush-draft` solo per ristrutturazioni OOXML complesse."
-            )
+            if client_dirty:
+                lines.append(
+                    f"Stato bozza: modifiche non salvate nell'editor (clientDirty=True, hasDraft={has_draft}){wp_note}."
+                )
+                lines.append(
+                    "Per MODIFICHE standard (formattazione, sostituzioni, paragrafi, tabelle) "
+                    "usa direttamente in 1 comando `python tools/docx_edit.py --live ...` "
+                    "(gestisce flush bozza + optimistic refresh + sync OOXML). "
+                    "Per leggere il testo modificato non salvato o per ristrutturazioni OOXML complesse esegui "
+                    "`python tools/active_context.py --json --flush-draft` e usa `working_path` "
+                    "(alias `draft_ensure.workingPath`)."
+                )
+            elif has_draft and draft_updated_by != "init":
+                read_target = working_path or primary_path
+                lines.append(f"Stato bozza: bozza aggiornata su disco (workingPath={read_target}).")
+                lines.append(
+                    f"Per domande o lettura leggi direttamente `{read_target}` con `read_file` "
+                    "(NON eseguire `--flush-draft`). Per MODIFICHE standard (formattazione, sostituzioni, paragrafi, tabelle) "
+                    "usa in 1 solo comando `python tools/docx_edit.py --live ...` (optimistic refresh istantaneo); "
+                    "usa `python tools/active_context.py --json --flush-draft` solo per ristrutturazioni OOXML complesse."
+                )
+            else:
+                lines.append("Stato bozza: nessuna modifica non salvata.")
+                lines.append(
+                    f"Per domande o lettura leggi direttamente `{primary_path}` con `read_file` "
+                    "(NON eseguire `--flush-draft`). Per MODIFICHE standard (formattazione, sostituzioni, paragrafi, tabelle) "
+                    "usa in 1 solo comando `python tools/docx_edit.py --live ...` (optimistic refresh istantaneo); "
+                    "usa `python tools/active_context.py --json --flush-draft` solo per ristrutturazioni OOXML complesse."
+                )
 
     ed = target.get("editorState") if isinstance(target.get("editorState"), dict) else {}
     sel = ed.get("selection") if isinstance(ed.get("selection"), dict) else {}
@@ -320,11 +423,13 @@ def main() -> None:
 
     doc_key = _build_doc_key(target)
     user_dirty, sel_text, sel_norm, _ = _extract_delta_state(target)
+    mirror_sel_key = _mirror_sel_key(target)
 
     if doc_key != state.get("last_doc_key"):
         state["last_doc_key"] = doc_key
         state["last_user_dirty"] = user_dirty
         state["last_sel_text"] = sel_norm
+        state["last_mirror_sel_range"] = mirror_sel_key
         _save_state(state_path, state)
 
         msg = _build_system_message(target, source)
@@ -333,21 +438,24 @@ def main() -> None:
 
     prev_user_dirty = bool(state.get("last_user_dirty"))
     prev_sel = str(state.get("last_sel_text") or "")
+    prev_mirror_sel = str(state.get("last_mirror_sel_range") or "")
     last_user_input = str(payload.get("lastUserInput") or "")
     sel_in_prompt = bool(sel_text and sel_text in last_user_input)
     became_user_dirty = user_dirty and not prev_user_dirty
     new_selection = bool(sel_norm and sel_norm != prev_sel and not sel_in_prompt)
+    new_mirror_sel = bool(mirror_sel_key and mirror_sel_key != prev_mirror_sel and sel_norm != prev_sel)
 
-    if user_dirty != prev_user_dirty or sel_norm != prev_sel:
+    if user_dirty != prev_user_dirty or sel_norm != prev_sel or mirror_sel_key != prev_mirror_sel:
         state["last_user_dirty"] = user_dirty
         state["last_sel_text"] = sel_norm
+        state["last_mirror_sel_range"] = mirror_sel_key
         _save_state(state_path, state)
 
-    if not became_user_dirty and not new_selection:
+    if not became_user_dirty and not new_selection and not new_mirror_sel:
         _emit({})
         return
 
-    msg = _build_delta_message(target, became_user_dirty, new_selection)
+    msg = _build_delta_message(target, became_user_dirty, new_selection, new_mirror_sel=new_mirror_sel)
     _emit({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]})
 
 

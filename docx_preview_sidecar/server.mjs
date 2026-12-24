@@ -844,6 +844,11 @@ const DOCX_EDIT_SCRIPT = resolveFirstExisting([
     path.join(WORKSPACE_DIR, 'tools', 'docx_edit.py')
 ]);
 
+const DOCX_MIRROR_SCRIPT = resolveFirstExisting([
+    path.join(__dirname, '..', 'tools', 'docx_mirror.py'),
+    path.join(WORKSPACE_DIR, 'tools', 'docx_mirror.py')
+]);
+
 const XLSX_ENGINE_SCRIPT = resolveFirstExisting([
     path.join(__dirname, 'universal_xlsx_engine.py'),
     path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'universal_xlsx_engine.py')
@@ -1138,8 +1143,44 @@ function getValidPendingNavigate({ consume = false } = {}) {
 // Finestra di continuità sessione documento attivo per handoff trasparente su remount iframe Antigravity (es. Nuova Chat -> Conversazione)
 const REMOUNT_HANDOFF_WINDOW_MS = Math.max(500, parseInt(process.env.BACKOFFICE_HANDOFF_WINDOW_MS, 10) || 20000);
 const QUOTED_SELECTION_TTL_MS = 5 * 60 * 1000;
+const UI_SCROLL_TTL_MS = 15 * 60 * 1000;
 const lastQuotedSelectionsByFile = new Map();
+const lastUiStateByFile = new Map();
 let lastActiveDocumentSession = null;
+
+function _recordUiScrollIfValid(fullPath, editorState, connectedAt, now) {
+    if (!fullPath || !fullPath.toLowerCase().endsWith('.docx')) return;
+    const vp = editorState && editorState.viewport;
+    if (!vp || vp.scrollTop === undefined || vp.scrollTop === null) return;
+    const st = Number(vp.scrollTop);
+    const sl = Number(vp.scrollLeft || 0);
+    if (!Number.isFinite(st) || st < 0) return;
+    if (st === 0 && (vp.firstVisibleBlockIndex === null || vp.firstVisibleBlockIndex === undefined) && !vp.visibleTextPreview) {
+        return;
+    }
+    const fKey = normalizeStatKey(fullPath);
+    const prev = lastUiStateByFile.get(fKey);
+    // Avoid overwriting a fresh non-zero scroll position when a remounted client first boots at 0
+    if (st === 0 && prev && prev.scrollTop > 0 && (now - (prev.updatedAt || 0)) < UI_SCROLL_TTL_MS && (now - (connectedAt || now)) < 4000) {
+        return;
+    }
+    lastUiStateByFile.set(fKey, {
+        scrollTop: Math.round(st),
+        scrollLeft: Number.isFinite(sl) && sl >= 0 ? Math.round(sl) : 0,
+        updatedAt: now
+    });
+}
+
+function _getFreshQuotedSelectionForFile(fullPath) {
+    if (!fullPath || !fullPath.toLowerCase().endsWith('.docx')) return null;
+    const cached = lastQuotedSelectionsByFile.get(normalizeStatKey(fullPath));
+    if (!cached) return null;
+    if (cached.timestamp && (Date.now() - cached.timestamp) > QUOTED_SELECTION_TTL_MS) {
+        lastQuotedSelectionsByFile.delete(normalizeStatKey(fullPath));
+        return null;
+    }
+    return cached;
+}
 
 function clearActiveDocumentSession() {
     lastActiveDocumentSession = null;
@@ -1395,6 +1436,8 @@ try {
 
 // --- WORKING DRAFT ENGINE (Shadow .docx in %TEMP%/backoffice_docx_drafts) ---
 const DRAFTS_DIR = path.join(os.tmpdir(), 'backoffice_docx_drafts');
+const activeMirrors = new Map();
+const mirrorExportInFlight = new Map();
 const activeDrafts = new Map(); // targetKey -> { targetPath, draftPath, metaPath, baseMtimeMs, updatedAt, updatedBy, revision, draftMtimeMs, draftSize }
 const docSaveLocks = new Map(); // targetKey -> Promise
 const pendingDraftFlushes = new Map(); // reqId -> { resolve, timer, targetKey }
@@ -1435,7 +1478,9 @@ function getDraftPathsForTarget(targetDocxPath) {
         hash,
         targetPath: absTarget,
         draftPath: path.join(DRAFTS_DIR, `${stem}__${hash}.draft.docx`),
-        metaPath: path.join(DRAFTS_DIR, `${stem}__${hash}.draft.meta.json`)
+        metaPath: path.join(DRAFTS_DIR, `${stem}__${hash}.draft.meta.json`),
+        mirrorPath: path.join(DRAFTS_DIR, `${stem}__${hash}.mirror.html`),
+        mirrorMetaPath: path.join(DRAFTS_DIR, `${stem}__${hash}.mirror.meta.json`)
     };
 }
 
@@ -1933,6 +1978,7 @@ async function reconcileExternalDraftWriteUnlocked(draft, draftPath, { emitSse =
         const displayFile = toDisplayPath(draft.targetPath);
         const historyMeta = getDraftHistoryMeta(draft);
         console.log(`[DRAFT WATCH] Bozza aggiornata dall'agente: ${displayFile} (rev ${draft.revision}, mergedUserEdits=${mergedUserEdits})`);
+        await exportMirrorForTarget(draft.targetPath, draftPath, draft.revision).catch(() => {});
         notifySSEClients({
             event: 'draft_changed',
             file: displayFile,
@@ -1946,6 +1992,8 @@ async function reconcileExternalDraftWriteUnlocked(draft, draftPath, { emitSse =
             history: historyMeta,
             timestamp: Date.now()
         });
+    } else {
+        exportMirrorForTarget(draft.targetPath, draftPath, draft.revision).catch(() => {});
     }
     return { changed: true, mergedUserEdits, oursPreserved, conflicts, revision: draft.revision };
 }
@@ -2015,6 +2063,7 @@ async function handleTargetDocxExternalChange(targetDocxPath) {
             const displayFile = toDisplayPath(targetDocxPath);
             const historyMeta = getDraftHistoryMeta(draft);
             console.log(`[TARGET MERGE] Scrittura diretta su ${displayFile} fusa con bozza utente (rev ${draft.revision}, preserved=${mRes.oursPreserved}, conflicts=${mRes.conflicts})`);
+            await exportMirrorForTarget(targetDocxPath, draft.draftPath, draft.revision).catch(() => {});
             notifySSEClients({
                 event: 'draft_changed',
                 file: displayFile,
@@ -2044,6 +2093,10 @@ function cleanupOrphanDraftFiles() {
         for (const d of activeDrafts.values()) {
             knownFiles.add(normalizeStatKey(d.draftPath));
             knownFiles.add(normalizeStatKey(d.metaPath));
+        }
+        for (const m of activeMirrors.values()) {
+            if (m && m.mirrorPath) knownFiles.add(normalizeStatKey(m.mirrorPath));
+            if (m && m.mirrorMetaPath) knownFiles.add(normalizeStatKey(m.mirrorMetaPath));
         }
         for (const name of fs.readdirSync(DRAFTS_DIR)) {
             const full = path.join(DRAFTS_DIR, name);
@@ -2152,19 +2205,390 @@ if (typeof draftCleanupTimer.unref === 'function') draftCleanupTimer.unref();
 
 try {
     fs.watch(DRAFTS_DIR, (eventType, filename) => {
-        if (!filename || !filename.toLowerCase().endsWith('.draft.docx')) return;
-        const fullDraft = path.join(DRAFTS_DIR, filename);
-        const key = fullDraft.toLowerCase();
+        if (!filename) return;
+        const lower = filename.toLowerCase();
+        const isDraft = lower.endsWith('.draft.docx');
+        const isMirror = lower.endsWith('.mirror.html');
+        if (!isDraft && !isMirror) return;
+        const fullPath = path.join(DRAFTS_DIR, filename);
+        const key = fullPath.toLowerCase();
         const prevTimer = draftWatchDebouncers.get(key);
         if (prevTimer) clearTimeout(prevTimer);
         draftWatchDebouncers.set(key, setTimeout(() => {
             draftWatchDebouncers.delete(key);
-            handleDraftFileExternalChange(fullDraft);
+            if (isDraft) {
+                handleDraftFileExternalChange(fullPath);
+            } else {
+                handleMirrorFileExternalChange(fullPath);
+            }
         }, 60));
     });
-    console.log(`[BACKOFFICE SUITE SERVER] Watcher bozze attivo su: ${DRAFTS_DIR}`);
+    console.log(`[BACKOFFICE SUITE SERVER] Watcher bozze/mirror attivo su: ${DRAFTS_DIR}`);
 } catch (draftWatchErr) {
     console.warn('[BACKOFFICE SERVER] Watcher bozze non disponibile:', draftWatchErr.message);
+}
+
+// =============================================================================
+// MIRROR SEMANTICO LIVE (.mirror.html <-> .draft.docx)
+// =============================================================================
+
+function _normMirrorMatchText(s) {
+    return String(s || '')
+        .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
+        .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+function cleanupMirrorForTarget(targetDocxPath) {
+    if (!targetDocxPath) return;
+    const { key, mirrorPath, mirrorMetaPath } = getDraftPathsForTarget(targetDocxPath);
+    activeMirrors.delete(key);
+    const mKey = normalizeStatKey(mirrorPath);
+    selfSavedFingerprints.delete(mKey);
+    for (const p of [mirrorPath, mirrorMetaPath]) {
+        try {
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch (_) {}
+    }
+}
+
+function loadMirrorMetaIntoCache(targetDocxPath) {
+    if (!targetDocxPath) return null;
+    const { key, mirrorPath, mirrorMetaPath } = getDraftPathsForTarget(targetDocxPath);
+    if (!fs.existsSync(mirrorPath) || !fs.existsSync(mirrorMetaPath)) return null;
+    try {
+        const meta = JSON.parse(fs.readFileSync(mirrorMetaPath, 'utf-8'));
+        const entry = {
+            targetPath: path.resolve(targetDocxPath),
+            mirrorPath,
+            mirrorMetaPath,
+            totalLines: Number(meta.totalLines || 0),
+            outline: Array.isArray(meta.outline) ? meta.outline : [],
+            lineIndex: Array.isArray(meta.lineIndex) ? meta.lineIndex : [],
+            rev: Number(meta.rev || 0),
+            updatedAt: Date.now()
+        };
+        activeMirrors.set(key, entry);
+        return entry;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function exportMirrorForTarget(targetDocxPath, sourceDocxPath = null, rev = null) {
+    if (!targetDocxPath || typeof targetDocxPath !== 'string') return null;
+    if (!targetDocxPath.toLowerCase().endsWith('.docx')) return null;
+    if (!DOCX_MIRROR_SCRIPT || !fs.existsSync(DOCX_MIRROR_SCRIPT)) return null;
+
+    const { key, draftPath, mirrorPath, mirrorMetaPath } = getDraftPathsForTarget(targetDocxPath);
+    const src = (sourceDocxPath && fs.existsSync(sourceDocxPath))
+        ? sourceDocxPath
+        : (fs.existsSync(draftPath) ? draftPath : targetDocxPath);
+    if (!src || !fs.existsSync(src)) return null;
+
+    const inflightKey = `${key}:${src}:${rev}`;
+    if (mirrorExportInFlight.has(inflightKey)) {
+        return mirrorExportInFlight.get(inflightKey);
+    }
+
+    const work = (async () => {
+        try {
+            ensureDraftsDir();
+            const effRev = (rev !== null && rev !== undefined)
+                ? Number(rev)
+                : Number((activeDrafts.get(key) && activeDrafts.get(key).revision) || 0);
+            const pyRes = await runPythonAsync(DOCX_MIRROR_SCRIPT, [
+                'export',
+                '--docx', src,
+                '--out', mirrorPath,
+                '--meta', mirrorMetaPath,
+                '--target-path', targetDocxPath,
+                '--rev', String(effRev),
+                '--json'
+            ], null, 15000);
+            if (pyRes.code !== 0) {
+                console.warn(`[MIRROR EXPORT] Errore per ${path.basename(targetDocxPath)}:`, pyRes.stderr || pyRes.stdout);
+                return null;
+            }
+            markSelfSavedFingerprint(mirrorPath);
+            const entry = loadMirrorMetaIntoCache(targetDocxPath);
+            return entry;
+        } catch (err) {
+            console.warn('[MIRROR EXPORT] Eccezione:', err.message);
+            return null;
+        } finally {
+            mirrorExportInFlight.delete(inflightKey);
+        }
+    })();
+    mirrorExportInFlight.set(inflightKey, work);
+    return work;
+}
+
+function findMirrorTargetByPath(mirrorPath) {
+    const mKey = normalizeStatKey(mirrorPath);
+    for (const entry of activeMirrors.values()) {
+        if (entry && entry.mirrorPath && normalizeStatKey(entry.mirrorPath) === mKey) {
+            return entry.targetPath;
+        }
+    }
+    const metaPath = mirrorPath.replace(/\.mirror\.html$/i, '.mirror.meta.json');
+    if (fs.existsSync(metaPath)) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+            if (parsed && parsed.targetPath) return path.resolve(parsed.targetPath);
+        } catch (_) {}
+    }
+    return null;
+}
+
+async function handleMirrorFileExternalChange(mirrorPath) {
+    try {
+        if (!mirrorPath || !fs.existsSync(mirrorPath)) return;
+        if (isSelfSavedFile(mirrorPath)) return;
+        const targetDocxPath = findMirrorTargetByPath(mirrorPath);
+        if (!targetDocxPath || !fs.existsSync(targetDocxPath)) return;
+        const { key, draftPath, metaPath } = getDraftPathsForTarget(targetDocxPath);
+
+        await withDocLock(key, async () => {
+            if (!fs.existsSync(mirrorPath) || isSelfSavedFile(mirrorPath)) return;
+            let draft = getActiveDraftForTarget(targetDocxPath);
+            if (!draft) {
+                ensureDraftsDir();
+                fs.copyFileSync(targetDocxPath, draftPath);
+                saveDraftRevisionSnapshot(targetDocxPath, 0, targetDocxPath);
+                saveDraftRevisionSnapshot(targetDocxPath, 1, draftPath);
+                markSelfSavedFingerprint(draftPath);
+                let baseMtimeMs = 0;
+                try { baseMtimeMs = fs.statSync(targetDocxPath).mtimeMs; } catch (_) {}
+                let draftMtimeMs = 0;
+                let draftSize = 0;
+                try {
+                    const ds = fs.statSync(draftPath);
+                    draftMtimeMs = ds.mtimeMs;
+                    draftSize = ds.size;
+                } catch (_) {}
+                draft = {
+                    targetPath: path.resolve(targetDocxPath),
+                    draftPath,
+                    metaPath,
+                    baseMtimeMs,
+                    updatedAt: Date.now(),
+                    updatedBy: 'init',
+                    revision: 1,
+                    maxRevision: 1,
+                    activeRev: 0,
+                    history: [{ rev: 0, by: 'disk', at: Math.round(baseMtimeMs || Date.now()) }],
+                    historyIndex: 0,
+                    lastUserRevision: 0,
+                    lastAgentRevision: 0,
+                    agentAnchorRevision: 1,
+                    draftMtimeMs,
+                    draftSize
+                };
+                activeDrafts.set(key, draft);
+                writeDraftMeta(draft);
+            }
+
+            const pyRes = await runPythonAsync(DOCX_MIRROR_SCRIPT, [
+                'sync',
+                '--base-docx', draft.draftPath,
+                '--mirror', mirrorPath,
+                '--out', draft.draftPath,
+                '--json'
+            ], null, 20000);
+            const parsed = parseEngineJson(pyRes.stdout);
+            if (pyRes.code !== 0 || !parsed || !parsed.ok) {
+                console.warn(`[MIRROR SYNC] Sync rifiutato per ${path.basename(targetDocxPath)}:`, (parsed && parsed.error) || pyRes.stderr || pyRes.stdout);
+                return;
+            }
+            if (parsed.noop || !(parsed.total_changes > 0)) {
+                return;
+            }
+
+            markSelfSavedFingerprint(draft.draftPath);
+            const stAfter = fs.statSync(draft.draftPath);
+            activeDraftStats.set(normalizeStatKey(draft.draftPath), { mtimeMs: stAfter.mtimeMs, size: stAfter.size });
+            const nextRev = Math.max(Number(draft.maxRevision || 0), Number(draft.revision || 0)) + 1;
+            draft.updatedAt = Date.now();
+            draft.updatedBy = 'agent';
+            draft.revision = nextRev;
+            draft.maxRevision = nextRev;
+            draft.lastAgentRevision = nextRev;
+            draft.agentAnchorRevision = nextRev;
+            draft.draftMtimeMs = stAfter.mtimeMs;
+            draft.draftSize = stAfter.size;
+            saveDraftRevisionSnapshot(targetDocxPath, nextRev, draft.draftPath);
+            pushDraftHistoryEntry(draft, nextRev, 'agent');
+            pruneDraftRevisionSnapshots(targetDocxPath, getDraftProtectedRevs(draft));
+            writeDraftMeta(draft);
+
+            const matchedClient = resolveMatchingClientForFile(targetDocxPath);
+            if (matchedClient) {
+                matchedClient.hasDraft = true;
+                matchedClient.isDirty = true;
+                matchedClient.lastQuotedSelection = null;
+            }
+            lastQuotedSelectionsByFile.delete(normalizeStatKey(targetDocxPath));
+
+            // Re-export canonical mirror so newly inserted <p>/<tr> get canonical IDs
+            await exportMirrorForTarget(targetDocxPath, draft.draftPath, nextRev);
+
+            const displayFile = toDisplayPath(targetDocxPath);
+            const historyMeta = getDraftHistoryMeta(draft);
+            console.log(`[MIRROR SYNC] ${displayFile} aggiornato dal mirror (rev ${nextRev}, changes=${parsed.total_changes}, ${parsed.elapsed_ms}ms)`);
+            notifySSEClients({
+                event: 'draft_changed',
+                file: displayFile,
+                fullPath: targetDocxPath.replace(/\\/g, '/'),
+                draftPath: draft.draftPath.replace(/\\/g, '/'),
+                mirrorPath: mirrorPath.replace(/\\/g, '/'),
+                revision: nextRev,
+                updatedBy: 'agent',
+                fromMirror: true,
+                changedParagraphs: parsed.changed_paragraphs || 0,
+                insertedParagraphs: parsed.inserted_paragraphs || 0,
+                deletedParagraphs: parsed.deleted_paragraphs || 0,
+                changedCells: parsed.changed_cells || 0,
+                history: historyMeta,
+                timestamp: Date.now()
+            });
+        });
+    } catch (err) {
+        console.warn('[MIRROR SYNC] Eccezione:', err.message);
+    }
+}
+
+function buildMirrorContextInfo(targetDocxPath, selection, editorState) {
+    if (!targetDocxPath || typeof targetDocxPath !== 'string') return null;
+    if (!targetDocxPath.toLowerCase().endsWith('.docx')) return null;
+    const { key, mirrorPath } = getDraftPathsForTarget(targetDocxPath);
+    let entry = activeMirrors.get(key) || null;
+    if (!entry || !fs.existsSync(entry.mirrorPath)) {
+        entry = loadMirrorMetaIntoCache(targetDocxPath);
+    }
+    if (!entry || !fs.existsSync(entry.mirrorPath)) {
+        return null;
+    }
+
+    const totalLines = entry.totalLines || 0;
+    const outline = Array.isArray(entry.outline) ? entry.outline.slice(0, 40) : [];
+    const lineIndex = Array.isArray(entry.lineIndex) ? entry.lineIndex : [];
+
+    // Compute selectionRange from active selection or lastQuotedSelection
+    let selectionRange = null;
+    const selObj = (selection && typeof selection === 'object') ? selection : null;
+    const selRawText = selObj ? String(selObj.text || '') : '';
+    const selLines = selRawText.split(/\r?\n/).map(s => _normMirrorMatchText(s)).filter(Boolean);
+    const selHeading = selObj && selObj.heading ? _normMirrorMatchText(selObj.heading) : '';
+
+    if (selLines.length > 0 && lineIndex.length > 0) {
+        let limitStart = 1;
+        let limitEnd = totalLines || 999999;
+        if (selHeading) {
+            const hMatch = outline.find(o => _normMirrorMatchText(o.title).includes(selHeading) || selHeading.includes(_normMirrorMatchText(o.title)));
+            if (hMatch) {
+                limitStart = Number(hMatch.startLine || 1);
+                limitEnd = Number(hMatch.endLine || limitEnd);
+            }
+        }
+        const scoped = lineIndex.filter(li => {
+            const ln = Number(li.line || 0);
+            const t = _normMirrorMatchText(li.text || '');
+            return ln >= limitStart && ln <= limitEnd && t.length > 0;
+        });
+        const matchPool = scoped.length > 0 ? scoped : lineIndex.filter(li => _normMirrorMatchText(li.text || '').length > 0);
+        const lineMatches = (needle, text) => {
+            if (text.includes(needle) || needle.includes(text)) return true;
+            if (needle.length > 80) {
+                if (text.includes(needle.slice(0, 70)) || text.includes(needle.slice(-70))) return true;
+            }
+            return false;
+        };
+
+        let startLine = null;
+        let endLine = null;
+        if (selLines.length >= 2) {
+            // 1. Contiguous ordered match
+            for (let i = 0; i <= matchPool.length - selLines.length; i++) {
+                let ok = true;
+                for (let k = 0; k < selLines.length; k++) {
+                    if (!lineMatches(selLines[k], _normMirrorMatchText(matchPool[i + k].text))) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    startLine = Number(matchPool[i].line);
+                    endLine = Number(matchPool[i + selLines.length - 1].line);
+                    break;
+                }
+            }
+            // 2. Ordered subsequence fallback
+            if (startLine === null) {
+                let cursor = 0;
+                const found = [];
+                for (const sLine of selLines) {
+                    for (let j = cursor; j < matchPool.length; j++) {
+                        if (lineMatches(sLine, _normMirrorMatchText(matchPool[j].text))) {
+                            found.push(Number(matchPool[j].line));
+                            cursor = j + 1;
+                            break;
+                        }
+                    }
+                }
+                if (found.length > 0) {
+                    startLine = found[0];
+                    endLine = found[found.length - 1];
+                }
+            }
+        } else {
+            const needle = selLines[0];
+            const hit = matchPool.find(li => lineMatches(needle, _normMirrorMatchText(li.text)))
+                || lineIndex.find(li => {
+                    const t = _normMirrorMatchText(li.text);
+                    return t.length > 0 && lineMatches(needle, t);
+                });
+            if (hit) {
+                startLine = Number(hit.line);
+                endLine = startLine;
+            }
+        }
+
+        if (startLine !== null && endLine !== null && startLine >= 1 && endLine >= startLine) {
+            selectionRange = { startLine, endLine };
+            if ((endLine - startLine + 1) <= 15) {
+                try {
+                    const allLines = fs.readFileSync(mirrorPath, 'utf-8').split(/\r?\n/);
+                    const snip = allLines.slice(startLine - 1, endLine).join('\n');
+                    if (snip && snip.length <= 2500) {
+                        selectionRange.snippet = snip;
+                    }
+                } catch (_) {}
+            }
+        }
+    }
+
+    // Estimate viewportRange from editorState.viewport
+    let viewportRange = null;
+    const vp = editorState && editorState.viewport;
+    const totP = vp ? Math.max(1, Number(vp.totalPages || vp.pageCount || 0)) : 0;
+    if (vp && vp.currentPage && totP > 0 && totalLines > 1) {
+        const curP = Math.max(1, Number(vp.currentPage));
+        const estStart = Math.max(2, Math.floor(((curP - 1) / totP) * totalLines) + 1);
+        const estEnd = Math.min(totalLines, Math.max(estStart, Math.ceil((curP / totP) * totalLines) + 1));
+        viewportRange = { startLine: estStart, endLine: estEnd };
+    }
+
+    return {
+        mirrorPath: mirrorPath.replace(/\\/g, '/'),
+        totalLines,
+        outline,
+        selectionRange,
+        viewportRange
+    };
 }
 
 function normalizeStatKey(absPath) {
@@ -3376,18 +3800,15 @@ const server = http.createServer(async (req, res) => {
                     const heading = payload.selection && payload.selection.heading
                         ? String(payload.selection.heading).trim().slice(0, 80)
                         : '';
-                    const isShort = fullQuote.length <= 240 && !fullQuote.includes('\n');
                     const preview = fullQuote.length > 600 ? (fullQuote.slice(0, 597).trimEnd() + '…') : fullQuote;
                     const headerParts = [];
                     if (baseName) headerParts.push(`In "${baseName}"`);
                     if (heading) headerParts.push(`(sezione «${heading}»)`);
                     const prefix = headerParts.length > 0 ? headerParts.join(' ') : '';
-                    if (isShort) {
-                        formatted = prefix ? `${prefix}: «${preview}» ` : `«${preview}» `;
-                    } else {
-                        const quotedBody = preview.split('\n').map(line => `> ${line}`).join('\n');
-                        formatted = prefix ? `${prefix}:\n${quotedBody}\n\n` : `${quotedBody}\n\n`;
-                    }
+                    const quotedBody = preview.split('\n').map(line => `> ${line}`).join('\n');
+                    formatted = prefix
+                        ? `${prefix}:\n${quotedBody}\n\n---\n`
+                        : `${quotedBody}\n\n---\n`;
                 }
 
                 // Salva l'ultima citazione sul client attivo (testo integrale non troncato)
@@ -3397,30 +3818,88 @@ const server = http.createServer(async (req, res) => {
                     candidates.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
                     targetClient = candidates[0] || null;
                 }
+                const quoteRecord = {
+                    text: fullQuote.slice(0, 4000),
+                    formatted,
+                    file: payload.file || (targetClient && targetClient.file) || null,
+                    selection: payload.selection || null,
+                    timestamp: Date.now()
+                };
                 if (targetClient) {
-                    targetClient.lastQuotedSelection = {
-                        text: fullQuote.slice(0, 4000),
-                        formatted,
-                        file: payload.file || targetClient.file || null,
-                        selection: payload.selection || null,
-                        timestamp: Date.now()
-                    };
+                    targetClient.lastQuotedSelection = quoteRecord;
                     if (!targetClient.isCloud && targetClient.fullPath && targetClient.fullPath.toLowerCase().endsWith('.docx')) {
-                        lastQuotedSelectionsByFile.set(normalizeStatKey(targetClient.fullPath), targetClient.lastQuotedSelection);
+                        if (payload.scrollTop !== undefined && Number.isFinite(Number(payload.scrollTop)) && Number(payload.scrollTop) > 0) {
+                            const sl = Number(payload.scrollLeft || 0);
+                            lastUiStateByFile.set(normalizeStatKey(targetClient.fullPath), {
+                                scrollTop: Math.round(Number(payload.scrollTop)),
+                                scrollLeft: Number.isFinite(sl) && sl >= 0 ? Math.round(sl) : 0,
+                                updatedAt: Date.now()
+                            });
+                        }
+                        lastQuotedSelectionsByFile.set(normalizeStatKey(targetClient.fullPath), quoteRecord);
                         recordAgentAnchorForTarget(targetClient.fullPath);
+                        const needsFlush = Boolean(
+                            targetClient.visible !== false && (
+                                targetClient.draftPendingSync !== undefined ? targetClient.draftPendingSync : targetClient.isDirty
+                            )
+                        );
+                        if (needsFlush) {
+                            const reqId = `flush_q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                            notifySSEClients({
+                                event: 'flush_draft_request',
+                                reqId,
+                                file: toDisplayPath(targetClient.fullPath),
+                                fullPath: targetClient.fullPath.replace(/\\/g, '/'),
+                                timestamp: Date.now()
+                            });
+                        } else {
+                            const { mirrorPath } = getDraftPathsForTarget(targetClient.fullPath);
+                            if (!fs.existsSync(mirrorPath)) {
+                                exportMirrorForTarget(targetClient.fullPath).catch(() => {});
+                            }
+                        }
                     } else if (payload.file) {
                         const resolvedQuoted = resolveWorkspaceFile(payload.file);
                         if (resolvedQuoted && resolvedQuoted.toLowerCase().endsWith('.docx')) {
-                            lastQuotedSelectionsByFile.set(normalizeStatKey(resolvedQuoted), targetClient.lastQuotedSelection);
+                            if (payload.scrollTop !== undefined && Number.isFinite(Number(payload.scrollTop)) && Number(payload.scrollTop) > 0) {
+                                const sl = Number(payload.scrollLeft || 0);
+                                lastUiStateByFile.set(normalizeStatKey(resolvedQuoted), {
+                                    scrollTop: Math.round(Number(payload.scrollTop)),
+                                    scrollLeft: Number.isFinite(sl) && sl >= 0 ? Math.round(sl) : 0,
+                                    updatedAt: Date.now()
+                                });
+                            }
+                            lastQuotedSelectionsByFile.set(normalizeStatKey(resolvedQuoted), quoteRecord);
+                            const { mirrorPath } = getDraftPathsForTarget(resolvedQuoted);
+                            if (!fs.existsSync(mirrorPath)) {
+                                exportMirrorForTarget(resolvedQuoted).catch(() => {});
+                            }
                         }
                     }
                     if (lastActiveDocumentSession && (lastActiveDocumentSession.clientId === targetClient.clientId || _isSameSessionTarget(lastActiveDocumentSession, targetClient))) {
-                        lastActiveDocumentSession.lastQuotedSelection = targetClient.lastQuotedSelection;
+                        lastActiveDocumentSession.lastQuotedSelection = quoteRecord;
                         lastActiveDocumentSession.lastActiveAt = Date.now();
+                    }
+                } else if (payload.file) {
+                    const resolvedQuoted = resolveWorkspaceFile(payload.file);
+                    if (resolvedQuoted && resolvedQuoted.toLowerCase().endsWith('.docx')) {
+                        if (payload.scrollTop !== undefined && Number.isFinite(Number(payload.scrollTop)) && Number(payload.scrollTop) > 0) {
+                            const sl = Number(payload.scrollLeft || 0);
+                            lastUiStateByFile.set(normalizeStatKey(resolvedQuoted), {
+                                scrollTop: Math.round(Number(payload.scrollTop)),
+                                scrollLeft: Number.isFinite(sl) && sl >= 0 ? Math.round(sl) : 0,
+                                updatedAt: Date.now()
+                            });
+                        }
+                        lastQuotedSelectionsByFile.set(normalizeStatKey(resolvedQuoted), quoteRecord);
+                        const { mirrorPath } = getDraftPathsForTarget(resolvedQuoted);
+                        if (!fs.existsSync(mirrorPath)) {
+                            exportMirrorForTarget(resolvedQuoted).catch(() => {});
+                        }
                     }
                 }
 
-                const pyRes = await runPythonAsync(injectScript, ['--text-stdin', '--json'], formatted, 5000);
+                const pyRes = await runPythonAsync(injectScript, ['--text-stdin', '--autostart', '--json'], formatted, 7000);
                 let parsed = null;
                 try { parsed = JSON.parse((pyRes.stdout || '').trim()); } catch (_) {}
                 const execRes = (parsed && typeof parsed === 'object')
@@ -3463,8 +3942,8 @@ const server = http.createServer(async (req, res) => {
             const execRes = await new Promise((resolveDone) => {
                 execFile(
                     pyBin,
-                    [injectScript, '--json', ...resolvedPaths],
-                    { windowsHide: true, timeout: 5000, maxBuffer: 512 * 1024 },
+                    [injectScript, '--autostart', '--json', ...resolvedPaths],
+                    { windowsHide: true, timeout: 7000, maxBuffer: 512 * 1024 },
                     (err, stdout, stderr) => {
                         let parsed = null;
                         try { parsed = JSON.parse((stdout || '').trim()); } catch (_) {}
@@ -3535,6 +4014,20 @@ const server = http.createServer(async (req, res) => {
                 : null;
             const draftHistoryMeta = draftInfo ? getDraftHistoryMeta(draftInfo) : null;
             const draftHasUnsavedDelta = Boolean(draftInfo && draftHistoryMeta && !draftHistoryMeta.atDiskState);
+            let mirrorInfo = null;
+            let effLastQuoted = c.lastQuotedSelection || null;
+            if (!c.isCloud && c.fullPath && c.fullPath.toLowerCase().endsWith('.docx')) {
+                if (!effLastQuoted) {
+                    effLastQuoted = _getFreshQuotedSelectionForFile(c.fullPath);
+                }
+                const effSel = (c.editorState && c.editorState.selection && c.editorState.selection.hasSelection && c.editorState.selection.text)
+                    ? c.editorState.selection
+                    : _extractSelectionObj(effLastQuoted);
+                mirrorInfo = buildMirrorContextInfo(c.fullPath, effSel, c.editorState);
+                if (!mirrorInfo && fs.existsSync(c.fullPath)) {
+                    exportMirrorForTarget(c.fullPath, draftInfo ? draftInfo.draftPath : c.fullPath, draftInfo ? draftInfo.revision : 0).catch(() => {});
+                }
+            }
 
             clientList.push({
                 clientId: c.clientId,
@@ -3569,8 +4062,9 @@ const server = http.createServer(async (req, res) => {
                 draftUpdatedBy: draftInfo ? (draftInfo.updatedBy || null) : null,
                 draftRevision: draftInfo ? (draftInfo.revision || 0) : 0,
                 draftHistory: draftHistoryMeta,
+                mirror: mirrorInfo,
                 editorState: c.editorState || null,
-                lastQuotedSelection: c.lastQuotedSelection || null
+                lastQuotedSelection: effLastQuoted
             });
         }
 
@@ -3600,6 +4094,17 @@ const server = http.createServer(async (req, res) => {
             const recentTitle = recentSession.title || ((recentSession.docId || recentSession.sheetId || recentSession.file)
                 ? (cloudKnownRevisions.get(recentSession.docId || recentSession.sheetId || recentSession.file)?.title || null)
                 : null);
+            let recentMirrorInfo = null;
+            let effRecentQuoted = recentSession.lastQuotedSelection || null;
+            if (!recentSession.isCloud && recentSession.fullPath && recentSession.fullPath.toLowerCase().endsWith('.docx')) {
+                if (!effRecentQuoted) {
+                    effRecentQuoted = _getFreshQuotedSelectionForFile(recentSession.fullPath);
+                }
+                const effRecentSel = (recentSession.editorState && recentSession.editorState.selection && recentSession.editorState.selection.hasSelection && recentSession.editorState.selection.text)
+                    ? recentSession.editorState.selection
+                    : _extractSelectionObj(effRecentQuoted);
+                recentMirrorInfo = buildMirrorContextInfo(recentSession.fullPath, effRecentSel, recentSession.editorState);
+            }
             lastActiveDocument = {
                 view: recentSession.view,
                 file: recentSession.file,
@@ -3621,8 +4126,9 @@ const server = http.createServer(async (req, res) => {
                 draftUpdatedAt: recentDraftInfo ? recentDraftInfo.updatedAt : null,
                 draftUpdatedBy: recentDraftInfo ? (recentDraftInfo.updatedBy || null) : null,
                 draftRevision: recentDraftInfo ? (recentDraftInfo.revision || 0) : 0,
+                mirror: recentMirrorInfo,
                 editorState: recentSession.editorState || null,
-                lastQuotedSelection: recentSession.lastQuotedSelection || null,
+                lastQuotedSelection: effRecentQuoted,
                 ageMs: recentSession.ageMs,
                 lastActiveAt: recentSession.lastActiveAt
             };
@@ -3751,6 +4257,9 @@ const server = http.createServer(async (req, res) => {
                 } else {
                     entry.lastActivePingAt = now;
                     entry.rafAlive = rafAlive !== undefined ? Boolean(rafAlive) : true;
+                    if (!entry.isCloud && entry.fullPath && entry.editorState) {
+                        _recordUiScrollIfValid(entry.fullPath, entry.editorState, entry.connectedAt, now);
+                    }
                     if (!entry.embed && entry.view !== 'launcher' && entry.view !== 'home') {
                         recordActiveDocumentSession(entry, now);
                     }
@@ -3816,8 +4325,17 @@ const server = http.createServer(async (req, res) => {
                     lastQuotedSelection: null
                 };
                 activeClients.set(clientId, newClientEntry);
+                if (isClientVisible && !newClientEntry.isCloud && newClientEntry.fullPath && newClientEntry.editorState) {
+                    _recordUiScrollIfValid(newClientEntry.fullPath, newClientEntry.editorState, newClientEntry.connectedAt, now);
+                }
                 if (isClientVisible && !newClientEntry.embed && newClientEntry.view !== 'launcher' && newClientEntry.view !== 'home') {
                     recordActiveDocumentSession(newClientEntry, now);
+                }
+                if (newClientEntry.view === 'docx' && !newClientEntry.isCloud && newClientEntry.fullPath && newClientEntry.fullPath.toLowerCase().endsWith('.docx')) {
+                    const { mirrorPath } = getDraftPathsForTarget(newClientEntry.fullPath);
+                    if (!fs.existsSync(mirrorPath)) {
+                        exportMirrorForTarget(newClientEntry.fullPath).catch(() => {});
+                    }
                 }
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({ ok: true, found: false, created: true, action: action || 'update' }));
@@ -4865,6 +5383,7 @@ const server = http.createServer(async (req, res) => {
 
             if (draftRes.ok) {
                 const displayFile = toDisplayPath(targetDocxPath);
+                exportMirrorForTarget(targetDocxPath, draftRes.draft.draftPath, draftRes.draft.revision).catch(() => {});
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({
                     success: true,
@@ -4988,6 +5507,7 @@ const server = http.createServer(async (req, res) => {
 
             if (mergeRes.ok) {
                 const displayFile = toDisplayPath(targetDocxPath);
+                exportMirrorForTarget(targetDocxPath, mergeRes.draft.draftPath, mergeRes.draft.revision).catch(() => {});
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({
                     success: true,
@@ -5155,6 +5675,12 @@ const server = http.createServer(async (req, res) => {
                 return current;
             });
 
+            const mirrorEntry = await exportMirrorForTarget(
+                targetDocxPath,
+                draft ? draft.draftPath : targetDocxPath,
+                draft ? (draft.revision || 0) : 0
+            ).catch(() => null);
+
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({
                 ok: true,
@@ -5163,6 +5689,7 @@ const server = http.createServer(async (req, res) => {
                 hasDraft: Boolean(draft),
                 draftPath: draft ? draft.draftPath.replace(/\\/g, '/') : null,
                 workingPath: (draft ? draft.draftPath : targetDocxPath).replace(/\\/g, '/'),
+                mirrorPath: mirrorEntry ? mirrorEntry.mirrorPath.replace(/\\/g, '/') : null,
                 revision: draft ? (draft.revision || 0) : 0,
                 updatedAt: draft ? draft.updatedAt : null,
                 updatedBy: draft ? draft.updatedBy : null
@@ -5436,7 +5963,9 @@ const server = http.createServer(async (req, res) => {
                 if (activeCl) {
                     activeCl.hasDraft = true;
                     activeCl.isDirty = true;
+                    activeCl.lastQuotedSelection = null;
                 }
+                lastQuotedSelectionsByFile.delete(normalizeStatKey(targetDocxPath));
 
                 return {
                     ok: true,
@@ -5470,6 +5999,7 @@ const server = http.createServer(async (req, res) => {
             }
 
             // 4. Notifica SSE immediata di riconciliazione silenziosa (zero attesa fs.watch)
+            exportMirrorForTarget(targetDocxPath, opOutcome.draft.draftPath, opOutcome.draft.revision).catch(() => {});
             notifySSEClients({
                 event: 'draft_changed',
                 opId,
@@ -5516,14 +6046,21 @@ const server = http.createServer(async (req, res) => {
                 return;
             }
             const { key } = getDraftPathsForTarget(targetDocxPath);
+            let hasActiveClient = false;
             await withDocLock(key, async () => {
                 cleanupDraftForTarget(targetDocxPath);
                 const matchedClient = resolveMatchingClientForFile(targetDocxPath, payload.clientId || null);
                 if (matchedClient) {
                     matchedClient.isDirty = false;
                     matchedClient.hasDraft = false;
+                    hasActiveClient = true;
                 }
             });
+            if (hasActiveClient && targetDocxPath.toLowerCase().endsWith('.docx') && fs.existsSync(targetDocxPath)) {
+                exportMirrorForTarget(targetDocxPath, targetDocxPath, 0).catch(() => {});
+            } else {
+                cleanupMirrorForTarget(targetDocxPath);
+            }
             const displayFile = toDisplayPath(targetDocxPath);
             notifySSEClients({
                 event: 'draft_discarded',
@@ -5620,6 +6157,7 @@ const server = http.createServer(async (req, res) => {
             }
             const displayFile = toDisplayPath(targetDocxPath);
             if (!stepRes.noop) {
+                await exportMirrorForTarget(targetDocxPath, stepRes.draft.draftPath, stepRes.draft.revision).catch(() => {});
                 notifySSEClients({
                     event: 'draft_changed',
                     file: displayFile,
@@ -5744,6 +6282,7 @@ const server = http.createServer(async (req, res) => {
                 }
                 const displayFile = toDisplayPath(targetDocxPath);
                 console.log(`[WORD SAVE] Salvato con successo: ${targetDocxPath} (fromDraft=${saveOutcome.committedFromDraft})`);
+                exportMirrorForTarget(targetDocxPath, targetDocxPath, 0).catch(() => {});
                 notifySSEClients({
                     event: 'file_changed',
                     file: displayFile,
@@ -7012,8 +7551,30 @@ const server = http.createServer(async (req, res) => {
                 const fromDraftFlag = activeDraft ? 'true' : 'false';
                 const draftRev = activeDraft ? Number(activeDraft.revision || 0) : 0;
                 const historyMeta = getDraftHistoryMeta(activeDraft);
-                const inlineScript = `window.INITIAL_DOCX_BASE64 = "${docxBase64}"; window.INITIAL_DOCX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))}; window.INITIAL_DOCX_FROM_DRAFT = ${fromDraftFlag}; window.INITIAL_DOCX_DRAFT_REVISION = ${draftRev}; window.INITIAL_DOCX_DRAFT_HISTORY = ${escapeInlineJsonForScript(JSON.stringify(historyMeta))};`;
+                const nowMs = Date.now();
+                const savedScroll = lastUiStateByFile.get(normalizeStatKey(docPath));
+                const validScroll = (savedScroll && (nowMs - (savedScroll.updatedAt || 0)) < UI_SCROLL_TTL_MS)
+                    ? savedScroll
+                    : null;
+                const savedQuote = _getFreshQuotedSelectionForFile(docPath);
+                const quoteStillValid = Boolean(
+                    savedQuote &&
+                    !(activeDraft && activeDraft.updatedBy === 'agent' && (activeDraft.updatedAt || 0) >= (savedQuote.timestamp || 0))
+                );
+                const initialUiState = {
+                    scroll: validScroll ? { scrollTop: validScroll.scrollTop, scrollLeft: validScroll.scrollLeft, ts: validScroll.updatedAt } : null,
+                    draftUpdatedAt: activeDraft ? Number(activeDraft.updatedAt || 0) : 0,
+                    draftUpdatedBy: activeDraft ? String(activeDraft.updatedBy || '') : '',
+                    pinnedSelection: quoteStillValid ? {
+                        text: savedQuote.text || '',
+                        heading: (savedQuote.selection && savedQuote.selection.heading) || '',
+                        mode: 'injected',
+                        ts: savedQuote.timestamp || nowMs
+                    } : null
+                };
+                const inlineScript = `window.INITIAL_DOCX_BASE64 = "${docxBase64}"; window.INITIAL_DOCX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))}; window.INITIAL_DOCX_FROM_DRAFT = ${fromDraftFlag}; window.INITIAL_DOCX_DRAFT_REVISION = ${draftRev}; window.INITIAL_DOCX_DRAFT_HISTORY = ${escapeInlineJsonForScript(JSON.stringify(historyMeta))}; window.INITIAL_DOCX_UI_STATE = ${escapeInlineJsonForScript(JSON.stringify(initialUiState))};`;
                 htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_INLINE_DATA__*/', inlineScript);
+                exportMirrorForTarget(docPath, readPath, draftRev).catch(() => {});
             } else {
                 const emptyHistoryMeta = getDraftHistoryMeta(null);
                 htmlContent = safeTemplateReplace(htmlContent, '/*__DOCX_INLINE_DATA__*/', `window.INITIAL_DOCX_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))}; window.INITIAL_DOCX_FROM_DRAFT = false; window.INITIAL_DOCX_DRAFT_REVISION = 0; window.INITIAL_DOCX_DRAFT_HISTORY = ${escapeInlineJsonForScript(JSON.stringify(emptyHistoryMeta))};`);

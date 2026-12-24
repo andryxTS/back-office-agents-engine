@@ -559,7 +559,7 @@ TrySetUiaFocus(el) {
     if (!el)
         return false
     try {
-        hr := ComCall(20, el) ; IUIAutomationElement::SetFocus
+        hr := ComCall(3, el) ; IUIAutomationElement::SetFocus (vtable slot 3; slot 20 is get_CurrentProcessId)
         return (hr = 0)
     } catch {
         return false

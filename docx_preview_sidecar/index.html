@@ -361,7 +361,7 @@
       align-items: center;
       padding: 20px 10px 72px 10px;
       background: radial-gradient(circle at top, #273449 0%, #0f172a 100%);
-      scroll-behavior: smooth;
+      scroll-behavior: auto;
       box-sizing: border-box;
       width: 100%;
       cursor: default;
@@ -2824,6 +2824,12 @@
       if (zoomBtn) {
         zoomBtn.innerText = `${Math.round(currentZoom * 100)}%`;
       }
+      if (isRestoringDocScroll && pendingRestoreScroll) {
+        const ws = document.getElementById("word-workspace");
+        if (ws) {
+          setWorkspaceScrollInstant(ws, pendingRestoreScroll.top, pendingRestoreScroll.left);
+        }
+      }
       updateImageSelectionOverlay();
       renderPinnedSelectionOverlay();
       if (isGdocMode) {
@@ -3064,8 +3070,14 @@
       const isAtomicReload = Boolean(fromAgentDraft || fromHistoryStep);
       const initialFromDraft = Boolean(opts.initialFromDraft);
       const workspace = document.getElementById("word-workspace");
-      const prevScrollTop = workspace ? workspace.scrollTop : 0;
-      const prevScrollLeft = workspace ? workspace.scrollLeft : 0;
+      const prevScrollTop = (workspace && workspace.scrollTop > 0)
+        ? workspace.scrollTop
+        : (isAtomicReload ? lastKnownGoodScrollTop : 0);
+      const prevScrollLeft = (workspace && workspace.scrollLeft > 0)
+        ? workspace.scrollLeft
+        : (isAtomicReload ? lastKnownGoodScrollLeft : 0);
+      const prevAtomicFlag = isAtomicRenderInProgress;
+      isAtomicRenderInProgress = true;
 
       if (isGdocMode) {
         isGdocMode = false;
@@ -3282,10 +3294,6 @@
           applyServerHistoryMeta(opts.historyMeta || null);
           savedSnapshot = serverHistoryState.atDiskState ? currentSnapshot : null;
           setSaveStatus(serverHistoryState.atDiskState ? "saved" : "unsaved", { skipDraftAutosave: true });
-          if (workspace) {
-            workspace.scrollTop = prevScrollTop;
-            workspace.scrollLeft = prevScrollLeft;
-          }
           let histMsg = fromHistoryStep === "redo" ? "Modifica ripristinata" : "Modifica annullata";
           if (fromHistoryStep === "undo") {
             if (opts.undoneBy === "agent") histMsg = "Annullata modifica dell'assistente";
@@ -3315,10 +3323,6 @@
             setSaveStatus("saved", { skipDraftAutosave: true });
           } else {
             setSaveStatus("unsaved", { skipDraftAutosave: true });
-          }
-          if (workspace) {
-            workspace.scrollTop = prevScrollTop;
-            workspace.scrollLeft = prevScrollLeft;
           }
           if (!opts.fromHistory && !opts.silentReconcile) {
             showToast(
@@ -3365,6 +3369,51 @@
           currentZoom = computeReadableAutoZoom();
         }
         applyZoom();
+        isAtomicRenderInProgress = prevAtomicFlag;
+
+        if (isAtomicReload) {
+          if (prevScrollTop > 0 || prevScrollLeft > 0) {
+            saveDocScrollState(currentDocxFilename, prevScrollTop, prevScrollLeft);
+            restoreWorkspaceScroll(prevScrollTop, prevScrollLeft);
+          }
+        } else {
+          const uiInit = (window.INITIAL_DOCX_UI_STATE && typeof window.INITIAL_DOCX_UI_STATE === "object")
+            ? window.INITIAL_DOCX_UI_STATE
+            : null;
+          window.INITIAL_DOCX_UI_STATE = null;
+          const lastHistBy = opts.historyMeta
+            ? opts.historyMeta.lastActionBy
+            : (window.INITIAL_DOCX_DRAFT_HISTORY && window.INITIAL_DOCX_DRAFT_HISTORY.lastActionBy);
+          const savedPinned = loadPinnedChatState(currentDocxFilename, uiInit);
+          const draftUpdatedAt = Number((uiInit && uiInit.draftUpdatedAt) || 0);
+          const draftUpdatedBy = String((uiInit && uiInit.draftUpdatedBy) || lastHistBy || "");
+          const clearedByNewerAgentEdit = Boolean(
+            initialFromDraft &&
+            draftUpdatedBy === "agent" &&
+            savedPinned &&
+            (
+              (draftUpdatedAt > 0 && draftUpdatedAt >= (Number(savedPinned.ts) || 0)) ||
+              (draftUpdatedAt === 0 && !(uiInit && uiInit.pinnedSelection && uiInit.pinnedSelection.text))
+            )
+          );
+          if (savedPinned && savedPinned.text && !clearedByNewerAgentEdit) {
+            const foundRange = findTextRangeInContainer(container, savedPinned.text, savedPinned.heading || "");
+            setPinnedChatRef({
+              range: foundRange,
+              text: savedPinned.text,
+              file: currentDocxFilename,
+              heading: savedPinned.heading || "",
+              mode: savedPinned.mode || "injected",
+              ts: savedPinned.ts
+            });
+          } else if (clearedByNewerAgentEdit) {
+            clearPinnedChatState(currentDocxFilename);
+          }
+          const savedScroll = loadDocScrollState(currentDocxFilename, uiInit);
+          if (savedScroll && savedScroll.scrollTop > 0) {
+            restoreWorkspaceScroll(savedScroll.scrollTop, savedScroll.scrollLeft || 0);
+          }
+        }
         if (docxResizeObserver) {
           try { docxResizeObserver.disconnect(); } catch (_) {}
           docxResizeObserver = null;
@@ -3376,9 +3425,10 @@
             if (!isGdocMode) scheduleDocxPageBreaksUpdate();
           });
         }
-        scheduleEditorStateSync();
+        collectEditorState();
 
       } catch (err) {
+        isAtomicRenderInProgress = prevAtomicFlag;
         console.error("Errore rendering DOCX:", err);
         loading.innerHTML = `<div style="color: #ef4444; padding: 20px; text-align: center;">⚠️ Errore nel rendering: ${err.message}</div>`;
       }
@@ -3850,8 +3900,14 @@
       }
 
       isUpdatingDocxPages = true;
+      const wsForBreaks = document.getElementById("word-workspace");
+      const savedTopForBreaks = wsForBreaks ? wsForBreaks.scrollTop : 0;
+      const savedLeftForBreaks = wsForBreaks ? wsForBreaks.scrollLeft : 0;
+      const prevAtomicForBreaks = isAtomicRenderInProgress;
+      isAtomicRenderInProgress = true;
       const wrapperEl = container.querySelector(".docx-wrapper");
       const prevWrapperZoom = wrapperEl ? wrapperEl.style.zoom : "";
+      let shouldCollectAfterBreaks = false;
       try {
         if (wrapperEl) wrapperEl.style.zoom = "1";
         const zoomFactor = 1;
@@ -4025,18 +4081,27 @@
           });
         }
 
-        if (typeof collectEditorState === "function") {
-          const st = collectEditorState();
-          if (st && st.viewport) {
-            const pageInfoEl = document.getElementById("status-page-info");
-            if (pageInfoEl) {
-              pageInfoEl.innerText = `Pagina ${st.viewport.currentPage} di ${st.viewport.pageCount}`;
-            }
-          }
-        }
+        shouldCollectAfterBreaks = true;
       } finally {
         if (wrapperEl) wrapperEl.style.zoom = prevWrapperZoom;
+        if (wsForBreaks) {
+          if (isRestoringDocScroll && pendingRestoreScroll) {
+            setWorkspaceScrollInstant(wsForBreaks, pendingRestoreScroll.top, pendingRestoreScroll.left);
+          } else if (savedTopForBreaks > 0) {
+            setWorkspaceScrollInstant(wsForBreaks, savedTopForBreaks, savedLeftForBreaks);
+          }
+        }
+        isAtomicRenderInProgress = prevAtomicForBreaks;
         isUpdatingDocxPages = false;
+      }
+      if (shouldCollectAfterBreaks && !prevAtomicForBreaks && typeof collectEditorState === "function") {
+        const st = collectEditorState();
+        if (st && st.viewport) {
+          const pageInfoEl = document.getElementById("status-page-info");
+          if (pageInfoEl) {
+            pageInfoEl.innerText = `Pagina ${st.viewport.currentPage} di ${st.viewport.pageCount}`;
+          }
+        }
       }
     }
 
@@ -5691,72 +5756,73 @@
 
       // Calcolo Viewport (pagine, titoli e testo visibile)
       const wsRect = workspace.getBoundingClientRect();
-      const maxScroll = Math.max(1, workspace.scrollHeight - workspace.clientHeight);
-      const scrollPercent = Math.min(100, Math.max(0, Math.round((workspace.scrollTop / maxScroll) * 100)));
-      const sections = Array.from(container.querySelectorAll("section.docx"));
-      const pageCount = isGdocMode ? (gdocTotalPages || 1) : Math.max(sections.length || 1, docxTotalVisualPages || 1);
-      let currentPage = 1;
+      const wsCollapsedOrHidden = (wsRect.height < 20 || wsRect.width < 20 || document.hidden);
+      let viewportPayload = lastValidViewport;
+      if (!wsCollapsedOrHidden) {
+        const maxScroll = Math.max(1, workspace.scrollHeight - workspace.clientHeight);
+        const scrollPercent = Math.min(100, Math.max(0, Math.round((workspace.scrollTop / maxScroll) * 100)));
+        const sections = Array.from(container.querySelectorAll("section.docx"));
+        const pageCount = isGdocMode ? (gdocTotalPages || 1) : Math.max(sections.length || 1, docxTotalVisualPages || 1);
+        let currentPage = 1;
 
-      if (isGdocMode && sections[0]) {
-        const secRect = sections[0].getBoundingClientRect();
-        const pageH = (currentGdocPageStyle && Number(currentGdocPageStyle.heightPx)) || 1123;
-        const visibleTopY = Math.max(0, (wsRect.top + 80 - secRect.top) / (currentZoom || 1));
-        currentPage = Math.min(pageCount, Math.max(1, Math.floor(visibleTopY / pageH) + 1));
-      } else if (sections.length > 0) {
-        const midY = wsRect.top + Math.min(wsRect.height * 0.35, 220);
-        for (let i = 0; i < sections.length; i++) {
-          const sec = sections[i];
-          const r = sec.getBoundingClientRect();
-          if (r.bottom >= midY || i === sections.length - 1) {
-            const startPage = sec._boStartPage || (i + 1);
-            const breaks = Array.isArray(sec._boPageBreaks) ? sec._boPageBreaks : [];
-            const relMidY = (midY - r.top) / (currentZoom || 1);
-            let offset = 0;
-            for (const y of breaks) {
-              if (relMidY >= y) offset++;
+        if (isGdocMode && sections[0]) {
+          const secRect = sections[0].getBoundingClientRect();
+          const pageH = (currentGdocPageStyle && Number(currentGdocPageStyle.heightPx)) || 1123;
+          const visibleTopY = Math.max(0, (wsRect.top + 80 - secRect.top) / (currentZoom || 1));
+          currentPage = Math.min(pageCount, Math.max(1, Math.floor(visibleTopY / pageH) + 1));
+        } else if (sections.length > 0) {
+          const midY = wsRect.top + Math.min(wsRect.height * 0.35, 220);
+          for (let i = 0; i < sections.length; i++) {
+            const sec = sections[i];
+            const r = sec.getBoundingClientRect();
+            if (r.bottom >= midY || i === sections.length - 1) {
+              const startPage = sec._boStartPage || (i + 1);
+              const breaks = Array.isArray(sec._boPageBreaks) ? sec._boPageBreaks : [];
+              const relMidY = (midY - r.top) / (currentZoom || 1);
+              let offset = 0;
+              for (const y of breaks) {
+                if (relMidY >= y) offset++;
+              }
+              currentPage = Math.min(pageCount, Math.max(1, startPage + offset));
+              break;
             }
-            currentPage = Math.min(pageCount, Math.max(1, startPage + offset));
-            break;
           }
         }
-      }
 
-      const pageInfoEl = document.getElementById("status-page-info");
-      if (pageInfoEl) {
-        pageInfoEl.innerText = `Pagina ${currentPage} di ${pageCount}`;
-      }
+        const pageInfoEl = document.getElementById("status-page-info");
+        if (pageInfoEl) {
+          pageInfoEl.innerText = `Pagina ${currentPage} di ${pageCount}`;
+        }
 
-      let firstVisibleBlockIndex = null;
-      let lastVisibleBlockIndex = null;
-      const visibleHeadings = [];
-      const visibleTexts = [];
-      let totalPreviewLen = 0;
+        let firstVisibleBlockIndex = null;
+        let lastVisibleBlockIndex = null;
+        const visibleHeadings = [];
+        const visibleTexts = [];
+        let totalPreviewLen = 0;
 
-      for (let i = 0; i < blocks.length; i++) {
-        const b = blocks[i];
-        const r = b.getBoundingClientRect();
-        if (r.height === 0 && r.width === 0) continue;
-        if (r.bottom >= wsRect.top && r.top <= wsRect.bottom) {
-          if (firstVisibleBlockIndex === null) firstVisibleBlockIndex = i;
-          lastVisibleBlockIndex = i;
-          const txt = (b.innerText || b.textContent || "").replace(/\s+/g, " ").trim();
-          if (!txt) continue;
-          if (isHeadingElement(b) && visibleHeadings.length < 6 && !visibleHeadings.includes(txt)) {
-            visibleHeadings.push(txt.slice(0, 120));
-          }
-          if (totalPreviewLen < 700) {
-            const slice = txt.slice(0, 700 - totalPreviewLen);
-            visibleTexts.push(slice);
-            totalPreviewLen += slice.length + 1;
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          const r = b.getBoundingClientRect();
+          if (r.height === 0 && r.width === 0) continue;
+          if (r.bottom >= wsRect.top && r.top <= wsRect.bottom) {
+            if (firstVisibleBlockIndex === null) firstVisibleBlockIndex = i;
+            lastVisibleBlockIndex = i;
+            const txt = (b.innerText || b.textContent || "").replace(/\s+/g, " ").trim();
+            if (!txt) continue;
+            if (isHeadingElement(b) && visibleHeadings.length < 6 && !visibleHeadings.includes(txt)) {
+              visibleHeadings.push(txt.slice(0, 120));
+            }
+            if (totalPreviewLen < 700) {
+              const slice = txt.slice(0, 700 - totalPreviewLen);
+              visibleTexts.push(slice);
+              totalPreviewLen += slice.length + 1;
+            }
           }
         }
-      }
 
-      const state = {
-        selection: selectionState,
-        cursor: cursorState,
-        viewport: {
+        viewportPayload = {
           scrollTop: Math.round(workspace.scrollTop),
+          scrollLeft: Math.round(workspace.scrollLeft || 0),
           scrollPercent,
           currentPage,
           pageCount,
@@ -5764,7 +5830,16 @@
           lastVisibleBlockIndex,
           visibleHeadings,
           visibleTextPreview: visibleTexts.join("\n")
+        };
+        if (blocks.length > 0 && (firstVisibleBlockIndex !== null || workspace.scrollTop > 0)) {
+          lastValidViewport = viewportPayload;
         }
+      }
+
+      const state = {
+        selection: selectionState,
+        cursor: cursorState,
+        ...(viewportPayload ? { viewport: viewportPayload } : {})
       };
 
       if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.setEditorState === "function") {
@@ -5880,9 +5955,324 @@
       }
     }
 
+    let isRestoringDocScroll = false;
+    let isAtomicRenderInProgress = false;
+    let pendingRestoreScroll = null;
+    let lastKnownGoodScrollTop = 0;
+    let lastKnownGoodScrollLeft = 0;
+    let lastValidViewport = null;
+    let restoreScrollCleanupFns = [];
+    const DOCX_SCROLL_TTL_MS = 15 * 60 * 1000;
+    const DOCX_PINNED_TTL_MS = 3 * 60 * 1000;
+
+    function isWorkspaceLaidOut(ws) {
+      return Boolean(ws && !document.hidden && ws.clientHeight > 40 && ws.scrollHeight > ws.clientHeight + 20);
+    }
+
+    function _canonicalDocUiName(filename) {
+      const raw = String(filename || currentDocxFilename || "").trim();
+      if (raw && window.INITIAL_DOCX_FILENAME && isSameDocFile(raw, window.INITIAL_DOCX_FILENAME)) {
+        return String(window.INITIAL_DOCX_FILENAME).trim();
+      }
+      return raw;
+    }
+
+    function _docUiKey(prefix, filename) {
+      const norm = _canonicalDocUiName(filename).replace(/\\/g, "/").trim().toLowerCase();
+      return norm ? `${prefix}::${norm}` : "";
+    }
+
+    function _docUiBaseKey(prefix, filename) {
+      const base = getDocBasename(_canonicalDocUiName(filename)).trim().toLowerCase();
+      return base ? `${prefix}_base::${base}` : "";
+    }
+
+    function saveDocScrollState(filename, top, left) {
+      try {
+        if (isRestoringDocScroll || isAtomicRenderInProgress) return;
+        const canonName = _canonicalDocUiName(filename);
+        const key = _docUiKey("bo_docx_scroll", canonName);
+        if (!key) return;
+        const st = Number(top);
+        const sl = Number(left || 0);
+        if (!Number.isFinite(st) || st < 0) return;
+        const ws = document.getElementById("word-workspace");
+        if (st === 0 && !isWorkspaceLaidOut(ws)) return;
+        const roundedTop = Math.round(st);
+        const roundedLeft = Number.isFinite(sl) && sl >= 0 ? Math.round(sl) : 0;
+        if (roundedTop > 0 || isWorkspaceLaidOut(ws)) {
+          lastKnownGoodScrollTop = roundedTop;
+          lastKnownGoodScrollLeft = roundedLeft;
+        }
+        const payload = JSON.stringify({
+          file: canonName,
+          scrollTop: roundedTop,
+          scrollLeft: roundedLeft,
+          ts: Date.now()
+        });
+        localStorage.setItem(key, payload);
+        const baseKey = _docUiBaseKey("bo_docx_scroll", canonName);
+        if (baseKey) localStorage.setItem(baseKey, payload);
+      } catch (_) {}
+    }
+
+    function loadDocScrollState(filename, uiInit = null) {
+      const now = Date.now();
+      let fromLocal = null;
+      try {
+        const key = _docUiKey("bo_docx_scroll", filename);
+        if (key) {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            const p = JSON.parse(raw);
+            if (p && Number.isFinite(Number(p.scrollTop)) && (now - (p.ts || 0)) < DOCX_SCROLL_TTL_MS) {
+              fromLocal = p;
+            }
+          }
+        }
+        if (!fromLocal || !(fromLocal.scrollTop > 0)) {
+          const baseKey = _docUiBaseKey("bo_docx_scroll", filename);
+          if (baseKey) {
+            const rawB = localStorage.getItem(baseKey);
+            if (rawB) {
+              const pb = JSON.parse(rawB);
+              if (pb && Number.isFinite(Number(pb.scrollTop)) && (now - (pb.ts || 0)) < DOCX_SCROLL_TTL_MS && isSameDocFile(pb.file, filename)) {
+                if (!fromLocal || pb.scrollTop > 0) fromLocal = pb;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+      const fromServer = (uiInit && uiInit.scroll && Number.isFinite(Number(uiInit.scroll.scrollTop)) && (now - (uiInit.scroll.ts || 0)) < DOCX_SCROLL_TTL_MS)
+        ? uiInit.scroll
+        : null;
+      if (fromLocal && fromServer) {
+        if (fromLocal.scrollTop > 0 && !(fromServer.scrollTop > 0)) return fromLocal;
+        if (fromServer.scrollTop > 0 && !(fromLocal.scrollTop > 0)) return fromServer;
+        return (fromServer.ts || 0) > (fromLocal.ts || 0) ? fromServer : fromLocal;
+      }
+      return fromServer || fromLocal;
+    }
+
+    function cancelPendingScrollRestore() {
+      isRestoringDocScroll = false;
+      pendingRestoreScroll = null;
+      while (restoreScrollCleanupFns.length) {
+        const fn = restoreScrollCleanupFns.pop();
+        try { fn(); } catch (_) {}
+      }
+    }
+
+    function setWorkspaceScrollInstant(ws, top, left) {
+      if (!ws) return;
+      const targetTop = Number.isFinite(Number(top)) && Number(top) >= 0 ? Number(top) : ws.scrollTop;
+      const targetLeft = (left !== undefined && left !== null && Number.isFinite(Number(left)) && Number(left) >= 0)
+        ? Number(left)
+        : ws.scrollLeft;
+      if (typeof ws.scrollTo === "function") {
+        ws.scrollTo({ top: targetTop, left: targetLeft, behavior: "instant" });
+      } else {
+        ws.scrollTop = targetTop;
+        ws.scrollLeft = targetLeft;
+      }
+    }
+
+    function restoreWorkspaceScroll(targetTop, targetLeft = 0) {
+      const workspace = document.getElementById("word-workspace");
+      if (!workspace) return;
+      const top = Number(targetTop);
+      const left = Number(targetLeft || 0);
+      if (!Number.isFinite(top) || top <= 0) return;
+      cancelPendingScrollRestore();
+      isRestoringDocScroll = true;
+      pendingRestoreScroll = { top, left };
+      lastKnownGoodScrollTop = Math.round(top);
+      lastKnownGoodScrollLeft = Number.isFinite(left) && left >= 0 ? Math.round(left) : 0;
+
+      const applyNow = () => {
+        if (!isRestoringDocScroll) return;
+        setWorkspaceScrollInstant(workspace, top, left);
+        renderPinnedSelectionOverlay();
+      };
+      applyNow();
+
+      const raf1 = requestAnimationFrame(() => {
+        applyNow();
+        const raf2 = requestAnimationFrame(applyNow);
+        restoreScrollCleanupFns.push(() => cancelAnimationFrame(raf2));
+      });
+      restoreScrollCleanupFns.push(() => cancelAnimationFrame(raf1));
+
+      for (const delay of [80, 220, 450, 750]) {
+        const t = setTimeout(applyNow, delay);
+        restoreScrollCleanupFns.push(() => clearTimeout(t));
+      }
+      const container = document.getElementById("document-container");
+      if (container) {
+        container.querySelectorAll("img").forEach(img => {
+          if (!img.complete) {
+            const onLoad = () => applyNow();
+            img.addEventListener("load", onLoad, { once: true });
+            restoreScrollCleanupFns.push(() => img.removeEventListener("load", onLoad));
+          }
+        });
+      }
+      const doneTimer = setTimeout(() => {
+        isRestoringDocScroll = false;
+        pendingRestoreScroll = null;
+        restoreScrollCleanupFns = [];
+      }, 820);
+      restoreScrollCleanupFns.push(() => clearTimeout(doneTimer));
+    }
+
+    function savePinnedChatState(ref) {
+      try {
+        const canonName = _canonicalDocUiName(ref && ref.file ? ref.file : currentDocxFilename);
+        const key = _docUiKey("bo_docx_pinned", canonName);
+        if (!key || !ref || !ref.text) return;
+        const payload = JSON.stringify({
+          text: String(ref.text).slice(0, 4000),
+          heading: String(ref.heading || ""),
+          mode: String(ref.mode || "injected"),
+          file: canonName,
+          ts: Number(ref.ts) || Date.now()
+        });
+        localStorage.setItem(key, payload);
+        const baseKey = _docUiBaseKey("bo_docx_pinned", canonName);
+        if (baseKey) localStorage.setItem(baseKey, payload);
+      } catch (_) {}
+    }
+
+    function clearPinnedChatState(filename) {
+      try {
+        const canonName = _canonicalDocUiName(filename || currentDocxFilename);
+        const key = _docUiKey("bo_docx_pinned", canonName);
+        if (key) localStorage.removeItem(key);
+        const baseKey = _docUiBaseKey("bo_docx_pinned", canonName);
+        if (baseKey) localStorage.removeItem(baseKey);
+      } catch (_) {}
+    }
+
+    function loadPinnedChatState(filename, uiInit = null) {
+      const now = Date.now();
+      let fromLocal = null;
+      try {
+        const key = _docUiKey("bo_docx_pinned", filename);
+        if (key) {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            const p = JSON.parse(raw);
+            if (p && p.text && (now - (p.ts || 0)) < DOCX_PINNED_TTL_MS) {
+              fromLocal = p;
+            }
+          }
+        }
+        if (!fromLocal) {
+          const baseKey = _docUiBaseKey("bo_docx_pinned", filename);
+          if (baseKey) {
+            const rawB = localStorage.getItem(baseKey);
+            if (rawB) {
+              const pb = JSON.parse(rawB);
+              if (pb && pb.text && (now - (pb.ts || 0)) < DOCX_PINNED_TTL_MS && isSameDocFile(pb.file, filename)) {
+                fromLocal = pb;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+      const fromServer = (uiInit && uiInit.pinnedSelection && uiInit.pinnedSelection.text && (now - (uiInit.pinnedSelection.ts || 0)) < DOCX_PINNED_TTL_MS)
+        ? uiInit.pinnedSelection
+        : null;
+      if (fromLocal && fromServer) {
+        return (fromServer.ts || 0) > (fromLocal.ts || 0) ? fromServer : fromLocal;
+      }
+      return fromServer || fromLocal;
+    }
+
+    function findTextRangeInContainer(container, searchText, headingHint = "") {
+      if (!container || !searchText) return null;
+      const normKeepLen = (s) => String(s || "")
+        .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
+        .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
+        .replace(/\u00a0/g, " ")
+        .toLowerCase();
+      const norm = (s) => normKeepLen(s).replace(/\s+/g, " ").trim();
+      const lines = String(searchText).split(/\r?\n/).map(s => norm(s)).filter(Boolean);
+      if (!lines.length) return null;
+      const blocks = Array.from(container.querySelectorAll("section.docx h1, section.docx h2, section.docx h3, section.docx h4, section.docx h5, section.docx h6, section.docx p, section.docx li, section.docx td, section.docx th"));
+      if (!blocks.length) return null;
+
+      let pool = blocks;
+      const hNorm = norm(headingHint);
+      if (hNorm) {
+        const hIdx = blocks.findIndex(b => /^H[1-6]$/.test(b.tagName) && norm(b.innerText || b.textContent).includes(hNorm));
+        if (hIdx >= 0) pool = blocks.slice(hIdx);
+      }
+
+      const makeSpanRange = (blockEl, needle) => {
+        const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        let full = "";
+        let n;
+        while ((n = walker.nextNode())) {
+          if (!n.nodeValue) continue;
+          nodes.push({ node: n, start: full.length, end: full.length + n.nodeValue.length });
+          full += n.nodeValue;
+        }
+        const rawIdx = normKeepLen(full).indexOf(needle);
+        if (rawIdx < 0) {
+          const r = document.createRange();
+          r.selectNodeContents(blockEl);
+          return r;
+        }
+        const endPos = rawIdx + needle.length;
+        const startRec = nodes.find(x => x.end > rawIdx) || nodes[0];
+        const endRec = [...nodes].reverse().find(x => x.start < endPos) || nodes[nodes.length - 1];
+        if (!startRec || !endRec) return null;
+        try {
+          const r = document.createRange();
+          r.setStart(startRec.node, Math.max(0, rawIdx - startRec.start));
+          r.setEnd(endRec.node, Math.min(endRec.node.nodeValue.length, endPos - endRec.start));
+          return r;
+        } catch (_) {
+          return null;
+        }
+      };
+
+      if (lines.length === 1) {
+        const hit = pool.find(b => norm(b.innerText || b.textContent).includes(lines[0]))
+          || blocks.find(b => norm(b.innerText || b.textContent).includes(lines[0]));
+        return hit ? makeSpanRange(hit, lines[0]) : null;
+      }
+
+      const firstHit = pool.findIndex(b => {
+        const t = norm(b.innerText || b.textContent);
+        return t && (t.includes(lines[0]) || lines[0].includes(t));
+      });
+      if (firstHit < 0) return null;
+      const lastNeedle = lines[lines.length - 1];
+      let lastHit = firstHit;
+      for (let i = firstHit; i < Math.min(pool.length, firstHit + lines.length + 6); i++) {
+        const t = norm(pool[i].innerText || pool[i].textContent);
+        if (t && (t.includes(lastNeedle) || lastNeedle.includes(t))) {
+          lastHit = i;
+          break;
+        }
+      }
+      try {
+        const r = document.createRange();
+        r.setStartBefore(pool[firstHit]);
+        r.setEndAfter(pool[lastHit]);
+        return r;
+      } catch (_) {
+        return null;
+      }
+    }
+
     function setPinnedChatRef(ref) {
       if (!ref || !ref.text) return;
       pinnedChatRef = ref;
+      savePinnedChatState(ref);
       const bar = document.getElementById("chat-context-bar");
       const excerptEl = document.getElementById("chat-context-bar-excerpt");
       const hintEl = document.getElementById("chat-context-bar-hint");
@@ -5899,10 +6289,12 @@
         bar.classList.add("visible");
       }
       renderPinnedSelectionOverlay();
+      requestAnimationFrame(() => renderPinnedSelectionOverlay());
     }
 
     function clearPinnedChatRef(opts = {}) {
       pinnedChatRef = null;
+      clearPinnedChatState(currentDocxFilename);
       const overlay = document.getElementById("pinned-selection-overlay");
       if (overlay) overlay.innerHTML = "";
       const bar = document.getElementById("chat-context-bar");
@@ -6011,11 +6403,16 @@
       } catch (_) {}
 
       let res = null;
+      if (wsEl && wsEl.scrollTop > 0) {
+        saveDocScrollState(currentDocxFilename, wsEl.scrollTop, wsEl.scrollLeft);
+      }
       if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.injectTextToChat === "function") {
         res = await window.AntigravitySidecarNav.injectTextToChat({
           quote: trimmedQuote,
           file: fileLabel,
           selection: meta,
+          scrollTop: wsEl ? Math.round(wsEl.scrollTop) : 0,
+          scrollLeft: wsEl ? Math.round(wsEl.scrollLeft || 0) : 0,
           silentToast: true
         });
       }
@@ -6036,7 +6433,7 @@
       });
 
       if (wsEl && savedScrollTop !== null && Math.abs(wsEl.scrollTop - savedScrollTop) > 4) {
-        wsEl.scrollTop = savedScrollTop;
+        setWorkspaceScrollInstant(wsEl, savedScrollTop, wsEl.scrollLeft);
         renderPinnedSelectionOverlay();
       }
     }
@@ -6058,6 +6455,7 @@
       const looksLikeQuoteEcho =
         (expectedFormatted && pasted === expectedFormatted) ||
         (pasted.startsWith('In "') && rawHead && pasted.includes(rawHead)) ||
+        (pasted.startsWith("> ") && rawHead && pasted.includes(rawHead)) ||
         (expectedRaw && (pasted === `«${expectedRaw}»` || pasted === `> ${expectedRaw}`));
       if (looksLikeQuoteEcho) {
         e.preventDefault();
@@ -6522,10 +6920,31 @@
         });
       }
 
+      workspace.addEventListener("wheel", () => cancelPendingScrollRestore(), { passive: true });
+      workspace.addEventListener("touchstart", () => cancelPendingScrollRestore(), { passive: true });
+      window.addEventListener("keydown", (e) => {
+        if (["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End", " "].includes(e.key)) {
+          cancelPendingScrollRestore();
+        }
+      }, { passive: true });
+      window.addEventListener("pagehide", () => {
+        if (!isGdocMode && currentDocxFilename) {
+          const laidOut = isWorkspaceLaidOut(workspace);
+          const st = laidOut ? workspace.scrollTop : lastKnownGoodScrollTop;
+          const sl = laidOut ? workspace.scrollLeft : lastKnownGoodScrollLeft;
+          if (st > 0 || laidOut) {
+            saveDocScrollState(currentDocxFilename, st, sl);
+          }
+        }
+      });
+
       workspace.addEventListener("scroll", () => {
         if (selectedDocImg) updateImageSelectionOverlay();
         hideSelectionPill();
         hideDocContextMenu();
+        if (!isRestoringDocScroll && !isGdocMode && currentDocxFilename && container.querySelector("section.docx")) {
+          saveDocScrollState(currentDocxFilename, workspace.scrollTop, workspace.scrollLeft);
+        }
         if (editorScrollDebounceTimer) clearTimeout(editorScrollDebounceTimer);
         editorScrollDebounceTimer = setTimeout(() => {
           editorScrollDebounceTimer = null;
@@ -6813,7 +7232,9 @@
       } else {
         const params = new URLSearchParams(window.location.search);
         const queryFile = params.get("file") || params.get("docx");
-        if (queryFile) {
+        if (queryFile && window.INITIAL_DOCX_FILENAME && isSameDocFile(queryFile, window.INITIAL_DOCX_FILENAME)) {
+          currentDocxFilename = window.INITIAL_DOCX_FILENAME;
+        } else if (queryFile) {
           currentDocxFilename = queryFile;
         } else if (window.INITIAL_DOCX_FILENAME) {
           currentDocxFilename = window.INITIAL_DOCX_FILENAME;

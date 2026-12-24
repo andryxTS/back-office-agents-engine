@@ -162,7 +162,11 @@ def inject_paths(
                 subprocess.Popen(
                     [str(ahk_exe), str(daemon_ahk)],
                     cwd=str(daemon_ahk.parent),
-                    creationflags=0x08000000,  # CREATE_NO_WINDOW
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=0x08000000 | 0x00000200,  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
                 )
                 deadline = time.time() + 2.5
                 while time.time() < deadline:
@@ -229,7 +233,11 @@ def inject_text(text: str, allow_autostart: bool = False) -> Dict[str, Any]:
                 subprocess.Popen(
                     [str(ahk_exe), str(daemon_ahk)],
                     cwd=str(daemon_ahk.parent),
-                    creationflags=0x08000000,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=0x08000000 | 0x00000200,  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
                 )
                 deadline = time.time() + 2.5
                 while time.time() < deadline:
