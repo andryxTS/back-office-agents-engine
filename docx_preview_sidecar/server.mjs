@@ -5581,7 +5581,11 @@ const server = http.createServer(async (req, res) => {
             }
             if (!fileParam) {
                 res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-                res.end(JSON.stringify({ ok: false, error: 'Nessun documento Word attivo specificato' }));
+                res.end(JSON.stringify({
+                    ok: false,
+                    error: 'Nessun documento Word attivo specificato',
+                    hint: 'Passa esplicitamente --file "<percorso.docx>" (dal contesto [BACKOFFICE_ACTIVE_PREVIEW] o percorso noto) oppure riapri il documento nella Finestra di anteprima.'
+                }));
                 return;
             }
             const targetDocxPath = resolveWorkspaceFile(fileParam);
@@ -5802,7 +5806,11 @@ const server = http.createServer(async (req, res) => {
             }
             if (!fileParam) {
                 res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-                res.end(JSON.stringify({ ok: false, error: 'Nessun documento Word attivo specificato' }));
+                res.end(JSON.stringify({
+                    ok: false,
+                    error: 'Nessun documento Word attivo specificato',
+                    hint: 'Passa esplicitamente --file "<percorso.docx>" (dal contesto [BACKOFFICE_ACTIVE_PREVIEW] o percorso noto) oppure riapri il documento nella Finestra di anteprima.'
+                }));
                 return;
             }
             const targetDocxPath = resolveWorkspaceFile(fileParam);

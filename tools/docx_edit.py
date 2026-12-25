@@ -20,6 +20,7 @@ Due modalita':
 from __future__ import annotations
 
 import argparse
+import ast
 import copy
 import json
 import os
@@ -1136,27 +1137,49 @@ def _build_op_from_args(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
     return op
 
 
+def _decode_ops_payload(raw_text: str) -> Any:
+    text = (raw_text or "").strip()
+    if not text:
+        return []
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as json_err:
+        try:
+            parsed = ast.literal_eval(text)
+            if isinstance(parsed, (dict, list)):
+                return parsed
+        except Exception:
+            pass
+        raise json_err
+
+
+def _normalize_ops_payload(data: Any) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    if isinstance(data, dict):
+        selection = data.get("selection") if isinstance(data.get("selection"), dict) else None
+        if data.get("op") or data.get("type"):
+            return [data], selection
+        ops_val = data.get("ops") or []
+        return (list(ops_val) if isinstance(ops_val, list) else []), selection
+    if isinstance(data, list):
+        return list(data), None
+    raise ValueError(f"Formato operazioni non valido: atteso array o oggetto JSON, ricevuto {type(data).__name__}")
+
+
 def _parse_ops_input(args: argparse.Namespace) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    selection: Optional[Dict[str, Any]] = None
     if args.ops_stdin:
         raw = sys.stdin.read()
-        data = json.loads(raw) if raw.strip() else []
-        if isinstance(data, dict):
-            selection = data.get("selection")
-            ops = data.get("ops") or []
-            return list(ops), selection
-        return list(data), None
+        return _normalize_ops_payload(_decode_ops_payload(raw))
     if args.ops_file:
         with open(args.ops_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return list(data.get("ops") or []), data.get("selection")
-        return list(data), None
+            return _normalize_ops_payload(_decode_ops_payload(f.read()))
     if args.ops_json:
-        data = json.loads(args.ops_json)
-        if isinstance(data, dict):
-            return [data] if data.get("op") else list(data.get("ops") or []), data.get("selection")
-        return list(data), None
+        raw_arg = args.ops_json.strip()
+        if raw_arg == "-":
+            raw_arg = sys.stdin.read()
+        elif raw_arg.startswith("@") and len(raw_arg) > 1 and os.path.isfile(raw_arg[1:]):
+            with open(raw_arg[1:], "r", encoding="utf-8") as f:
+                raw_arg = f.read()
+        return _normalize_ops_payload(_decode_ops_payload(raw_arg))
     single = _build_op_from_args(args)
     return ([single] if single else []), None
 
@@ -1215,7 +1238,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         ops, selection = _parse_ops_input(args)
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": f"Errore parsing operazioni: {exc}"}, ensure_ascii=False))
+        err_payload: Dict[str, Any] = {"ok": False, "error": f"Errore parsing operazioni: {exc}"}
+        if args.ops_json:
+            err_payload["hint"] = (
+                "In Windows PowerShell 5.1 le virgolette doppie dentro '--ops-json' vengono rimosse dalla shell "
+                "prima di raggiungere Python. Passa il JSON via stdin con here-string verbatim "
+                "(@'...'@ | python tools/docx_edit.py --ops-stdin ...) oppure usa --ops-file <percorso.json>."
+            )
+        print(json.dumps(err_payload, ensure_ascii=False))
         return 2
 
     if not ops:
@@ -1231,9 +1261,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             base_url=args.sidecar_url,
         )
         if reached:
+            if not result.get("ok") and not args.file and "hint" not in result:
+                err_msg = str(result.get("error") or "")
+                if "nessun documento word attivo" in err_msg.lower():
+                    result["hint"] = (
+                        'Passa esplicitamente --file "<percorso.docx>" (dal contesto [BACKOFFICE_ACTIVE_PREVIEW] '
+                        "o percorso noto) oppure riapri il documento nella Finestra di anteprima."
+                    )
             print(json.dumps(result, ensure_ascii=False))
             return 0 if result.get("ok") else 1
         if not args.file:
+            if "hint" not in result:
+                result["hint"] = (
+                    'Sidecar documentale non raggiungibile: specifica --file "<percorso.docx>" '
+                    "per modificare direttamente il file su disco."
+                )
             print(json.dumps(result, ensure_ascii=False))
             return 1
         # Fallback automatico al file locale se sidecar offline

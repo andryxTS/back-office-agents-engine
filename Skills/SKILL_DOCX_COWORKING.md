@@ -56,6 +56,8 @@ Usa `tools/docx_edit.py` quando devi fare:
 python tools/docx_edit.py --file "D:/Documenti/contratto.docx" --op replace_text --find "2025" --replace "2026" --all-document
 ```
 
+> **Tip Windows PowerShell 5.1**: per operazioni batch JSON evita `--ops-json '[...]'` inline (PowerShell rimuove le virgolette doppie); usa sempre `--ops-stdin` via here-string verbatim (`@'...'@ | python tools/docx_edit.py --file "<path>" --ops-stdin`) oppure `--ops-file <file.json>`. Con `--live`, passa anche `--file "<path>"` se il percorso è già noto.
+
 ---
 
 ## 3. Protocollo Working Draft & Consegna

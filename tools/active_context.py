@@ -103,6 +103,7 @@ def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
                     "draft_pending_sync": ac.get("draftPendingSync"),
                     "draft_path": ac.get("draftPath"),
                     "working_path": ac.get("workingPath"),
+                    "mirror_path": (ac.get("mirror") or {}).get("mirrorPath") if isinstance(ac.get("mirror"), dict) else None,
                     "draft_updated_at": ac.get("draftUpdatedAt"),
                     "draft_revision": ac.get("draftRevision", 0),
                     "editor_state": ac.get("editorState"),
@@ -125,6 +126,7 @@ def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
                     "has_draft": bool(lad.get("hasDraft")),
                     "draft_path": lad.get("draftPath"),
                     "working_path": lad.get("workingPath"),
+                    "mirror_path": (lad.get("mirror") or {}).get("mirrorPath") if isinstance(lad.get("mirror"), dict) else None,
                     "draft_updated_at": lad.get("draftUpdatedAt"),
                     "draft_revision": lad.get("draftRevision", 0),
                     "editor_state": lad.get("editorState"),
@@ -432,6 +434,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if isinstance(draft_ensure, dict) and draft_ensure.get("ok"):
         data["file_path"] = draft_ensure.get("targetPath")
         data["working_path"] = draft_ensure.get("workingPath")
+        data["mirror_path"] = draft_ensure.get("mirrorPath")
     else:
         sc = data.get("sidecar_3016") if isinstance(data.get("sidecar_3016"), dict) else {}
         ac = sc.get("active_client") if isinstance(sc.get("active_client"), dict) else None
@@ -446,9 +449,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             wp = chosen.get("working_path") or fp
             data["file_path"] = fp
             data["working_path"] = wp
+            data["mirror_path"] = chosen.get("mirror_path")
         else:
             data["file_path"] = None
             data["working_path"] = None
+            data["mirror_path"] = None
 
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))

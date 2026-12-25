@@ -549,6 +549,7 @@ class TestSidecarRemountAndContextHook(unittest.TestCase):
         from contextlib import redirect_stdout
 
         buf = io.StringIO()
+        fake_ctx["sidecar_3016"]["active_client"]["mirror_path"] = "C:/tmp/doc.mirror.html"
         with mock.patch.object(active_context_mod, "collect_active_context", return_value=dict(fake_ctx)):
             with redirect_stdout(buf):
                 rc = active_context_mod.main(["--json"])
@@ -556,12 +557,14 @@ class TestSidecarRemountAndContextHook(unittest.TestCase):
         parsed = json.loads(buf.getvalue())
         self.assertEqual(parsed.get("file_path"), "C:/tmp/doc.docx")
         self.assertEqual(parsed.get("working_path"), "C:/tmp/doc.draft.docx")
+        self.assertEqual(parsed.get("mirror_path"), "C:/tmp/doc.mirror.html")
 
         buf2 = io.StringIO()
         fake_draft = {
             "ok": True,
             "targetPath": "C:/tmp/doc2.docx",
             "workingPath": "C:/tmp/doc2.draft.docx",
+            "mirrorPath": "C:/tmp/doc2.mirror.html",
         }
         with mock.patch.object(active_context_mod, "collect_active_context", return_value=dict(fake_ctx)):
             with mock.patch.object(active_context_mod, "ensure_sidecar_draft", return_value=fake_draft):
@@ -571,6 +574,7 @@ class TestSidecarRemountAndContextHook(unittest.TestCase):
         parsed2 = json.loads(buf2.getvalue())
         self.assertEqual(parsed2.get("file_path"), "C:/tmp/doc2.docx")
         self.assertEqual(parsed2.get("working_path"), "C:/tmp/doc2.draft.docx")
+        self.assertEqual(parsed2.get("mirror_path"), "C:/tmp/doc2.mirror.html")
 
     def test_07c_sidecar_context_hook_delta_and_noise_suppression(self):
         import importlib.util
@@ -694,6 +698,75 @@ class TestSidecarRemountAndContextHook(unittest.TestCase):
         self.assertIn("IsRightSideAuxRect(", content)
         self.assertIn("WaitForStableAuxExtBtn(", content)
         self.assertIn("Aux Pane closed during MenuItem wait", content)
+
+    def test_09_docx_edit_powershell_quoting_hint_and_no_active_doc_hint(self):
+        self._clear_session()
+        docx_edit_script = WORKSPACE_DIR / "tools" / "docx_edit.py"
+
+        # 1. PowerShell-stripped --ops-json -> exit 2 + actionable hint (--ops-stdin / --ops-file)
+        proc_bad = subprocess.run(
+            [sys.executable, str(docx_edit_script), "--ops-json", "[{op:format_text,italic:true}]"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc_bad.returncode, 2)
+        err_bad = json.loads(proc_bad.stdout)
+        self.assertFalse(err_bad.get("ok"))
+        self.assertIn("--ops-stdin", err_bad.get("hint", ""))
+        self.assertIn("--ops-file", err_bad.get("hint", ""))
+
+        # 2. Python single-quoted literal fallback + @file support on local copy
+        tmp_copy = Path(self.temp_dir) / "quote_test.docx"
+        shutil.copy2(self.sample_docx, tmp_copy)
+        proc_lit = subprocess.run(
+            [
+                sys.executable,
+                str(docx_edit_script),
+                "--file",
+                str(tmp_copy),
+                "--ops-json",
+                "[{'op': 'replace_text', 'find': 'Alfa Impianti', 'replace': 'Alfa Test'}]",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc_lit.returncode, 0, proc_lit.stdout + proc_lit.stderr)
+        res_lit = json.loads(proc_lit.stdout)
+        self.assertTrue(res_lit.get("ok"))
+        self.assertEqual(res_lit.get("applied_count"), 1)
+
+        # 3. Live /api/docx/ops without active docx -> 404 with explicit --file hint
+        proc_no_doc = subprocess.run(
+            [
+                sys.executable,
+                str(docx_edit_script),
+                "--live",
+                "--sidecar-url",
+                self.base_url,
+                "--op",
+                "replace_text",
+                "--find",
+                "Alfa",
+                "--replace",
+                "Beta",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc_no_doc.returncode, 1)
+        res_no_doc = json.loads(proc_no_doc.stdout)
+        self.assertFalse(res_no_doc.get("ok"))
+        self.assertIn("Nessun documento Word attivo", res_no_doc.get("error", ""))
+        self.assertIn("--file", res_no_doc.get("hint", ""))
 
 
 if __name__ == "__main__":
