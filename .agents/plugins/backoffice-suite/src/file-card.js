@@ -414,16 +414,16 @@ function render() {
 
   const actionsHtml = isDir
     ? `
-            <button class="fc-btn fc-btn-accent tone-${esc(tone)}" id="btnReveal" type="button" ${state.busy ? "disabled" : ""}>
-              ${svgIcon("folder")}<span>Esplora Risorse</span>
+            <button class="fc-btn" id="btnReveal" type="button" ${state.busy ? "disabled" : ""}>
+              ${svgIcon("folder")}<span>Apri cartella</span>
             </button>
       `
     : `
-            <button class="fc-btn fc-btn-accent tone-${esc(tone)}" id="btnReveal" type="button" ${state.busy ? "disabled" : ""}>
-              ${svgIcon("folder")}<span>Esplora Risorse</span>
+            <button class="fc-btn" id="btnReveal" type="button" ${state.busy ? "disabled" : ""}>
+              ${svgIcon("folder")}<span>Apri cartella</span>
             </button>
             <button class="fc-btn" id="btnOpen" type="button" ${state.busy ? "disabled" : ""}>
-              ${svgIcon("open")}<span>Apri</span>
+              ${svgIcon("open")}<span>Apri file</span>
             </button>
             <button class="fc-btn" id="btnDownload" type="button" ${state.busy ? "disabled" : ""}>
               ${svgIcon("download")}<span>Download</span>

@@ -371,7 +371,7 @@ body {
   cursor: wait;
 }
 
-/* Soft-tinted primary accent button (Esplora Risorse) */
+/* Soft-tinted accent button (video fallback CTA) */
 .fc-btn-accent {
   background: color-mix(in srgb, var(--fc-tone, #2563eb) 12%, var(--color-background-primary, #ffffff));
   border-color: color-mix(in srgb, var(--fc-tone, #2563eb) 28%, transparent);
