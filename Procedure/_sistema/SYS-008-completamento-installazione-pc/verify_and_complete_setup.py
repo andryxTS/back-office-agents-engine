@@ -259,12 +259,75 @@ def _check_antigravity_tray_shortcut(shortcut_path: Path) -> bool:
     return rc == 0 and out.strip() == "YES"
 
 
+def _get_windows_build() -> int:
+    if sys.platform != "win32":
+        return 0
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+            raw, _ = winreg.QueryValueEx(key, "CurrentBuildNumber")
+            parsed = int(str(raw).strip())
+            if parsed > 0:
+                return parsed
+    except Exception:
+        pass
+    try:
+        return int(sys.getwindowsversion().build)
+    except Exception:
+        return 0
+
+
+def _is_windows_11() -> bool:
+    return _get_windows_build() >= 22000
+
+
+def _check_dev_mode_enabled() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock",
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, "AllowDevelopmentWithoutDevLicense")
+            return int(val) == 1
+    except Exception:
+        return False
+
+
+def _check_win10_context_menu() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+
+        required_keys = (
+            r"Software\Classes\SystemFileAssociations\.docx\shell\ApriloInAntigravity\command",
+            r"Software\Classes\SystemFileAssociations\.xlsx\shell\ApriloInAntigravity\command",
+            r"Software\Classes\*\shell\AllegaInChatAntigravity\command",
+        )
+        for subkey in required_keys:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey):
+                pass
+        return True
+    except Exception:
+        return False
+
+
 def _check_win11_context_menu() -> bool:
     if sys.platform != "win32":
         return False
     rc, out, _ = _run_ps(
         "$r = 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages'; "
-        "if ((Test-Path -LiteralPath $r) -and (Get-ChildItem -LiteralPath $r -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Antigravity.BackOfficeContextMenu*' })) { Write-Output 'YES' } else { Write-Output 'NO' }",
+        "if (Test-Path -LiteralPath $r) { "
+        "$items = @(Get-ChildItem -LiteralPath $r -ErrorAction SilentlyContinue); "
+        "$hasChat = ($items | Where-Object { $_.PSChildName -like 'Antigravity.BackOfficeContextMenu*' } | Select-Object -First 1) -ne $null; "
+        "$hasPrev = ($items | Where-Object { $_.PSChildName -like 'Antigravity.BackOfficePreviewMenu*' } | Select-Object -First 1) -ne $null; "
+        "if ($hasChat -and $hasPrev) { Write-Output 'YES' } else { Write-Output 'NO' } "
+        "} else { Write-Output 'NO' }",
         timeout=12,
     )
     return rc == 0 and "YES" in out
@@ -493,9 +556,15 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
     ahk_startup_ok = _safe_is_file(startup_dir / "BackOfficeSuiteAHK.lnk")
     agy_tray_ok = _check_antigravity_tray_shortcut(startup_dir / "AntigravityTrayAutostart.lnk")
     agy_run_bg = _check_antigravity_run_in_bg()
+    is_win11 = _is_windows_11()
+    dev_mode_enabled = _check_dev_mode_enabled()
     win11_ctx_ok = _check_win11_context_menu()
+    win10_ctx_ok = _check_win10_context_menu()
     sendto_ok = _safe_is_file(appdata / "Microsoft" / "Windows" / "SendTo" / "Aprilo in Antigravity.lnk")
-    context_menu_ok = win11_ctx_ok or sendto_ok
+    if is_win11:
+        context_menu_ok = win11_ctx_ok if dev_mode_enabled else (win11_ctx_ok or win10_ctx_ok)
+    else:
+        context_menu_ok = win10_ctx_ok
 
     global_plugins_dir = home / ".gemini" / "config" / "plugins"
     suite_plugins_src = ENGINE_ROOT / ".agents" / "plugins"
@@ -605,6 +674,9 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
                 "ahk_startup": ahk_startup_ok,
                 "antigravity_tray": agy_tray_ok,
                 "antigravity_run_in_bg": agy_run_bg,
+                "is_win11": is_win11,
+                "dev_mode_enabled": dev_mode_enabled,
+                "win10_context_menu": win10_ctx_ok,
                 "win11_context_menu": win11_ctx_ok,
                 "sendto_shortcut": sendto_ok,
                 "context_menu_ok": context_menu_ok,
@@ -806,13 +878,56 @@ def run_repair(base_dir: Path, slug: Optional[str], dry_run: bool) -> Dict[str, 
                 _exec("install_antigravity_tray", ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(agy_ps)], timeout=30)
 
         if "context_menu" in missing:
-            w11_ps = ENGINE_ROOT / "docx_preview_sidecar" / "win11_context_menu" / "install_win11_context_menu.ps1"
+            w11_dir = ENGINE_ROOT / "docx_preview_sidecar" / "win11_context_menu"
+            w11_ps = w11_dir / "install_win11_context_menu.ps1"
+            w10_ps = ENGINE_ROOT / "docx_preview_sidecar" / "win10_context_menu" / "install_win10_context_menu.ps1"
             snd_ps = ENGINE_ROOT / "docx_preview_sidecar" / "install_sendto.ps1"
-            ok_w11 = False
-            if w11_ps.is_file():
-                ok_w11 = _exec("install_win11_context_menu", ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(w11_ps)], timeout=60)
-            if not ok_w11 and snd_ps.is_file():
-                _exec("install_sendto_fallback", ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(snd_ps)], timeout=30)
+            is_w11 = _is_windows_11()
+            dev_on = _check_dev_mode_enabled()
+
+            if not is_w11:
+                ok_w10 = False
+                if w10_ps.is_file():
+                    ok_w10 = _exec(
+                        "install_win10_context_menu",
+                        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(w10_ps)],
+                        timeout=30,
+                    )
+                if not ok_w10 and snd_ps.is_file():
+                    _exec(
+                        "install_sendto_fallback",
+                        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(snd_ps)],
+                        timeout=30,
+                    )
+            else:
+                ok_w11 = False
+                if dev_on and w11_ps.is_file():
+                    has_prebuilt = (w11_dir / "AntigravityShellImpl.dll").is_file() and (
+                        w11_dir / "AntigravityShellShim.dll"
+                    ).is_file()
+                    w11_cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(w11_ps)]
+                    if has_prebuilt:
+                        w11_cmd.append("-SkipBuild")
+                    ok_w11 = _exec("install_win11_context_menu", w11_cmd, timeout=60)
+                    if not ok_w11 and has_prebuilt:
+                        ok_w11 = _exec(
+                            "install_win11_context_menu_rebuild",
+                            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(w11_ps)],
+                            timeout=60,
+                        )
+                if not ok_w11:
+                    if w10_ps.is_file():
+                        _exec(
+                            "install_win10_context_menu_fallback",
+                            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(w10_ps)],
+                            timeout=30,
+                        )
+                    if snd_ps.is_file():
+                        _exec(
+                            "install_sendto_fallback",
+                            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(snd_ps)],
+                            timeout=30,
+                        )
 
         if "engine_autoupdate_task" in missing and before.get("engine_branch") != "main":
             _exec(

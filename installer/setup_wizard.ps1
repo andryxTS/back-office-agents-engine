@@ -423,7 +423,8 @@ function Invoke-ElevatedInstaller {
         [string]$FilePath,
         [string[]]$Arguments = @(),
         [int]$TimeoutSec = 600,
-        [object]$LiveLogs = $null
+        [object]$LiveLogs = $null,
+        [switch]$Hidden
     )
     $escapedArgs = @()
     foreach ($a in $Arguments) {
@@ -443,6 +444,9 @@ function Invoke-ElevatedInstaller {
             Wait        = $true
             PassThru    = $true
             ErrorAction = 'Stop'
+        }
+        if ($Hidden) {
+            $spArgs['WindowStyle'] = 'Hidden'
         }
         if (-not [string]::IsNullOrWhiteSpace($argString)) {
             $spArgs['ArgumentList'] = $argString
@@ -537,16 +541,186 @@ function Install-LocalPackage {
     }
 }
 
-function Test-Win11ContextMenuInstalled {
+function Get-WindowsBuildNumber {
     try {
-        $regRoot = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
-        if (Test-Path -LiteralPath $regRoot) {
-            $hit = Get-ChildItem -LiteralPath $regRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Antigravity.BackOfficeContextMenu*' } | Select-Object -First 1
-            if ($null -ne $hit) { return $true }
+        $raw = Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'CurrentBuildNumber' -ErrorAction SilentlyContinue
+        if ($null -ne $raw) {
+            $parsed = 0
+            if ([int]::TryParse([string]$raw, [ref]$parsed) -and $parsed -gt 0) {
+                return $parsed
+            }
+        }
+    } catch {
+    }
+    try {
+        return [int][System.Environment]::OSVersion.Version.Build
+    } catch {
+        return 0
+    }
+}
+
+function Test-IsWindows11 {
+    return ((Get-WindowsBuildNumber) -ge 22000)
+}
+
+function Test-DeveloperModeEnabled {
+    try {
+        $devVal = Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name 'AllowDevelopmentWithoutDevLicense' -ErrorAction SilentlyContinue
+        if ($null -ne $devVal -and [int]$devVal -eq 1) {
+            return $true
         }
     } catch {
     }
     return $false
+}
+
+function Enable-WindowsDeveloperMode {
+    param(
+        [object]$LiveLogs = $null
+    )
+    if (Test-DeveloperModeEnabled) {
+        return @{
+            ok              = $true
+            already_enabled = $true
+            exit_code       = 0
+            stderr          = ''
+        }
+    }
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $psCmd = "New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Force | Out-Null; New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name 'AllowDevelopmentWithoutDevLicense' -Value 1 -PropertyType DWord -Force | Out-Null; New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name 'AllowAllTrustedApps' -Value 1 -PropertyType DWord -Force | Out-Null"
+    $r = Invoke-ElevatedInstaller -FilePath $psExe -Arguments @('-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', $psCmd) -TimeoutSec 60 -LiveLogs $LiveLogs -Hidden
+    $nowOn = Test-DeveloperModeEnabled
+    return @{
+        ok              = $nowOn
+        already_enabled = $false
+        exit_code       = $r.exit_code
+        stderr          = $r.stderr
+    }
+}
+
+function Test-Win11ContextMenuInstalled {
+    try {
+        $regRoot = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
+        if (Test-Path -LiteralPath $regRoot) {
+            $items = @(Get-ChildItem -LiteralPath $regRoot -ErrorAction SilentlyContinue)
+            $hasChat = ($items | Where-Object { $_.PSChildName -like 'Antigravity.BackOfficeContextMenu*' } | Select-Object -First 1) -ne $null
+            $hasPreview = ($items | Where-Object { $_.PSChildName -like 'Antigravity.BackOfficePreviewMenu*' } | Select-Object -First 1) -ne $null
+            return ($hasChat -and $hasPreview)
+        }
+    } catch {
+    }
+    return $false
+}
+
+function Test-Win10ContextMenuInstalled {
+    try {
+        $kDocx = 'HKCU:\Software\Classes\SystemFileAssociations\.docx\shell\ApriloInAntigravity\command'
+        $kXlsx = 'HKCU:\Software\Classes\SystemFileAssociations\.xlsx\shell\ApriloInAntigravity\command'
+        $kChat = 'HKCU:\Software\Classes\*\shell\AllegaInChatAntigravity\command'
+        return ((Test-Path -LiteralPath $kDocx) -and (Test-Path -LiteralPath $kXlsx) -and (Test-Path -LiteralPath $kChat))
+    } catch {
+    }
+    return $false
+}
+
+function Install-ContextMenuIntegration {
+    param(
+        [string]$EffEngine,
+        [bool]$IsDryRun = $false,
+        [bool]$AllowEnableDevMode = $true,
+        [object]$LiveLogs = $null
+    )
+    $isWin11 = Test-IsWindows11
+    $devModeOn = Test-DeveloperModeEnabled
+    $w11Dir = Join-Path $EffEngine 'docx_preview_sidecar\win11_context_menu'
+    $w11Script = Join-Path $w11Dir 'install_win11_context_menu.ps1'
+    $w10Script = Join-Path $EffEngine 'docx_preview_sidecar\win10_context_menu\install_win10_context_menu.ps1'
+    $sndScript = Join-Path $EffEngine 'docx_preview_sidecar\install_sendto.ps1'
+
+    if ($IsDryRun) {
+        if ($isWin11 -and -not $devModeOn) {
+            Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Richiesta UAC per attivare Modalita Sviluppatore Windows 11 + install_win11_context_menu.ps1 (fallback: install_win10_context_menu.ps1 + install_sendto.ps1).'
+        } elseif ($isWin11) {
+            Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Windows 11 con Modalita Sviluppatore attiva: esecuzione install_win11_context_menu.ps1.'
+        } else {
+            Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Windows 10 rilevato: esecuzione install_win10_context_menu.ps1 (senza privilegi Admin ne Modalita Sviluppatore).'
+        }
+        return @{ ok = $true; mode = 'dry_run' }
+    }
+
+    if ($isWin11) {
+        if (-not $devModeOn -and $AllowEnableDevMode) {
+            Add-JobLog -LogList $LiveLogs -Message '[INFO] Windows 11 rilevato con Modalita Sviluppatore disattivata: avvio richiesta UAC per attivarla e installare il Menu Contestuale in 1° livello (Apri in Anteprima + Allega in chat)...'
+            $rDev = Enable-WindowsDeveloperMode -LiveLogs $LiveLogs
+            $devModeOn = [bool]$rDev.ok
+            if ($devModeOn) {
+                Add-JobLog -LogList $LiveLogs -Message 'OK: Modalita Sviluppatore Windows 11 attivata.'
+            } else {
+                Add-JobLog -LogList $LiveLogs -Message 'AVVISO: Modalita Sviluppatore Windows 11 non attivata (UAC annullato o bloccato). Passo al fallback classico (Mostra altre opzioni + Invia a).'
+            }
+        }
+
+        $win11Ok = $false
+        if ($devModeOn -and (Test-Path -LiteralPath $w11Script -PathType Leaf)) {
+            $implDll = Join-Path $w11Dir 'AntigravityShellImpl.dll'
+            $shimDll = Join-Path $w11Dir 'AntigravityShellShim.dll'
+            $hasPrebuilt = (Test-Path -LiteralPath $implDll -PathType Leaf) -and (Test-Path -LiteralPath $shimDll -PathType Leaf)
+            $w11Args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w11Script)
+            if ($hasPrebuilt) { $w11Args += '-SkipBuild' }
+            Add-JobLog -LogList $LiveLogs -Message "> powershell $($w11Args -join ' ')"
+            $rW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments $w11Args -TimeoutSec 60 -LiveLogs $LiveLogs
+            if (-not $rW11.ok -and $hasPrebuilt) {
+                Add-JobLog -LogList $LiveLogs -Message 'AVVISO: registrazione -SkipBuild non riuscita, riprovo con compilazione completa...'
+                $w11ArgsFull = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w11Script)
+                $rW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments $w11ArgsFull -TimeoutSec 60 -LiveLogs $LiveLogs
+            }
+            $win11Ok = ($rW11.ok -and (Test-Win11ContextMenuInstalled))
+            if ($win11Ok) {
+                if ((Test-Win10ContextMenuInstalled) -and (Test-Path -LiteralPath $w10Script -PathType Leaf)) {
+                    $null = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w10Script, '-Uninstall') -TimeoutSec 30
+                }
+                Add-JobLog -LogList $LiveLogs -Message 'OK: Menu Contestuale Windows 11 di 1° livello registrato ("Apri in Anteprima Antigravity" su Word/Excel/PDF/... + "Allega in chat Antigravity").'
+                return @{ ok = $true; mode = 'win11' }
+            }
+        }
+
+        $win10Ok = $false
+        if (Test-Path -LiteralPath $w10Script -PathType Leaf) {
+            Add-JobLog -LogList $LiveLogs -Message "> Fallback Menu Classico (Mostra altre opzioni): powershell -File `"$w10Script`""
+            $rW10 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w10Script) -TimeoutSec 30 -LiveLogs $LiveLogs
+            $win10Ok = ($rW10.ok -and (Test-Win10ContextMenuInstalled))
+            if (-not $win10Ok) { Add-JobLog -LogList $LiveLogs -Message "AVVISO Menu Classico: exit $($rW10.exit_code)" }
+        }
+        $sndOk = $false
+        if (Test-Path -LiteralPath $sndScript -PathType Leaf) {
+            Add-JobLog -LogList $LiveLogs -Message "> Fallback SendTo: powershell -File `"$sndScript`""
+            $rSnd = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sndScript) -TimeoutSec 30 -LiveLogs $LiveLogs
+            $sndOk = [bool]$rSnd.ok
+            if (-not $sndOk) { Add-JobLog -LogList $LiveLogs -Message "AVVISO SendTo: exit $($rSnd.exit_code)" }
+        }
+        return @{ ok = ($win10Ok -or $sndOk); mode = 'fallback' }
+    } else {
+        Add-JobLog -LogList $LiveLogs -Message '[INFO] Windows 10 rilevato: registrazione diretta Menu Contestuale (senza privilegi Admin ne Modalita Sviluppatore)...'
+        $win10Ok = $false
+        if (Test-Path -LiteralPath $w10Script -PathType Leaf) {
+            Add-JobLog -LogList $LiveLogs -Message "> powershell -File `"$w10Script`""
+            $rW10 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w10Script) -TimeoutSec 30 -LiveLogs $LiveLogs
+            $win10Ok = ($rW10.ok -and (Test-Win10ContextMenuInstalled))
+            if ($win10Ok) {
+                Add-JobLog -LogList $LiveLogs -Message 'OK: Menu Contestuale Windows 10 registrato ("Aprilo in Antigravity" su Word/Excel/PDF/... + "Allega in chat Antigravity").'
+                return @{ ok = $true; mode = 'win10' }
+            }
+            Add-JobLog -LogList $LiveLogs -Message "AVVISO Menu Win10: exit $($rW10.exit_code)"
+        }
+        $sndOk = $false
+        if (Test-Path -LiteralPath $sndScript -PathType Leaf) {
+            Add-JobLog -LogList $LiveLogs -Message "> Fallback SendTo: powershell -File `"$sndScript`""
+            $rSnd = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sndScript) -TimeoutSec 30 -LiveLogs $LiveLogs
+            $sndOk = [bool]$rSnd.ok
+            if (-not $sndOk) { Add-JobLog -LogList $LiveLogs -Message "AVVISO SendTo: exit $($rSnd.exit_code)" }
+        }
+        return @{ ok = $sndOk; mode = 'sendto' }
+    }
 }
 
 function Find-FreePort {
@@ -799,9 +973,14 @@ function Get-InstallerState {
     $startupDir = [Environment]::GetFolderPath('Startup')
     $ahkLnk  = if ($startupDir) { Join-Path $startupDir 'BackOfficeSuiteAHK.lnk' } else { '' }
     $agyLnk  = if ($startupDir) { Join-Path $startupDir 'AntigravityTrayAutostart.lnk' } else { '' }
-    $sendToLnk = Join-Path $env:APPDATA 'Microsoft\Windows\SendTo\Aprilo in Antigravity.lnk'
-    $sendToOk  = Test-Path -LiteralPath $sendToLnk -PathType Leaf
+    $sendToLnk  = Join-Path $env:APPDATA 'Microsoft\Windows\SendTo\Aprilo in Antigravity.lnk'
+    $sendToOk   = Test-Path -LiteralPath $sendToLnk -PathType Leaf
+    $winBuild   = Get-WindowsBuildNumber
+    $isWin11    = ($winBuild -ge 22000)
+    $devModeOn  = Test-DeveloperModeEnabled
     $win11CtxOk = Test-Win11ContextMenuInstalled
+    $win10CtxOk = Test-Win10ContextMenuInstalled
+    $ctxOk      = if ($isWin11) { $win11CtxOk } else { $win10CtxOk }
     $agySettings = Get-AntigravityAppSettings
     $agyRunInBg = [bool]$agySettings.run_in_background
     $agyKeepAwake = [bool]$agySettings.keep_computer_awake
@@ -1002,9 +1181,14 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
             chrome_devtools_mcp    = $chromeMcpOk
             suite_plugins_synced   = $suitePluginsSynced
             suite_plugins_enabled  = $suitePluginsEnabled
-            win11_context_menu     = $win11CtxOk
-            sendto_shortcut        = $sendToOk
-            context_menu_ok        = ($win11CtxOk -or $sendToOk)
+            is_win11                 = $isWin11
+            win_build                = $winBuild
+            dev_mode_enabled         = $devModeOn
+            win11_context_menu       = $win11CtxOk
+            win10_context_menu       = $win10CtxOk
+            sendto_shortcut          = $sendToOk
+            context_menu_fallback_ok = ($win10CtxOk -or $sendToOk)
+            context_menu_ok          = $ctxOk
         }
         vault       = [ordered]@{
             gmail_app_password_saved = $vaultGmailPass
@@ -1534,8 +1718,6 @@ function Invoke-WizardStep {
             $ahkScript = Join-Path $effEngine 'ahk_suite\install_startup.ps1'
             $agyScript = Join-Path $effEngine 'tools\watcher\install_antigravity_autostart.ps1'
             $rsShortcutScript = Join-Path $effEngine 'tools\remote_support\crea_collegamento_desktop.ps1'
-            $w11Script = Join-Path $effEngine 'docx_preview_sidecar\win11_context_menu\install_win11_context_menu.ps1'
-            $sndScript = Join-Path $effEngine 'docx_preview_sidecar\install_sendto.ps1'
 
             if (-not $IsDryRun -and $pyExe) {
                 Repair-PythonEnvironment -PythonExe $pyExe -LogList $logs
@@ -1682,26 +1864,8 @@ function Invoke-WizardStep {
                     if (-not $rRsLnk.ok) { [void]$logs.Add("AVVISO Collegamento Desktop Assistenza Remota: exit $($rRsLnk.exit_code)") }
                 }
 
-                $win11Ok = $false
-                $devModeOn = $false
-                try {
-                    $devVal = Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name 'AllowDevelopmentWithoutDevLicense' -ErrorAction SilentlyContinue
-                    if ($null -ne $devVal -and [int]$devVal -eq 1) { $devModeOn = $true }
-                } catch {
-                    $devModeOn = $false
-                }
-                if (-not $devModeOn) {
-                    [void]$logs.Add("[INFO] Modalita Sviluppatore Windows 11 non attiva: salto Sparse Package e attivo direttamente 'Invia a > Aprilo in Antigravity' (SendTo).")
-                } elseif (Test-Path -LiteralPath $w11Script -PathType Leaf) {
-                    [void]$logs.Add("> powershell -File `"$w11Script`"")
-                    $rW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w11Script) -TimeoutSec 60 -LiveLogs $logs
-                    $win11Ok = $rW11.ok
-                }
-                if (-not $win11Ok -and (Test-Path -LiteralPath $sndScript -PathType Leaf)) {
-                    [void]$logs.Add("> Fallback SendTo: powershell -File `"$sndScript`"")
-                    $rSnd = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sndScript) -TimeoutSec 30 -LiveLogs $logs
-                    if (-not $rSnd.ok) { [void]$logs.Add("AVVISO SendTo: exit $($rSnd.exit_code)") }
-                }
+                Set-JobProgress -JobRef $JobRef -TaskLabel 'Configurazione Menu Contestuale Windows...' -BumpState
+                $null = Install-ContextMenuIntegration -EffEngine $effEngine -IsDryRun $false -AllowEnableDevMode $true -LiveLogs $logs
 
                 # Auto-Update Engine incluso nel pulsante blu (protetto sul PC Manutentore branch 'main')
                 $curBranch = ''
@@ -1723,6 +1887,26 @@ function Invoke-WizardStep {
                     }
                     Set-JobProgress -JobRef $JobRef -BumpState
                 }
+            }
+        }
+        'install-context-menu' {
+            Set-JobProgress -JobRef $JobRef -TaskLabel 'Configurazione Menu Contestuale Windows...'
+            $rCtx = Install-ContextMenuIntegration -EffEngine $effEngine -IsDryRun $IsDryRun -AllowEnableDevMode $true -LiveLogs $logs
+            if ($rCtx.mode -eq 'fallback') {
+                $ok = $true
+                Add-JobLog -LogList $logs -Message 'AVVISO: installato solo il fallback classico ("Mostra altre opzioni" / "Invia a"). Per il 1° livello su Windows 11 attiva la Modalita Sviluppatore e riprova.'
+            } else {
+                $ok = [bool]$rCtx.ok
+                if (-not $ok) { $exitCode = 1 }
+            }
+            Set-JobProgress -JobRef $JobRef -BumpState
+        }
+        'open-developer-settings' {
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message '[DRY-RUN] Apertura simulata Impostazioni Windows (ms-settings:developers).'
+            } else {
+                Start-Process 'ms-settings:developers'
+                Add-JobLog -LogList $logs -Message 'Aperte Impostazioni Windows -> Per sviluppatori (attiva "Modalita sviluppatore", poi clicca "Installa Menu Win11").'
             }
         }
         'install-engine-autoupdate' {
@@ -2681,7 +2865,13 @@ $WorkerFunctionNames = @(
     'Find-LocalPackageInstaller',
     'Invoke-ElevatedInstaller',
     'Install-LocalPackage',
+    'Get-WindowsBuildNumber',
+    'Test-IsWindows11',
+    'Test-DeveloperModeEnabled',
+    'Enable-WindowsDeveloperMode',
     'Test-Win11ContextMenuInstalled',
+    'Test-Win10ContextMenuInstalled',
+    'Install-ContextMenuIntegration',
     'Invoke-ProcessCapture',
     'Get-CommandVersionLine',
     'Get-InstallerState',

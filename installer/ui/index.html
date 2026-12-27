@@ -982,9 +982,30 @@
       setDot('dot3', step3Ok ? 'ok' : 'warn');
 
       const w = st.windows || {};
-      const ctxMeta = w.win11_context_menu
-        ? 'Menu Contestuale Win11 attivo'
-        : (w.sendto_shortcut ? 'Collegamento "Invia a -> Aprilo in Antigravity" attivo' : 'Non ancora configurato');
+      const isWin11 = (w.is_win11 !== false);
+      let ctxMeta = '';
+      let ctxActionHtml = '';
+      if (isWin11) {
+        if (w.win11_context_menu) {
+          ctxMeta = 'Menu Contestuale Win11 di 1° livello attivo ("Apri in Anteprima Antigravity" su Word/Excel/PDF + "Allega in chat Antigravity")';
+        } else if (w.dev_mode_enabled) {
+          ctxMeta = 'Modalità Sviluppatore attiva — clicca per registrare entrambe le voci nel menu di 1° livello.';
+          ctxActionHtml = `<button class="btn btn-sm" onclick="runStep('install-context-menu', {})">Installa Menu Win11</button>`;
+        } else {
+          const fallbackSuffix = w.win10_context_menu
+            ? ' (attualmente solo fallback in "Mostra altre opzioni")'
+            : (w.sendto_shortcut ? ' (attualmente solo "Invia a")' : '');
+          ctxMeta = 'Richiede Modalità Sviluppatore per le voci in 1° livello (Word/Excel Anteprima + Allega in chat) — attivabile in 1 clic con UAC.' + fallbackSuffix;
+          ctxActionHtml = `<button class="btn btn-sm" onclick="runStep('install-context-menu', {})">Attiva Dev Mode &amp; Menu Win11</button><button class="btn btn-sec btn-sm" onclick="runStep('open-developer-settings', {})">Impostazioni Win</button>`;
+        }
+      } else {
+        if (w.win10_context_menu) {
+          ctxMeta = 'Menu Contestuale Win10 attivo ("Aprilo in Antigravity" su Word/Excel/PDF + "Allega in chat Antigravity" — zero Dev Mode)';
+        } else {
+          ctxMeta = 'Aggiunge "Aprilo in Antigravity" (Word/Excel/PDF/...) e "Allega in chat Antigravity" nel menu contestuale (zero Admin / zero Dev Mode).';
+          ctxActionHtml = `<button class="btn btn-sm" onclick="runStep('install-context-menu', {})">Installa Menu Win10</button>`;
+        }
+      }
       const isMaintainerMain = (st.engine_branch === 'main');
       document.getElementById('winList').innerHTML =
         rowHtml('Pin Workspace (.backoffice_workspace.json)', 'Collegamento Engine <-> Repo Utente', !!w.workspace_pin) +
@@ -996,7 +1017,7 @@
         rowHtml('AutoHotkey Dock & Demone Startup', 'BackOfficeSuiteAHK.lnk + AntigravityDockAHK.lnk', !!w.ahk_startup) +
         rowHtml('Avvio Automatico Tray Antigravity', 'AntigravityTrayAutostart.lnk', !!w.antigravity_tray) +
         rowHtml('Antigravity "Run in background"', w.antigravity_run_in_bg ? 'Attivo in app_storage.json' : 'Attiva in Antigravity -> Settings -> Preferences -> General', !!w.antigravity_run_in_bg) +
-        rowHtml('Menu Contestuale / Invia a Antigravity', ctxMeta, !!w.context_menu_ok);
+        rowHtml('Menu Contestuale Windows (Anteprima + Allega in chat)', ctxMeta, !!w.context_menu_ok, ctxActionHtml);
       const step4Ok = !!(
         w.workspace_pin &&
         w.global_agents &&
