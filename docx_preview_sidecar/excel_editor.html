@@ -6132,7 +6132,9 @@
       if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.initAdaptiveToolbar === 'function') {
         window.__excelAdaptiveToolbar = window.AntigravitySidecarNav.initAdaptiveToolbar('.excel-toolbar', {
           wrapThreshold: 0.35,
-          accent: '#107c41'
+          accent: '#107c41',
+          hidePastRowSelector: '.search-input-wrap',
+          hidePastRowMax: 2
         });
       }
     });

@@ -2249,14 +2249,14 @@
     style.textContent = [
       '.agy-tb-enhanced { box-sizing: border-box; }',
       '.agy-tb-measuring { flex-wrap: nowrap !important; overflow: visible !important; }',
-      '.agy-tb-measuring .agy-tb-item, .agy-tb-mode-overflow .agy-tb-item { margin-left: 0 !important; }',
+      '.agy-tb-measuring .agy-tb-item, .agy-tb-mode-overflow .agy-tb-item, .agy-tb-mode-wrap-overflow .agy-tb-item { margin-left: 0 !important; }',
       '.agy-tb-mode-single, .agy-tb-mode-overflow { flex-wrap: nowrap !important; overflow: visible !important; }',
-      '.agy-tb-mode-wrap { flex-wrap: wrap !important; overflow: visible !important; }',
-      '.agy-tb-group-empty, .agy-tb-sep-hidden { display: none !important; }',
+      '.agy-tb-mode-wrap, .agy-tb-mode-wrap-overflow { flex-wrap: wrap !important; overflow: visible !important; }',
+      '.agy-tb-group-empty, .agy-tb-sep-hidden, .agy-tb-item-hidden { display: none !important; }',
       '.agy-tb-last-group { border-right: none !important; padding-right: 0 !important; margin-right: 0 !important; }',
       '.agy-tb-unit { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }',
       '.agy-tb-more-btn { display: none; align-items: center; justify-content: center; height: 24px; min-width: 26px; padding: 0 6px; margin-left: auto; flex-shrink: 0; border-radius: 3px; background: #e2e8f0; border: 1px solid #cbd5e1; color: #0f172a; font-weight: 700; font-size: 13px; line-height: 1; cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease; user-select: none; }',
-      '.agy-tb-mode-overflow > .agy-tb-more-btn { display: inline-flex !important; }',
+      '.agy-tb-mode-overflow > .agy-tb-more-btn, .agy-tb-mode-wrap-overflow > .agy-tb-more-btn { display: inline-flex !important; }',
       '.agy-tb-more-btn:hover, .agy-tb-more-btn.active { background-color: var(--agy-tb-accent, #185abd); color: #ffffff; border-color: var(--agy-tb-accent, #185abd); }',
       '.agy-tb-popover { display: none; position: fixed; z-index: 2500; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24), 0 2px 8px rgba(15, 23, 42, 0.12); padding: 6px 8px; max-width: min(380px, calc(100vw - 16px)); box-sizing: border-box; }',
       '.agy-tb-popover.open { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }',
@@ -2280,6 +2280,9 @@
 
     var opts = options && typeof options === 'object' ? options : {};
     var wrapThreshold = typeof opts.wrapThreshold === 'number' ? opts.wrapThreshold : 0.35;
+    var maxRows = (typeof opts.maxRows === 'number' && opts.maxRows > 0) ? Math.floor(opts.maxRows) : 0;
+    var hidePastRowSelector = typeof opts.hidePastRowSelector === 'string' ? opts.hidePastRowSelector : '';
+    var hidePastRowMax = (typeof opts.hidePastRowMax === 'number' && opts.hidePastRowMax > 0) ? Math.floor(opts.hidePastRowMax) : 2;
     var accent = opts.accent || '#185abd';
     var groupSelector = opts.groupSelector || '.ribbon-group, .toolbar-group';
     var separatorSelector = opts.separatorSelector || '.toolbar-divider, .ribbon-sep';
@@ -2411,6 +2414,7 @@
     function restoreAll() {
       for (var m = 0; m < items.length; m++) {
         var it = items[m];
+        it.el.classList.remove('agy-tb-item-hidden');
         if (it.slot && it.slot.parentNode) {
           it.slot.parentNode.insertBefore(it.el, it.slot);
         }
@@ -2427,7 +2431,7 @@
       var nonEmptyGroups = [];
       for (var g = 0; g < groups.length; g++) {
         var grp = groups[g];
-        var hasItem = Boolean(grp.querySelector('.agy-tb-item'));
+        var hasItem = Boolean(grp.querySelector('.agy-tb-item:not(.agy-tb-item-hidden)'));
         if (!hasItem) {
           grp.classList.add('agy-tb-group-empty');
           grp.classList.remove('agy-tb-last-group');
@@ -2471,9 +2475,132 @@
     }
 
     function setMode(mode) {
-      toolbar.classList.remove('agy-tb-measuring', 'agy-tb-mode-single', 'agy-tb-mode-overflow', 'agy-tb-mode-wrap');
+      toolbar.classList.remove('agy-tb-measuring', 'agy-tb-mode-single', 'agy-tb-mode-overflow', 'agy-tb-mode-wrap', 'agy-tb-mode-wrap-overflow');
       if (mode) {
         toolbar.classList.add('agy-tb-' + mode);
+      }
+    }
+
+    function measureRowInfo(elList) {
+      var rowCenters = [];
+      var raw = [];
+      for (var i = 0; i < elList.length; i++) {
+        var el = elList[i];
+        if (!el || !el.isConnected) continue;
+        var rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        var cy = rect.top + rect.height / 2;
+        var clusterIdx = -1;
+        for (var c = 0; c < rowCenters.length; c++) {
+          if (Math.abs(cy - rowCenters[c]) <= 10) {
+            clusterIdx = c;
+            break;
+          }
+        }
+        if (clusterIdx === -1) {
+          clusterIdx = rowCenters.length;
+          rowCenters.push(cy);
+        }
+        raw.push({ el: el, cy: cy, rect: rect });
+      }
+      rowCenters.sort(function (a, b) { return a - b; });
+      var map = new Map();
+      for (var j = 0; j < raw.length; j++) {
+        var r = raw[j];
+        var bestRow = 1;
+        var bestDist = Infinity;
+        for (var k = 0; k < rowCenters.length; k++) {
+          var d = Math.abs(r.cy - rowCenters[k]);
+          if (d < bestDist) {
+            bestDist = d;
+            bestRow = k + 1;
+          }
+        }
+        map.set(r.el, { row: bestRow, rect: r.rect });
+      }
+      return { totalRows: rowCenters.length, map: map };
+    }
+
+    function applyWrapLayout(activeItems, padR, wasOpen) {
+      restoreAll();
+      setMode('mode-wrap');
+      cleanupDecorations(false);
+
+      if (hidePastRowSelector) {
+        var hideInfo = measureRowInfo(activeItems.map(function (a) { return a.el; }));
+        var hidAny = false;
+        for (var h = 0; h < activeItems.length; h++) {
+          var hEl = activeItems[h].el;
+          if (hEl.matches && hEl.matches(hidePastRowSelector)) {
+            var hMeta = hideInfo.map.get(hEl);
+            if (hMeta && hMeta.row > hidePastRowMax) {
+              hEl.classList.add('agy-tb-item-hidden');
+              hidAny = true;
+            }
+          }
+        }
+        if (hidAny) {
+          cleanupDecorations(false);
+        }
+      }
+
+      if (!maxRows) {
+        closePopover();
+        return;
+      }
+
+      var wrapActive = activeItems.filter(function (a) {
+        return !a.el.classList.contains('agy-tb-item-hidden');
+      });
+      var rowInfo = measureRowInfo(wrapActive.map(function (a) { return a.el; }));
+      if (rowInfo.totalRows <= maxRows) {
+        closePopover();
+        return;
+      }
+
+      setMode('mode-wrap-overflow');
+      var keepCount = wrapActive.length;
+      for (var w = 0; w < wrapActive.length; w++) {
+        var wMeta = rowInfo.map.get(wrapActive[w].el);
+        if (wMeta && wMeta.row > maxRows) {
+          keepCount = w;
+          break;
+        }
+      }
+      for (var p = keepCount; p < wrapActive.length; p++) {
+        popoverEl.appendChild(wrapActive[p].el);
+      }
+      cleanupDecorations(true);
+
+      var guard = 0;
+      while (keepCount > 0 && guard < wrapActive.length) {
+        guard++;
+        var checkEls = wrapActive.slice(0, keepCount).map(function (a) { return a.el; });
+        checkEls.push(moreBtn);
+        var checkInfo = measureRowInfo(checkEls);
+        var btnMeta = checkInfo.map.get(moreBtn);
+        var curTbRect = toolbar.getBoundingClientRect();
+        if (
+          btnMeta &&
+          btnMeta.row <= maxRows &&
+          checkInfo.totalRows <= maxRows &&
+          btnMeta.rect.right <= curTbRect.right - padR + 1.5
+        ) {
+          break;
+        }
+        keepCount--;
+        popoverEl.insertBefore(wrapActive[keepCount].el, popoverEl.firstChild);
+        cleanupDecorations(true);
+      }
+
+      var overflowCount = popoverEl.children.length;
+      moreBtn.title = 'Altri strumenti (' + overflowCount + ')';
+      moreBtn.setAttribute('aria-label', 'Altri strumenti (' + overflowCount + ')');
+
+      if (wasOpen && overflowCount > 0) {
+        openPopover();
+      } else {
+        closePopover();
       }
     }
 
@@ -2552,9 +2679,7 @@
       var overflowRatio = overflowWeight / totalWeight;
 
       if (overflowRatio >= wrapThreshold) {
-        setMode('mode-wrap');
-        cleanupDecorations(false);
-        closePopover();
+        applyWrapLayout(activeItems, padR, wasOpen);
         return;
       }
 
@@ -2578,10 +2703,7 @@
         popoverEl.insertBefore(moveItem.el, popoverEl.firstChild);
         overflowWeight += moveItem.weight;
         if ((overflowWeight / totalWeight) >= wrapThreshold) {
-          restoreAll();
-          setMode('mode-wrap');
-          cleanupDecorations(false);
-          closePopover();
+          applyWrapLayout(activeItems, padR, wasOpen);
           return;
         }
         cleanupDecorations(true);
@@ -2662,7 +2784,7 @@
         restoreAll();
         if (moreBtn.parentNode) moreBtn.parentNode.removeChild(moreBtn);
         if (popoverEl.parentNode) popoverEl.parentNode.removeChild(popoverEl);
-        toolbar.classList.remove('agy-tb-enhanced', 'agy-tb-measuring', 'agy-tb-mode-single', 'agy-tb-mode-overflow', 'agy-tb-mode-wrap');
+        toolbar.classList.remove('agy-tb-enhanced', 'agy-tb-measuring', 'agy-tb-mode-single', 'agy-tb-mode-overflow', 'agy-tb-mode-wrap', 'agy-tb-mode-wrap-overflow');
         delete toolbar.__agyAdaptiveToolbar;
       }
     };
