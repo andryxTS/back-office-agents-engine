@@ -8742,6 +8742,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname.endsWith('/api/xlsx-data') && req.method === 'GET') {
         const fileParam = parsedUrl.searchParams.get('file') || 'Preventivo_e_Budget_2026.xlsx';
         const forceDisk = parsedUrl.searchParams.get('source') === 'disk';
+        const metaOnly = parsedUrl.searchParams.get('meta') === '1';
         const xlsxPath = resolveWorkspaceFile(fileParam);
 
         if (!xlsxPath || !fs.existsSync(xlsxPath)) {
@@ -8755,6 +8756,21 @@ const server = http.createServer(async (req, res) => {
         const readPath = (activeDraft && fs.existsSync(activeDraft.draftPath)) ? activeDraft.draftPath : xlsxPath;
         const historyMeta = activeDraft ? getXlsxDraftHistoryMeta(activeDraft) : null;
         const fromDraft = Boolean(activeDraft && historyMeta && !historyMeta.atDiskState);
+
+        if (metaOnly) {
+            sendJson(res, 200, {
+                ok: true,
+                filepath: displayPath,
+                filename: displayPath,
+                fromDraft,
+                hasDraft: Boolean(activeDraft),
+                draftPath: activeDraft ? activeDraft.draftPath.replace(/\\/g, '/') : null,
+                draftRevision: activeDraft ? Number(activeDraft.revision || 0) : 0,
+                draftUpdatedBy: activeDraft ? (activeDraft.updatedBy || null) : null,
+                draftHistory: historyMeta
+            });
+            return;
+        }
 
         const result = await runPythonAsync(XLSX_ENGINE_SCRIPT, ['inspect', readPath, '--display-path', displayPath]);
         if (result.code === 0 && result.stdout.trim().length > 0) {

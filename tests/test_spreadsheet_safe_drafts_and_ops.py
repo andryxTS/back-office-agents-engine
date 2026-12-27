@@ -404,6 +404,16 @@ class TestSpreadsheetSafeDraftsE2E(unittest.TestCase):
         if cls.temp_dir and os.path.exists(cls.temp_dir):
             shutil.rmtree(cls.temp_dir, ignore_errors=True)
 
+    def test_excel_editor_fetchfile_preserves_draft_source_param(self):
+        html_path = SIDECAR_DIR / "excel_editor.html"
+        html_text = html_path.read_text(encoding="utf-8")
+        start = html_text.index("async function fetchFile(")
+        end = html_text.index("async function handleExternalDiskUpdate(", start)
+        fetch_body = html_text[start:end]
+        self.assertIn("(opts && opts.forceDisk) ? '&source=disk' : ''", fetch_body)
+        self.assertIn("${sourceParam}", fetch_body)
+        self.assertNotIn("encodeURIComponent(targetPath)}&source=disk", fetch_body)
+
     def test_01_excel_safe_draft_ops_undo_redo_discard(self):
         fpath = str(self.sample_xlsx)
         # Apply ops -> touches ONLY draft, never original file on disk
@@ -424,6 +434,14 @@ class TestSpreadsheetSafeDraftsE2E(unittest.TestCase):
         wb_disk = openpyxl.load_workbook(fpath, data_only=False)
         self.assertIsNone(wb_disk["Ordini"]["B11"].value)
         self.assertFalse(wb_disk["Ordini"]["A1"].font.italic)
+
+        # GET /api/xlsx-data?meta=1 returns lightweight draft metadata without sheets
+        _, meta_after_ops = http_json(f"{self.base_url}/api/xlsx-data?file={urllib.request.quote(fpath)}&meta=1")
+        self.assertTrue(meta_after_ops["ok"])
+        self.assertTrue(meta_after_ops["fromDraft"])
+        self.assertTrue(meta_after_ops["hasDraft"])
+        self.assertGreaterEqual(meta_after_ops["draftRevision"], 1)
+        self.assertNotIn("sheets", meta_after_ops)
 
         # GET /api/xlsx-data serves draft
         _, xdata = http_json(f"{self.base_url}/api/xlsx-data?file={urllib.request.quote(fpath)}")
@@ -450,6 +468,14 @@ class TestSpreadsheetSafeDraftsE2E(unittest.TestCase):
         # Discard
         _, d_res = http_json(f"{self.base_url}/api/xlsx-draft/discard", method="POST", body={"file": fpath})
         self.assertTrue(d_res["ok"])
+
+        # GET /api/xlsx-data?meta=1 confirms clean baseline state after discard
+        _, meta_after_discard = http_json(f"{self.base_url}/api/xlsx-data?file={urllib.request.quote(fpath)}&meta=1")
+        self.assertTrue(meta_after_discard["ok"])
+        self.assertFalse(meta_after_discard["fromDraft"])
+        self.assertTrue(meta_after_discard["hasDraft"])
+        self.assertEqual(meta_after_discard["draftRevision"], 0)
+        self.assertTrue(meta_after_discard["draftHistory"]["atDiskState"])
 
     def test_02_gsheet_safe_draft_ops_undo_redo_inspect_and_hook(self):
         gid = f"test_gsheet_{int(time.time() * 1000)}"

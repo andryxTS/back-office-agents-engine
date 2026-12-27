@@ -4932,6 +4932,8 @@
     let gsheetPullInFlight = false;
     let gsheetFreshnessInFlight = false;
     let lastGsheetFreshnessAt = 0;
+    let localDraftFreshnessInFlight = false;
+    let lastLocalDraftFreshnessAt = 0;
 
     async function fetchGsheet(sheetId, opts = {}) {
       const targetId = sheetId || state.gsheetId;
@@ -5079,7 +5081,8 @@
         markSaving();
       }
       try {
-        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}&source=disk&_t=${Date.now()}`), {
+        const sourceParam = (opts && opts.forceDisk) ? '&source=disk' : '';
+        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}${sourceParam}&_t=${Date.now()}`), {
           cache: 'no-store'
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -5098,7 +5101,7 @@
     async function handleExternalDiskUpdate(targetPath) {
       if (!targetPath || state.isCloudGsheet) return;
       if (!state.isDirty) {
-        const ok = await fetchFile(targetPath, { preserveView: true, silent: true });
+        const ok = await fetchFile(targetPath, { preserveView: true, silent: true, forceDisk: true });
         if (ok) {
           showExcelToast('Aggiornato da disco', '↻', 'info', 2200);
         }
@@ -5108,7 +5111,8 @@
       // Tentativo di 3-way merge cella-per-cella quando ci sono modifiche locali non salvate
       let diskData = null;
       try {
-        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}&source=disk&_t=${Date.now()}`), {
+        const sourceParam = (opts && opts.forceDisk) ? '&source=disk' : '';
+        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}${sourceParam}&_t=${Date.now()}`), {
           cache: 'no-store'
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -5505,6 +5509,39 @@
       fetchFile(activeTarget, { preserveView: true, forceDisk: true });
     }
 
+    async function checkLocalXlsxDraftFreshness(opts = {}) {
+      if (state.isCloudGsheet) return;
+      const activeTarget = state.filepath || state.filename;
+      if (!activeTarget) return;
+      if (localDraftFreshnessInFlight || state.draftPendingSync || state.docSaveState === 'saving' || state.isEditing) return;
+      const now = Date.now();
+      const minGap = opts.force ? 800 : 2500;
+      if (now - lastLocalDraftFreshnessAt < minGap) return;
+      localDraftFreshnessInFlight = true;
+      lastLocalDraftFreshnessAt = now;
+      try {
+        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(activeTarget)}&meta=1&_t=${now}`), {
+          cache: 'no-store'
+        });
+        if (!res.ok) return;
+        const meta = await res.json().catch(() => null);
+        if (!meta || !meta.ok) return;
+        const serverRev = Number(meta.draftRevision || 0);
+        const serverFromDraft = Boolean(meta.fromDraft);
+        const serverHasDraft = Boolean(meta.hasDraft);
+        if (serverRev !== Number(state.draftRevision || 0) || serverFromDraft !== Boolean(state.fromDraft) || serverHasDraft !== Boolean(state.hasDraft)) {
+          if (xlsxDraftSyncTimer) {
+            clearTimeout(xlsxDraftSyncTimer);
+            xlsxDraftSyncTimer = null;
+          }
+          await fetchFile(activeTarget, { preserveView: true, silent: true });
+        }
+      } catch (_) {
+      } finally {
+        localDraftFreshnessInFlight = false;
+      }
+    }
+
     function initSSE() {
       try {
         if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.onSse === 'function') {
@@ -5525,6 +5562,8 @@
                 gsheetSseSawOffline = false;
                 if (state.isCloudGsheet && state.gsheetId) {
                   checkGsheetCloudFreshness({ force: true });
+                } else if (!state.isCloudGsheet) {
+                  checkLocalXlsxDraftFreshness({ force: true });
                 }
               }
             });
@@ -5585,12 +5624,18 @@
         document.body.classList.remove('window-blurred');
         if (state.isCloudGsheet && state.gsheetId) {
           checkGsheetCloudFreshness();
+        } else if (!state.isCloudGsheet) {
+          checkLocalXlsxDraftFreshness();
         }
       });
 
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && state.isCloudGsheet && state.gsheetId) {
-          checkGsheetCloudFreshness();
+        if (!document.hidden) {
+          if (state.isCloudGsheet && state.gsheetId) {
+            checkGsheetCloudFreshness();
+          } else if (!state.isCloudGsheet) {
+            checkLocalXlsxDraftFreshness();
+          }
         }
       });
 
