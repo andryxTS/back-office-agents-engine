@@ -1557,7 +1557,7 @@ function Invoke-WizardStep {
 
             [void]$logs.Add("> Register-ScheduledTask AntigravityWordServer -> `"$wordRunnerExe`" `"$pywPath`"")
             if ($IsDryRun) {
-                [void]$logs.Add('[DRY-RUN] Skip registrazione Scheduled Task AntigravityWordServer, Startup AHK, Autostart Tray, Collegamento Desktop Assistenza Remota e Menu Contestuale.')
+                [void]$logs.Add('[DRY-RUN] Skip registrazione Scheduled Task AntigravityWordServer, Startup AHK, Autostart Tray, Collegamento Desktop Assistenza Remota, Menu Contestuale e Auto-Update Engine.')
             } else {
                 try {
                     if (-not $wordRunnerExe) {
@@ -1701,6 +1701,27 @@ function Invoke-WizardStep {
                     [void]$logs.Add("> Fallback SendTo: powershell -File `"$sndScript`"")
                     $rSnd = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sndScript) -TimeoutSec 30 -LiveLogs $logs
                     if (-not $rSnd.ok) { [void]$logs.Add("AVVISO SendTo: exit $($rSnd.exit_code)") }
+                }
+
+                # Auto-Update Engine incluso nel pulsante blu (protetto sul PC Manutentore branch 'main')
+                $curBranch = ''
+                if ($gitExe -and (Test-Path -LiteralPath (Join-Path $effEngine '.git'))) {
+                    $br = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $effEngine, 'rev-parse', '--abbrev-ref', 'HEAD') -TimeoutSec 8
+                    if ($br.ok) { $curBranch = $br.stdout }
+                }
+                if ($curBranch -eq 'main') {
+                    [void]$logs.Add('[INFO] Auto-Update Engine saltato su PC Manutentore (branch main).')
+                } elseif ($pyExe -and (Test-Path -LiteralPath $setupScript -PathType Leaf)) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Attivazione Auto-Update Engine (branch release)...' -BumpState
+                    $auArgs = @($setupScript, 'install-engine-autoupdate', '--switch-to-release', '--json')
+                    [void]$logs.Add("> python $($auArgs -join ' ')")
+                    $rAu = Invoke-ProcessCapture -FilePath $pyExe -Arguments $auArgs -WorkingDirectory $effEngine -TimeoutSec 40 -LiveLogs $logs
+                    if ($rAu.ok) {
+                        [void]$logs.Add('OK: Auto-Update Engine (AntigravityEngineAutoUpdate) attivato.')
+                    } else {
+                        [void]$logs.Add("AVVISO Auto-Update Engine: exit $($rAu.exit_code)")
+                    }
+                    Set-JobProgress -JobRef $JobRef -BumpState
                 }
             }
         }
@@ -1847,16 +1868,29 @@ function Invoke-WizardStep {
         }
         'open-chrome-backoffice' {
             $cbScript = Join-Path $effEngine 'tools\chrome_backoffice.py'
+            $cbUrl = ''
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['url'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.url)) {
+                $candUrl = ([string]$Params.url).Trim()
+                if ($candUrl -match '^https://') {
+                    $cbUrl = $candUrl
+                }
+            }
             if (-not $pyExe -or -not (Test-Path -LiteralPath $cbScript -PathType Leaf)) {
                 $ok = $false; $exitCode = 1
                 Add-JobLog -LogList $logs -Message 'chrome_backoffice.py o Python non trovati.'
             } elseif ($IsDryRun) {
                 Add-JobLog -LogList $logs -Message '[DRY-RUN] Avvio simulato ChromeBackOffice (:9223).'
             } else {
-                [void]$logs.Add('> python tools/chrome_backoffice.py show')
-                $rCb = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($cbScript, 'show') -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
+                $cbArgs = @($cbScript, 'show')
+                if (-not [string]::IsNullOrWhiteSpace($cbUrl)) {
+                    $cbArgs += @('--url', $cbUrl)
+                    [void]$logs.Add("> python tools/chrome_backoffice.py show --url $cbUrl")
+                } else {
+                    [void]$logs.Add('> python tools/chrome_backoffice.py show')
+                }
+                $rCb = Invoke-ProcessCapture -FilePath $pyExe -Arguments $cbArgs -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
                 if (-not $rCb.ok) { $ok = $false; $exitCode = $rCb.exit_code }
-                else { Add-JobLog -LogList $logs -Message 'ChromeBackOffice aperto: scansiona i QR di WhatsApp Web e/o Telegram Web.' }
+                else { Add-JobLog -LogList $logs -Message 'ChromeBackOffice aperto.' }
             }
         }
         'save-telegram-bot-token' {
@@ -1996,8 +2030,20 @@ function Invoke-WizardStep {
             if ($IsDryRun) {
                 Add-JobLog -LogList $logs -Message "[DRY-RUN] Apertura simulata: $cfSignUpUrl"
             } else {
-                Start-Process $cfSignUpUrl
-                Add-JobLog -LogList $logs -Message "Aperta pagina registrazione/accesso Cloudflare: $cfSignUpUrl"
+                $cbScript = Join-Path $effEngine 'tools\chrome_backoffice.py'
+                $openedInCb = $false
+                if ($pyExe -and (Test-Path -LiteralPath $cbScript -PathType Leaf)) {
+                    [void]$logs.Add("> python tools/chrome_backoffice.py show --url $cfSignUpUrl")
+                    $rCb = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($cbScript, 'show', '--url', $cfSignUpUrl) -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
+                    if ($rCb.ok) {
+                        $openedInCb = $true
+                        Add-JobLog -LogList $logs -Message "Aperta pagina registrazione/accesso Cloudflare in ChromeBackOffice (:9223): $cfSignUpUrl"
+                    }
+                }
+                if (-not $openedInCb) {
+                    Start-Process $cfSignUpUrl
+                    Add-JobLog -LogList $logs -Message "Aperta pagina registrazione/accesso Cloudflare: $cfSignUpUrl"
+                }
             }
         }
         'open-cloudflare-workers' {

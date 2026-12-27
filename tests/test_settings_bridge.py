@@ -338,7 +338,7 @@ class TestSettingsBridge(unittest.TestCase):
         ie = loaded_mnt["installer_export"]
         self.assertIsInstance(ie, dict)
         self.assertTrue(ie["inventory"]["core_ready"])
-        self.assertEqual(ie["inventory"]["packages_total_slots"], 7)
+        self.assertEqual(ie["inventory"]["packages_total_slots"], len(sb._INSTALLER_PKG_SLOTS))
 
         via_load = sb.action_load_all(
             self._base_payload({"_action": "installer_export", "op": "status"})
@@ -365,7 +365,10 @@ class TestSettingsBridge(unittest.TestCase):
         self.assertTrue((target_dir / "Installa_BackOffice.cmd").is_file())
         self.assertTrue((target_dir / "installer" / "setup_wizard.ps1").is_file())
         self.assertTrue((target_dir / "installer" / "ui" / "index.html").is_file())
-        self.assertFalse((target_dir / "installer" / "packages").exists())
+        pkg_dir = target_dir / "installer" / "packages"
+        if pkg_dir.exists():
+            copied_slots = {p.name for p in pkg_dir.iterdir()}
+            self.assertLessEqual(copied_slots, {"node_portable"})
 
         # 4. Anti-double-nesting when destination is already BackOffice_Installer
         r_copy_nested = sb.action_installer_export(

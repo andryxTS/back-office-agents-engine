@@ -308,7 +308,7 @@ Il subagent naviga direttamente agli endpoint parametrici di abilitazione sostit
    - Se compare la schermata di selezione account: click sull'account target.
    - Se compare la schermata di avviso *"Google non ha verificato questa app"* (tipica delle app personali in produzione senza audit formale):
      - Click su **"Avanzate"** (*Advanced*).
-     - Click sul link in basso **"Apri Back-Office Agents (non sicura)"** (*Go to Back-Office Agents (unsafe)*).
+     - Click sul link in basso **"Vai a Back-Office Agents (non sicuro)"** *(o `"Apri Back-Office Agents (non sicura)"` / *Go to Back-Office Agents (unsafe)*)*.
    - Nella schermata delle autorizzazioni:
      - Spuntare tutte le caselle di controllo per concedere i permessi richiesti (`documents`, `spreadsheets`, `drive`, `presentations` per `auth_gdocs.py`; `calendar` per `auth_gcalendar.py`).
      - Click su **"Continua"** (*Continue*).
@@ -780,7 +780,7 @@ Nell'ambiente **Antigravity 2.0 Standalone**, l'apertura, la visualizzazione e l
 
 > [!IMPORTANT]
 > **Protocollo Link Unificato in Chat (Antigravity ≥ v2.38.0) & Pre-Flight `:3016`**:
-> - **Auto-open singolo documento (e launcher esplicito)**: usare lo schema nativo del plugin unificato **`sidecar://backoffice-suite/docx_preview/?file=<path>`** (es. `👉 **[Visualizza ed Edita <nome.docx> in Word A4](sidecar://backoffice-suite/docx_preview/?file=<path>)**`) e **`sidecar://backoffice-suite/docx_preview/`** per aprire esplicitamente il Launcher nell'Auxiliary Pane.
+> - **Auto-open singolo documento (e launcher esplicito)**: usare lo schema nativo del plugin unificato **`sidecar://backoffice-suite/docx_preview/?file=<path>`** (es. `👉 **[Visualizza ed Edita <nome.docx> in Word A4](sidecar://backoffice-suite/docx_preview/?file=<path>)**`) e **`sidecar://backoffice-suite/docx_preview/?view=launcher`** per aprire esplicitamente il Launcher nell'Auxiliary Pane.
 > - **Liste multi-file e link secondari/esterni**: usare i link HTTP standard **`http://127.0.0.1:3016/...`** (es. elenchi di più file).
 > - **Pre-Flight Check Proattivo**: verificare con `try { (curl.exe -s --max-time 3 http://127.0.0.1:3016/api/list-docs).Trim().Length -gt 0 } catch { $false }` e, se offline, avviare `schtasks /run /tn "AntigravityWordServer"`.
 
@@ -833,7 +833,7 @@ A partire da **Antigravity ≥ v2.38.0**, i sidecar della suite non vengono più
 
 #### 2. Protocollo Link (`sidecar://` vs `http://127.0.0.1:3016`)
 - **Singolo documento (auto-open in Auxiliary Pane)**: `sidecar://backoffice-suite/docx_preview/?file=<path>`
-- **Launcher esplicito in Auxiliary Pane**: `sidecar://backoffice-suite/docx_preview/`
+- **Launcher esplicito in Auxiliary Pane**: `sidecar://backoffice-suite/docx_preview/?view=launcher`
 - **Liste multi-file e link secondari/esterni**: `http://127.0.0.1:3016/?file=<path>`
 
 #### 3. Tool MCP Back-Office (`file-card`, `draft-card`, `settings`, `explorer`), Plugin Opzionale `scadenze-ordini` & Dual-Mode UX
@@ -1109,6 +1109,7 @@ Su tutte le nuove installazioni PMI con Bot Telegram su **Antigravity Remote (uV
    - **Modello GUI**: impostare **`Flash`** (l'Agente Padre dorme a 0 token durante il polling e spawna il Listener su `flash_lite`).
    - **Prompt**: incollare integralmente il **Template Prompt Ufficiale portabile** da [`SKILL_TELEGRAM_BRIDGE.md`](./SKILL_TELEGRAM_BRIDGE.md) **Sezione 2.5** (oppure copiarlo con 1 clic dalle **Impostazioni Back-Office ➔ Telegram & Remoto**).
 4. **Connettere l'account nella schermata Automations (OBBLIGATORIO)**: dopo aver creato le 4 automazioni, cliccare l'apposito pulsante in alto nella stessa schermata **Automations** per connettere l'account (installa le credenziali necessarie affinché le automazioni partano in autonomia in remoto).
+   - **Nota Piano Free / Plus (senza Cloud Automations)**: sui piani Free/Plus sono disponibili i Remote Agents ma non le **Cloud Automations** (riservate a Google AI Pro / Ultra). Per testare o mostrare Telegram basta incollare il Prompt Staffetta in una **normale chat remota** su `Back-Office Remoto`.
 5. **Smoke test end-to-end obbligatorio (Verifica Staffetta + Inoltro Padre)**: avviare manualmente una delle 4 automazioni (**Run Now**), attendere ~20–30s l'acquisizione del turno, poi inviare `"sei in ascolto?"` da Telegram al bot. Entro ~15s devono arrivare **entrambi** i messaggi: (a) il feedback immediato `"⏳ Ricevuto, ci sto lavorando..."` dal Listener (`flash_lite`), e (b) la risposta reale di merito dall'Agente Padre (`Flash`). Se arriva solo il feedback senza risposta, verificare che il prompt incollato nelle automazioni sia quello aggiornato (Step A–D) e che `Read URLs` includa tutti i 6 domini.
 6. **Monitoraggio & Zero conflitti**: nelle **Impostazioni Back-Office ➔ Telegram & Remoto** sono disponibili stato live dal cloud (Cloudflare KV), arresto pulito del turno attivo, copia prompt e pulsante 1-click per disattivare l'eventuale vecchio timer locale Windows (Sez. 5.10.2).
 

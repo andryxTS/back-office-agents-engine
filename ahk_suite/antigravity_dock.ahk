@@ -677,9 +677,9 @@ OnTrayCallback(wParam, lParam, msg, hwnd) {
 
 ShowDockTrayMenu(*) {
     global gIpcGui, gTrayMenu, gEnabled, gWidthPct, gSide, gAutoExpand3016, gPinOnTop, gShowToast, gBorderlessAgy
-    global gExcludedExes, gLastWorkHwnd, gExcludeCandidateExe
+    global gExcludedExes, gLastWorkHwnd, gExcludeCandidateExe, gAgyHwnd, gBottomGapPx, gDropZoneEnabled
 
-    ; Detect recent non-Antigravity app for quick 1-click exclusion
+    ; Detect recent non-Antigravity app for quick 1-click exclusion (zero disk I/O)
     gExcludeCandidateExe := ""
     candHwnd := 0
     if (gLastWorkHwnd && WinExist("ahk_id " gLastWorkHwnd)) {
@@ -704,38 +704,9 @@ ShowDockTrayMenu(*) {
         gTrayMenu := Menu()
     }
 
-    eff := EffectiveState()
-    statusSuffix := ""
-    if (eff == "paused_agy_max")
-        statusSuffix := " [Pausa: Espansa]"
-    else if (eff == "paused_agy_hidden")
-        statusSuffix := " [Pausa: Nascosta]"
-    else if (eff == "paused_fullscreen")
-        statusSuffix := " [Pausa: Schermo intero]"
-
-    toggleLabel := "Modalità Dock Attiva (Win+Alt+D)" statusSuffix
-    gTrayMenu.Add("Allega selezione Explorer in chat", (*) => SendIpcToBackofficeDaemon("INJECT_EXPLORER_SELECTION"))
-    recentMenu := Menu()
-    recentFiles := GetRecentFilesForTray(8)
-    if (recentFiles.Length > 0) {
-        for rf in recentFiles {
-            lbl := (StrLen(rf.name) > 48) ? (SubStr(rf.name, 1, 45) "...") : rf.name
-            recentMenu.Add(lbl, MakeInjectRecentFileHandler(rf.path))
-        }
-    } else {
-        recentMenu.Add("(Nessun file recente)", (*) => 0)
-        recentMenu.Disable("(Nessun file recente)")
-    }
-    gTrayMenu.Add("Allega file recente / Download", recentMenu)
-    gTrayMenu.Add()
-
-    gTrayMenu.Add(toggleLabel, (*) => ToggleDockEnabled())
-    if (gEnabled)
-        gTrayMenu.Check(toggleLabel)
-
-    gTrayMenu.Add()
-
-    presets := GetEffectivePresets()
+    agyHwnd := EnsureAgyWindow()
+    monInfo := agyHwnd ? GetMonitorInfoForWindow(agyHwnd) : 0
+    presets := GetEffectivePresets(monInfo)
     p1 := presets[1], p2 := presets[2], p3 := presets[3]
     lbl1 := "Larghezza " p1 "% — Compatta (Win+Alt+1)"
     lbl2 := "Larghezza " p2 "% — Bilanciata (Win+Alt+2)"
@@ -752,35 +723,54 @@ ShowDockTrayMenu(*) {
 
     gTrayMenu.Add()
 
-    agyHwnd := EnsureAgyWindow()
+    eff := EffectiveState()
+    statusSuffix := ""
+    if (eff == "paused_agy_max")
+        statusSuffix := " [Pausa: Espansa]"
+    else if (eff == "paused_agy_hidden")
+        statusSuffix := " [Pausa: Nascosta]"
+    else if (eff == "paused_fullscreen")
+        statusSuffix := " [Pausa: Schermo intero]"
+
+    toggleLabel := "Modalità Dock Attiva (Win+Alt+D)" statusSuffix
+    gTrayMenu.Add(toggleLabel, (*) => ToggleDockEnabled())
+    if (gEnabled)
+        gTrayMenu.Check(toggleLabel)
+
     if (agyHwnd && IsWindowZoomed(agyHwnd)) {
         gTrayMenu.Add("Riporta Antigravity nella striscia", (*) => CommandDockAntigravity())
     } else {
         gTrayMenu.Add("Massimizza Antigravity (Espandi)", (*) => CommandExpandAntigravity(true))
     }
 
-    gTrayMenu.Add("Riallinea finestre ora", (*) => CommandApplyNow())
-    gTrayMenu.Add("Ripristina posizioni originali", (*) => CommandRestoreAll())
-
     gTrayMenu.Add()
 
+    moreMenu := Menu()
+    moreMenu.Add("Riallinea finestre ora", (*) => CommandApplyNow())
+    moreMenu.Add("Ripristina posizioni originali", (*) => CommandRestoreAll())
+
+    moreMenu.Add()
+    moreMenu.Add("Allega selezione Explorer in chat", (*) => SendIpcToBackofficeDaemon("INJECT_EXPLORER_SELECTION"))
+    moreMenu.Add("Allega file recente / Download...", (*) => SetTimer(ShowRecentFilesPopupMenu, -1))
+
+    moreMenu.Add()
     lblAuto3016 := "Auto-espandi Antigravity su :3016"
-    gTrayMenu.Add(lblAuto3016, (*) => ToggleAutoExpand3016())
+    moreMenu.Add(lblAuto3016, (*) => ToggleAutoExpand3016())
     if (gAutoExpand3016)
-        gTrayMenu.Check(lblAuto3016)
+        moreMenu.Check(lblAuto3016)
 
     lblPin := "Mantieni Antigravity in primo piano (Pin)"
-    gTrayMenu.Add(lblPin, (*) => TogglePinOnTop())
+    moreMenu.Add(lblPin, (*) => TogglePinOnTop())
     if (gPinOnTop)
-        gTrayMenu.Check(lblPin)
+        moreMenu.Check(lblPin)
 
     sideLabel := (gSide == "right") ? "Sposta striscia a Sinistra" : "Sposta striscia a Destra"
-    gTrayMenu.Add(sideLabel, (*) => ToggleDockSide())
+    moreMenu.Add(sideLabel, (*) => ToggleDockSide())
 
     lblBottomGap := "Spazio inferiore (+80px dalla barra)"
-    gTrayMenu.Add(lblBottomGap, (*) => ToggleBottomGap())
+    moreMenu.Add(lblBottomGap, (*) => ToggleBottomGap())
     if (gBottomGapPx > 0)
-        gTrayMenu.Check(lblBottomGap)
+        moreMenu.Check(lblBottomGap)
 
     exclMenu := Menu()
     if (gExcludeCandidateExe != "") {
@@ -798,26 +788,48 @@ ShowDockTrayMenu(*) {
             exclMenu.Check(itemText)
         }
     }
-    gTrayMenu.Add("App escluse", exclMenu)
+    moreMenu.Add("App escluse", exclMenu)
 
     lblToast := "Mostra notifiche Toast"
-    gTrayMenu.Add(lblToast, (*) => ToggleShowToast())
+    moreMenu.Add(lblToast, (*) => ToggleShowToast())
     if (gShowToast)
-        gTrayMenu.Check(lblToast)
+        moreMenu.Check(lblToast)
 
     lblDz := "Drop-Zone Magnetica (Drag && Drop)"
-    gTrayMenu.Add(lblDz, (*) => ToggleDropZoneEnabled())
+    moreMenu.Add(lblDz, (*) => ToggleDropZoneEnabled())
     if (gDropZoneEnabled)
-        gTrayMenu.Check(lblDz)
+        moreMenu.Check(lblDz)
 
-    gTrayMenu.Add()
-    gTrayMenu.Add("Mostra Log", (*) => TrayOpenLog())
-    gTrayMenu.Add("Ricarica Script", (*) => Reload())
-    gTrayMenu.Add("Esci", (*) => ExitApp())
+    moreMenu.Add()
+    moreMenu.Add("Mostra Log", (*) => TrayOpenLog())
+    moreMenu.Add("Ricarica Script", (*) => Reload())
+    moreMenu.Add("Esci", (*) => ExitApp())
+
+    gTrayMenu.Add("Altre opzioni", moreMenu)
 
     if (gIpcGui)
         DllCall("User32\SetForegroundWindow", "Ptr", gIpcGui.Hwnd)
     gTrayMenu.Show()
+    if (gIpcGui)
+        DllCall("User32\PostMessageW", "Ptr", gIpcGui.Hwnd, "UInt", 0x0000, "UPtr", 0, "Ptr", 0)
+}
+
+ShowRecentFilesPopupMenu(*) {
+    global gIpcGui
+    recentMenu := Menu()
+    recentFiles := GetRecentFilesForTray(8)
+    if (recentFiles.Length > 0) {
+        for rf in recentFiles {
+            lbl := (StrLen(rf.name) > 48) ? (SubStr(rf.name, 1, 45) "...") : rf.name
+            recentMenu.Add(lbl, MakeInjectRecentFileHandler(rf.path))
+        }
+    } else {
+        recentMenu.Add("(Nessun file recente)", (*) => 0)
+        recentMenu.Disable("(Nessun file recente)")
+    }
+    if (gIpcGui)
+        DllCall("User32\SetForegroundWindow", "Ptr", gIpcGui.Hwnd)
+    recentMenu.Show()
     if (gIpcGui)
         DllCall("User32\PostMessageW", "Ptr", gIpcGui.Hwnd, "UInt", 0x0000, "UPtr", 0, "Ptr", 0)
 }

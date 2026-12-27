@@ -141,6 +141,33 @@ def _extract_event_times(
     return s_dt, e_dt
 
 
+def _event_color_key(ev: Dict[str, Any]) -> str:
+    """Chiave colore canonica per confrontare eventi calendario (colorId esplicito o default del calendario)."""
+    cid = str(ev.get("colorId") or ev.get("color_id") or "").strip()
+    if cid:
+        return f"color:{cid}"
+    cal_id = str(ev.get("calendarId") or ev.get("calendar_id") or "primary").strip() or "primary"
+    return f"cal_default:{cal_id}"
+
+
+def _parse_event_timestamp(raw: Any, ref_tz: Optional[datetime.tzinfo] = None) -> Optional[datetime.datetime]:
+    """Parse sicuro di timestamp ISO created/updated provenienti da Google Calendar API."""
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if dt.tzinfo is not None and ref_tz is None:
+        return dt.astimezone().replace(tzinfo=None)
+    if dt.tzinfo is None and ref_tz is not None:
+        return dt.replace(tzinfo=ref_tz)
+    return dt
+
+
 def detect_active_meeting(
     events: List[Dict[str, Any]],
     now_dt: Optional[datetime.datetime] = None,
@@ -497,8 +524,9 @@ class CalendarSensor(BaseSensor):
         cal_ids = [str(c).strip() for c in (self.cfg.get("calendar_ids") or ["primary"]) if str(c).strip()]
         if not cal_ids:
             cal_ids = ["primary"]
+        lookahead_days = max(2, int(self.cfg.get("conflict_lookahead_days") or 14))
         time_min = now_dt - datetime.timedelta(hours=2)
-        time_max = now_dt + datetime.timedelta(hours=36)
+        time_max = now_dt + datetime.timedelta(days=lookahead_days)
 
         if self._events_fetcher is not None:
             try:
@@ -520,7 +548,10 @@ class CalendarSensor(BaseSensor):
         t_max_iso = (time_max if time_max.tzinfo else time_max.astimezone()).isoformat()
         for cid in cal_ids:
             try:
-                res = list_fn(calendar_id=cid, time_min=t_min_iso, time_max=t_max_iso)
+                try:
+                    res = list_fn(calendar_id=cid, time_min=t_min_iso, time_max=t_max_iso, max_results=200)
+                except TypeError:
+                    res = list_fn(calendar_id=cid, time_min=t_min_iso, time_max=t_max_iso)
                 if isinstance(res, list):
                     all_events.extend(x for x in res if isinstance(x, dict))
                 elif isinstance(res, dict) and isinstance(res.get("items"), list):
@@ -549,9 +580,21 @@ class CalendarSensor(BaseSensor):
         only_known = bool(self.cfg.get("briefing_only_known_context", True))
         ignore_patterns = self.cfg.get("briefing_ignore_patterns") or []
         conflict_enabled = bool(self.cfg.get("conflict_alerts", True))
+        ignore_diff_colors = bool(self.cfg.get("conflict_ignore_different_colors", True))
+        ignore_preexisting_aligned = bool(self.cfg.get("conflict_ignore_preexisting_aligned", True))
+        recent_hours = max(1, int(self.cfg.get("conflict_recent_hours") or 4))
+        lookahead_days = max(2, int(self.cfg.get("conflict_lookahead_days") or 14))
         ai_tag_enabled = bool(self.cfg.get("ai_tag_enabled", True))
 
-        timed_24h: List[Tuple[datetime.datetime, datetime.datetime, Dict[str, Any]]] = []
+        seen_map: Dict[str, Tuple[str, str]] = {}
+        if self.store is not None and hasattr(self.store, "get_seen_calendar_events"):
+            try:
+                seen_map = dict(self.store.get_seen_calendar_events() or {})
+            except Exception:
+                seen_map = {}
+        has_baseline = bool(seen_map)
+
+        timed_future: List[Tuple[datetime.datetime, datetime.datetime, Dict[str, Any], str, str, str, str]] = []
 
         for ev in events:
             if str(ev.get("status") or "").strip().lower() == "cancelled":
@@ -563,9 +606,11 @@ class CalendarSensor(BaseSensor):
             ev_id = str(ev.get("id") or f"{ev.get('summary', '')}_{start_dt.isoformat()}")
             summary = str(ev.get("summary") or "Appuntamento").strip()
             start_iso = start_dt.strftime("%Y-%m-%dT%H:%M:%S")
+            end_iso = end_dt.strftime("%Y-%m-%dT%H:%M:%S")
+            color_key = _event_color_key(ev)
 
-            if start_dt <= now_dt + datetime.timedelta(hours=24) and end_dt >= now_dt:
-                timed_24h.append((start_dt, end_dt, ev))
+            if start_dt <= now_dt + datetime.timedelta(days=lookahead_days) and end_dt >= now_dt:
+                timed_future.append((start_dt, end_dt, ev, ev_id, start_iso, end_iso, color_key))
 
             # 1. Pre-meeting briefing
             if pre_brief_enabled and not _matches_ignore_patterns(summary, ignore_patterns):
@@ -682,43 +727,115 @@ class CalendarSensor(BaseSensor):
                             )
                         diagnostics["ai_tags"] += 1
 
-        # 2. Conflict alerts (>= 5 min overlap in next 24h)
-        if conflict_enabled and len(timed_24h) >= 2:
-            timed_24h.sort(key=lambda x: x[0])
-            for i in range(len(timed_24h)):
-                s1, e1, ev1 = timed_24h[i]
-                for j in range(i + 1, len(timed_24h)):
-                    s2, e2, ev2 = timed_24h[j]
+        # 2. Conflict alerts (>= 5 min overlap, focus on newly inserted/moved same-color events)
+        if conflict_enabled and len(timed_future) >= 2:
+            recent_cutoff = now_dt - datetime.timedelta(hours=recent_hours)
+            horizon_24h = now_dt + datetime.timedelta(hours=24)
+            timed_future.sort(key=lambda x: x[0])
+
+            def _event_change_flags(
+                ev_obj: Dict[str, Any],
+                ev_key: str,
+                s_iso: str,
+                e_iso: str,
+                other_in_seen: bool,
+            ) -> Tuple[bool, bool, bool, bool]:
+                c_dt = _parse_event_timestamp(ev_obj.get("created"), ref_tz=now_dt.tzinfo)
+                u_dt = _parse_event_timestamp(ev_obj.get("updated"), ref_tz=now_dt.tzinfo)
+                has_ts = (c_dt is not None or u_dt is not None)
+                ts_recent = (
+                    (c_dt is not None and c_dt >= recent_cutoff)
+                    or (u_dt is not None and u_dt >= recent_cutoff)
+                )
+                prev_span = seen_map.get(ev_key)
+                in_seen = prev_span is not None
+                moved = in_seen and prev_span != (s_iso, e_iso)
+                is_new_or_moved = (
+                    moved
+                    or (has_ts and ts_recent)
+                    or ((not has_ts) and has_baseline and (not in_seen) and other_in_seen)
+                )
+                return is_new_or_moved, has_ts, in_seen, moved
+
+            for i in range(len(timed_future)):
+                s1, e1, ev1, id1, s1_iso, e1_iso, ck1 = timed_future[i]
+                for j in range(i + 1, len(timed_future)):
+                    s2, e2, ev2, id2, s2_iso, e2_iso, ck2 = timed_future[j]
                     if s2 >= e1:
                         break
                     overlap_min = (min(e1, e2) - max(s1, s2)).total_seconds() / 60.0
-                    if overlap_min >= 5.0:
-                        id1 = str(ev1.get("id") or i)
-                        id2 = str(ev2.get("id") or j)
-                        pair = sorted([id1, id2])
-                        ext_id = f"cal:conflict:{pair[0]}:{pair[1]}:{s2.strftime('%Y-%m-%dT%H:%M')}"
-                        if self.store is not None and self.store.has_event("calendar", "local", ext_id):
-                            continue
-                        sum1 = str(ev1.get("summary") or "Evento 1").strip()
-                        sum2 = str(ev2.get("summary") or "Evento 2").strip()
-                        signals.append(
-                            RawSignal(
-                                source="calendar",
-                                account="local",
-                                external_id=ext_id,
-                                title=f"Conflitto agenda: {sum1} / {sum2}",
-                                subject=f"Conflitto {sum1} e {sum2}",
-                                body_snippet=f"Sovrapposizione di {int(overlap_min)} min alle {s2.strftime('%H:%M')}.",
-                                metadata={
-                                    "action": "notify_only",
-                                    "trigger_type": "conflict_alert",
-                                    "overlap_minutes": int(overlap_min),
-                                    "rule_id": "calendar_conflict",
-                                    "rule_name": f"Conflitto agenda: {sum1} / {sum2}",
-                                    "notification_title": f"Conflitto agenda ({int(overlap_min)} min)",
-                                },
-                            )
+                    if overlap_min < 5.0:
+                        continue
+
+                    # Regola 1: ignora sovrapposizioni tra eventi con colori diversi
+                    if ignore_diff_colors and ck1 != ck2:
+                        continue
+
+                    in_seen_1 = id1 in seen_map
+                    in_seen_2 = id2 in seen_map
+                    new1, has_ts1, _, moved1 = _event_change_flags(ev1, id1, s1_iso, e1_iso, in_seen_2)
+                    new2, has_ts2, _, moved2 = _event_change_flags(ev2, id2, s2_iso, e2_iso, in_seen_1)
+                    either_new = new1 or new2
+                    both_known_old = (
+                        (has_ts1 and has_ts2 and not new1 and not new2)
+                        or (in_seen_1 and in_seen_2 and not moved1 and not moved2)
+                    )
+
+                    # Regola 2: ignora impegni già presenti con inizio perfettamente allineato
+                    if ignore_preexisting_aligned and s1 == s2 and not either_new:
+                        continue
+
+                    # Oltre le 24h notifica solo conflitti introdotti da un nuovo/spostato impegno
+                    if s2 > horizon_24h and not either_new:
+                        continue
+
+                    # Se entrambi erano già presenti/vecchi e non spostati, non disturbare
+                    if s1 != s2 and both_known_old and has_baseline:
+                        continue
+
+                    pair = sorted([id1, id2])
+                    ext_id = f"cal:conflict:{pair[0]}:{pair[1]}:{s2.strftime('%Y-%m-%dT%H:%M')}"
+                    if self.store is not None and self.store.has_event("calendar", "local", ext_id):
+                        continue
+                    sum1 = str(ev1.get("summary") or "Evento 1").strip()
+                    sum2 = str(ev2.get("summary") or "Evento 2").strip()
+                    when_txt = (
+                        f"alle {s2.strftime('%H:%M')}"
+                        if s2.date() == now_dt.date()
+                        else f"il {s2.strftime('%d/%m')} alle {s2.strftime('%H:%M')}"
+                    )
+                    signals.append(
+                        RawSignal(
+                            source="calendar",
+                            account="local",
+                            external_id=ext_id,
+                            title=f"Conflitto agenda: {sum1} / {sum2}",
+                            subject=f"Conflitto {sum1} e {sum2}",
+                            body_snippet=f"Sovrapposizione di {int(overlap_min)} min {when_txt}.",
+                            metadata={
+                                "action": "notify_only",
+                                "trigger_type": "conflict_alert",
+                                "overlap_minutes": int(overlap_min),
+                                "rule_id": "calendar_conflict",
+                                "rule_name": f"Conflitto agenda: {sum1} / {sum2}",
+                                "notification_title": f"Conflitto agenda ({int(overlap_min)} min)",
+                            },
                         )
-                        diagnostics["conflicts"] += 1
+                    )
+                    diagnostics["conflicts"] += 1
+
+        if (
+            self.store is not None
+            and not self.dry_run
+            and fetch_err is None
+            and hasattr(self.store, "upsert_seen_calendar_events")
+            and timed_future
+        ):
+            try:
+                self.store.upsert_seen_calendar_events(
+                    [(ev_id, s_iso, e_iso, ck) for _, _, _, ev_id, s_iso, e_iso, ck in timed_future]
+                )
+            except Exception:
+                pass
 
         return {"signals": signals, "diagnostics": diagnostics, "events": events}

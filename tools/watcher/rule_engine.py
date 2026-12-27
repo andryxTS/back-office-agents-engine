@@ -122,6 +122,10 @@ DEFAULT_WATCHER_RULES: Dict[str, Any] = {
             "briefing_only_known_context": True,
             "briefing_ignore_patterns": [],
             "conflict_alerts": True,
+            "conflict_ignore_different_colors": True,
+            "conflict_ignore_preexisting_aligned": True,
+            "conflict_recent_hours": 4,
+            "conflict_lookahead_days": 14,
             "ai_tag_enabled": True,
         },
         "daily_digest": {
@@ -1595,9 +1599,28 @@ def update_watcher_settings(
         cal_in = pro_in.get("calendar")
         if isinstance(cal_in, dict):
             cal = dict(cur_p.get("calendar") or {})
-            for bk in ("enabled", "meeting_aware_dnd", "pre_meeting_briefing", "briefing_only_known_context", "conflict_alerts", "ai_tag_enabled"):
+            for bk in (
+                "enabled",
+                "meeting_aware_dnd",
+                "pre_meeting_briefing",
+                "briefing_only_known_context",
+                "conflict_alerts",
+                "conflict_ignore_different_colors",
+                "conflict_ignore_preexisting_aligned",
+                "ai_tag_enabled",
+            ):
                 if bk in cal_in:
                     cal[bk] = bool(cal_in[bk])
+            if "conflict_recent_hours" in cal_in and cal_in.get("conflict_recent_hours") is not None:
+                try:
+                    cal["conflict_recent_hours"] = max(1, min(72, int(cal_in["conflict_recent_hours"])))
+                except (TypeError, ValueError):
+                    pass
+            if "conflict_lookahead_days" in cal_in and cal_in.get("conflict_lookahead_days") is not None:
+                try:
+                    cal["conflict_lookahead_days"] = max(1, min(30, int(cal_in["conflict_lookahead_days"])))
+                except (TypeError, ValueError):
+                    pass
             if "calendar_ids" in cal_in and isinstance(cal_in["calendar_ids"], list):
                 cids = [str(c).strip() for c in cal_in["calendar_ids"] if str(c).strip()]
                 if cids:

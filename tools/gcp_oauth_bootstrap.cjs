@@ -146,7 +146,15 @@ function isGoogleLoginUrl(u) {
   const low = String(u || "").toLowerCase();
   return low.includes("accounts.google.com/v3/signin") ||
          low.includes("accounts.google.com/servicelogin") ||
-         low.includes("accounts.google.com/signin");
+         low.includes("accounts.google.com/signin") ||
+         low.includes("/enable-mfa") ||
+         low.includes("myaccount.google.com/signinoptions/twosv");
+}
+
+function isGoogleMfaUrl(u) {
+  const low = String(u || "").toLowerCase();
+  return low.includes("/enable-mfa") ||
+         low.includes("myaccount.google.com/signinoptions/twosv");
 }
 
 async function acceptGcpTosIfPresent(page) {
@@ -177,19 +185,30 @@ async function acceptGcpTosIfPresent(page) {
 async function detectLoggedInEmail(page) {
   try {
     const email = await page.evaluate(() => {
-      const html = document.body?.innerHTML || "";
+      const cleanEmail = (raw) => {
+        const s = String(raw || "").trim().replace(/^(?:x22|u0022)+/i, "");
+        const m = s.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+        return m ? m[0].replace(/^(?:x22|u0022)+/i, "") : "";
+      };
       const els = Array.from(document.querySelectorAll("[aria-label], [data-email], button, a"));
       for (const el of els) {
         const de = el.getAttribute("data-email");
-        if (de && de.includes("@")) return de.trim();
+        if (de && de.includes("@")) return cleanEmail(de);
         const al = el.getAttribute("aria-label") || "";
         const m = al.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-        if (m) return m[0];
+        if (m) return cleanEmail(m[0]);
       }
-      const m2 = html.match(/[a-zA-Z0-9._%+-]+@(?:gmail\.com|googlemail\.com)/i);
-      return m2 ? m2[0] : "";
+      const txt = document.body?.innerText || "";
+      const mTxt = txt.match(/[a-zA-Z0-9._%+-]+@(?:gmail\.com|googlemail\.com)/i);
+      if (mTxt) return cleanEmail(mTxt[0]);
+      const rawHtml = document.body?.innerHTML || "";
+      const decodedHtml = rawHtml
+        .replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+        .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      const m2 = decodedHtml.match(/[a-zA-Z0-9._%+-]+@(?:gmail\.com|googlemail\.com)/i);
+      return m2 ? cleanEmail(m2[0]) : "";
     });
-    return email || "";
+    return String(email || "").replace(/^(?:x22|u0022)+/i, "");
   } catch (_) {
     return "";
   }
@@ -355,10 +374,8 @@ async function configureBrandingAndPublish(page, projectId, appName, supportEmai
 
   if (startedWizard) {
     await page.waitForTimeout(2000);
-    // Compila App name e email supporto
+    // Step 1a: App Information (nome app + email supporto)
     await page.evaluate(({ app, em }) => {
-      const inputs = Array.from(document.querySelectorAll("input"));
-      const nameInput = inputs.find((i) => /app name|nome app/i.test(i.getAttribute("aria-label") || i.placeholder || ""));
       const setVal = (el, val) => {
         if (!el || !val) return;
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
@@ -366,11 +383,146 @@ async function configureBrandingAndPublish(page, projectId, appName, supportEmai
         el.dispatchEvent(new Event("input", { bubbles: true }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
       };
+      const inputs = Array.from(document.querySelectorAll("input"));
+      const nameInput = inputs.find((i) => /app name|nome app/i.test(i.getAttribute("aria-label") || i.placeholder || ""));
       setVal(nameInput, app);
-      const nextBtn = Array.from(document.querySelectorAll("button")).find((b) => /^(avanti|next)$/i.test((b.innerText || "").trim()) && !b.disabled);
-      if (nextBtn) nextBtn.click();
+      const emailInput = inputs.find((i) => i.type === "email" || /support email|email.*assistenza/i.test(i.getAttribute("aria-label") || ""));
+      if (emailInput && !emailInput.value) setVal(emailInput, em);
     }, { app: appName, em: email }).catch(() => {});
-    await page.waitForTimeout(1500);
+
+    // Selezione dropdown email supporto se presente
+    if (email) {
+      const supSelect = page.locator('cfc-select:visible, mat-select:visible, [role="combobox"][aria-label*="email" i]:visible, [role="combobox"][aria-label*="assistenza" i]:visible').first();
+      if (await supSelect.count() > 0) {
+        await supSelect.click({ timeout: 8000 }).catch(() => {});
+        await page.waitForTimeout(500);
+        const opt = page.getByRole("option", { name: new RegExp(email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") }).first();
+        if (await opt.count() > 0) {
+          await opt.click({ timeout: 8000 }).catch(() => {});
+          await page.waitForTimeout(400);
+        }
+      }
+    }
+
+    const clickWizardNext = async () => {
+      await page.evaluate(() => {
+        const nextBtn = Array.from(document.querySelectorAll("button")).find((b) => /^(avanti|next)$/i.test((b.innerText || "").trim()) && !b.disabled);
+        if (nextBtn) nextBtn.click();
+      }).catch(() => {});
+      await page.waitForTimeout(1500);
+    };
+
+    await clickWizardNext();
+
+    // Step 1b: Audience -> seleziona "Esterno" / "Esterni" / "External"
+    await page.evaluate(() => {
+      const radios = Array.from(document.querySelectorAll('mat-radio-button, [role="radio"], label'));
+      const ext = radios.find((el) => /^estern[oi]$|^external$/i.test((el.innerText || "").trim()));
+      if (ext) { ext.click(); return; }
+      const extPartial = radios.find((el) => /\b(estern[oi]|external)\b/i.test((el.innerText || "").trim()));
+      if (extPartial) extPartial.click();
+    }).catch(() => {});
+    await page.waitForTimeout(500);
+    await clickWizardNext();
+
+    // Step 1c: Contact info -> email sviluppatore
+    await page.evaluate((em) => {
+      if (!em) return;
+      const setVal = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+        if (setter) setter.call(el, val); else el.value = val;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      const inputs = Array.from(document.querySelectorAll("input"));
+      const emInput = inputs.find((i) => i.type === "email" || /email|contatt/i.test(i.getAttribute("aria-label") || i.placeholder || ""));
+      if (emInput) setVal(emInput, em);
+    }, email).catch(() => {});
+    await page.waitForTimeout(400);
+    await clickWizardNext();
+
+    // Step 1d: Finish -> spunta checkbox consenso + Continua / Crea
+    await page.evaluate(() => {
+      const cbs = Array.from(document.querySelectorAll('input[type="checkbox"], [role="checkbox"]'));
+      for (const cb of cbs) {
+        const checked = cb.checked === true || cb.getAttribute("aria-checked") === "true";
+        if (!checked) { try { cb.click(); } catch (_) {} }
+      }
+      const btns = Array.from(document.querySelectorAll("button"));
+      const contBtn = btns.find((b) => /^(continua|continue)$/i.test((b.innerText || "").trim()) && !b.disabled);
+      if (contBtn) contBtn.click();
+    }).catch(() => {});
+    await page.waitForTimeout(800);
+    await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll("button"));
+      const createBtn = btns.find((b) => /^(crea|create)$/i.test((b.innerText || "").trim()) && !b.disabled);
+      if (createBtn) createBtn.click();
+    }).catch(() => {});
+    await page.waitForTimeout(2500);
+  }
+
+  // Step 1.5: Branding -> compila e salva URL obbligatori prima di Pubblica app
+  await page.goto(`https://console.cloud.google.com/auth/branding?project=${encodeURIComponent(projectId)}`, {
+    waitUntil: "domcontentloaded",
+    timeout: 45000,
+  });
+  await waitForAngularBody(page, 25000);
+  if (isGoogleLoginUrl(page.url())) return { needsLogin: true };
+  await page.waitForTimeout(1500);
+
+  const brandingChanged = await page.evaluate(({ em }) => {
+    let changed = false;
+    const setVal = (el, val) => {
+      if (!el || !val || (el.value || "").trim()) return false;
+      el.focus();
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      if (setter) setter.call(el, val); else el.value = val;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      el.dispatchEvent(new Event("blur", { bubbles: true }));
+      return true;
+    };
+    const inputs = Array.from(document.querySelectorAll("input"));
+    for (const inp of inputs) {
+      const meta = `${inp.getAttribute("aria-label") || ""} ${inp.placeholder || ""} ${inp.name || ""} ${inp.id || ""}`.toLowerCase();
+      if (/home\s*page|pagina\s*iniziale|home/i.test(meta)) {
+        if (setVal(inp, "https://antigravity.google")) changed = true;
+      } else if (/privacy|riservatezza/i.test(meta)) {
+        if (setVal(inp, "https://antigravity.google/privacy")) changed = true;
+      } else if (/terms|termini/i.test(meta)) {
+        if (setVal(inp, "https://antigravity.google/terms")) changed = true;
+      } else if (em && /developer|sviluppatore|contatt/i.test(meta) && inp.type === "email") {
+        if (setVal(inp, em)) changed = true;
+      }
+    }
+    const bodyTxt = (document.body?.innerText || "").toLowerCase();
+    if (!bodyTxt.includes("antigravity.google")) {
+      const addDomBtn = Array.from(document.querySelectorAll("button")).find((b) => /aggiungi dominio|add domain/i.test((b.innerText || "").trim()) && !b.disabled);
+      if (addDomBtn) {
+        addDomBtn.click();
+        changed = true;
+      }
+    }
+    return changed;
+  }, { em: email }).catch(() => false);
+
+  if (brandingChanged) {
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      const inputs = Array.from(document.querySelectorAll("input"));
+      for (const inp of inputs) {
+        const meta = `${inp.getAttribute("aria-label") || ""} ${inp.placeholder || ""}`.toLowerCase();
+        if (/example\.com|dominio|domain/i.test(meta) && !(inp.value || "").trim()) {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+          if (setter) setter.call(inp, "antigravity.google"); else inp.value = "antigravity.google";
+          inp.dispatchEvent(new Event("input", { bubbles: true }));
+          inp.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+      const saveBtn = Array.from(document.querySelectorAll("button")).find((b) => /^(salva|save|salva e continua|save and continue)$/i.test((b.innerText || "").trim()) && !b.disabled);
+      if (saveBtn) saveBtn.click();
+    }).catch(() => {});
+    await page.waitForTimeout(2500);
   }
 
   // Step 2: Audience -> Pubblica app ("In produzione")
@@ -428,8 +580,11 @@ async function createOauthClientAndSaveSecret(page, projectId, opts) {
   if (isGoogleLoginUrl(page.url())) return { needsLogin: true };
   await page.waitForTimeout(2000);
 
-  // Seleziona "Applicazione web" / "Web application"
-  const dropdown = page.locator('mat-select, [role="combobox"]').first();
+  // Seleziona "Applicazione web" / "Web application" evitando la barra di ricerca nascosta
+  let dropdown = page.locator('cfc-select:visible, mat-select:visible, [role="combobox"][aria-label*="Tipo" i]:visible, [role="combobox"][aria-label*="Application type" i]:visible').first();
+  if (await dropdown.count() === 0) {
+    dropdown = page.locator('mat-select, [role="combobox"]:visible').first();
+  }
   if (await dropdown.count() > 0) {
     await dropdown.click({ timeout: 10000 }).catch(() => {});
     await page.waitForTimeout(600);
@@ -527,12 +682,22 @@ async function runSingleOauthScript(page, scriptName) {
     });
     let authHandled = false;
     let saved = false;
+    let settled = false;
+    let graceTimer = null;
     let buf = "";
     let lastErr = "";
 
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      resolve(payload);
+    };
+
     const timer = setTimeout(() => {
       try { child.kill(); } catch (_) {}
-      resolve({ script: scriptName, ok: false, error: "timeout_180s" });
+      finish({ script: scriptName, ok: saved, saved, error: saved ? null : "timeout_180s" });
     }, 190000);
 
     const handleChunk = async (chunk) => {
@@ -543,6 +708,12 @@ async function runSingleOauthScript(page, scriptName) {
       for (const line of lines) {
         if (line.includes("TOKEN_SAVED_SUCCESS")) {
           saved = true;
+          if (!graceTimer) {
+            graceTimer = setTimeout(() => {
+              try { child.kill(); } catch (_) {}
+              finish({ script: scriptName, ok: true, saved: true, exitCode: 0, error: null });
+            }, 3500);
+          }
         } else if (line.includes("AUTH_ERROR") || line.includes("TOKEN_EXCHANGE_ERROR")) {
           lastErr = line.trim();
         } else if (line.startsWith("AUTH_URL:") && !authHandled) {
@@ -561,8 +732,7 @@ async function runSingleOauthScript(page, scriptName) {
       if (s) lastErr = s.slice(0, 200);
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({
+      finish({
         script: scriptName,
         ok: saved || code === 0,
         saved,
@@ -594,7 +764,7 @@ async function completeGoogleConsent(page, authUrl) {
       const links = Array.from(document.querySelectorAll("a, button"));
       const adv = links.find((el) => /^(avanzate|advanced)$/i.test((el.innerText || "").trim()));
       if (adv) { adv.click(); return; }
-      const unsafe = links.find((el) => /(vai a|go to).*\((non sicura|unsafe)\)/i.test((el.innerText || "").trim()));
+      const unsafe = links.find((el) => /(vai a|apri|go to).*\((non sicur[oa]|unsafe)\)/i.test((el.innerText || "").trim()));
       if (unsafe) { unsafe.click(); return; }
       const cont = links.find((el) => /^(continua|continue|consenti|allow)$/i.test((el.innerText || "").trim()) && !el.disabled);
       if (cont) { cont.click(); }
@@ -658,11 +828,15 @@ async function main() {
     const projRes = await createOrResolveProject(page, opts);
     if (projRes && typeof projRes === "object" && projRes.needsLogin) {
       keepVisibleForUser = true;
-      showChromeForUser(opts.port, "https://console.cloud.google.com/");
+      const curUrl = page.url();
+      const needsMfa = isGoogleMfaUrl(curUrl);
+      showChromeForUser(opts.port, needsMfa ? curUrl : "https://console.cloud.google.com/");
       outputAndExit({
         ok: false,
-        needs_user_action: "google_login",
-        message: "Accedi all'account Google nella finestra ChromeBackOffice aperta, poi rilancia lo stesso comando.",
+        needs_user_action: needsMfa ? "google_mfa" : "google_login",
+        message: needsMfa
+          ? "Completa la verifica in 2 passaggi (MFA) nella finestra ChromeBackOffice aperta, poi rilancia lo stesso comando."
+          : "Accedi all'account Google nella finestra ChromeBackOffice aperta, poi rilancia lo stesso comando.",
       }, opts.asJson, 2);
     }
     const projectId = String(projRes);

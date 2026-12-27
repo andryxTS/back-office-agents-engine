@@ -150,6 +150,18 @@ class WatcherStateStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS calendar_seen_events (
+                    event_id TEXT PRIMARY KEY,
+                    start_iso TEXT NOT NULL,
+                    end_iso TEXT NOT NULL,
+                    color_key TEXT NOT NULL DEFAULT '',
+                    first_seen_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL
+                )
+                """
+            )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_events_status ON events(status)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_events_msgid ON events(message_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deferred_flushed ON deferred_toasts(flushed)")
@@ -1148,3 +1160,42 @@ class WatcherStateStore:
             )
             conn.commit()
             return int(cur.rowcount)
+
+    def get_seen_calendar_events(self) -> Dict[str, Tuple[str, str]]:
+        """Restituisce mappa event_id -> (start_iso, end_iso) degli eventi calendario già osservati."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT event_id, start_iso, end_iso FROM calendar_seen_events"
+            ).fetchall()
+            return {
+                str(r["event_id"]): (str(r["start_iso"]), str(r["end_iso"]))
+                for r in rows
+            }
+
+    def upsert_seen_calendar_events(
+        self,
+        rows: List[Tuple[str, str, str, str]],
+        prune_days: int = 21,
+    ) -> None:
+        """Aggiorna la baseline degli eventi calendario osservati (event_id, start_iso, end_iso, color_key)."""
+        ts = now_iso()
+        cutoff = (datetime.datetime.now() - datetime.timedelta(days=max(1, int(prune_days or 21)))).strftime("%Y-%m-%dT%H:%M:%S")
+        with self._connect() as conn:
+            for ev_id, start_iso, end_iso, color_key in rows or []:
+                conn.execute(
+                    """
+                    INSERT INTO calendar_seen_events (event_id, start_iso, end_iso, color_key, first_seen_at, last_seen_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(event_id) DO UPDATE SET
+                        start_iso = excluded.start_iso,
+                        end_iso = excluded.end_iso,
+                        color_key = excluded.color_key,
+                        last_seen_at = excluded.last_seen_at
+                    """,
+                    (str(ev_id), str(start_iso), str(end_iso), str(color_key), ts, ts),
+                )
+            conn.execute(
+                "DELETE FROM calendar_seen_events WHERE last_seen_at < ?",
+                (cutoff,),
+            )
+            conn.commit()

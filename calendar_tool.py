@@ -166,7 +166,11 @@ def list_events(calendar_id='primary', time_min=None, time_max=None, max_results
             'end': end.get('dateTime') or end.get('date'),
             'status': item.get('status'),
             'htmlLink': item.get('htmlLink'),
-            'attendees': [att.get('email') for att in item.get('attendees', [])]
+            'attendees': [att.get('email') for att in item.get('attendees', [])],
+            'colorId': str(item.get('colorId') or '').strip(),
+            'created': item.get('created') or '',
+            'updated': item.get('updated') or '',
+            'calendarId': calendar_id,
         })
     return events
 

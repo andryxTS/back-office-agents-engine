@@ -1066,6 +1066,7 @@ function renderProactiveSection(d) {
   const prepOn = calOn && cal.pre_meeting_briefing === true;
   const prepMins = Number(cal.briefing_lead_minutes != null ? cal.briefing_lead_minutes : 45);
   const conflictOn = calOn && cal.conflict_alerts !== false;
+  const aiTagOn = calOn && cal.ai_tag_enabled !== false;
   const digest = pro.daily_digest || {};
   const stale = pro.stale_followups || {};
   const modelPref = String(pro.model || "flash").toLowerCase();
@@ -1122,8 +1123,12 @@ function renderProactiveSection(d) {
           </div>
         </div>
         <div class="s-row">
-          <div class="s-row-info"><div class="setting-name">Avvisi sovrapposizioni &amp; tag [AI] in agenda</div><div class="setting-desc">Segnala appuntamenti sovrapposti e gestisce gli eventi marcati [AI].</div></div>
+          <div class="s-row-info"><div class="setting-name">Avvisi conflitti in agenda</div><div class="setting-desc">Segnala nuovi appuntamenti sovrapposti dello stesso colore; ignora colori diversi e impegni già presenti con inizio allineato.</div></div>
           <button type="button" id="proConflictOn" class="ios-switch ${conflictOn ? "on" : ""}" data-action="pro-toggle" role="switch" aria-checked="${conflictOn}"><span class="ios-switch-knob"></span></button>
+        </div>
+        <div class="s-row">
+          <div class="s-row-info"><div class="setting-name">Attività automatiche da eventi [AI] in agenda</div><div class="setting-desc">Esegue le attività programmate in calendario con il tag [AI] o #ai nel titolo.</div></div>
+          <button type="button" id="proAiTagOn" class="ios-switch ${aiTagOn ? "on" : ""}" data-action="pro-toggle" role="switch" aria-checked="${aiTagOn}"><span class="ios-switch-knob"></span></button>
         </div>
       </div>
     </div>
@@ -2875,6 +2880,7 @@ document.addEventListener("click", async (ev) => {
     const dndOn = sw("proDndOn", true);
     const prepOn = sw("proPrepOn", false);
     const conflictOn = sw("proConflictOn", true);
+    const aiTagOn = sw("proAiTagOn", true);
     const r = await callCfgTool("bo_app_cfg_save_watcher", {
       proactive: {
         preset: val("proPreset", "assistant"),
@@ -2885,12 +2891,12 @@ document.addEventListener("click", async (ev) => {
         },
         scheduled_tasks: { enabled: sw("proSchedOn", true) },
         calendar: {
-          enabled: Boolean(dndOn || prepOn || conflictOn),
+          enabled: Boolean(dndOn || prepOn || conflictOn || aiTagOn),
           meeting_aware_dnd: dndOn,
           pre_meeting_briefing: prepOn,
           briefing_lead_minutes: Number(val("proPrepMins", 45)) || 45,
           conflict_alerts: conflictOn,
-          ai_tag_enabled: conflictOn,
+          ai_tag_enabled: aiTagOn,
         },
         daily_digest: { enabled: sw("proDigestOn", false), time: val("proDigestTime", "08:45") },
         stale_followups: {
@@ -3015,16 +3021,16 @@ document.addEventListener("change", async (ev) => {
     const p = el.value;
     if (p === "silent") {
       setSw("proSchedOn", false); setSw("proDndOn", false); setSw("proPrepOn", false);
-      setSw("proConflictOn", false); setSw("proDigestOn", false); setSw("proStaleOn", false);
+      setSw("proConflictOn", false); setSw("proAiTagOn", false); setSw("proDigestOn", false); setSw("proStaleOn", false);
     } else if (p === "essential") {
       setSw("proSchedOn", true); setSw("proDndOn", true); setSw("proPrepOn", false);
-      setSw("proConflictOn", true); setSw("proDigestOn", false); setSw("proStaleOn", false);
+      setSw("proConflictOn", true); setSw("proAiTagOn", true); setSw("proDigestOn", false); setSw("proStaleOn", false);
     } else if (p === "assistant") {
       setSw("proSchedOn", true); setSw("proDndOn", true); setSw("proPrepOn", true);
-      setSw("proConflictOn", true); setSw("proDigestOn", false); setSw("proStaleOn", false);
+      setSw("proConflictOn", true); setSw("proAiTagOn", true); setSw("proDigestOn", false); setSw("proStaleOn", false);
     } else if (p === "full") {
       setSw("proSchedOn", true); setSw("proDndOn", true); setSw("proPrepOn", true);
-      setSw("proConflictOn", true); setSw("proDigestOn", true); setSw("proStaleOn", true); setSw("proStaleDraft", true);
+      setSw("proConflictOn", true); setSw("proAiTagOn", true); setSw("proDigestOn", true); setSw("proStaleOn", true); setSw("proStaleDraft", true);
     }
     state.proDirty = true;
     const badge = document.getElementById("proDirtyBadge");

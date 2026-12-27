@@ -20,7 +20,7 @@ schtasks /run /tn "AntigravityWordServer"
 ## 2. Risoluzione Target & Formato Link Obbligatorio
 
 - **Nessun file specificato** (es. `/apri` vuoto su richiesta esplicita del launcher): restituisci subito il link `sidecar://` del Launcher Home per auto-aprirlo nel pannello laterale senza clic utente:
-  `👉 **[Apri Back-Office Document Suite](sidecar://backoffice-suite/docx_preview/)**`
+  `👉 **[Apri Back-Office Document Suite](sidecar://backoffice-suite/docx_preview/?view=launcher)**`
 - **Singolo file specificato** (se il percorso è parziale, individualo rapidamente nei workspace attivi senza dump di contenuto; normalizza `\` in `/` e sostituisci eventuali spazi con `%20` nell'URL). Restituisci il link `sidecar://backoffice-suite/docx_preview/...` per l'auto-apertura immediata nella Finestra di anteprima in Antigravity (senza clic utente e senza bisogno di `POST /api/navigate`):
   - **Word (`.docx`)**: `👉 **[Visualizza ed Edita <nome.docx> in Word A4](sidecar://backoffice-suite/docx_preview/?file=<path>)**`
   - **Excel / CSV (`.xlsx`, `.csv`)**: `👉 **[Visualizza ed Edita <nome> in Excel Grid](sidecar://backoffice-suite/docx_preview/?file=<path>)**`

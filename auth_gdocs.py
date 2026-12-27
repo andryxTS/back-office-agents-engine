@@ -119,12 +119,18 @@ class CallbackHandler(http.server.BaseHTTPRequestHandler):
 </body>
 </html>"""
                     self.wfile.write(html_content.encode('utf-8'))
+                    self.wfile.flush()
                     print("TOKEN_SAVED_SUCCESS", flush=True)
                     self.server.auth_success = True
 
                     def shutdown_server():
-                        time.sleep(1.0)
-                        self.server.shutdown()
+                        time.sleep(0.8)
+                        try:
+                            self.server.shutdown()
+                        except Exception:
+                            pass
+                        time.sleep(1.5)
+                        os._exit(0)
 
                     threading.Thread(target=shutdown_server, daemon=True).start()
                 except Exception as e:

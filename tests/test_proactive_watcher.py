@@ -298,6 +298,161 @@ class TestProactiveWatcherSuite(unittest.TestCase):
         self.assertEqual(len(briefings), 1)
         self.assertIn("Rossi", briefings[0].title)
 
+    # 4b. CalendarSensor: filtri intelligenti sui conflitti (colori diversi, già presenti allineati, nuovo impegno, toggle separato da [AI])
+    def test_calendar_sensor_conflict_filters_and_independent_ai_tag(self) -> None:
+        now = datetime.datetime(2026, 12, 6, 10, 0, 0)
+        base_cfg = {
+            "enabled": True,
+            "pre_meeting_briefing": False,
+            "conflict_alerts": True,
+            "conflict_ignore_different_colors": True,
+            "conflict_ignore_preexisting_aligned": True,
+            "conflict_recent_hours": 4,
+            "conflict_lookahead_days": 14,
+            "ai_tag_enabled": True,
+        }
+
+        # Caso 1: Colori diversi (colorId 1 vs 2, e default vs colorId 3) -> 0 notifiche anche se appena creati
+        diff_color_events = [
+            {
+                "id": "dc_1",
+                "summary": "Impegno Blu",
+                "start": "2026-12-06T14:00:00+01:00",
+                "end": "2026-12-06T15:00:00+01:00",
+                "status": "confirmed",
+                "colorId": "1",
+                "created": "2026-12-06T09:50:00+01:00",
+            },
+            {
+                "id": "dc_2",
+                "summary": "Impegno Rosso",
+                "start": "2026-12-06T14:00:00+01:00",
+                "end": "2026-12-06T15:00:00+01:00",
+                "status": "confirmed",
+                "colorId": "2",
+                "created": "2026-12-06T09:55:00+01:00",
+            },
+            {
+                "id": "dc_3",
+                "summary": "Impegno Default",
+                "start": "2026-12-06T16:00:00+01:00",
+                "end": "2026-12-06T17:00:00+01:00",
+                "status": "confirmed",
+                "created": "2026-12-06T09:50:00+01:00",
+            },
+            {
+                "id": "dc_4",
+                "summary": "Impegno Verde",
+                "start": "2026-12-06T16:15:00+01:00",
+                "end": "2026-12-06T17:00:00+01:00",
+                "status": "confirmed",
+                "colorId": "3",
+                "created": "2026-12-06T09:55:00+01:00",
+            },
+        ]
+        s_dc = CalendarSensor(
+            user_root=self.user_root,
+            store=self.store,
+            cfg=base_cfg,
+            now_dt=now,
+            events_fetcher=lambda _c, _tmin, _tmax: diff_color_events,
+        )
+        dc_conflicts = [s for s in s_dc.poll()["signals"] if s.metadata.get("rule_id") == "calendar_conflict"]
+        self.assertEqual(len(dc_conflicts), 0)
+
+        # Caso 2: Impegni già presenti con orario di inizio perfettamente allineato (stesso colore) -> 0 notifiche
+        aligned_old_events = [
+            {
+                "id": "al_1",
+                "summary": "Riunione ricorrente A",
+                "start": "2026-12-06T15:00:00+01:00",
+                "end": "2026-12-06T16:00:00+01:00",
+                "status": "confirmed",
+                "created": "2026-11-01T09:00:00+01:00",
+                "updated": "2026-11-01T09:00:00+01:00",
+            },
+            {
+                "id": "al_2",
+                "summary": "Riunione ricorrente B",
+                "start": "2026-12-06T15:00:00+01:00",
+                "end": "2026-12-06T15:45:00+01:00",
+                "status": "confirmed",
+                "created": "2026-11-02T09:00:00+01:00",
+                "updated": "2026-11-02T09:00:00+01:00",
+            },
+        ]
+        s_al = CalendarSensor(
+            user_root=self.user_root,
+            store=self.store,
+            cfg=base_cfg,
+            now_dt=now,
+            events_fetcher=lambda _c, _tmin, _tmax: aligned_old_events,
+        )
+        al_conflicts = [s for s in s_al.poll()["signals"] if s.metadata.get("rule_id") == "calendar_conflict"]
+        self.assertEqual(len(al_conflicts), 0)
+
+        # Caso 3: Nuovo impegno appena inserito (stesso colore, anche s1 == s2 e tra 3 giorni) -> 1 notifica, poi 0
+        future_base = {
+            "id": "fut_old",
+            "summary": "Appuntamento esistente",
+            "start": "2026-12-09T11:00:00+01:00",
+            "end": "2026-12-09T12:00:00+01:00",
+            "status": "confirmed",
+            "created": "2026-11-15T09:00:00+01:00",
+            "updated": "2026-11-15T09:00:00+01:00",
+        }
+        future_new = {
+            "id": "fut_new",
+            "summary": "Nuovo appuntamento",
+            "start": "2026-12-09T11:00:00+01:00",
+            "end": "2026-12-09T11:30:00+01:00",
+            "status": "confirmed",
+            "created": "2026-12-06T09:45:00+01:00",
+            "updated": "2026-12-06T09:45:00+01:00",
+        }
+        s_new = CalendarSensor(
+            user_root=self.user_root,
+            store=self.store,
+            cfg=base_cfg,
+            now_dt=now,
+            events_fetcher=lambda _c, _tmin, _tmax: [future_base, future_new],
+        )
+        new_sigs = [s for s in s_new.poll()["signals"] if s.metadata.get("rule_id") == "calendar_conflict"]
+        self.assertEqual(len(new_sigs), 1)
+        self.assertIn("09/12", new_sigs[0].body_snippet)
+        # Simula registrazione evento e riesegui poll -> 0 duplicati
+        self.store.record_event(
+            source="calendar",
+            account="local",
+            external_id=new_sigs[0].external_id,
+            title=new_sigs[0].title,
+            action="notify_only",
+            rule_id="calendar_conflict",
+        )
+        new_sigs_2 = [s for s in s_new.poll()["signals"] if s.metadata.get("rule_id") == "calendar_conflict"]
+        self.assertEqual(len(new_sigs_2), 0)
+
+        # Caso 4: conflict_alerts=False con ai_tag_enabled=True -> 0 conflitti, ma [AI] attivo
+        off_cfg = dict(base_cfg, conflict_alerts=False, ai_tag_enabled=True)
+        ai_ev = {
+            "id": "ev_ai_only",
+            "summary": "[AI] Report settimanale",
+            "start": "2026-12-06T10:05:00+01:00",
+            "end": "2026-12-06T10:15:00+01:00",
+            "status": "confirmed",
+        }
+        fut_new_2 = dict(future_new, id="fut_new_2")
+        s_off = CalendarSensor(
+            user_root=self.user_root,
+            store=self.store,
+            cfg=off_cfg,
+            now_dt=now,
+            events_fetcher=lambda _c, _tmin, _tmax: [future_base, fut_new_2, ai_ev],
+        )
+        off_rids = [s.metadata.get("rule_id") for s in s_off.poll()["signals"]]
+        self.assertNotIn("calendar_conflict", off_rids)
+        self.assertIn("calendar_ai_tag", off_rids)
+
     # 5. ProactiveDigestSensor: Daily Digest (vuoto -> 0, popolato -> 1) e Stale Follow-up
     def test_proactive_digest_and_stale_followups(self) -> None:
         now = datetime.datetime(2026, 12, 6, 9, 0, 0)

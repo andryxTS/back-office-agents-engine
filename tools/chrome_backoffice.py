@@ -2274,6 +2274,59 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _open_new_window_for_existing_instance(
+    port: int,
+    profile_dir: str,
+    url: Optional[str] = None,
+    wait_sec: float = 3.0,
+) -> Tuple[bool, int]:
+    """
+    Quando ChromeBackOffice è attivo solo in background/tray (es. Chrome_StatusTrayWindow)
+    con 0 finestre Chrome_WidgetWin_1, lancia `chrome.exe --user-data-dir=<profile_dir> --new-window`
+    per far aprire all'istanza esistente una finestra visibile, poi la porta in primo piano.
+    Restituisce (launched, windows_restored).
+    """
+    chrome_exe = find_chrome_executable()
+    if not chrome_exe:
+        return False, 0
+
+    cmd: List[str] = [
+        chrome_exe,
+        f"--user-data-dir={profile_dir}",
+        "--new-window",
+    ]
+    if url:
+        cmd.append(url)
+
+    try:
+        creationflags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+            close_fds=True,
+        )
+    except OSError:
+        return False, 0
+
+    deadline = time.monotonic() + max(0.5, float(wait_sec))
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        pids_now = get_chrome_pids_for_port(port, profile_dir=profile_dir)
+        if not pids_now:
+            continue
+        hwnds = find_windows_for_pids(pids_now)
+        if hwnds:
+            restored = _apply_win32_show(hwnds, exclude_pids=pids_now)
+            return True, restored
+
+    # Fallback desktop interattivo (se chiamato da WinSta0\exebox-*)
+    restored_interactive = _run_interactive_win32_op("show", port, profile_dir)
+    return True, restored_interactive
+
+
 def cmd_show(args: argparse.Namespace) -> int:
     port: int = args.port
     profile_dir: str = os.path.abspath(args.profile_dir)
@@ -2343,6 +2396,7 @@ def cmd_show(args: argparse.Namespace) -> int:
 
     pids = get_chrome_pids_for_port(port, profile_dir=profile_dir)
     windows_restored = 0
+    new_window_launched = False
 
     if sys.platform == "win32" and pids:
         hwnds = find_windows_for_pids(pids)
@@ -2351,6 +2405,13 @@ def cmd_show(args: argparse.Namespace) -> int:
         else:
             windows_restored = _run_interactive_win32_op("show", port, profile_dir)
 
+        if windows_restored == 0:
+            new_window_launched, windows_restored = _open_new_window_for_existing_instance(
+                port=port,
+                profile_dir=profile_dir,
+                url=None if (url_opened or tab_activated) else url_arg,
+            )
+
     ok = windows_restored > 0 or bool(pids) or url_opened or tab_activated
     dock_triggered = _trigger_dock_best_effort() if (ok and dock_enabled) else False
     print_json(
@@ -2358,6 +2419,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             "ok": ok,
             "port": port,
             "windows_restored": windows_restored,
+            "new_window_launched": new_window_launched,
             "url_opened": url_opened if url_arg else False,
             "tab_activated": tab_activated,
             "activated_target_id": activated_target_id,

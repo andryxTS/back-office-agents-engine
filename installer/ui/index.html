@@ -347,7 +347,7 @@
         <div class="check-row">
           <div>
             <div class="check-title">Account Cloudflare gratuito</div>
-            <div class="check-meta">Registrabile con <em>Continue with Google</em> (€0/mese, zero carta di credito). Ospita il Worker Mail Bridge e il KV (<code>BRIDGE_STATE_KV</code>) per il coordinamento PC locale ↔ VM remota (zero notifiche doppie su Telegram). <em>(In alternativa, in Fase 1 sul tenant dell'Agevolatore con esplicitazione GDPR/DPA.)</em></div>
+            <div class="check-meta">Registrabile con <em>Continue with Google</em> (€0/mese, zero carta di credito). Ospita il Worker Mail Bridge con <strong>Durable Object SQLite</strong> (<code>BRIDGE_STATE_DO</code>, 100.000 righe scritte/giorno gratis) per il coordinamento PC locale ↔ VM remota (zero notifiche doppie su Telegram). <em>(In alternativa, in Fase 1 sul tenant dell'Agevolatore con esplicitazione GDPR/DPA.)</em></div>
           </div>
           <span class="pill warn">Remoto / Telegram</span>
         </div>
@@ -540,8 +540,7 @@
       <div class="card">
         <div id="winList">Caricamento stato...</div>
         <div class="actions-bar">
-          <button class="btn" onclick="runStep('install-windows', {})">Configura Integrazioni Windows</button>
-          <button id="btnAutoUpdate" class="btn btn-sec" onclick="runStep('install-engine-autoupdate', {})">Attiva Auto-Update Engine (Solo PC Cliente)</button>
+          <button class="btn" onclick="runStep('install-windows', {})">Configura Integrazioni Windows (incl. Auto-Update)</button>
         </div>
         <div class="step-nav-footer">
           <button class="btn btn-sec" onclick="showStep(5)">Prossimo Step: Configura Antigravity →</button>
@@ -650,7 +649,23 @@
       '2) abilita le API Google Docs, Google Sheets, Google Drive, Google Slides e Google Calendar; ' +
       '3) configura la schermata di consenso OAuth e in Pubblico / Audience pubblica l\'app ("In Produzione") per ottenere token permanenti a vita; ' +
       '4) crea credenziali OAuth con redirect URI http://localhost:8085/oauth/callback e salva client_secret.json in %APPDATA%\\backoffice\\oauth\\client_secret.json; ' +
-      '5) esegue auth_gdocs.py (anteprime live Docs/Sheets/Drive su :3016) e auth_gcalendar.py (Sensore Calendario del Watcher) e ne verifica lo stato finale.';
+      '5) esegue auth_gdocs.py (anteprime live Docs/Sheets/Drive su :3016) e auth_gcalendar.py (Sensore Calendario del Watcher) e ne verifica lo stato finale. ' +
+      'Rispondi all\'utente in italiano semplice da ufficio (senza gergo tecnico, senza citare nomi di script o file interni e senza proporre modifiche o patch al codice).';
+
+    function buildCloudflareAgentPrompt() {
+      const slug = (lastState && lastState.user_github && lastState.user_github.slug) || sanitizeSlug(val('slugInput')) || 'azienda';
+      return (
+        'Configura in autonomia il ponte Cloud Cloudflare (Worker Mail Bridge con Durable Object SQLite BridgeStateDO) e la presenza PC↔Telegram per Back-Office Agents Suite. ' +
+        'REGOLA OBBLIGATORIA BROWSER: usa esclusivamente il profilo ChromeBackOffice (:9223) con il comando deterministico ' +
+        '`python infra/cloudflare_mail_bridge/provision_worker.py --slug ' + slug + ' --cdp-auth --subdomain ' + slug + ' --logout-after --json` ' +
+        '(fallback: tools/cloudflare_bootstrap.cjs su CDP :9223), MAI computer-use sul browser; ' +
+        'usa tassativamente Durable Object SQLite (BridgeStateDO, default v2.4.0 — MAI --auto-kv né --no-durable-object). ' +
+        'Assicurati prima che config/secrets.key esista. ' +
+        'Se lo script segnala login Cloudflare o verifica email mancante, mostra ChromeBackOffice e chiedimi solo quel passaggio umano. ' +
+        'Al termine verifica il Presence Heartbeat (`python -c "import json, email_tool; r = email_tool.bridge_presence_heartbeat(owner=\'local_pc\', timeout=8); print(json.dumps({\'ok\': bool(r.get(\'ok\')), \'kv_configured\': bool(r.get(\'kv_configured\')), \'error\': r.get(\'error\')}))"`) confermando ok: true e kv_configured: true (storage BRIDGE_STATE_DO collegato). ' +
+        'Rispondi all\'utente in italiano semplice da ufficio (senza gergo tecnico, senza citare nomi di script o file interni e senza proporre modifiche o patch al codice).'
+      );
+    }
 
     let lastState = null;
     let lastStepBaseOk = { s1: false, s2: false, s3: false, s4: false };
@@ -971,18 +986,13 @@
         ? 'Menu Contestuale Win11 attivo'
         : (w.sendto_shortcut ? 'Collegamento "Invia a -> Aprilo in Antigravity" attivo' : 'Non ancora configurato');
       const isMaintainerMain = (st.engine_branch === 'main');
-      const btnAu = document.getElementById('btnAutoUpdate');
-      if (btnAu) {
-        btnAu.disabled = !!activeJobId || isMaintainerMain;
-        btnAu.title = isMaintainerMain ? 'Disattivato sul PC Manutentore (branch main)' : 'Attiva pull giornaliero automatico su branch release';
-      }
       document.getElementById('winList').innerHTML =
         rowHtml('Pin Workspace (.backoffice_workspace.json)', 'Collegamento Engine <-> Repo Utente', !!w.workspace_pin) +
         rowHtml('Regole Globali (~/.gemini/config/AGENTS.md)', 'Template regole di sistema', !!w.global_agents) +
         rowHtml('MCP Browser ChromeBackOffice (chrome-devtools-mcp :9223)', '~/.gemini/config/mcp_config.json (browser nativo senza computer-use)', !!w.chrome_devtools_mcp) +
         rowHtml('Plugin Suite in Antigravity (Sidebar, Centro Notifiche, Computer Use)', '~/.gemini/config/plugins/{backoffice-suite, computer-use, ...}', !!w.suite_plugins_synced) +
         rowHtml('Servizio Anteprima Documenti (AntigravityWordServer)', 'Avvio automatico al login Windows', !!w.word_server_task) +
-        rowHtml('Auto-Update Engine (AntigravityEngineAutoUpdate)', isMaintainerMain ? 'Disattivato su PC Manutentore (branch main)' : (w.engine_autoupdate_task ? 'Attivo (branch release)' : 'Opzionale — attiva sui PC clienti'), isMaintainerMain || !!w.engine_autoupdate_task) +
+        rowHtml('Auto-Update Engine (AntigravityEngineAutoUpdate)', isMaintainerMain ? 'Disattivato su PC Manutentore (branch main)' : (w.engine_autoupdate_task ? 'Attivo (branch release)' : 'Incluso nel pulsante blu (branch release)'), isMaintainerMain || !!w.engine_autoupdate_task) +
         rowHtml('AutoHotkey Dock & Demone Startup', 'BackOfficeSuiteAHK.lnk + AntigravityDockAHK.lnk', !!w.ahk_startup) +
         rowHtml('Avvio Automatico Tray Antigravity', 'AntigravityTrayAutostart.lnk', !!w.antigravity_tray) +
         rowHtml('Antigravity "Run in background"', w.antigravity_run_in_bg ? 'Attivo in app_storage.json' : 'Attiva in Antigravity -> Settings -> Preferences -> General', !!w.antigravity_run_in_bg) +
@@ -993,6 +1003,7 @@
         w.chrome_devtools_mcp &&
         w.suite_plugins_synced &&
         w.word_server_task &&
+        (isMaintainerMain || w.engine_autoupdate_task) &&
         w.ahk_startup &&
         w.antigravity_tray &&
         w.context_menu_ok
@@ -1053,7 +1064,10 @@
             <div class="check-title">2. Crea un Progetto puntando alla cartella Suite</div>
             <div class="check-meta">Seleziona la cartella Engine principale:</div>
             <span class="path-chip">${escapeHtml(engPath)}</span>
-            <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyText('${escapeJsArg(engPath)}')">Copia</button>
+            <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyUrlFeedback(this, '${escapeJsArg(engPath)}')">Copia percorso</button>
+            <div class="check-meta" style="margin-top:6px;">Nome progetto consigliato:</div>
+            <span class="path-chip">Back-Office Agents Suite</span>
+            <button class="btn btn-sec btn-sm" style="margin-left:6px;" onclick="copyUrlFeedback(this, 'Back-Office Agents Suite')">Copia nome progetto</button>
           </div>
         </div>
         <div class="guide-item">
@@ -1300,32 +1314,36 @@
               <span class="pill ${mailBridgeSaved ? 'ok' : (tgSaved ? 'warn' : 'info')}">${mailBridgeSaved ? 'Configurato ✓' : (tgSaved ? 'Richiesto per Telegram' : 'Consigliato per Remoto')}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
-              Permette al PC acceso di avvisare la VM remota Telegram (<strong>Presence Lease</strong>: zero notifiche doppie su Telegram mentre sei al PC) con <strong>account Cloudflare gratuito del cliente</strong> (€0/mese, zero carta di credito, 1.000 scritture KV/giorno e 100.000 letture dedicate). <em>Completalo prima dello Step 6.4 così viene incluso nel Vault pushato su GitHub.</em><br/>
-              1. Clicca <strong>1. Apri Cloudflare</strong> → scegli <strong>Continue with Google</strong> con l'account Google del cliente e conferma l'email (anche da Gmail).<br/>
-              2. Clicca <strong>2. Attiva sottodominio *.workers.dev</strong> e conferma il sottodominio gratuito proposto da Cloudflare (senza questa conferma il passo 3 fallisce).<br/>
-              3. Clicca <strong>3. Autorizza dal Browser &amp; Crea Ponte + KV</strong> (zero API Token manuali: approva nel browser e lo script configura tutto e salva nel Vault).
+              Permette al PC acceso di avvisare la VM remota Telegram (<strong>Presence Lease</strong>: zero notifiche doppie su Telegram mentre sei al PC) con <strong>account Cloudflare gratuito del cliente</strong> (€0/mese, zero carta di credito, <strong>Durable Object SQLite gratuito</strong>: 100.000 righe scritte/giorno e 5.000.000 lette/giorno — zero KV legacy). <em>Completalo prima dello Step 6.4 così viene incluso nel Vault pushato su GitHub.</em><br/>
+              1. Clicca <strong>1. Apri Cloudflare su ChromeBackOffice (Accedi / Crea con Google)</strong> → accedi con <strong>Continue with Google</strong> e conferma l'eventuale email di verifica.<br/>
+              2. Clicca <strong>2. Copia Prompt Cloudflare per Antigravity</strong> e incollalo in una chat di Antigravity: l'agente attiva <code>*.workers.dev</code>, approva OAuth su ChromeBackOffice, crea Worker + <strong>Durable Object SQLite</strong>, salva nel Vault, disconnette Wrangler e testa la presenza.
             </div>
             ${ug.first_push_ok && !mailBridgeSaved ? `<div class="callout warn" style="margin-top:8px;margin-bottom:0;font-size:12px;">Hai già eseguito il push su GitHub (Step 6.4): dopo aver completato il punto 5k, clicca di nuovo lo <strong>Step 6.4</strong> per sincronizzare subito il Ponte anche in Remoto.</div>` : ''}
             <div class="actions-bar" style="margin-top:8px;">
               <span class="btn-pair">
-                <button class="btn btn-sec btn-sm" onclick="runStep('open-cloudflare-signup', {})">1. Apri Cloudflare (Accedi / Crea con Google)</button>
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-cloudflare-signup', {})">1. Apri Cloudflare su ChromeBackOffice (Accedi / Crea con Google)</button>
                 <button class="btn-copy-url" title="Copia link negli appunti" onclick="copyUrlFeedback(this, 'https://dash.cloudflare.com/sign-up')">📋</button>
               </span>
-              <span class="btn-pair">
-                <button class="btn btn-sec btn-sm" onclick="runStep('open-cloudflare-workers', {})">2. Attiva sottodominio *.workers.dev</button>
-                <button class="btn-copy-url" title="Copia link negli appunti" onclick="copyUrlFeedback(this, 'https://dash.cloudflare.com/?to=/:account/workers/onboarding')">📋</button>
-              </span>
+              <button class="btn btn-sm" onclick="copyCloudflareAgentPrompt(this)">2. Copia Prompt Cloudflare per Antigravity</button>
+              <button class="btn btn-sec btn-sm" onclick="runStep('open-antigravity', {})">Apri Antigravity</button>
             </div>
-            <div style="margin-top:8px;">
-              <label for="cfOAuthAllowedHosts">Server email consentiti dal Mail Bridge (opzionale — lascia vuoto per consentire Gmail, Aruba, Netsons, PEC e qualsiasi server pubblico sicuro)</label>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-                <input id="cfOAuthAllowedHosts" type="text" placeholder="Vuoto = tutti i server email sicuri (oppure es. imap.gmail.com,smtp.gmail.com,*.aruba.it)" value="" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
-                <button class="btn" style="padding:7px 12px;font-size:12px;" onclick="provisionMailBridgeOAuth()">3. Autorizza Cloudflare dal Browser &amp; Crea Ponte + KV</button>
-              </div>
-            </div>
+            <div id="cfCopyMsg" class="check-meta" style="margin-top:4px;"></div>
             ${mailBridgeUrlVal ? `<div class="check-meta" style="margin-top:6px;">Worker attivo nel Vault: <code>${mailBridgeUrlVal}</code></div>` : ''}
             <details style="margin-top:8px;">
-              <summary style="cursor:pointer;font-size:12px;color:#1d4ed8;font-weight:600;">Modalità Agevolatore / Manuale (URL+Token già pronti oppure API Token)</summary>
+              <summary style="cursor:pointer;font-size:12px;color:#1d4ed8;font-weight:600;">Modalità Manuale / Diretta da Installer (o Agevolatore)</summary>
+              <div class="actions-bar" style="margin-top:8px;">
+                <span class="btn-pair">
+                  <button class="btn btn-sec btn-sm" onclick="runStep('open-cloudflare-workers', {})">Attiva sottodominio *.workers.dev</button>
+                  <button class="btn-copy-url" title="Copia link negli appunti" onclick="copyUrlFeedback(this, 'https://dash.cloudflare.com/?to=/:account/workers/onboarding')">📋</button>
+                </span>
+              </div>
+              <div style="margin-top:8px;">
+                <label for="cfOAuthAllowedHosts">Server email consentiti dal Mail Bridge (opzionale — lascia vuoto per consentire Gmail, Aruba, Netsons, PEC e qualsiasi server pubblico sicuro)</label>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                  <input id="cfOAuthAllowedHosts" type="text" placeholder="Vuoto = tutti i server email sicuri (oppure es. imap.gmail.com,smtp.gmail.com,*.aruba.it)" value="" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
+                  <button class="btn btn-sec" style="padding:7px 12px;font-size:12px;" onclick="provisionMailBridgeOAuth()">Autorizza dal Browser &amp; Crea Ponte (Durable Object)</button>
+                </div>
+              </div>
               <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
                 <input id="mailBridgeUrl" type="url" placeholder="https://mail-bridge-<slug>.<subdominio>.workers.dev" value="${mailBridgeUrlVal}" style="flex:1;min-width:210px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
                 <input id="mailBridgeToken" type="password" placeholder="Token segreto Mail Bridge" value="${mailBridgeSaved ? '********************************' : ''}" data-saved="${mailBridgeSaved ? '1' : '0'}" onfocus="if(this.dataset.saved==='1'){this.value='';this.dataset.saved='0';}" autocomplete="off" style="flex:1;min-width:180px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;" />
@@ -1512,6 +1530,9 @@
               &nbsp;&nbsp;• <strong>Prompt</strong>: incolla (<code>Ctrl+V</code>) lo stesso identico prompt ufficiale in tutte e 4.<br/>
               4. <strong>OBBLIGATORIO — Connetti l'account per l'avvio autonomo remoto</strong>: nella parte alta della stessa schermata <strong>Automations</strong>, clicca l'apposito pulsante per <strong>connettere l'account</strong> (installa le credenziali necessarie affinché le automazioni partano in autonomia da remoto), poi spunta la casella a sinistra.
             </div>
+            <div class="callout" style="margin-top:8px;margin-bottom:0;font-size:12px;">
+              <strong>Piano Free / Plus senza Cloud Automations:</strong> sui piani Free/Plus sono disponibili i Remote Agents ma non le <strong>Cloud Automations</strong> (riservate a Google AI Pro / Ultra). Per testare o mostrare Telegram basta incollare il Prompt Staffetta qui sotto in una <strong>normale chat remota</strong> sul progetto <code>Back-Office Remoto</code>.
+            </div>
             <div class="actions-bar" style="margin-top:8px;">
               <button id="btnCopyTgAutomationsPrompt" class="btn btn-sec btn-sm" onclick="copyTelegramAutomationsPrompt(this)">Copia Prompt Ufficiale Staffetta Telegram</button>
               <span class="btn-pair">
@@ -1532,7 +1553,7 @@
         rowHtml('OAuth Anteprime Docs/Sheets/Drive (GCP)', oaDocsOk ? 'Attivo (scope completi)' : (oaDocsPresent ? `Scope mancanti: ${escapeHtml(oaDocsMissing.join(', '))}` : 'Obbligatorio — Step 5g-ter o Prima Chat'), oaDocsOk) +
         rowHtml('OAuth Sensore Calendario Watcher (GCP)', oaCalOk ? 'Attivo' : 'Obbligatorio — Step 5g-ter o Prima Chat', oaCalOk) +
         rowHtml('Backup GitHub Privato & Auto-Sync 3h', pushAndSyncOk ? 'Attivo' : 'Da completare in Step 6', pushAndSyncOk) +
-        rowHtml('Ponte Cloudflare Mail Bridge & KV', mailBridgeSaved ? 'Configurato nel Vault' : 'Opzionale / Obbligatorio con Telegram Remoto (Step 5k)', mailBridgeSaved);
+        rowHtml('Ponte Cloudflare Mail Bridge (Durable Object SQLite)', mailBridgeSaved ? 'Configurato nel Vault' : 'Opzionale / Obbligatorio con Telegram Remoto (Step 5k)', mailBridgeSaved);
       updateDynamicDots();
     }
 
@@ -1988,6 +2009,19 @@
       const msg = document.getElementById('gcpCopyMsg');
       if (msg) {
         msg.textContent = 'Prompt GCP copiato! Apri Antigravity, avvia una chat e incollalo: l\'agente agirà su ChromeBackOffice (:9223).';
+      }
+    }
+
+    async function copyCloudflareAgentPrompt(btn) {
+      await copyText(buildCloudflareAgentPrompt());
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = 'Copiato ✓';
+        setTimeout(() => { btn.textContent = orig; }, 1600);
+      }
+      const msg = document.getElementById('cfCopyMsg');
+      if (msg) {
+        msg.textContent = 'Prompt Cloudflare copiato! Dopo aver fatto login su Cloudflare in ChromeBackOffice, incollalo in una chat di Antigravity.';
       }
     }
 

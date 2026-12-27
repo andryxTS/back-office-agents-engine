@@ -847,6 +847,7 @@ def cmd_install_deps(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
 
     warmup_res: Dict[str, Any] = {"skipped": not do_warmup, "ok": True}
     if do_warmup:
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         try:
             from tools import memory_manager  # type: ignore
 

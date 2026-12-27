@@ -764,6 +764,21 @@ GetRealDownloadsDir() {
     return EnvGet("USERPROFILE") "\Downloads"
 }
 
+InsertTopKByMtime(arr, item, maxK) {
+    inserted := false
+    loop arr.Length {
+        if (item.mtime > arr[A_Index].mtime) {
+            arr.InsertAt(A_Index, item)
+            inserted := true
+            break
+        }
+    }
+    if (!inserted && arr.Length < maxK)
+        arr.Push(item)
+    if (arr.Length > maxK)
+        arr.Pop()
+}
+
 GetRecentFilesForTray(maxItems := 8) {
     items := []
     seen := Map()
@@ -777,25 +792,46 @@ GetRecentFilesForTray(maxItems := 8) {
             ext := StrLower(A_LoopFileExt)
             if (ext = "tmp" || ext = "crdownload" || ext = "part")
                 continue
+            mt := A_LoopFileTimeModified
+            if (items.Length >= maxItems && mt <= items[items.Length].mtime)
+                continue
             key := StrLower(A_LoopFileFullPath)
             if (!seen.Has(key)) {
                 seen[key] := true
-                items.Push({ path: A_LoopFileFullPath, name: nm, mtime: A_LoopFileTimeModified })
+                InsertTopKByMtime(items, { path: A_LoopFileFullPath, name: nm, mtime: mt }, maxItems)
             }
         }
     }
 
+    ; Per Windows Recent: raccogli solo i top 30 .lnk per data (zero risoluzione target)
+    ; poi risolvi evitando UNC/drive di rete potenzialmente offline o lenti.
+    recentCandidates := []
     recentDir := EnvGet("APPDATA") "\Microsoft\Windows\Recent"
     if (DirExist(recentDir)) {
         Loop Files, recentDir "\*.lnk", "F" {
+            mt := A_LoopFileTimeModified
+            if (recentCandidates.Length >= 30 && mt <= recentCandidates[recentCandidates.Length].mtime)
+                continue
+            InsertTopKByMtime(recentCandidates, { path: A_LoopFileFullPath, mtime: mt }, 30)
+        }
+        for cand in recentCandidates {
             try {
-                FileGetShortcut(A_LoopFileFullPath, &targetPath)
-                if (targetPath != "" && FileExist(targetPath) && !DirExist(targetPath)) {
+                FileGetShortcut(cand.path, &targetPath)
+                if (targetPath = "")
+                    continue
+                if (SubStr(targetPath, 1, 2) = "\\")
+                    continue
+                if (StrLen(targetPath) >= 3 && SubStr(targetPath, 2, 2) = ":\") {
+                    driveType := DllCall("Kernel32\GetDriveTypeW", "Str", SubStr(targetPath, 1, 3), "UInt")
+                    if (driveType = 4) ; DRIVE_REMOTE
+                        continue
+                }
+                if (FileExist(targetPath) && !DirExist(targetPath)) {
                     key := StrLower(targetPath)
                     if (!seen.Has(key)) {
                         seen[key] := true
                         SplitPath(targetPath, &bn)
-                        items.Push({ path: targetPath, name: bn, mtime: A_LoopFileTimeModified })
+                        InsertTopKByMtime(items, { path: targetPath, name: bn, mtime: cand.mtime }, maxItems)
                     }
                 }
             } catch {
@@ -803,25 +839,5 @@ GetRecentFilesForTray(maxItems := 8) {
         }
     }
 
-    ; Sort descending by mtime (YYYYMMDDHH24MISS string compare)
-    n := items.Length
-    loop n {
-        i := A_Index
-        j := i + 1
-        while (j <= n) {
-            if (items[j].mtime > items[i].mtime) {
-                tmp := items[i]
-                items[i] := items[j]
-                items[j] := tmp
-            }
-            j += 1
-        }
-    }
-
-    out := []
-    limit := Min(maxItems, items.Length)
-    loop limit {
-        out.Push(items[A_Index])
-    }
-    return out
+    return items
 }

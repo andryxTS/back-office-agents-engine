@@ -301,6 +301,34 @@ class TestChromeBackOffice(unittest.TestCase):
             self.assertEqual(rc_min, 0)
             self.assertEqual(m_print.call_args[0][0]["mode"], "minimized")
 
+    def test_cmd_show_opens_new_window_when_tray_only_zero_windows(self) -> None:
+        parser = chrome_backoffice.build_parser()
+        args = parser.parse_args(["show", "--port", "9223"])
+        expected_profile = os.path.abspath(args.profile_dir)
+
+        with patch.object(chrome_backoffice, "cancel_idle_timer"), patch.object(
+            chrome_backoffice, "cdp_get_json", return_value={"Browser": "Chrome/159.0"}
+        ), patch.object(
+            chrome_backoffice, "get_chrome_pids_for_port", return_value=[1624]
+        ), patch.object(
+            chrome_backoffice, "find_windows_for_pids", return_value=[]
+        ), patch.object(
+            chrome_backoffice, "_run_interactive_win32_op", return_value=0
+        ), patch.object(
+            chrome_backoffice, "_open_new_window_for_existing_instance", return_value=(True, 1)
+        ) as m_open_win, patch.object(
+            chrome_backoffice, "_trigger_dock_best_effort", return_value=False
+        ), patch.object(
+            chrome_backoffice, "print_json"
+        ) as m_print:
+            rc = chrome_backoffice.cmd_show(args)
+            self.assertEqual(rc, 0)
+            m_open_win.assert_called_once_with(port=9223, profile_dir=expected_profile, url=None)
+            payload = m_print.call_args[0][0]
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["windows_restored"], 1)
+            self.assertTrue(payload["new_window_launched"])
+
 
 if __name__ == "__main__":
     unittest.main()

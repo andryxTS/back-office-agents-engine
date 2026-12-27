@@ -172,6 +172,7 @@ Regole su uscita di `wait`:
 
 #### Template Prompt Ufficiale Cloud Automations (4 turni: `08:00 / 12:00 / 16:00 / 20:00` → `22:58` — Modello GUI: `Flash`, 100% portabile)
 Da incollare tale e quale in ciascuna delle 4 Cloud Automations giornaliere — impostate TASSATIVAMENTE su ambiente **`Remote`**, sul progetto remoto **`Back-Office Remoto`** (repo utente + Engine auto-clonato dal Setup Script, oppure 2 repo se montati) e con selettore modello GUI su **`Flash`**: Dopo aver creato le 4 automazioni, cliccare **obbligatoriamente** l'apposito pulsante in alto nella stessa schermata **Automations** per connettere l'account (installa le credenziali necessarie per l'avvio autonomo in remoto).
+> **Nota Piano Free / Plus**: sui piani Free/Plus sono disponibili i Remote Agents ma non le **Cloud Automations** (riservate a Google AI Pro / Ultra). Per testare o mostrare Telegram senza Cloud Automations, incollare lo stesso Prompt Staffetta in una **normale chat remota** su `Back-Office Remoto`.
 
 ````text
 Avvia il turno della staffetta Telegram Back-Office (Architettura Opzione C: tu sei l'Agente Padre su Flash; il Subagente Listener gira su flash_lite).
