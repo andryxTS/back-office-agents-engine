@@ -15,6 +15,8 @@ description: Guida operativa unificata per fogli di calcolo: Microsoft Excel/CSV
   👉 **[Visualizza ed Edita <nome.xlsx> in Excel Grid](sidecar://backoffice-suite/docx_preview/?file=<path_urlencoded>)**
   ```
   Per 2+ file usa `http://127.0.0.1:3016/?file=<path_urlencoded>` mettendo ogni link in elenco puntato (`- 👉`) o separato da una riga vuota (mai inline). **Non** chiamare `bo_file_card` quando il foglio è già aperto o consegnato tramite anteprima Excel Grid (usa `bo_file_card` solo per export/file esterni non aperti in anteprima o su richiesta esplicita).
+- **Safe Drafts, Cronologia & Scarta Bozza (parità con Word)**:
+  - Sia **Excel locale (`.xlsx`/`.csv`)** sia **Google Sheets Cloud (`gsheet`)** operano con bozza shadow isolata (`%TEMP%/backoffice_xlsx_drafts/` e `%TEMP%/backoffice_gsheet_drafts/`), **cronologia step-by-step persistente (`Ctrl+Z` / `Ctrl+Y`)** anche tra modifiche utente e agente, pulsante **`Scarta bozza`** (`#btnDiscardDraft`) e conferma definitiva solo con **`Ctrl+S`**.
 - **Funzionalità interfaccia Fluent UI (`#107c41`)**:
   - Formattazione testo (B/I/U), allineamenti, colori sfondo/testo, formati numerici (`€ #,##0.00`, `0.0%`, `#,##0.00`).
   - Barra formule **`#formulaBar`** con ricalcolo immediato a catena (`=SUM`, `=AVERAGE`, riferimenti cella).
@@ -23,11 +25,11 @@ description: Guida operativa unificata per fogli di calcolo: Microsoft Excel/CSV
   - Preservazione font, colori esadecimali, bordi e formule originali.
   - Salvataggio transazionale con **Blocco Salva-Vita Anti-Svuotamento** (rifiuta payload con 0 fogli o 0 celle).
 
-## 2. Modifica Programmatica Locale (Python `openpyxl`) — Working Draft vs File Chiuso
-- **File APERTO nel sidecar** (`[BACKOFFICE_ACTIVE_PREVIEW | view=excel]`):
-  - Modifica **SEMPRE** `workingPath` (la bozza shadow `.draft.xlsx`), **mai** il file originale su disco.
-  - Se lo stato segnala `clientDirty`/`user_dirty`/`draftPendingSync`, esegui prima `python tools/active_context.py --json --flush-draft` per allineare `working_path` alle ultime modifiche dell'utente.
-  - Salva la bozza con `openpyxl` atomico (`tmp` + `os.replace`): la griglia si aggiorna via SSE in modalità bozza non salvata. Ricorda brevemente all'utente `Ctrl+S` per salvare sul file reale e `Ctrl+Z` per annullare.
+## 2. Editing Rapido Safe Draft (`POST :3016/api/sheet/ops`) & Modifica Python (`openpyxl`)
+- **Percorso PRIMARIO su file APERTO (`[BACKOFFICE_ACTIVE_PREVIEW | view=excel]`) — 1 sola chiamata**:
+  Usa `POST http://127.0.0.1:3016/api/sheet/ops` (con `file`, `sheet` e array `ops`: `set_cells`, `write_range`, `copy_paste`/`propagate_formula`, `format_range`, `clear_range`, `insert_rows`/`delete_rows`, `insert_cols`/`delete_cols`, `add_sheet`, `rename_sheet`, `find_replace`). Esegue automaticamente flush bozza, shift riferimenti formula, preserva stili e altri fogli, aggiorna la cronologia `Ctrl+Z` e notifica la griglia via SSE senza toccare il file su disco. Per ispezione compatta: `GET http://127.0.0.1:3016/api/sheet/inspect?file=<path>&sheet=<nome>&range=<A1:J11>`.
+- **Percorso SECONDARIO (script `openpyxl` complessi o file CHIUSO)**:
+  - **File APERTO**: se `clientDirty`/`user_dirty`/`draftPendingSync`, esegui prima `python tools/active_context.py --json --flush-draft` e modifica **SEMPRE** `workingPath` (`.draft.xlsx`), **mai** il file originale su disco. Salva con `openpyxl` atomico (`tmp` + `os.replace`): la griglia si aggiorna via SSE in modalità bozza non salvata. Ricorda brevemente `Ctrl+S` per salvare e `Ctrl+Z` per annullare.
 - **File CHIUSO (nessuna sessione aperta)**:
   - Modifica direttamente il file reale con salvataggio atomico (`tmp` + `os.replace`, creando copia `.bak` di sicurezza) e restituisci il link `sidecar://`.
 1. Apri sempre con `openpyxl.load_workbook(path, data_only=False)` per **preservare le formule** (non usare `data_only=True` se devi risalvare!).

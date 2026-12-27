@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import { applyOpsToWorkbookData, inspectWorkbookData, computeWorkbookDiff, computeSheetMetadata } from './sheet_ops.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1073,7 +1074,10 @@ function updateCloudRevision(id, type, data = {}, isPush = false) {
         : (prev.version || '');
     const headRev = data.headRevisionId !== undefined && data.headRevisionId !== null
         ? String(data.headRevisionId)
-        : (prev.headRevisionId || '');
+        : (isPush ? '' : (prev.headRevisionId || ''));
+    const contentHash = data.contentHash !== undefined && data.contentHash !== null && String(data.contentHash).trim() !== ''
+        ? String(data.contentHash).trim()
+        : (isPush ? '' : (prev.contentHash || ''));
     const modTime = data.modifiedTime !== undefined && data.modifiedTime !== null
         ? String(data.modifiedTime)
         : (prev.modifiedTime || '');
@@ -1086,6 +1090,7 @@ function updateCloudRevision(id, type, data = {}, isPush = false) {
         revisionId: revId || ver,
         version: ver,
         headRevisionId: headRev,
+        contentHash,
         modifiedTime: modTime,
         title,
         lastPullAt: isPush ? (prev.lastPullAt || Date.now()) : Date.now(),
@@ -2478,9 +2483,24 @@ function sanitizeEditorState(raw) {
         const sf = (sp.format && typeof sp.format === 'object') ? sp.format : null;
         out.spreadsheet = {
             sheetName: capStr(sp.sheetName || '', 120),
+            sheetGid: (sp.sheetGid !== undefined && sp.sheetGid !== null && Number.isFinite(Number(sp.sheetGid))) ? Number(sp.sheetGid) : null,
             sheetIndex: Number.isFinite(Number(sp.sheetIndex)) ? Number(sp.sheetIndex) : 0,
             sheetCount: Number.isFinite(Number(sp.sheetCount)) ? Number(sp.sheetCount) : 0,
             sheetNames: Array.isArray(sp.sheetNames) ? sp.sheetNames.slice(0, 20).map(n => capStr(n || '', 80)) : [],
+            sheetList: Array.isArray(sp.sheetList)
+                ? sp.sheetList.slice(0, 20).map(s => ({
+                    name: capStr((s && s.name) || '', 80),
+                    gid: (s && s.gid !== undefined && s.gid !== null && Number.isFinite(Number(s.gid))) ? Number(s.gid) : null,
+                    rows: (s && Number.isFinite(Number(s.rows))) ? Number(s.rows) : 0,
+                    cols: (s && Number.isFinite(Number(s.cols))) ? Number(s.cols) : 0
+                }))
+                : [],
+            maxRow: Number.isFinite(Number(sp.maxRow)) ? Number(sp.maxRow) : 0,
+            maxCol: Number.isFinite(Number(sp.maxCol)) ? Number(sp.maxCol) : 0,
+            usedRange: capStr(sp.usedRange || '', 48),
+            headerRow: Number.isFinite(Number(sp.headerRow)) ? Number(sp.headerRow) : 1,
+            headerRange: capStr(sp.headerRange || '', 48),
+            headers: Array.isArray(sp.headers) ? sp.headers.slice(0, 24).map(h => capStr(h || '', 80)) : [],
             activeCoord: capStr(sp.activeCoord || '', 24),
             activeCol: Number.isFinite(Number(sp.activeCol)) ? Number(sp.activeCol) : 1,
             activeRow: Number.isFinite(Number(sp.activeRow)) ? Number(sp.activeRow) : 1,
@@ -2610,7 +2630,8 @@ function normalizeXlsxDraftHistory(draft) {
             .map(e => ({
                 rev: Number(e && e.rev),
                 by: (e && typeof e.by === 'string' && e.by) ? e.by : 'user',
-                at: Number((e && e.at) || Date.now())
+                at: Number((e && e.at) || Date.now()),
+                label: (e && typeof e.label === 'string' && e.label) ? e.label : null
             }))
             .filter(e => Number.isFinite(e.rev) && e.rev >= 0 && fs.existsSync(getXlsxDraftRevPath(draft.targetPath, e.rev)))
         : [];
@@ -2647,14 +2668,17 @@ function getXlsxDraftHistoryMeta(draft) {
             canRedo: false,
             atDiskState: true,
             activeBy: 'disk',
+            activeLabel: null,
             prevBy: null,
-            nextBy: null
+            prevLabel: null,
+            nextBy: null,
+            nextLabel: null
         };
     }
     normalizeXlsxDraftHistory(draft);
     const len = draft.history.length;
     const idx = draft.historyIndex;
-    const curr = draft.history[idx] || { rev: draft.revision || 0, by: 'user' };
+    const curr = draft.history[idx] || { rev: draft.revision || 0, by: 'user', label: null };
     const prev = idx > 0 ? draft.history[idx - 1] : null;
     const next = idx < len - 1 ? draft.history[idx + 1] : null;
     let atDiskState = (curr.rev === 0 && curr.by === 'disk');
@@ -2676,15 +2700,18 @@ function getXlsxDraftHistoryMeta(draft) {
         canRedo: idx < len - 1,
         atDiskState,
         activeBy: curr.by || 'user',
+        activeLabel: curr.label || null,
         prevBy: prev ? prev.by : null,
-        nextBy: next ? next.by : null
+        prevLabel: prev ? (prev.label || null) : null,
+        nextBy: next ? next.by : null,
+        nextLabel: next ? (next.label || null) : null
     };
 }
 
-function pushXlsxDraftHistoryEntry(draft, rev, by = 'user') {
+function pushXlsxDraftHistoryEntry(draft, rev, by = 'user', label = null) {
     normalizeXlsxDraftHistory(draft);
     const sliced = draft.history.slice(0, draft.historyIndex + 1);
-    sliced.push({ rev: Number(rev), by: by || 'user', at: Date.now() });
+    sliced.push({ rev: Number(rev), by: by || 'user', at: Date.now(), label: label || null });
     let nextHistory = sliced;
     if (nextHistory.length > MAX_DRAFT_HISTORY) {
         const hasDiskZero = nextHistory[0] && nextHistory[0].rev === 0;
@@ -2988,6 +3015,368 @@ try {
 } catch (xlsxWatchErr) {
     console.warn('[BACKOFFICE SERVER] Watcher bozze Excel non disponibile:', xlsxWatchErr.message);
 }
+
+// =============================================================================
+// GOOGLE SHEETS WORKING DRAFT ENGINE (%TEMP%/backoffice_gsheet_drafts)
+// =============================================================================
+const GSHEET_DRAFTS_DIR = path.join(os.tmpdir(), 'backoffice_gsheet_drafts');
+const activeGsheetDrafts = new Map();
+
+function ensureGsheetDraftsDir() {
+    try {
+        if (!fs.existsSync(GSHEET_DRAFTS_DIR)) {
+            fs.mkdirSync(GSHEET_DRAFTS_DIR, { recursive: true });
+        }
+    } catch (_) {}
+    return GSHEET_DRAFTS_DIR;
+}
+
+function getGsheetDraftPaths(sheetId) {
+    const cleanId = String(sheetId || '').trim();
+    const hash = crypto.createHash('sha1').update(cleanId).digest('hex').slice(0, 12);
+    const stem = cleanId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48) || 'gsheet';
+    return {
+        sheetId: cleanId,
+        key: `gsheet:${cleanId}`,
+        stem,
+        hash,
+        draftPath: path.join(GSHEET_DRAFTS_DIR, `${stem}__${hash}.draft.json`),
+        metaPath: path.join(GSHEET_DRAFTS_DIR, `${stem}__${hash}.draft.meta.json`)
+    };
+}
+
+function getGsheetDraftRevPath(sheetId, rev) {
+    const { stem, hash } = getGsheetDraftPaths(sheetId);
+    return path.join(GSHEET_DRAFTS_DIR, `${stem}__${hash}.rev_${rev}.json`);
+}
+
+function saveGsheetDraftRevisionSnapshot(sheetId, rev, dataObj) {
+    try {
+        ensureGsheetDraftsDir();
+        const revPath = getGsheetDraftRevPath(sheetId, rev);
+        const tmpPath = `${revPath}.tmp.${process.pid}.${Date.now()}`;
+        const raw = typeof dataObj === 'string' ? dataObj : JSON.stringify(dataObj);
+        fs.writeFileSync(tmpPath, raw, 'utf-8');
+        fs.renameSync(tmpPath, revPath);
+        return revPath;
+    } catch (err) {
+        console.warn(`[GSHEET DRAFT REV] Impossibile salvare snapshot rev_${rev}:`, err.message);
+        return null;
+    }
+}
+
+function readGsheetDraftData(sheetId) {
+    const { draftPath } = getGsheetDraftPaths(sheetId);
+    if (!fs.existsSync(draftPath)) return null;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(draftPath, 'utf-8'));
+        return (parsed && typeof parsed === 'object') ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function writeGsheetDraftData(sheetId, dataObj) {
+    ensureGsheetDraftsDir();
+    const { draftPath } = getGsheetDraftPaths(sheetId);
+    const tmpPath = `${draftPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(dataObj), 'utf-8');
+    fs.renameSync(tmpPath, draftPath);
+    return draftPath;
+}
+
+function normalizeGsheetDraftHistory(draft) {
+    if (!draft || !draft.sheetId) return draft;
+    let entries = Array.isArray(draft.history)
+        ? draft.history
+            .map(e => ({
+                rev: Number(e && e.rev),
+                by: (e && typeof e.by === 'string' && e.by) ? e.by : 'user',
+                at: Number((e && e.at) || Date.now()),
+                label: (e && typeof e.label === 'string' && e.label) ? e.label : null
+            }))
+            .filter(e => Number.isFinite(e.rev) && e.rev >= 0 && fs.existsSync(getGsheetDraftRevPath(draft.sheetId, e.rev)))
+        : [];
+    if (entries.length === 0) {
+        const rev0 = getGsheetDraftRevPath(draft.sheetId, 0);
+        if (fs.existsSync(rev0)) {
+            entries.push({ rev: 0, by: 'cloud', at: Number(draft.updatedAt || Date.now()), label: 'Versione Cloud' });
+        } else {
+            const fb = Number.isFinite(Number(draft.revision)) ? Number(draft.revision) : 0;
+            entries.push({ rev: fb, by: fb === 0 ? 'cloud' : (draft.updatedBy || 'user'), at: draft.updatedAt || Date.now(), label: null });
+        }
+    }
+    draft.history = entries;
+    const rawIdx = Number(draft.historyIndex);
+    draft.historyIndex = (Number.isFinite(rawIdx) && rawIdx >= 0 && rawIdx < entries.length) ? rawIdx : (entries.length - 1);
+    const maxFromHistory = draft.history.reduce((acc, e) => Math.max(acc, e.rev), 0);
+    draft.maxRevision = Math.max(Number(draft.maxRevision || 0), Number(draft.revision || 0), maxFromHistory);
+    draft.activeRev = draft.history[draft.historyIndex] ? draft.history[draft.historyIndex].rev : Number(draft.revision || 0);
+    return draft;
+}
+
+function getGsheetDraftHistoryMeta(draft) {
+    if (!draft) {
+        return {
+            revision: 0,
+            activeRev: 0,
+            historyIndex: 0,
+            historyLength: 0,
+            canUndo: false,
+            canRedo: false,
+            atDiskState: true,
+            activeBy: 'cloud',
+            activeLabel: null,
+            prevBy: null,
+            prevLabel: null,
+            nextBy: null,
+            nextLabel: null
+        };
+    }
+    normalizeGsheetDraftHistory(draft);
+    const len = draft.history.length;
+    const idx = draft.historyIndex;
+    const curr = draft.history[idx] || { rev: draft.revision || 0, by: 'user', label: null };
+    const prev = idx > 0 ? draft.history[idx - 1] : null;
+    const next = idx < len - 1 ? draft.history[idx + 1] : null;
+    let atDiskState = (curr.rev === 0 && curr.by === 'cloud');
+    if (!atDiskState && draft.sheetId) {
+        const rev0Path = getGsheetDraftRevPath(draft.sheetId, 0);
+        const currPath = getGsheetDraftRevPath(draft.sheetId, curr.rev);
+        if (fs.existsSync(rev0Path) && fs.existsSync(currPath)) {
+            const s0 = computeFileSha1Safe(rev0Path);
+            const sc = computeFileSha1Safe(currPath);
+            if (s0 && sc && s0 === sc) atDiskState = true;
+        }
+    }
+    return {
+        revision: Number(draft.revision || 0),
+        activeRev: Number(curr.rev),
+        historyIndex: idx,
+        historyLength: len,
+        canUndo: idx > 0,
+        canRedo: idx < len - 1,
+        atDiskState,
+        activeBy: curr.by || 'user',
+        activeLabel: curr.label || null,
+        prevBy: prev ? prev.by : null,
+        prevLabel: prev ? (prev.label || null) : null,
+        nextBy: next ? next.by : null,
+        nextLabel: next ? (next.label || null) : null
+    };
+}
+
+function pushGsheetDraftHistoryEntry(draft, rev, by = 'user', label = null) {
+    normalizeGsheetDraftHistory(draft);
+    const sliced = draft.history.slice(0, draft.historyIndex + 1);
+    sliced.push({ rev: Number(rev), by: by || 'user', at: Date.now(), label: label || null });
+    let nextHistory = sliced;
+    if (nextHistory.length > MAX_DRAFT_HISTORY) {
+        const hasZero = nextHistory[0] && nextHistory[0].rev === 0;
+        nextHistory = hasZero
+            ? [nextHistory[0], ...nextHistory.slice(-(MAX_DRAFT_HISTORY - 1))]
+            : nextHistory.slice(-MAX_DRAFT_HISTORY);
+    }
+    draft.history = nextHistory;
+    draft.historyIndex = nextHistory.length - 1;
+    draft.activeRev = Number(rev);
+    draft.revision = Number(rev);
+    draft.maxRevision = Math.max(Number(draft.maxRevision || 0), Number(rev));
+    draft.updatedBy = by || 'user';
+    draft.updatedAt = Date.now();
+    return draft;
+}
+
+function getGsheetDraftProtectedRevs(draft) {
+    const keep = new Set([0]);
+    if (draft && Array.isArray(draft.history)) {
+        for (const e of draft.history) {
+            if (e && Number.isFinite(Number(e.rev))) keep.add(Number(e.rev));
+        }
+    }
+    if (draft && Number.isFinite(Number(draft.activeRev))) keep.add(Number(draft.activeRev));
+    return keep;
+}
+
+function pruneGsheetDraftRevisionSnapshots(sheetId, keepRevsSet) {
+    try {
+        ensureGsheetDraftsDir();
+        const { stem, hash } = getGsheetDraftPaths(sheetId);
+        const prefix = `${stem}__${hash}.rev_`;
+        for (const name of fs.readdirSync(GSHEET_DRAFTS_DIR)) {
+            if (!name.startsWith(prefix) || !name.endsWith('.json')) continue;
+            const revNum = parseInt(name.slice(prefix.length, -5), 10);
+            if (Number.isFinite(revNum) && keepRevsSet && keepRevsSet.has(revNum)) continue;
+            try { fs.unlinkSync(path.join(GSHEET_DRAFTS_DIR, name)); } catch (_) {}
+        }
+    } catch (_) {}
+}
+
+function writeGsheetDraftMeta(draft) {
+    if (!draft || !draft.metaPath) return;
+    try {
+        ensureGsheetDraftsDir();
+        const payload = {
+            sheetId: draft.sheetId,
+            draftPath: draft.draftPath,
+            metaPath: draft.metaPath,
+            title: draft.title || '',
+            baseRevisionId: draft.baseRevisionId || '',
+            baseContentHash: draft.baseContentHash || '',
+            modifiedTime: draft.modifiedTime || '',
+            updatedAt: draft.updatedAt || Date.now(),
+            updatedBy: draft.updatedBy || 'cloud',
+            revision: draft.revision || 0,
+            maxRevision: Math.max(Number(draft.maxRevision || 0), Number(draft.revision || 0)),
+            activeRev: draft.activeRev !== undefined ? Number(draft.activeRev) : Number(draft.revision || 0),
+            history: Array.isArray(draft.history) ? draft.history : [],
+            historyIndex: Number.isFinite(Number(draft.historyIndex)) ? Number(draft.historyIndex) : 0
+        };
+        const tmp = `${draft.metaPath}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8');
+        fs.renameSync(tmp, draft.metaPath);
+    } catch (_) {}
+}
+
+function getActiveGsheetDraft(sheetId) {
+    if (!sheetId) return null;
+    const { sheetId: cleanId, draftPath, metaPath } = getGsheetDraftPaths(sheetId);
+    let draft = activeGsheetDrafts.get(cleanId) || null;
+    if (!draft && fs.existsSync(metaPath) && fs.existsSync(draftPath)) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+            if (parsed && typeof parsed === 'object') {
+                draft = { ...parsed, sheetId: cleanId, draftPath, metaPath };
+                normalizeGsheetDraftHistory(draft);
+                activeGsheetDrafts.set(cleanId, draft);
+            }
+        } catch (_) {}
+    }
+    if (draft && !fs.existsSync(draft.draftPath)) {
+        activeGsheetDrafts.delete(cleanId);
+        return null;
+    }
+    return draft;
+}
+
+function cleanupGsheetDraftForTarget(sheetId) {
+    if (!sheetId) return;
+    const { sheetId: cleanId, stem, hash, draftPath, metaPath } = getGsheetDraftPaths(sheetId);
+    activeGsheetDrafts.delete(cleanId);
+    for (const p of [draftPath, metaPath]) {
+        try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch (_) {}
+    }
+    try {
+        if (fs.existsSync(GSHEET_DRAFTS_DIR)) {
+            const prefix = `${stem}__${hash}.rev_`;
+            for (const name of fs.readdirSync(GSHEET_DRAFTS_DIR)) {
+                if (name.startsWith(prefix) && name.endsWith('.json')) {
+                    try { fs.unlinkSync(path.join(GSHEET_DRAFTS_DIR, name)); } catch (_) {}
+                }
+            }
+        }
+    } catch (_) {}
+}
+
+function initGsheetDraftFromPull(sheetId, dataObj) {
+    const cleanId = String(sheetId || '').trim();
+    if (!cleanId || !dataObj || typeof dataObj !== 'object') return null;
+    cleanupGsheetDraftForTarget(cleanId);
+    ensureGsheetDraftsDir();
+    const { draftPath, metaPath } = getGsheetDraftPaths(cleanId);
+    const snapshot = {
+        ok: true,
+        success: true,
+        sheetId: cleanId,
+        id: cleanId,
+        title: dataObj.title || dataObj.name || dataObj.fileName || cleanId,
+        name: dataObj.title || dataObj.name || dataObj.fileName || cleanId,
+        fileName: dataObj.fileName || dataObj.title || cleanId,
+        folderId: dataObj.folderId || '',
+        folderName: dataObj.folderName || 'Il mio Drive',
+        folderUrl: dataObj.folderUrl || 'https://drive.google.com/drive/my-drive',
+        webViewLink: dataObj.webViewLink || `https://docs.google.com/spreadsheets/d/${cleanId}/edit`,
+        modifiedTime: dataObj.modifiedTime || '',
+        revisionId: String(dataObj.revisionId !== undefined ? dataObj.revisionId : (dataObj.version || '')),
+        version: String(dataObj.version !== undefined ? dataObj.version : (dataObj.revisionId || '')),
+        contentHash: String(dataObj.contentHash || ''),
+        sheets: Array.isArray(dataObj.sheets) ? dataObj.sheets : []
+    };
+    saveGsheetDraftRevisionSnapshot(cleanId, 0, snapshot);
+    writeGsheetDraftData(cleanId, snapshot);
+    const draft = {
+        sheetId: cleanId,
+        draftPath,
+        metaPath,
+        title: snapshot.title,
+        baseRevisionId: snapshot.revisionId || snapshot.version || '',
+        baseContentHash: snapshot.contentHash || '',
+        modifiedTime: snapshot.modifiedTime || '',
+        updatedAt: Date.now(),
+        updatedBy: 'cloud',
+        revision: 0,
+        maxRevision: 0,
+        activeRev: 0,
+        history: [{ rev: 0, by: 'cloud', at: Date.now(), label: 'Versione Cloud' }],
+        historyIndex: 0
+    };
+    activeGsheetDrafts.set(cleanId, draft);
+    writeGsheetDraftMeta(draft);
+    return draft;
+}
+
+function resetMatchingGsheetClientsClean(sheetId, { hasDraft = true } = {}) {
+    const clean = String(sheetId || '').trim();
+    if (!clean) return;
+    for (const c of activeClients.values()) {
+        if (c && c.isCloud && String(c.sheetId || c.docId || '').trim() === clean) {
+            c.isDirty = false;
+            c.draftPendingSync = false;
+            c.hasDraft = Boolean(hasDraft);
+        }
+    }
+}
+
+function resolveMatchingGsheetClient(sheetId, clientId = null) {
+    if (clientId && activeClients.has(clientId)) {
+        return activeClients.get(clientId);
+    }
+    const clean = String(sheetId || '').trim();
+    if (!clean) return null;
+    for (const c of activeClients.values()) {
+        if (c && c.isCloud && String(c.sheetId || c.docId || '').trim() === clean) {
+            return c;
+        }
+    }
+    return null;
+}
+
+function cleanupOrphanGsheetDraftFiles() {
+    try {
+        ensureGsheetDraftsDir();
+        const now = Date.now();
+        const knownFiles = new Set();
+        for (const d of activeGsheetDrafts.values()) {
+            knownFiles.add(normalizeStatKey(d.draftPath));
+            knownFiles.add(normalizeStatKey(d.metaPath));
+        }
+        for (const name of fs.readdirSync(GSHEET_DRAFTS_DIR)) {
+            const full = path.join(GSHEET_DRAFTS_DIR, name);
+            if (knownFiles.has(normalizeStatKey(full))) continue;
+            try {
+                const st = fs.statSync(full);
+                if (st.isFile() && (now - st.mtimeMs) > DRAFT_ORPHAN_MAX_AGE_MS) {
+                    fs.unlinkSync(full);
+                }
+            } catch (_) {}
+        }
+    } catch (_) {}
+}
+
+ensureGsheetDraftsDir();
+cleanupOrphanGsheetDraftFiles();
+const gsheetDraftCleanupTimer = setInterval(cleanupOrphanGsheetDraftFiles, 30 * 60 * 1000);
+if (typeof gsheetDraftCleanupTimer.unref === 'function') gsheetDraftCleanupTimer.unref();
 
 // =============================================================================
 // MIRROR SEMANTICO LIVE (.mirror.html <-> .draft.docx)
@@ -3796,11 +4185,11 @@ async function runCloudPollTick() {
     try {
         for (const target of targets.values()) {
             const known = cloudKnownRevisions.get(target.id);
-            if (known && known.lastPushAt && (Date.now() - known.lastPushAt < 3000)) {
+            if (known && known.lastPushAt && (Date.now() - known.lastPushAt < 5000)) {
                 continue;
             }
 
-            const res = await runGcloudEngine(['meta', target.id, '--type', target.type, '--fast'], null, 8000);
+            const res = await runGcloudEngine(['meta', target.id, '--type', target.type, '--fast'], null, 15000);
             const meta = parseEngineJson(res.stdout);
             if (res.code !== 0 || !meta || !meta.ok) {
                 const errStr = String((meta && meta.error) || res.stderr || '');
@@ -3815,6 +4204,7 @@ async function runCloudPollTick() {
             const newRev = String(meta.revisionId || meta.version || '').trim();
             const newVer = String(meta.version || '').trim();
             const newHead = String(meta.headRevisionId || '').trim();
+            const newHash = String(meta.contentHash || '').trim();
             const newMod = String(meta.modifiedTime || '').trim();
             const newTitle = String(meta.title || '').trim();
 
@@ -3823,6 +4213,7 @@ async function runCloudPollTick() {
                     revisionId: newRev,
                     version: newVer,
                     headRevisionId: newHead,
+                    contentHash: newHash,
                     modifiedTime: newMod,
                     title: newTitle
                 }, false);
@@ -3832,15 +4223,17 @@ async function runCloudPollTick() {
             const revChanged = Boolean(newRev && known.revisionId && newRev !== known.revisionId);
             const verChanged = Boolean(newVer && known.version && newVer !== known.version);
             const headChanged = Boolean(newHead && known.headRevisionId && newHead !== known.headRevisionId);
+            const hashChanged = Boolean(newHash && known.contentHash && newHash !== known.contentHash);
             const modChanged = Boolean(newMod && known.modifiedTime && newMod !== known.modifiedTime);
 
-            if (revChanged || verChanged || headChanged || modChanged) {
-                console.log(`[CLOUD POLLER] Rilevata modifica remota su ${target.type}:${target.id} (rev ${known.revisionId} -> ${newRev}, ver ${known.version} -> ${newVer}, head ${known.headRevisionId} -> ${newHead}, mod ${known.modifiedTime} -> ${newMod}). Invio SSE cloud_changed...`);
+            if (revChanged || verChanged || headChanged || modChanged || hashChanged) {
+                console.log(`[CLOUD POLLER] Rilevata modifica remota su ${target.type}:${target.id} (rev ${known.revisionId} -> ${newRev}, ver ${known.version} -> ${newVer}, head ${known.headRevisionId} -> ${newHead}, hash ${known.contentHash} -> ${newHash}, mod ${known.modifiedTime} -> ${newMod}). Invio SSE cloud_changed...`);
                 gdocPullCache.delete(target.id);
                 updateCloudRevision(target.id, target.type, {
                     revisionId: newRev,
                     version: newVer,
                     headRevisionId: newHead,
+                    contentHash: newHash,
                     modifiedTime: newMod,
                     title: newTitle
                 }, false);
@@ -3855,12 +4248,16 @@ async function runCloudPollTick() {
                     revisionId: newRev,
                     version: newVer,
                     headRevisionId: newHead,
+                    contentHash: newHash,
                     modifiedTime: newMod,
                     title: newTitle || known.title || '',
                     timestamp: Date.now()
                 });
-            } else if (newTitle && !known.title) {
-                updateCloudRevision(target.id, target.type, { title: newTitle }, false);
+            } else if ((newTitle && !known.title) || (newHash && !known.contentHash)) {
+                updateCloudRevision(target.id, target.type, {
+                    ...(newTitle && !known.title ? { title: newTitle } : {}),
+                    ...(newHash && !known.contentHash ? { contentHash: newHash } : {})
+                }, false);
             }
         }
     } catch (err) {
@@ -4888,11 +5285,12 @@ const server = http.createServer(async (req, res) => {
                 : null;
             const isDocxTarget = Boolean(!c.isCloud && c.fullPath && c.fullPath.toLowerCase().endsWith('.docx'));
             const isXlsxTarget = Boolean(!c.isCloud && c.fullPath && isSpreadsheetTargetPath(c.fullPath));
+            const isGsheetTarget = Boolean(c.isCloud && (c.view === 'gsheet') && c.sheetId);
             const draftInfo = isDocxTarget
                 ? getActiveDraftForTarget(c.fullPath)
-                : (isXlsxTarget ? getActiveXlsxDraftForTarget(c.fullPath) : null);
+                : (isXlsxTarget ? getActiveXlsxDraftForTarget(c.fullPath) : (isGsheetTarget ? getActiveGsheetDraft(c.sheetId) : null));
             const draftHistoryMeta = draftInfo
-                ? (isXlsxTarget ? getXlsxDraftHistoryMeta(draftInfo) : getDraftHistoryMeta(draftInfo))
+                ? (isXlsxTarget ? getXlsxDraftHistoryMeta(draftInfo) : (isGsheetTarget ? getGsheetDraftHistoryMeta(draftInfo) : getDraftHistoryMeta(draftInfo)))
                 : null;
             const draftHasUnsavedDelta = Boolean(draftInfo && draftHistoryMeta && !draftHistoryMeta.atDiskState);
             let mirrorInfo = null;
@@ -5033,11 +5431,12 @@ const server = http.createServer(async (req, res) => {
             }
             const recentIsDocx = Boolean(!recentSession.isCloud && recentSession.fullPath && recentSession.fullPath.toLowerCase().endsWith('.docx'));
             const recentIsXlsx = Boolean(!recentSession.isCloud && recentSession.fullPath && isSpreadsheetTargetPath(recentSession.fullPath));
+            const recentIsGsheet = Boolean(recentSession.isCloud && recentSession.view === 'gsheet' && recentSession.sheetId);
             const recentDraftInfo = recentIsDocx
                 ? getActiveDraftForTarget(recentSession.fullPath)
-                : (recentIsXlsx ? getActiveXlsxDraftForTarget(recentSession.fullPath) : null);
+                : (recentIsXlsx ? getActiveXlsxDraftForTarget(recentSession.fullPath) : (recentIsGsheet ? getActiveGsheetDraft(recentSession.sheetId) : null));
             const recentDraftHistoryMeta = recentDraftInfo
-                ? (recentIsXlsx ? getXlsxDraftHistoryMeta(recentDraftInfo) : getDraftHistoryMeta(recentDraftInfo))
+                ? (recentIsXlsx ? getXlsxDraftHistoryMeta(recentDraftInfo) : (recentIsGsheet ? getGsheetDraftHistoryMeta(recentDraftInfo) : getDraftHistoryMeta(recentDraftInfo)))
                 : null;
             const recentHasUnsavedDelta = Boolean(recentDraftInfo && recentDraftHistoryMeta && !recentDraftHistoryMeta.atDiskState);
             const recentTitle = recentSession.title || ((recentSession.docId || recentSession.sheetId || recentSession.file)
@@ -5067,7 +5466,7 @@ const server = http.createServer(async (req, res) => {
                 left: recentSession.left,
                 right: recentSession.right,
                 table: recentSession.table,
-                isDirty: Boolean(recentSession.isDirty || (recentIsXlsx ? recentHasUnsavedDelta : Boolean(recentDraftInfo))),
+                isDirty: Boolean(recentSession.isDirty || ((recentIsXlsx || recentIsGsheet) ? recentHasUnsavedDelta : Boolean(recentDraftInfo))),
                 clientDirty: Boolean(recentSession.isDirty),
                 hasDraft: Boolean(recentDraftInfo),
                 draftPath: recentDraftInfo ? recentDraftInfo.draftPath.replace(/\\/g, '/') : null,
@@ -5774,16 +6173,66 @@ const server = http.createServer(async (req, res) => {
     if (pathname.endsWith('/api/gsheet/pull') && req.method === 'GET') {
         const cfg = loadCloudConfig();
         const sheetId = (parsedUrl.searchParams.get('id') || parsedUrl.searchParams.get('sheetId') || cfg.default_sheet_id || '').trim();
+        const forceCloud = parsedUrl.searchParams.get('source') === 'cloud' || parsedUrl.searchParams.get('forceCloud') === '1';
         if (!sheetId) {
             sendJson(res, 400, { ok: false, success: false, error: 'Parametro id mancante per /api/gsheet/pull' });
             return;
         }
-        console.log(`[GSHEET PULL] Scaricamento foglio Cloud ID: ${sheetId}`);
+        if (!forceCloud) {
+            const activeDraft = getActiveGsheetDraft(sheetId);
+            if (activeDraft) {
+                const historyMeta = getGsheetDraftHistoryMeta(activeDraft);
+                if (!historyMeta.atDiskState) {
+                    const draftData = readGsheetDraftData(sheetId);
+                    if (draftData && Array.isArray(draftData.sheets)) {
+                        sendJson(res, 200, {
+                            ...draftData,
+                            ok: true,
+                            success: true,
+                            sheetId,
+                            id: sheetId,
+                            fromDraft: true,
+                            hasDraft: true,
+                            draftRevision: Number(activeDraft.revision || 0),
+                            draftUpdatedBy: activeDraft.updatedBy || 'cloud',
+                            draftHistory: historyMeta,
+                            baseRevisionId: activeDraft.baseRevisionId || draftData.revisionId || '',
+                            contentHash: activeDraft.baseContentHash || draftData.contentHash || ''
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+        console.log(`[GSHEET PULL] Scaricamento foglio Cloud ID: ${sheetId}${forceCloud ? ' (forceCloud)' : ''}`);
         const result = await runGcloudEngine(['pull-gsheet', sheetId], null, 35000);
         const data = parseEngineJson(result.stdout);
         if (result.code === 0 && data && data.ok) {
+            const { key: gLockKey } = getGsheetDraftPaths(sheetId);
+            const { freshDraft, historyMeta } = await withDocLock(gLockKey, async () => {
+                const fd = initGsheetDraftFromPull(sheetId, data);
+                const hm = getGsheetDraftHistoryMeta(fd);
+                resetMatchingGsheetClientsClean(sheetId, { hasDraft: Boolean(fd) });
+                return { freshDraft: fd, historyMeta: hm };
+            });
             updateCloudRevision(sheetId, 'gsheet', data, false);
-            sendJson(res, 200, data);
+            if (forceCloud) {
+                notifySSEClients({
+                    event: 'gsheet_draft_discarded',
+                    id: sheetId,
+                    sheetId,
+                    originClientId: parsedUrl.searchParams.get('clientId') || null,
+                    timestamp: Date.now()
+                });
+            }
+            sendJson(res, 200, {
+                ...data,
+                fromDraft: false,
+                hasDraft: Boolean(freshDraft),
+                draftRevision: 0,
+                draftUpdatedBy: 'cloud',
+                draftHistory: historyMeta
+            });
         } else {
             const errMsg = (data && data.error) || result.stderr || 'Errore pull Google Sheet';
             sendJson(res, data ? 400 : 500, { ok: false, success: false, ...(data || {}), error: errMsg });
@@ -5798,6 +6247,7 @@ const server = http.createServer(async (req, res) => {
             const cfg = loadCloudConfig();
             const sheetId = String(rawPayload.sheetId || rawPayload.id || cfg.default_sheet_id || '').trim();
             const baseRevisionId = rawPayload.baseRevisionId ? String(rawPayload.baseRevisionId).trim() : '';
+            const baseContentHash = rawPayload.baseContentHash ? String(rawPayload.baseContentHash).trim() : '';
             const force = Boolean(rawPayload.force);
 
             if (!sheetId) {
@@ -5816,14 +6266,17 @@ const server = http.createServer(async (req, res) => {
                 return;
             }
 
-            // Check conflitto revisione remota se baseRevisionId è presente e !force
-            if (baseRevisionId && !force) {
-                const metaRes = await runGcloudEngine(['meta', sheetId, '--type', 'gsheet'], null, 10000);
+            // Check conflitto revisione/contenuto remoto se baseRevisionId o baseContentHash è presente e !force
+            if ((baseRevisionId || baseContentHash) && !force) {
+                const metaRes = await runGcloudEngine(['meta', sheetId, '--type', 'gsheet'], null, 15000);
                 const metaData = parseEngineJson(metaRes.stdout);
                 if (metaRes.code === 0 && metaData && metaData.ok) {
                     const currentRevisionId = String(metaData.revisionId || metaData.version || '').trim();
                     const currentVersion = String(metaData.version || '').trim();
-                    if (currentRevisionId && baseRevisionId !== currentRevisionId && (!currentVersion || baseRevisionId !== currentVersion)) {
+                    const currentContentHash = String(metaData.contentHash || '').trim();
+                    const revConflict = Boolean(baseRevisionId && currentRevisionId && baseRevisionId !== currentRevisionId && (!currentVersion || baseRevisionId !== currentVersion));
+                    const hashConflict = Boolean(baseContentHash && currentContentHash && baseContentHash !== currentContentHash);
+                    if (revConflict || hashConflict) {
                         sendJson(res, 409, {
                             ok: false,
                             success: false,
@@ -5833,6 +6286,8 @@ const server = http.createServer(async (req, res) => {
                             baseRevisionId,
                             currentRevisionId,
                             currentVersion,
+                            baseContentHash,
+                            currentContentHash,
                             modifiedTime: metaData.modifiedTime || '',
                             title: metaData.title || ''
                         });
@@ -5841,18 +6296,49 @@ const server = http.createServer(async (req, res) => {
                 }
             }
 
-            console.log(`[GSHEET PUSH] Sincronizzazione su Google Sheet ID: ${sheetId} (${nonEmptyCount} celle)`);
-            const tempFile = path.join(os.tmpdir(), `_temp_gsheet_push_${Date.now()}.json`);
-            fs.writeFileSync(tempFile, JSON.stringify(payload), 'utf-8');
+            const { key: gLockKey } = getGsheetDraftPaths(sheetId);
+            const pushResult = await withDocLock(gLockKey, async () => {
+                const rev0Path = getGsheetDraftRevPath(sheetId, 0);
+                const useBaseline = !force && fs.existsSync(rev0Path);
+                console.log(`[GSHEET PUSH] Sincronizzazione su Google Sheet ID: ${sheetId} (${nonEmptyCount} celle${useBaseline ? ', baseline diff chirurgico' : ''})`);
+                const tempFile = path.join(os.tmpdir(), `_temp_gsheet_push_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.json`);
+                fs.writeFileSync(tempFile, JSON.stringify(payload), 'utf-8');
+                const args = ['push-gsheet', sheetId, '--payload-file', tempFile];
+                if (useBaseline) {
+                    args.push('--baseline-file', rev0Path);
+                }
+                const result = await runGcloudEngine(args, null, 35000);
+                try { if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile); } catch (_) {}
+                const data = parseEngineJson(result.stdout);
+                if (result.code === 0 && data && data.ok) {
+                    const savedSnapshot = {
+                        ...data,
+                        sheets: payload.sheets,
+                        title: data.title || payload.title || sheetId,
+                        revisionId: String(data.revisionId || data.version || ''),
+                        version: String(data.version || data.revisionId || ''),
+                        contentHash: String(data.contentHash || ''),
+                        modifiedTime: data.modifiedTime || ''
+                    };
+                    const freshDraft = initGsheetDraftFromPull(sheetId, savedSnapshot);
+                    const freshHistory = getGsheetDraftHistoryMeta(freshDraft);
+                    resetMatchingGsheetClientsClean(sheetId, { hasDraft: true });
+                    const matchedClient = resolveMatchingGsheetClient(sheetId, rawPayload.clientId || null);
+                    if (matchedClient) {
+                        matchedClient.isDirty = false;
+                        matchedClient.draftPendingSync = false;
+                        matchedClient.hasDraft = true;
+                    }
+                    updateCloudRevision(sheetId, 'gsheet', data, true);
+                    listCloudCache.timestamp = 0;
+                    return { ok: true, data: { ...data, history: freshHistory } };
+                }
+                const errMsg = (data && data.error) || result.stderr || 'Errore push Google Sheet';
+                return { ok: false, data: { ok: false, success: false, ...(data || {}), error: errMsg } };
+            });
 
-            const result = await runGcloudEngine(['push-gsheet', sheetId, '--payload-file', tempFile], null, 35000);
-            try { if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile); } catch (_) {}
-
-            const data = parseEngineJson(result.stdout);
-            if (result.code === 0 && data && data.ok) {
-                updateCloudRevision(sheetId, 'gsheet', data, true);
-                listCloudCache.timestamp = 0;
-
+            if (pushResult.ok) {
+                const data = pushResult.data;
                 notifySSEClients({
                     event: 'cloud_synced',
                     type: 'gsheet',
@@ -5865,14 +6351,556 @@ const server = http.createServer(async (req, res) => {
                     modifiedTime: data.modifiedTime,
                     timestamp: Date.now()
                 });
-
                 sendJson(res, 200, data);
             } else {
-                const errMsg = (data && data.error) || result.stderr || 'Errore push Google Sheet';
-                sendJson(res, 400, { ok: false, success: false, ...(data || {}), error: errMsg });
+                sendJson(res, 400, pushResult.data);
             }
         } catch (err) {
             sendJson(res, 400, { ok: false, success: false, error: err.message });
+        }
+        return;
+    }
+
+    // 2f. API GOOGLE SHEETS SAFE DRAFTS: SYNC / UNDO / REDO / DISCARD
+    if (pathname.endsWith('/api/gsheet-draft/sync') && req.method === 'POST') {
+        try {
+            const rawBody = await readBody();
+            const payload = JSON.parse(rawBody || '{}');
+            const sheetId = String(payload.sheetId || payload.id || '').trim();
+            if (!sheetId) {
+                sendJson(res, 400, { success: false, error: 'Parametro sheetId mancante' });
+                return;
+            }
+            const { key: gLockKey } = getGsheetDraftPaths(sheetId);
+            if (payload.noop === true) {
+                const draft = getActiveGsheetDraft(sheetId);
+                const historyMeta = getGsheetDraftHistoryMeta(draft);
+                if (payload.reqId) resolvePendingFlush(payload.reqId, { sheetId, noop: true });
+                sendJson(res, 200, {
+                    success: true,
+                    noop: true,
+                    sheetId,
+                    revision: draft ? Number(draft.revision || 0) : 0,
+                    history: historyMeta
+                });
+                return;
+            }
+            const syncOutcome = await withDocLock(gLockKey, async () => {
+                if (payload.initBaseline === true && !getActiveGsheetDraft(sheetId)) {
+                    const fresh = initGsheetDraftFromPull(sheetId, {
+                        sheets: Array.isArray(payload.sheets) ? payload.sheets : [],
+                        title: payload.title || sheetId,
+                        revisionId: payload.baseRevisionId || payload.revisionId || '',
+                        modifiedTime: payload.modifiedTime || ''
+                    });
+                    if (payload.reqId) resolvePendingFlush(payload.reqId, { sheetId, initBaseline: true });
+                    return { ok: true, draft: fresh, history: getGsheetDraftHistoryMeta(fresh) };
+                }
+
+                let draft = getActiveGsheetDraft(sheetId);
+                if (draft && payload.baseRevisionId && draft.baseRevisionId &&
+                    String(payload.baseRevisionId).trim() !== String(draft.baseRevisionId).trim() &&
+                    Number(draft.revision || 0) === 0 && draft.updatedBy === 'cloud') {
+                    if (payload.reqId) resolvePendingFlush(payload.reqId, { sheetId, noop: true, stale: true });
+                    return { ok: true, noop: true, stale: true, draft, history: getGsheetDraftHistoryMeta(draft) };
+                }
+                const sheetsArr = Array.isArray(payload.sheets) ? payload.sheets : null;
+                if (!sheetsArr || sheetsArr.length === 0) {
+                    if (payload.reqId) resolvePendingFlush(payload.reqId, { ok: false, error: 'Nessun foglio nel payload' });
+                    return { ok: false, error: 'Nessun foglio presente nel payload' };
+                }
+
+                if (!draft) {
+                    draft = initGsheetDraftFromPull(sheetId, {
+                        sheets: sheetsArr,
+                        title: payload.title || sheetId,
+                        revisionId: payload.baseRevisionId || payload.revisionId || '',
+                        modifiedTime: payload.modifiedTime || ''
+                    });
+                }
+
+                const existingData = readGsheetDraftData(sheetId) || {};
+                const nextData = {
+                    ...existingData,
+                    ok: true,
+                    success: true,
+                    sheetId,
+                    id: sheetId,
+                    title: payload.title || existingData.title || draft.title || sheetId,
+                    sheets: sheetsArr
+                };
+                const prevActivePath = getGsheetDraftRevPath(sheetId, draft.activeRev);
+                const prevData = fs.existsSync(prevActivePath) ? JSON.parse(fs.readFileSync(prevActivePath, 'utf-8')) : null;
+                const diff = prevData ? computeWorkbookDiff(prevData, nextData) : { identical: false };
+
+                writeGsheetDraftData(sheetId, nextData);
+                if (!diff.identical) {
+                    const nextRev = Math.max(Number(draft.maxRevision || 0), Number(draft.revision || 0)) + 1;
+                    saveGsheetDraftRevisionSnapshot(sheetId, nextRev, nextData);
+                    pushGsheetDraftHistoryEntry(draft, nextRev, 'user', 'Modifica manuale');
+                    pruneGsheetDraftRevisionSnapshots(sheetId, getGsheetDraftProtectedRevs(draft));
+                }
+                if (payload.title) draft.title = payload.title;
+                activeGsheetDrafts.set(sheetId, draft);
+                writeGsheetDraftMeta(draft);
+
+                const historyMeta = getGsheetDraftHistoryMeta(draft);
+                const matchedClient = resolveMatchingGsheetClient(sheetId, payload.clientId || null);
+                if (matchedClient) {
+                    matchedClient.draftPendingSync = false;
+                    matchedClient.hasDraft = true;
+                    matchedClient.isDirty = !historyMeta.atDiskState;
+                }
+                if (payload.reqId) resolvePendingFlush(payload.reqId, { sheetId, revision: draft.revision });
+                return { ok: true, draft, history: historyMeta };
+            });
+
+            if (!syncOutcome.ok) {
+                sendJson(res, 400, { success: false, error: syncOutcome.error });
+                return;
+            }
+            sendJson(res, 200, {
+                success: true,
+                noop: Boolean(syncOutcome.noop),
+                stale: Boolean(syncOutcome.stale),
+                sheetId,
+                revision: syncOutcome.draft.revision || 0,
+                history: syncOutcome.history
+            });
+        } catch (err) {
+            sendJson(res, 400, { success: false, error: err.message });
+        }
+        return;
+    }
+
+    if ((pathname.endsWith('/api/gsheet-draft/undo') || pathname.endsWith('/api/gsheet-draft/redo')) && req.method === 'POST') {
+        const direction = pathname.endsWith('/api/gsheet-draft/redo') ? 'redo' : 'undo';
+        try {
+            const rawBody = await readBody();
+            const payload = JSON.parse(rawBody || '{}');
+            const sheetId = String(payload.sheetId || payload.id || '').trim();
+            if (!sheetId) {
+                sendJson(res, 400, { success: false, error: 'Parametro sheetId mancante' });
+                return;
+            }
+            const { key: gLockKey } = getGsheetDraftPaths(sheetId);
+            const stepRes = await withDocLock(gLockKey, async () => {
+                const draft = getActiveGsheetDraft(sheetId);
+                if (!draft || !fs.existsSync(draft.draftPath)) {
+                    return { ok: true, noop: true, reason: 'no_draft', history: getGsheetDraftHistoryMeta(null) };
+                }
+                normalizeGsheetDraftHistory(draft);
+                const len = draft.history.length;
+                const canStep = direction === 'undo' ? draft.historyIndex > 0 : draft.historyIndex < len - 1;
+                if (!canStep) {
+                    return { ok: true, noop: true, reason: 'boundary', history: getGsheetDraftHistoryMeta(draft) };
+                }
+                const prevEntry = draft.history[draft.historyIndex];
+                draft.historyIndex += direction === 'redo' ? 1 : -1;
+                const targetEntry = draft.history[draft.historyIndex];
+                const snapPath = getGsheetDraftRevPath(sheetId, targetEntry.rev);
+                if (!fs.existsSync(snapPath)) {
+                    return { ok: false, error: `Snapshot rev_${targetEntry.rev} mancante` };
+                }
+                const snapRaw = fs.readFileSync(snapPath, 'utf-8');
+                const tmpPath = `${draft.draftPath}.tmp.${process.pid}.${Date.now()}`;
+                fs.writeFileSync(tmpPath, snapRaw, 'utf-8');
+                fs.renameSync(tmpPath, draft.draftPath);
+
+                draft.updatedAt = Date.now();
+                draft.updatedBy = 'history';
+                draft.activeRev = targetEntry.rev;
+                draft.revision = targetEntry.rev;
+                activeGsheetDrafts.set(sheetId, draft);
+                writeGsheetDraftMeta(draft);
+
+                const historyMeta = getGsheetDraftHistoryMeta(draft);
+                const matchedClient = resolveMatchingGsheetClient(sheetId, payload.clientId || null);
+                if (matchedClient) {
+                    matchedClient.isDirty = !historyMeta.atDiskState;
+                    matchedClient.draftPendingSync = false;
+                    matchedClient.hasDraft = true;
+                }
+                const dataObj = JSON.parse(snapRaw);
+                dataObj.fromDraft = !historyMeta.atDiskState;
+                dataObj.hasDraft = true;
+                dataObj.draftRevision = draft.revision || 0;
+                dataObj.draftUpdatedBy = 'history';
+                dataObj.draftHistory = historyMeta;
+
+                return {
+                    ok: true,
+                    noop: false,
+                    draft,
+                    history: historyMeta,
+                    undoneBy: direction === 'undo' ? prevEntry.by : null,
+                    undoneLabel: direction === 'undo' ? (prevEntry.label || null) : null,
+                    restoredBy: targetEntry.by,
+                    fromDraft: !historyMeta.atDiskState,
+                    data: dataObj
+                };
+            });
+
+            if (!stepRes.ok) {
+                sendJson(res, 500, { success: false, error: stepRes.error || 'Errore cronologia Google Sheets' });
+                return;
+            }
+            if (!stepRes.noop) {
+                notifySSEClients({
+                    event: 'gsheet_draft_changed',
+                    id: sheetId,
+                    sheetId,
+                    revision: stepRes.draft.revision,
+                    updatedBy: 'history',
+                    fromHistory: true,
+                    originClientId: payload.clientId || null,
+                    history: stepRes.history,
+                    timestamp: Date.now()
+                });
+            }
+            sendJson(res, 200, {
+                success: true,
+                noop: Boolean(stepRes.noop),
+                data: stepRes.data || null,
+                fromDraft: Boolean(stepRes.fromDraft),
+                history: stepRes.history,
+                undoneBy: stepRes.undoneBy || null,
+                undoneLabel: stepRes.undoneLabel || null,
+                restoredBy: stepRes.restoredBy || null
+            });
+        } catch (err) {
+            sendJson(res, 400, { success: false, error: err.message });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/gsheet-draft/discard') && req.method === 'POST') {
+        try {
+            const rawBody = await readBody();
+            const payload = JSON.parse(rawBody || '{}');
+            const sheetId = String(payload.sheetId || payload.id || '').trim();
+            if (!sheetId) {
+                sendJson(res, 400, { ok: false, error: 'Parametro sheetId mancante' });
+                return;
+            }
+            const { key: gLockKey } = getGsheetDraftPaths(sheetId);
+            await withDocLock(gLockKey, async () => {
+                cleanupGsheetDraftForTarget(sheetId);
+                const matchedClient = resolveMatchingGsheetClient(sheetId, payload.clientId || null);
+                if (matchedClient) {
+                    matchedClient.isDirty = false;
+                    matchedClient.draftPendingSync = false;
+                    matchedClient.hasDraft = false;
+                }
+            });
+            notifySSEClients({
+                event: 'gsheet_draft_discarded',
+                id: sheetId,
+                sheetId,
+                originClientId: payload.clientId || null,
+                timestamp: Date.now()
+            });
+            sendJson(res, 200, { ok: true, sheetId });
+        } catch (err) {
+            sendJson(res, 400, { ok: false, error: err.message });
+        }
+        return;
+    }
+
+    // 2g. API UNIFICATA FOGLI DI CALCOLO: POST /api/sheet/ops & GET /api/sheet/inspect
+    if (pathname.endsWith('/api/sheet/ops') && req.method === 'POST') {
+        const tStart = Date.now();
+        try {
+            const rawBody = await readBody();
+            const payload = JSON.parse(rawBody || '{}');
+            const ops = Array.isArray(payload.ops) ? payload.ops : (payload.op ? [payload] : []);
+            if (ops.length === 0) {
+                sendJson(res, 400, { ok: false, error: 'Parametro "ops" vuoto o mancante' });
+                return;
+            }
+
+            let sheetId = String(payload.sheetId || payload.gsheetId || payload.id || '').trim();
+            let fileParam = payload.file ? String(payload.file).trim() : '';
+            let activeCl = null;
+
+            if (!sheetId && !fileParam) {
+                const candidates = [...activeClients.values()].filter(
+                    c => !c.embed && c.visible !== false && (c.view === 'gsheet' || c.view === 'excel')
+                );
+                candidates.sort((a, b) => (b.focused ? 1 : 0) - (a.focused ? 1 : 0) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+                if (candidates[0]) {
+                    activeCl = candidates[0];
+                    if (activeCl.view === 'gsheet' && activeCl.sheetId) sheetId = String(activeCl.sheetId).trim();
+                    else if (activeCl.fullPath) fileParam = activeCl.fullPath;
+                } else {
+                    const recent = getValidActiveDocumentSession({ refresh: false });
+                    if (recent && recent.view === 'gsheet' && recent.sheetId) sheetId = String(recent.sheetId).trim();
+                    else if (recent && recent.view === 'excel' && recent.fullPath) fileParam = recent.fullPath;
+                }
+            }
+
+            if (!sheetId && !fileParam) {
+                sendJson(res, 404, { ok: false, error: 'Nessun foglio Excel o Google Sheets attivo specificato' });
+                return;
+            }
+
+            // Ramo Google Sheets (Safe Draft JSON locale)
+            if (sheetId) {
+                if (!activeCl) activeCl = resolveMatchingGsheetClient(sheetId);
+                const defaultSheet = payload.sheet || (activeCl && activeCl.editorState && activeCl.editorState.spreadsheet && activeCl.editorState.spreadsheet.sheetName) || null;
+                const { key: gLockKey } = getGsheetDraftPaths(sheetId);
+
+                if (activeCl && activeCl.visible !== false && (activeCl.draftPendingSync || (activeCl.isDirty && !activeCl.hasDraft))) {
+                    const reqId = `gflush_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                    await new Promise((resolve) => {
+                        const timer = setTimeout(() => {
+                            pendingDraftFlushes.delete(reqId);
+                            resolve({ ok: false, timeout: true });
+                        }, 2500);
+                        pendingDraftFlushes.set(reqId, { resolve, timer, targetKey: gLockKey });
+                        notifySSEClients({
+                            event: 'flush_gsheet_draft_request',
+                            reqId,
+                            id: sheetId,
+                            sheetId,
+                            timestamp: Date.now()
+                        });
+                    });
+                }
+
+                const opOutcome = await withDocLock(gLockKey, async () => {
+                    let draft = getActiveGsheetDraft(sheetId);
+                    let currentData = draft ? readGsheetDraftData(sheetId) : null;
+                    if (!draft || !currentData) {
+                        const pullRes = await runGcloudEngine(['pull-gsheet', sheetId], null, 35000);
+                        const pulled = parseEngineJson(pullRes.stdout);
+                        if (pullRes.code !== 0 || !pulled || !pulled.ok) {
+                            return { ok: false, status: 500, error: (pulled && pulled.error) || pullRes.stderr || 'Impossibile scaricare il Google Sheet' };
+                        }
+                        draft = initGsheetDraftFromPull(sheetId, pulled);
+                        currentData = readGsheetDraftData(sheetId);
+                    }
+
+                    const appliedRes = applyOpsToWorkbookData(currentData, ops, defaultSheet);
+                    if (!appliedRes.ok) {
+                        return { ok: false, status: 422, error: appliedRes.error };
+                    }
+
+                    writeGsheetDraftData(sheetId, appliedRes.data);
+                    const nextRev = Math.max(Number(draft.maxRevision || 0), Number(draft.revision || 0)) + 1;
+                    saveGsheetDraftRevisionSnapshot(sheetId, nextRev, appliedRes.data);
+                    pushGsheetDraftHistoryEntry(draft, nextRev, 'agent', appliedRes.label);
+                    pruneGsheetDraftRevisionSnapshots(sheetId, getGsheetDraftProtectedRevs(draft));
+                    activeGsheetDrafts.set(sheetId, draft);
+                    writeGsheetDraftMeta(draft);
+
+                    const historyMeta = getGsheetDraftHistoryMeta(draft);
+                    const matchedClient = resolveMatchingGsheetClient(sheetId);
+                    if (matchedClient) {
+                        matchedClient.isDirty = true;
+                        matchedClient.hasDraft = true;
+                        matchedClient.draftPendingSync = false;
+                    }
+                    return { ok: true, draft, history: historyMeta, appliedRes };
+                });
+
+                if (!opOutcome.ok) {
+                    sendJson(res, opOutcome.status || 400, { ok: false, error: opOutcome.error });
+                    return;
+                }
+
+                notifySSEClients({
+                    event: 'gsheet_draft_changed',
+                    id: sheetId,
+                    sheetId,
+                    revision: opOutcome.draft.revision,
+                    updatedBy: 'agent',
+                    label: opOutcome.appliedRes.label,
+                    history: opOutcome.history,
+                    timestamp: Date.now()
+                });
+
+                sendJson(res, 200, {
+                    ok: true,
+                    mode: 'gsheet_draft',
+                    sheetId,
+                    title: opOutcome.draft.title || opOutcome.appliedRes.data.title || '',
+                    revision: opOutcome.draft.revision,
+                    history: opOutcome.history,
+                    applied: opOutcome.appliedRes.applied,
+                    changes: opOutcome.appliedRes.changes,
+                    touchedSheets: opOutcome.appliedRes.touchedSheets,
+                    label: opOutcome.appliedRes.label,
+                    elapsed_ms: Date.now() - tStart
+                });
+                return;
+            }
+
+            // Ramo Excel / CSV locale (Safe Draft .draft.xlsx / .draft.csv)
+            const targetPath = resolveWorkspaceFile(fileParam);
+            if (!targetPath || !isPathWithinAllowedRoots(targetPath) || !isSpreadsheetTargetPath(targetPath)) {
+                sendJson(res, 403, { ok: false, error: 'Percorso file non autorizzato o non valido' });
+                return;
+            }
+            if (!fs.existsSync(targetPath)) {
+                sendJson(res, 404, { ok: false, error: `File non trovato: ${fileParam}` });
+                return;
+            }
+            if (!activeCl) activeCl = resolveMatchingClientForFile(targetPath);
+            const defaultSheet = payload.sheet || (activeCl && activeCl.editorState && activeCl.editorState.spreadsheet && activeCl.editorState.spreadsheet.sheetName) || null;
+            const displayFile = toDisplayPath(targetPath);
+            const { key } = getXlsxDraftPathsForTarget(targetPath);
+
+            if (activeCl && activeCl.visible !== false && activeCl.draftPendingSync) {
+                const reqId = `xflush_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                await new Promise((resolve) => {
+                    const timer = setTimeout(() => {
+                        pendingDraftFlushes.delete(reqId);
+                        resolve({ ok: false, timeout: true });
+                    }, 2500);
+                    pendingDraftFlushes.set(reqId, { resolve, timer, targetKey: key });
+                    notifySSEClients({
+                        event: 'flush_xlsx_draft_request',
+                        reqId,
+                        file: displayFile,
+                        fullPath: targetPath.replace(/\\/g, '/'),
+                        timestamp: Date.now()
+                    });
+                });
+            }
+
+            const xOutcome = await withDocLock(key, async () => {
+                const draft = ensureXlsxDraftForTarget(targetPath, { createIfMissing: true });
+                if (!draft) return { ok: false, status: 500, error: 'Impossibile inizializzare bozza Excel' };
+
+                const tmpOpsPath = path.join(os.tmpdir(), `_temp_sheet_ops_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.json`);
+                fs.writeFileSync(tmpOpsPath, JSON.stringify({ sheet: defaultSheet, ops }), 'utf-8');
+                const pyRes = await runPythonAsync(XLSX_ENGINE_SCRIPT, ['apply-ops', draft.draftPath, '--ops-file', tmpOpsPath], null, 20000);
+                try { if (fs.existsSync(tmpOpsPath)) fs.unlinkSync(tmpOpsPath); } catch (_) {}
+
+                const parsed = parseEngineJson(pyRes.stdout);
+                if (pyRes.code !== 0 || !parsed || !parsed.ok) {
+                    return { ok: false, status: 422, error: (parsed && parsed.error) || pyRes.stderr || pyRes.stdout || 'Errore apply-ops Excel' };
+                }
+
+                markSelfSavedFingerprint(draft.draftPath);
+                const nextRev = Math.max(Number(draft.maxRevision || 0), Number(draft.revision || 0)) + 1;
+                saveXlsxDraftRevisionSnapshot(targetPath, nextRev, draft.draftPath);
+                pushXlsxDraftHistoryEntry(draft, nextRev, 'agent', parsed.label || null);
+                pruneXlsxDraftRevisionSnapshots(targetPath, getXlsxDraftProtectedRevs(draft));
+                try {
+                    const st = fs.statSync(draft.draftPath);
+                    draft.draftMtimeMs = st.mtimeMs;
+                    draft.draftSize = st.size;
+                } catch (_) {}
+                activeXlsxDrafts.set(key, draft);
+                writeXlsxDraftMeta(draft);
+
+                const historyMeta = getXlsxDraftHistoryMeta(draft);
+                const matchedClient = resolveMatchingClientForFile(targetPath);
+                if (matchedClient) {
+                    matchedClient.isDirty = !historyMeta.atDiskState;
+                    matchedClient.hasDraft = true;
+                    matchedClient.draftPendingSync = false;
+                }
+                return { ok: true, draft, history: historyMeta, parsed };
+            });
+
+            if (!xOutcome.ok) {
+                sendJson(res, xOutcome.status || 500, { ok: false, error: xOutcome.error });
+                return;
+            }
+
+            notifySSEClients({
+                event: 'xlsx_draft_changed',
+                file: displayFile,
+                fullPath: targetPath.replace(/\\/g, '/'),
+                draftPath: xOutcome.draft.draftPath.replace(/\\/g, '/'),
+                revision: xOutcome.draft.revision,
+                updatedBy: 'agent',
+                label: xOutcome.parsed.label || null,
+                history: xOutcome.history,
+                timestamp: Date.now()
+            });
+
+            sendJson(res, 200, {
+                ok: true,
+                mode: 'xlsx_draft',
+                file: displayFile,
+                workingPath: xOutcome.draft.draftPath.replace(/\\/g, '/'),
+                revision: xOutcome.draft.revision,
+                history: xOutcome.history,
+                applied: xOutcome.parsed.applied,
+                changes: xOutcome.parsed.changes,
+                touchedSheets: xOutcome.parsed.touchedSheets,
+                label: xOutcome.parsed.label || null,
+                elapsed_ms: Date.now() - tStart
+            });
+        } catch (err) {
+            sendJson(res, 400, { ok: false, error: err.message });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/sheet/inspect') && req.method === 'GET') {
+        try {
+            let sheetId = (parsedUrl.searchParams.get('sheetId') || parsedUrl.searchParams.get('id') || '').trim();
+            let fileParam = (parsedUrl.searchParams.get('file') || '').trim();
+            const sheetFilter = (parsedUrl.searchParams.get('sheet') || '').trim() || null;
+            const rangeFilter = (parsedUrl.searchParams.get('range') || '').trim() || null;
+            const summary = parsedUrl.searchParams.get('summary') === '1';
+
+            if (!sheetId && !fileParam) {
+                const candidates = [...activeClients.values()].filter(
+                    c => !c.embed && c.visible !== false && (c.view === 'gsheet' || c.view === 'excel')
+                );
+                candidates.sort((a, b) => (b.focused ? 1 : 0) - (a.focused ? 1 : 0) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+                if (candidates[0]) {
+                    if (candidates[0].view === 'gsheet' && candidates[0].sheetId) sheetId = String(candidates[0].sheetId).trim();
+                    else if (candidates[0].fullPath) fileParam = candidates[0].fullPath;
+                }
+            }
+
+            if (sheetId) {
+                let draft = getActiveGsheetDraft(sheetId);
+                let data = draft ? readGsheetDraftData(sheetId) : null;
+                if (!data) {
+                    const pullRes = await runGcloudEngine(['pull-gsheet', sheetId], null, 35000);
+                    const pulled = parseEngineJson(pullRes.stdout);
+                    if (pullRes.code !== 0 || !pulled || !pulled.ok) {
+                        sendJson(res, 500, { ok: false, error: (pulled && pulled.error) || pullRes.stderr || 'Errore lettura Google Sheet' });
+                        return;
+                    }
+                    draft = initGsheetDraftFromPull(sheetId, pulled);
+                    data = readGsheetDraftData(sheetId);
+                }
+                const info = inspectWorkbookData(data, { sheet: sheetFilter, range: rangeFilter, summary });
+                sendJson(res, 200, { ...info, mode: 'gsheet', sheetId, history: getGsheetDraftHistoryMeta(draft) });
+                return;
+            }
+
+            if (fileParam) {
+                const targetPath = resolveWorkspaceFile(fileParam);
+                if (!targetPath || !fs.existsSync(targetPath) || !isSpreadsheetTargetPath(targetPath)) {
+                    sendJson(res, 404, { ok: false, error: `File non trovato: ${fileParam}` });
+                    return;
+                }
+                const activeDraft = getActiveXlsxDraftForTarget(targetPath);
+                const readPath = (activeDraft && fs.existsSync(activeDraft.draftPath)) ? activeDraft.draftPath : targetPath;
+                const pyRes = await runPythonAsync(XLSX_ENGINE_SCRIPT, ['inspect', readPath, '--display-path', toDisplayPath(targetPath)]);
+                const data = parseEngineJson(pyRes.stdout);
+                if (pyRes.code !== 0 || !data || !data.sheets) {
+                    sendJson(res, 500, { ok: false, error: pyRes.stderr || 'Errore lettura Excel' });
+                    return;
+                }
+                const info = inspectWorkbookData(data, { sheet: sheetFilter, range: rangeFilter, summary });
+                sendJson(res, 200, { ...info, mode: 'excel', file: toDisplayPath(targetPath), history: getXlsxDraftHistoryMeta(activeDraft) });
+                return;
+            }
+
+            sendJson(res, 404, { ok: false, error: 'Nessun foglio attivo trovato' });
+        } catch (err) {
+            sendJson(res, 500, { ok: false, error: err.message });
         }
         return;
     }
@@ -5895,7 +6923,7 @@ const server = http.createServer(async (req, res) => {
         if (isDocRoute) args.push('--type', 'gdoc');
         else if (isSheetRoute) args.push('--type', 'gsheet');
 
-        const result = await runGcloudEngine(args, null, 10000);
+        const result = await runGcloudEngine(args, null, 15000);
         const data = parseEngineJson(result.stdout);
         if (result.code === 0 && data && data.ok) {
             sendJson(res, 200, data);

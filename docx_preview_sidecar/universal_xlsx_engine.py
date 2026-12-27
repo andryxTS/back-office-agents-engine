@@ -28,6 +28,7 @@ import openpyxl
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side, numbers
 from openpyxl.styles.colors import COLOR_INDEX
+from copy import copy as copy_style
 from openpyxl.utils import get_column_letter, column_index_from_string
 import xml.etree.ElementTree as ET
 import shutil
@@ -1226,6 +1227,505 @@ def save_xlsx_file(target_file: str, payload: Dict[str, Any], no_backup: bool = 
     }
 
 
+def _parse_range_bounds(range_str: str):
+    """Converte 'A1:J1' o 'B11' in (start_row, start_col, end_row, end_col) 1-based."""
+    if not range_str or not isinstance(range_str, str):
+        return None
+    clean = range_str.strip()
+    if '!' in clean:
+        clean = clean.rsplit('!', 1)[1].strip()
+    parts = [p.strip() for p in clean.split(':') if p.strip()]
+    def _pc(s):
+        m = re.match(r'^\$?([A-Za-z]{1,3})\$?(\d+)$', s)
+        if not m:
+            return None
+        return int(m.group(2)), column_index_from_string(m.group(1).upper())
+    if len(parts) == 1:
+        p = _pc(parts[0])
+        return (p[0], p[1], p[0], p[1]) if p else None
+    if len(parts) == 2:
+        p1, p2 = _pc(parts[0]), _pc(parts[1])
+        if not p1 or not p2:
+            return None
+        return min(p1[0], p2[0]), min(p1[1], p2[1]), max(p1[0], p2[0]), max(p1[1], p2[1])
+    return None
+
+
+def shift_formula_refs(formula: str, delta_col: int = 0, delta_row: int = 0) -> str:
+    """Trasla i riferimenti relativi in una formula rispettando stringhe "..." e ancoraggi $."""
+    if not isinstance(formula, str) or not formula.startswith('='):
+        return formula
+    if delta_col == 0 and delta_row == 0:
+        return formula
+
+    segments = re.split(r'("(?:""|[^"])*")', formula)
+    ref_re = re.compile(r"((?:'(?:''|[^'])+'|[A-Za-z0-9_]+)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)\b")
+
+    def _replace_ref(m):
+        full = m.string
+        end_pos = m.end()
+        if end_pos < len(full) and full[end_pos] == '(':
+            return m.group(0)
+        sheet_prefix = m.group(1) or ''
+        start_pos = m.start()
+        if start_pos > 0 and not sheet_prefix and re.match(r'[A-Za-z0-9_.]', full[start_pos - 1]):
+            return m.group(0)
+        abs_col, col_letters, abs_row, row_digits = m.group(2), m.group(3), m.group(4), m.group(5)
+        new_col = column_index_from_string(col_letters.upper())
+        new_row = int(row_digits)
+        if not abs_col and delta_col:
+            new_col = max(1, new_col + delta_col)
+        if not abs_row and delta_row:
+            new_row = max(1, new_row + delta_row)
+        return f"{sheet_prefix}{abs_col}{get_column_letter(new_col)}{abs_row}{new_row}"
+
+    out = []
+    for idx, seg in enumerate(segments):
+        if idx % 2 == 1:
+            out.append(seg)
+        else:
+            out.append(ref_re.sub(_replace_ref, seg))
+    return ''.join(out)
+
+
+def _apply_raw_value_openpyxl(cell, raw_val):
+    if raw_val is None or raw_val == '':
+        cell.value = None
+    elif isinstance(raw_val, (int, float, bool)):
+        cell.value = raw_val
+    elif isinstance(raw_val, str):
+        s = raw_val.strip()
+        if s.startswith('='):
+            cell.value = s
+        else:
+            dt = _parse_date_value(s)
+            if dt is not None:
+                cell.value = dt
+            elif re.match(r'^-?\d+(\.\d+)?$', s):
+                cell.value = float(s) if '.' in s else int(s)
+            else:
+                cell.value = raw_val
+    else:
+        cell.value = raw_val
+
+
+def _apply_style_patch_openpyxl(cell, patch: Dict[str, Any]) -> bool:
+    changed = False
+    # Font
+    font_keys = ('bold', 'italic', 'underline', 'strike', 'color', 'font_name', 'font_size')
+    if any(k in patch and patch[k] is not None for k in font_keys) or ('color' in patch and patch['color'] is None):
+        orig = copy_style(cell.font) if cell.font else Font()
+        new_bold = bool(patch['bold']) if 'bold' in patch and patch['bold'] is not None else orig.bold
+        new_italic = bool(patch['italic']) if 'italic' in patch and patch['italic'] is not None else orig.italic
+        new_strike = bool(patch['strike']) if 'strike' in patch and patch['strike'] is not None else orig.strike
+        new_underline = orig.underline
+        if 'underline' in patch and patch['underline'] is not None:
+            new_underline = 'single' if patch['underline'] else None
+        new_name = str(patch['font_name']) if patch.get('font_name') else orig.name
+        new_size = float(patch['font_size']) if patch.get('font_size') else orig.size
+        new_color = orig.color
+        if 'color' in patch:
+            if patch['color'] is None or str(patch['color']).strip() == '':
+                new_color = None
+            else:
+                clean = str(patch['color']).strip().lstrip('#').upper()
+                if len(clean) == 3:
+                    clean = ''.join(c * 2 for c in clean)
+                if len(clean) == 6:
+                    new_color = clean
+        cell.font = Font(
+            name=new_name,
+            size=new_size,
+            bold=new_bold,
+            italic=new_italic,
+            underline=new_underline,
+            strike=new_strike,
+            color=new_color,
+        )
+        changed = True
+
+    # Fill
+    if 'bg' in patch:
+        if patch['bg'] is None or str(patch['bg']).strip() == '':
+            cell.fill = PatternFill(fill_type=None)
+            changed = True
+        else:
+            clean_bg = str(patch['bg']).strip().lstrip('#').upper()
+            if len(clean_bg) == 3:
+                clean_bg = ''.join(c * 2 for c in clean_bg)
+            if len(clean_bg) == 6:
+                cell.fill = PatternFill(start_color=clean_bg, end_color=clean_bg, fill_type='solid')
+                changed = True
+
+    # Alignment
+    if any(k in patch and patch[k] is not None for k in ('align', 'vertical', 'wrap_text')):
+        orig_a = copy_style(cell.alignment) if cell.alignment else Alignment()
+        h = str(patch['align']).lower() if patch.get('align') else orig_a.horizontal
+        if h not in ('left', 'center', 'right', 'justify', None):
+            h = orig_a.horizontal
+        v = str(patch['vertical']).lower() if patch.get('vertical') else orig_a.vertical
+        w = bool(patch['wrap_text']) if 'wrap_text' in patch and patch['wrap_text'] is not None else orig_a.wrap_text
+        cell.alignment = Alignment(horizontal=h, vertical=v, wrap_text=w)
+        changed = True
+
+    # Number format
+    if 'num_format' in patch:
+        if patch['num_format'] is None or str(patch['num_format']).strip() == '':
+            cell.number_format = 'General'
+        else:
+            cell.number_format = str(patch['num_format'])
+        changed = True
+
+    return changed
+
+
+def _resolve_ws(wb, spec, default_sheet=None):
+    if isinstance(spec, int) and 0 <= spec < len(wb.sheetnames):
+        return wb[wb.sheetnames[spec]]
+    candidate = str(spec).strip() if isinstance(spec, str) and spec.strip() else (str(default_sheet).strip() if default_sheet else '')
+    if candidate:
+        for name in wb.sheetnames:
+            if name.lower() == candidate.lower():
+                return wb[name]
+        raise ValueError(f"Foglio non trovato: '{candidate}' (disponibili: {', '.join(wb.sheetnames)})")
+    if not wb.sheetnames:
+        raise ValueError("Nessun foglio presente nel workbook")
+    return wb[wb.sheetnames[0]]
+
+
+def apply_ops_xlsx(target_file: str, ops_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Applica operazioni dichiarative chirurgiche su un file .xlsx/.xlsm/.csv preservando gli altri fogli."""
+    if not os.path.exists(target_file):
+        raise FileNotFoundError(f"File non trovato: {target_file}")
+
+    ops = ops_payload.get('ops') if isinstance(ops_payload, dict) else ops_payload
+    if isinstance(ops_payload, dict) and not ops and ops_payload.get('op'):
+        ops = [ops_payload]
+    if not isinstance(ops, list) or len(ops) == 0:
+        raise ValueError("Elenco operazioni 'ops' vuoto")
+
+    default_sheet = ops_payload.get('sheet') if isinstance(ops_payload, dict) else None
+    ext = os.path.splitext(target_file)[1].lower()
+
+    if ext == '.csv':
+        data = read_csv_file(target_file)
+        sh = data['sheets'][0]
+        cells = sh.setdefault('cells', {})
+        changes = 0
+        applied = []
+        labels = []
+        for op in ops:
+            if not isinstance(op, dict):
+                continue
+            op_type = str(op.get('op') or op.get('type') or '').strip().lower()
+            if op_type == 'set_cells':
+                cnt = 0
+                for raw_c, val in (op.get('cells') or {}).items():
+                    c = raw_c.strip().upper()
+                    cur = cells.get(c) or {'v': '', 't': 's', 'bold': False, 'italic': False, 'align': 'left'}
+                    if isinstance(val, dict):
+                        if 'f' in val and val['f']:
+                            cur['f'] = str(val['f']).strip()
+                            cur['v'] = cur['f']
+                        elif 'v' in val:
+                            cur['v'] = val['v']
+                            cur.pop('f', None)
+                        for k in ('bold', 'italic', 'underline', 'color', 'bg', 'align', 'num_format'):
+                            if k in val:
+                                cur[k] = val[k]
+                    else:
+                        if isinstance(val, str) and val.strip().startswith('='):
+                            cur['f'] = val.strip()
+                            cur['v'] = val.strip()
+                        else:
+                            cur['v'] = val
+                            cur.pop('f', None)
+                    cells[c] = cur
+                    cnt += 1
+                changes += cnt
+                applied.append({'op': op_type, 'sheet': sh['name'], 'count': cnt})
+                labels.append(op_type)
+            elif op_type == 'find_replace':
+                needle = str(op.get('find') or '')
+                repl = str(op.get('replace') or '')
+                if needle:
+                    flags = 0 if op.get('caseSensitive') else re.IGNORECASE
+                    pat = re.compile(re.escape(needle), flags)
+                    cnt = 0
+                    for c_obj in cells.values():
+                        if isinstance(c_obj.get('v'), str) and pat.search(c_obj['v']):
+                            c_obj['v'] = pat.sub(repl, c_obj['v'])
+                            cnt += 1
+                    changes += cnt
+                    applied.append({'op': op_type, 'count': cnt})
+                    labels.append(op_type)
+        save_csv_file(target_file, data, no_backup=True)
+        return {
+            'success': True,
+            'ok': True,
+            'applied': applied,
+            'changes': changes,
+            'touchedSheets': [sh['name']],
+            'label': ', '.join(dict.fromkeys(labels)) or 'modifica',
+            'sheets': [sh['name']],
+        }
+
+    wb = load_workbook(target_file, data_only=False)
+    touched: List[str] = []
+    applied: List[Dict[str, Any]] = []
+    labels: List[str] = []
+    total_changes = 0
+
+    def _mark_touched(name: str):
+        if name not in touched:
+            touched.append(name)
+
+    for raw_op in ops:
+        if not isinstance(raw_op, dict):
+            continue
+        op_type = str(raw_op.get('op') or raw_op.get('type') or '').strip().lower()
+        if not op_type:
+            raise ValueError("Operazione priva di campo 'op'")
+
+        if op_type == 'add_sheet':
+            new_name = str(raw_op.get('name') or raw_op.get('title') or f'Foglio{len(wb.sheetnames)+1}').strip()
+            if new_name not in wb.sheetnames:
+                wb.create_sheet(title=new_name)
+                _mark_touched(new_name)
+                total_changes += 1
+                applied.append({'op': 'add_sheet', 'sheet': new_name})
+                labels.append('add_sheet')
+            continue
+
+        ws = _resolve_ws(wb, raw_op.get('sheet'), default_sheet)
+        sh_name = ws.title
+
+        if op_type == 'rename_sheet':
+            new_name = str(raw_op.get('newName') or raw_op.get('name') or '').strip()
+            if not new_name:
+                raise ValueError("rename_sheet richiede 'newName'")
+            ws.title = new_name
+            _mark_touched(new_name)
+            total_changes += 1
+            applied.append({'op': 'rename_sheet', 'from': sh_name, 'to': new_name})
+            labels.append('rename_sheet')
+            continue
+
+        if op_type == 'set_cells':
+            cells_map = raw_op.get('cells')
+            if not isinstance(cells_map, dict):
+                raise ValueError("set_cells richiede oggetto 'cells'")
+            cnt = 0
+            for raw_coord, val in cells_map.items():
+                coord = str(raw_coord).strip().upper().replace('$', '')
+                cell = ws[coord]
+                if isinstance(val, dict):
+                    if 'f' in val and val['f']:
+                        cell.value = str(val['f']).strip()
+                    elif 'v' in val:
+                        _apply_raw_value_openpyxl(cell, val['v'])
+                    _apply_style_patch_openpyxl(cell, val)
+                else:
+                    _apply_raw_value_openpyxl(cell, val)
+                cnt += 1
+            _mark_touched(sh_name)
+            total_changes += cnt
+            applied.append({'op': 'set_cells', 'sheet': sh_name, 'count': cnt})
+            labels.append('set_cells')
+            continue
+
+        if op_type == 'write_range':
+            start_b = _parse_range_bounds(str(raw_op.get('start') or 'A1'))
+            values = raw_op.get('values')
+            if not start_b or not isinstance(values, list):
+                raise ValueError("write_range richiede 'start' e 'values'")
+            sr, sc = start_b[0], start_b[1]
+            cnt = 0
+            for r_off, row_arr in enumerate(values):
+                if not isinstance(row_arr, list):
+                    continue
+                for c_off, val in enumerate(row_arr):
+                    _apply_raw_value_openpyxl(ws.cell(row=sr + r_off, column=sc + c_off), val)
+                    cnt += 1
+            _mark_touched(sh_name)
+            total_changes += cnt
+            applied.append({'op': 'write_range', 'sheet': sh_name, 'start': raw_op.get('start') or 'A1', 'count': cnt})
+            labels.append('write_range')
+            continue
+
+        if op_type in ('copy_paste', 'propagate_formula'):
+            src_b = _parse_range_bounds(str(raw_op.get('from') or raw_op.get('source') or ''))
+            dst_b = _parse_range_bounds(str(raw_op.get('to') or raw_op.get('destination') or ''))
+            if not src_b or not dst_b:
+                raise ValueError(f"{op_type} richiede 'from' e 'to' validi")
+            mode = str(raw_op.get('mode') or 'all').lower()
+            s_r1, s_c1, s_r2, s_c2 = src_b
+            d_r1, d_c1, d_r2, d_c2 = dst_b
+            src_h = s_r2 - s_r1 + 1
+            src_w = s_c2 - s_c1 + 1
+            cnt = 0
+            for r in range(d_r1, d_r2 + 1):
+                for c in range(d_c1, d_c2 + 1):
+                    sr = s_r1 + ((r - d_r1) % src_h)
+                    sc = s_c1 + ((c - d_c1) % src_w)
+                    src_cell = ws.cell(row=sr, column=sc)
+                    dst_cell = ws.cell(row=r, column=c)
+                    d_col = c - sc
+                    d_row = r - sr
+                    if mode in ('all', 'formula'):
+                        if isinstance(src_cell.value, str) and src_cell.value.startswith('='):
+                            dst_cell.value = shift_formula_refs(src_cell.value, d_col, d_row)
+                        elif mode == 'all' or not isinstance(src_cell.value, str) or not src_cell.value.startswith('='):
+                            dst_cell.value = src_cell.value
+                    elif mode == 'value':
+                        dst_cell.value = src_cell.value
+                    if mode in ('all', 'format'):
+                        if src_cell.has_style:
+                            dst_cell.font = copy_style(src_cell.font)
+                            dst_cell.fill = copy_style(src_cell.fill)
+                            dst_cell.border = copy_style(src_cell.border)
+                            dst_cell.alignment = copy_style(src_cell.alignment)
+                            dst_cell.number_format = src_cell.number_format
+                    cnt += 1
+            _mark_touched(sh_name)
+            total_changes += cnt
+            applied.append({'op': op_type, 'sheet': sh_name, 'from': raw_op.get('from') or raw_op.get('source'), 'to': raw_op.get('to') or raw_op.get('destination'), 'count': cnt})
+            labels.append(op_type)
+            continue
+
+        if op_type == 'format_range':
+            rng_b = _parse_range_bounds(str(raw_op.get('range') or ''))
+            if not rng_b:
+                raise ValueError("format_range richiede 'range' valido")
+            patch = dict(raw_op.get('format') or {})
+            patch.update(raw_op)
+            cnt = 0
+            for r in range(rng_b[0], rng_b[2] + 1):
+                for c in range(rng_b[1], rng_b[3] + 1):
+                    if _apply_style_patch_openpyxl(ws.cell(row=r, column=c), patch):
+                        cnt += 1
+            _mark_touched(sh_name)
+            total_changes += cnt
+            applied.append({'op': 'format_range', 'sheet': sh_name, 'range': raw_op.get('range'), 'count': cnt})
+            labels.append('format_range')
+            continue
+
+        if op_type == 'clear_range':
+            rng_b = _parse_range_bounds(str(raw_op.get('range') or ''))
+            if not rng_b:
+                raise ValueError("clear_range richiede 'range' valido")
+            mode = str(raw_op.get('mode') or 'values').lower()
+            cnt = 0
+            for r in range(rng_b[0], rng_b[2] + 1):
+                for c in range(rng_b[1], rng_b[3] + 1):
+                    cell = ws.cell(row=r, column=c)
+                    if mode in ('values', 'all'):
+                        cell.value = None
+                    if mode in ('formats', 'all'):
+                        cell.font = Font()
+                        cell.fill = PatternFill(fill_type=None)
+                        cell.border = Border()
+                        cell.alignment = Alignment()
+                        cell.number_format = 'General'
+                    cnt += 1
+            _mark_touched(sh_name)
+            total_changes += cnt
+            applied.append({'op': 'clear_range', 'sheet': sh_name, 'range': raw_op.get('range'), 'mode': mode, 'count': cnt})
+            labels.append('clear_range')
+            continue
+
+        if op_type == 'insert_rows':
+            at_row = max(1, int(raw_op.get('at') or raw_op.get('row') or 1))
+            count = max(1, int(raw_op.get('count') or 1))
+            ws.insert_rows(at_row, amount=count)
+            _mark_touched(sh_name)
+            total_changes += count
+            applied.append({'op': 'insert_rows', 'sheet': sh_name, 'at': at_row, 'count': count})
+            labels.append('insert_rows')
+            continue
+
+        if op_type == 'delete_rows':
+            at_row = max(1, int(raw_op.get('at') or raw_op.get('row') or 1))
+            count = max(1, int(raw_op.get('count') or 1))
+            ws.delete_rows(at_row, amount=count)
+            _mark_touched(sh_name)
+            total_changes += count
+            applied.append({'op': 'delete_rows', 'sheet': sh_name, 'at': at_row, 'count': count})
+            labels.append('delete_rows')
+            continue
+
+        if op_type == 'insert_cols':
+            raw_at = raw_op.get('at') if raw_op.get('at') is not None else raw_op.get('col', 1)
+            at_col = int(raw_at) if str(raw_at).isdigit() else column_index_from_string(str(raw_at).upper())
+            count = max(1, int(raw_op.get('count') or 1))
+            ws.insert_cols(at_col, amount=count)
+            _mark_touched(sh_name)
+            total_changes += count
+            applied.append({'op': 'insert_cols', 'sheet': sh_name, 'at': at_col, 'count': count})
+            labels.append('insert_cols')
+            continue
+
+        if op_type == 'delete_cols':
+            raw_at = raw_op.get('at') if raw_op.get('at') is not None else raw_op.get('col', 1)
+            at_col = int(raw_at) if str(raw_at).isdigit() else column_index_from_string(str(raw_at).upper())
+            count = max(1, int(raw_op.get('count') or 1))
+            ws.delete_cols(at_col, amount=count)
+            _mark_touched(sh_name)
+            total_changes += count
+            applied.append({'op': 'delete_cols', 'sheet': sh_name, 'at': at_col, 'count': count})
+            labels.append('delete_cols')
+            continue
+
+        if op_type == 'find_replace':
+            needle = str(raw_op.get('find') or '')
+            if not needle:
+                raise ValueError("find_replace richiede 'find'")
+            repl = str(raw_op.get('replace') or '')
+            flags = 0 if raw_op.get('caseSensitive') else re.IGNORECASE
+            pat = re.compile(re.escape(needle), flags)
+            target_ws_list = [wb[n] for n in wb.sheetnames] if raw_op.get('allSheets') else [ws]
+            cnt = 0
+            for t_ws in target_ws_list:
+                sh_hit = False
+                for row_cells in t_ws.iter_rows():
+                    for c_obj in row_cells:
+                        if isinstance(c_obj.value, str) and not c_obj.value.startswith('='):
+                            if pat.search(c_obj.value):
+                                c_obj.value = pat.sub(repl, c_obj.value)
+                                cnt += 1
+                                sh_hit = True
+                if sh_hit:
+                    _mark_touched(t_ws.title)
+            total_changes += cnt
+            applied.append({'op': 'find_replace', 'count': cnt})
+            labels.append('find_replace')
+            continue
+
+        raise ValueError(f"Operazione non supportata: '{op_type}'")
+
+    tmp_path = f"{target_file}.tmp.{os.getpid()}"
+    wb.save(tmp_path)
+    try:
+        os.replace(tmp_path, target_file)
+    except PermissionError:
+        wb.save(target_file)
+        try:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        except Exception:
+            pass
+
+    return {
+        'success': True,
+        'ok': True,
+        'applied': applied,
+        'changes': total_changes,
+        'touchedSheets': touched,
+        'label': ', '.join(dict.fromkeys(labels)) or 'modifica',
+        'sheets': list(wb.sheetnames),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Universal XLSX & CSV Engine (Read, Inspect, Save)")
     subparsers = parser.add_subparsers(dest="command", help="Comando da eseguire")
@@ -1248,6 +1748,12 @@ def main():
     save_parser.add_argument("payload", nargs="?", default="-", help="File JSON del payload o '-' per leggere da stdin")
     save_parser.add_argument("--payload", dest="payload_opt", default=None, help="Percorso file JSON del payload (opzionale)")
     save_parser.add_argument("--no-backup", dest="no_backup", action="store_true", help="Non creare copia .bak (usato per bozze shadow)")
+
+    # Comando 'apply-ops'
+    ops_parser = subparsers.add_parser("apply-ops", help="Applica operazioni dichiarative chirurgiche su .xlsx/.csv")
+    ops_parser.add_argument("file", help="Percorso del file .xlsx o .csv")
+    ops_parser.add_argument("--ops-file", dest="ops_file", default=None, help="File JSON con le operazioni")
+    ops_parser.add_argument("--ops-stdin", dest="ops_stdin", action="store_true", help="Leggi operazioni JSON da stdin")
 
     args = parser.parse_args()
 
@@ -1301,6 +1807,20 @@ def main():
             sys.exit(0)
         except Exception as e:
             print(json.dumps({"success": False, "error": str(e)}, ensure_ascii=False))
+            sys.exit(1)
+
+    elif args.command == "apply-ops":
+        try:
+            if getattr(args, "ops_file", None) and os.path.exists(args.ops_file):
+                with open(args.ops_file, "r", encoding="utf-8") as f:
+                    ops_payload = json.load(f)
+            else:
+                ops_payload = json.loads(sys.stdin.read())
+            res = apply_ops_xlsx(args.file, ops_payload)
+            print(json.dumps(res, ensure_ascii=False))
+            sys.exit(0)
+        except Exception as e:
+            print(json.dumps({"success": False, "ok": False, "error": str(e)}, ensure_ascii=False))
             sys.exit(1)
 
 

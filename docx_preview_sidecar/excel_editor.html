@@ -1434,6 +1434,10 @@
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
         <span class="btn-label">Ricarica</span>
       </button>
+      <button type="button" id="btnDiscardDraft" class="btn-top" style="display:none;" title="Scarta modifiche in bozza e ripristina l'originale">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+        <span class="btn-label">Scarta bozza</span>
+      </button>
       <button id="btnSave" class="btn-top btn-save is-clean" title="Nessuna modifica da salvare (Ctrl+S)">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
         <span id="btnSaveLabel">Salva</span>
@@ -1699,6 +1703,7 @@
       gsheetId: "",
       gsheetTitle: "",
       currentRevisionId: "",
+      currentContentHash: "",
       gsheetModifiedTime: "",
       sheets: [],
       diskBaseline: null,
@@ -2428,13 +2433,30 @@
       };
     }
 
+    let draftHistoryInFlight = false;
+
     function updateUndoRedoButtons() {
       const btnUndo = document.getElementById('btnUndo');
       const btnRedo = document.getElementById('btnRedo');
-      const canDraftUndo = !state.isCloudGsheet && Boolean(state.draftHistory && state.draftHistory.canUndo);
-      const canDraftRedo = !state.isCloudGsheet && Boolean(state.draftHistory && state.draftHistory.canRedo);
-      if (btnUndo) btnUndo.disabled = !(state.undoStack.length > 0 || canDraftUndo);
-      if (btnRedo) btnRedo.disabled = !(state.redoStack.length > 0 || canDraftRedo);
+      const h = state.draftHistory || null;
+      const canDraftUndo = Boolean(h && h.canUndo);
+      const canDraftRedo = Boolean(h && h.canRedo);
+      const canUndo = !draftHistoryInFlight && (state.undoStack.length > 0 || canDraftUndo);
+      const canRedo = !draftHistoryInFlight && (state.redoStack.length > 0 || canDraftRedo);
+      if (btnUndo) {
+        btnUndo.disabled = !canUndo;
+        const undoBy = h && h.activeBy;
+        btnUndo.title = (state.undoStack.length === 0 && canDraftUndo && undoBy === 'agent')
+          ? `Annulla modifica agente${h.activeLabel ? ' (' + h.activeLabel + ')' : ''} (Ctrl+Z)`
+          : 'Annulla (Ctrl+Z)';
+      }
+      if (btnRedo) {
+        btnRedo.disabled = !canRedo;
+        const nextBy = h && h.nextBy;
+        btnRedo.title = (state.redoStack.length === 0 && canDraftRedo && nextBy === 'agent')
+          ? `Ripristina modifica agente${h.nextLabel ? ' (' + h.nextLabel + ')' : ''} (Ctrl+Y)`
+          : 'Ripristina (Ctrl+Y)';
+      }
     }
 
     function pushBatchHistoryEntry(sheetIdx, changes, focusCol, focusRow) {
@@ -2501,6 +2523,16 @@
     let xlsxDraftSyncInFlight = false;
     let xlsxDraftSyncPendingReqIds = [];
     let xlsxDraftSyncNeedsRerun = false;
+    let gsheetSyncEpoch = 0;
+
+    function cancelPendingGsheetDraftSync() {
+      gsheetSyncEpoch += 1;
+      if (xlsxDraftSyncTimer) {
+        clearTimeout(xlsxDraftSyncTimer);
+        xlsxDraftSyncTimer = null;
+      }
+      xlsxDraftSyncNeedsRerun = false;
+    }
 
     function _getExcelClientId() {
       return (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || window.__AGY_CLIENT_ID || '';
@@ -2520,12 +2552,103 @@
     }
 
     function scheduleXlsxDraftSync(delayMs = 700) {
-      if (state.isCloudGsheet) return;
       if (xlsxDraftSyncTimer) clearTimeout(xlsxDraftSyncTimer);
       xlsxDraftSyncTimer = setTimeout(() => {
         xlsxDraftSyncTimer = null;
-        syncXlsxDraftToServer();
+        if (state.isCloudGsheet) {
+          syncGsheetDraftToServer();
+        } else {
+          syncXlsxDraftToServer();
+        }
       }, delayMs);
+    }
+
+    async function syncGsheetDraftToServer(opts = {}) {
+      if (!state.isCloudGsheet || !state.gsheetId) return false;
+      if (opts && opts.reqId) {
+        xlsxDraftSyncPendingReqIds.push(opts.reqId);
+      }
+      if (opts && opts.immediate) {
+        if (xlsxDraftSyncTimer) {
+          clearTimeout(xlsxDraftSyncTimer);
+          xlsxDraftSyncTimer = null;
+        }
+        _commitActiveEditorsForSync();
+      }
+      if (!Array.isArray(state.sheets) || state.sheets.length === 0) {
+        xlsxDraftSyncPendingReqIds = [];
+        return false;
+      }
+      if (xlsxDraftSyncInFlight) {
+        xlsxDraftSyncNeedsRerun = true;
+        return false;
+      }
+      const reqId = xlsxDraftSyncPendingReqIds.shift() || null;
+      const myClientId = _getExcelClientId();
+
+      if (!state.isDirty && !state.draftPendingSync && !reqId) {
+        return false;
+      }
+
+      if (!state.isDirty && !state.draftPendingSync && reqId) {
+        try {
+          await fetch(getApiUrl('api/gsheet-draft/sync'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: state.gsheetId, noop: true, clientId: myClientId, reqId })
+          });
+        } catch (_) {}
+        if (xlsxDraftSyncPendingReqIds.length > 0) {
+          return syncGsheetDraftToServer();
+        }
+        return true;
+      }
+
+      if (countNonEmptyCells(state.sheets) === 0) return false;
+      xlsxDraftSyncInFlight = true;
+      const syncEpoch = gsheetSyncEpoch;
+      const payload = {
+        id: state.gsheetId,
+        sheets: serializeSheetsForGsheetPush(),
+        title: state.gsheetTitle || undefined,
+        baseRevisionId: state.currentRevisionId || undefined,
+        clientId: myClientId
+      };
+      if (reqId) payload.reqId = reqId;
+      try {
+        const res = await fetch(getApiUrl('api/gsheet-draft/sync'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (syncEpoch !== gsheetSyncEpoch) {
+          return false;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          if (syncEpoch !== gsheetSyncEpoch) {
+            return false;
+          }
+          if (data && data.success && !data.stale) {
+            state.draftPendingSync = false;
+            state.hasDraft = true;
+            state.draftRevision = Number(data.revision || 0);
+            state.draftHistory = data.history || null;
+            state.fromDraft = Boolean(data.history && !data.history.atDiskState);
+            updateSaveStateUI();
+            updateUndoRedoButtons();
+          }
+        }
+      } catch (err) {
+        console.warn('[GSHEET DRAFT] Errore sync bozza:', err);
+      } finally {
+        xlsxDraftSyncInFlight = false;
+        if ((xlsxDraftSyncNeedsRerun && syncEpoch === gsheetSyncEpoch) || xlsxDraftSyncPendingReqIds.length > 0) {
+          xlsxDraftSyncNeedsRerun = false;
+          setTimeout(() => { syncGsheetDraftToServer(); }, 40);
+        }
+      }
+      return true;
     }
 
     async function syncXlsxDraftToServer(opts = {}) {
@@ -2624,32 +2747,59 @@
         applyHistoryState(entry, true);
         return;
       }
-      if (!state.isCloudGsheet && state.draftHistory && state.draftHistory.canUndo) {
+      if (draftHistoryInFlight) return;
+      if (state.draftHistory && state.draftHistory.canUndo) {
         if (xlsxDraftSyncTimer) {
           clearTimeout(xlsxDraftSyncTimer);
           xlsxDraftSyncTimer = null;
         }
-        const targetFile = state.filepath || state.filename;
+        draftHistoryInFlight = true;
+        updateUndoRedoButtons();
         try {
-          const res = await fetch(getApiUrl('api/xlsx-draft/undo'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ file: targetFile, clientId: _getExcelClientId() })
-          });
-          if (res.ok) {
-            const payload = await res.json();
-            if (payload && payload.success && !payload.noop && payload.data) {
-              await loadWorkbookData(payload.data, targetFile, { preserveView: true });
-              showExcelToast(
-                payload.undoneBy === 'agent' ? 'Annullata modifica agente' : 'Modifica annullata',
-                '↶',
-                'info',
-                2200
-              );
+          if (state.isCloudGsheet) {
+            const res = await fetch(getApiUrl('api/gsheet-draft/undo'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: state.gsheetId, clientId: _getExcelClientId() })
+            });
+            if (res.ok) {
+              const payload = await res.json();
+              if (payload && payload.success && !payload.noop && payload.data) {
+                applyGsheetData(payload.data, { preserveView: true });
+                const lbl = payload.undoneLabel ? ` (${payload.undoneLabel})` : '';
+                showExcelToast(
+                  payload.undoneBy === 'agent' ? `Annullata modifica agente${lbl}` : 'Modifica annullata',
+                  '↶',
+                  'info',
+                  2200
+                );
+              }
+            }
+          } else {
+            const targetFile = state.filepath || state.filename;
+            const res = await fetch(getApiUrl('api/xlsx-draft/undo'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ file: targetFile, clientId: _getExcelClientId() })
+            });
+            if (res.ok) {
+              const payload = await res.json();
+              if (payload && payload.success && !payload.noop && payload.data) {
+                await loadWorkbookData(payload.data, targetFile, { preserveView: true });
+                showExcelToast(
+                  payload.undoneBy === 'agent' ? 'Annullata modifica agente' : 'Modifica annullata',
+                  '↶',
+                  'info',
+                  2200
+                );
+              }
             }
           }
         } catch (err) {
-          console.warn('[XLSX DRAFT] Errore undo bozza:', err);
+          console.warn('[DRAFT] Errore undo bozza:', err);
+        } finally {
+          draftHistoryInFlight = false;
+          updateUndoRedoButtons();
         }
       }
     }
@@ -2664,28 +2814,83 @@
         applyHistoryState(entry, false);
         return;
       }
-      if (!state.isCloudGsheet && state.draftHistory && state.draftHistory.canRedo) {
+      if (draftHistoryInFlight) return;
+      if (state.draftHistory && state.draftHistory.canRedo) {
         if (xlsxDraftSyncTimer) {
           clearTimeout(xlsxDraftSyncTimer);
           xlsxDraftSyncTimer = null;
         }
-        const targetFile = state.filepath || state.filename;
+        draftHistoryInFlight = true;
+        updateUndoRedoButtons();
         try {
-          const res = await fetch(getApiUrl('api/xlsx-draft/redo'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ file: targetFile, clientId: _getExcelClientId() })
-          });
-          if (res.ok) {
-            const payload = await res.json();
-            if (payload && payload.success && !payload.noop && payload.data) {
-              await loadWorkbookData(payload.data, targetFile, { preserveView: true });
-              showExcelToast('Modifica ripristinata', '↷', 'info', 2200);
+          if (state.isCloudGsheet) {
+            const res = await fetch(getApiUrl('api/gsheet-draft/redo'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: state.gsheetId, clientId: _getExcelClientId() })
+            });
+            if (res.ok) {
+              const payload = await res.json();
+              if (payload && payload.success && !payload.noop && payload.data) {
+                applyGsheetData(payload.data, { preserveView: true });
+                showExcelToast('Modifica ripristinata', '↷', 'info', 2200);
+              }
+            }
+          } else {
+            const targetFile = state.filepath || state.filename;
+            const res = await fetch(getApiUrl('api/xlsx-draft/redo'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ file: targetFile, clientId: _getExcelClientId() })
+            });
+            if (res.ok) {
+              const payload = await res.json();
+              if (payload && payload.success && !payload.noop && payload.data) {
+                await loadWorkbookData(payload.data, targetFile, { preserveView: true });
+                showExcelToast('Modifica ripristinata', '↷', 'info', 2200);
+              }
             }
           }
         } catch (err) {
-          console.warn('[XLSX DRAFT] Errore redo bozza:', err);
+          console.warn('[DRAFT] Errore redo bozza:', err);
+        } finally {
+          draftHistoryInFlight = false;
+          updateUndoRedoButtons();
         }
+      }
+    }
+
+    async function discardDraftChanges(skipConfirm = false) {
+      const msg = state.isCloudGsheet
+        ? "Scartare le modifiche in bozza e ripristinare l'ultima versione da Google Sheets?"
+        : "Scartare le modifiche non salvate e ripristinare il file originale su disco?";
+      if (!skipConfirm && !confirm(msg)) return;
+      if (xlsxDraftSyncTimer) {
+        clearTimeout(xlsxDraftSyncTimer);
+        xlsxDraftSyncTimer = null;
+      }
+      if (state.isCloudGsheet) {
+        cancelPendingGsheetDraftSync();
+        try {
+          await fetch(getApiUrl('api/gsheet-draft/discard'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: state.gsheetId, clientId: _getExcelClientId() })
+          });
+        } catch (_) {}
+        await fetchGsheet(state.gsheetId, { preserveView: true, forceCloud: true });
+        showExcelToast('Bozza scartata • ripristinato da Google Sheets', '↺', 'info', 2600);
+      } else {
+        const target = state.filepath || state.filename;
+        try {
+          await fetch(getApiUrl('api/xlsx-draft/discard'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file: target, clientId: _getExcelClientId() })
+          });
+        } catch (_) {}
+        await fetchFile(target, { preserveView: true, forceDisk: true });
+        showExcelToast('Bozza scartata • ripristinato da disco', '↺', 'info', 2600);
       }
     }
 
@@ -2856,7 +3061,9 @@
           statusMode.textContent = "Originale • nessuna modifica";
           statusMode.classList.add('pristine');
         } else if (s === 'dirty') {
-          statusMode.textContent = state.fromDraft ? "● Bozza non salvata (Ctrl+S per salvare)" : "● Modificato (non salvato)";
+          statusMode.textContent = state.fromDraft
+            ? (state.isCloudGsheet ? "● Bozza non salvata (Ctrl+S per salvare su Google Sheets)" : "● Bozza non salvata (Ctrl+S per salvare)")
+            : "● Modificato (non salvato)";
           statusMode.classList.add('unsaved');
         } else if (s === 'saving') {
           statusMode.textContent = "Salvataggio in corso...";
@@ -2869,6 +3076,19 @@
           statusMode.textContent = opts.errorMsg || "⚠ Errore salvataggio";
           statusMode.classList.add('error');
         }
+      }
+
+      const btnDiscard = document.getElementById('btnDiscardDraft');
+      if (btnDiscard) {
+        const showDiscard = Boolean(
+          state.isDirty ||
+          state.fromDraft ||
+          (state.hasDraft && state.draftHistory && !state.draftHistory.atDiskState)
+        );
+        btnDiscard.style.display = showDiscard ? 'inline-flex' : 'none';
+        btnDiscard.title = state.isCloudGsheet
+          ? "Scarta bozza e ripristina l'ultima versione da Google Sheets"
+          : "Scarta modifiche non salvate e ripristina il file originale su disco";
       }
 
       if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.setEditorState === 'function') {
@@ -2895,10 +3115,8 @@
       if (opts && opts.structural) {
         state.structuralDirty = true;
       }
-      if (!state.isCloudGsheet) {
-        state.draftPendingSync = true;
-        scheduleXlsxDraftSync();
-      }
+      state.draftPendingSync = true;
+      scheduleXlsxDraftSync();
       updateSaveStateUI();
     }
 
@@ -2913,7 +3131,8 @@
       if (!(opts && opts.silent)) {
         const hhmm = _formatTimeHHMM(state.lastSavedAt);
         const targetName = String(state.isCloudGsheet ? (state.gsheetTitle || 'Google Sheets') : (state.filepath || state.filename || '')).split(/[\\/]/).pop();
-        showExcelToast(`Salvato su disco (${hhmm})${targetName ? ' • ' + targetName : ''}`, '✓', 'success', 2800);
+        const destLabel = state.isCloudGsheet ? 'Google Sheets' : 'disco';
+        showExcelToast(`Salvato su ${destLabel} (${hhmm})${targetName ? ' • ' + targetName : ''}`, '✓', 'success', 2800);
       }
     }
 
@@ -3168,12 +3387,68 @@
         }
       }
 
+      // Calcola range usato e intestazione per fornire all'agente gid + headerRange in 0 round-trip
+      let sheetMaxRow = 1;
+      let sheetMaxCol = 1;
+      const rowCounts = {};
+      if (sheet.cells) {
+        for (const [cCoord, cObj] of Object.entries(sheet.cells)) {
+          if (!cObj) continue;
+          const hasV = (cObj.v !== undefined && cObj.v !== null && String(cObj.v).trim() !== '') || Boolean(cObj.f);
+          if (!hasV) continue;
+          const rc = splitCoord(cCoord);
+          if (rc.row > sheetMaxRow) sheetMaxRow = rc.row;
+          if (rc.col > sheetMaxCol) sheetMaxCol = rc.col;
+          if (rc.row <= 3) rowCounts[rc.row] = (rowCounts[rc.row] || 0) + 1;
+        }
+      }
+      let headerRow = 1;
+      let bestCnt = -1;
+      for (const r of [1, 2, 3]) {
+        const cnt = rowCounts[r] || 0;
+        if (cnt > bestCnt) { bestCnt = cnt; headerRow = r; }
+      }
+      let headerEndCol = 0;
+      const rawHeaders = [];
+      for (let c = 1; c <= Math.min(sheetMaxCol, 24); c++) {
+        const hc = sheet.cells && sheet.cells[makeCoord(c, headerRow)];
+        const ht = hc && hc.v !== undefined && hc.v !== null ? String(hc.v).replace(/\s+/g, ' ').trim() : '';
+        if (ht) {
+          headerEndCol = c;
+          rawHeaders.push(ht.slice(0, 60));
+        } else {
+          rawHeaders.push('');
+        }
+      }
+      const headers = rawHeaders.slice(0, headerEndCol);
+      const headerRange = headerEndCol > 0 ? `A${headerRow}:${colIndexToLetter(headerEndCol)}${headerRow}` : '';
+      const usedRange = `A1:${colIndexToLetter(sheetMaxCol)}${sheetMaxRow}`;
+      const sheetList = Array.isArray(state.sheets)
+        ? state.sheets.slice(0, 20).map(s => ({
+            name: String((s && s.name) || '').slice(0, 80),
+            gid: (s && (s.gid !== undefined ? s.gid : s.sheetId) !== undefined && (s.gid !== undefined ? s.gid : s.sheetId) !== null)
+              ? Number(s.gid !== undefined ? s.gid : s.sheetId)
+              : null,
+            rows: Number((s && s.max_row) || 0),
+            cols: Number((s && s.max_col) || 0)
+          }))
+        : [];
+      const activeGid = (sheet.gid !== undefined ? sheet.gid : sheet.sheetId);
+
       return {
         spreadsheet: {
           sheetName: String(sheet.name || '').slice(0, 120),
+          sheetGid: (activeGid !== undefined && activeGid !== null && Number.isFinite(Number(activeGid))) ? Number(activeGid) : null,
           sheetIndex: Number(state.activeSheetIndex) || 0,
           sheetCount: Array.isArray(state.sheets) ? state.sheets.length : 0,
           sheetNames: Array.isArray(state.sheets) ? state.sheets.slice(0, 20).map(s => String((s && s.name) || '').slice(0, 80)) : [],
+          sheetList,
+          maxRow: sheetMaxRow,
+          maxCol: sheetMaxCol,
+          usedRange,
+          headerRow,
+          headerRange,
+          headers,
           activeCoord: String(activeCoord).slice(0, 24),
           activeCol: Number(ac.col) || 1,
           activeRow: Number(ac.row) || 1,
@@ -4320,7 +4595,7 @@
           viewportEl.scrollLeft = prevScrollLeft;
         }
         syncActiveCellUI();
-        if (!state.isCloudGsheet && state.fromDraft) {
+        if (state.fromDraft) {
           state.isDirty = true;
           state.docSaveState = 'dirty';
           state.cleanUndoDepth = 0;
@@ -4612,12 +4887,22 @@
       });
     }
 
-    function applyGsheetData(data) {
+    function applyGsheetData(data, opts = {}) {
       if (!data || typeof data !== 'object') return;
       const resolvedId = data.id || data.sheetId || state.gsheetId;
       if (resolvedId) state.gsheetId = resolvedId;
-      if (data.revisionId !== undefined || data.version !== undefined) {
-        state.currentRevisionId = String(data.revisionId !== undefined ? data.revisionId : data.version);
+      const incomingRev = data.revisionId !== undefined && data.revisionId !== null && String(data.revisionId) !== ''
+        ? String(data.revisionId)
+        : (data.version !== undefined && data.version !== null && String(data.version) !== ''
+            ? String(data.version)
+            : (data.baseRevisionId !== undefined && data.baseRevisionId !== null && String(data.baseRevisionId) !== ''
+                ? String(data.baseRevisionId)
+                : ''));
+      if (incomingRev) {
+        state.currentRevisionId = incomingRev;
+      }
+      if (data.contentHash !== undefined && data.contentHash !== null && String(data.contentHash) !== '') {
+        state.currentContentHash = String(data.contentHash);
       }
       if (data.modifiedTime) {
         state.gsheetModifiedTime = data.modifiedTime;
@@ -4626,7 +4911,13 @@
       const rawSheets = Array.isArray(data.sheets) ? data.sheets : [];
       const normalizedSheets = rawSheets.map((s, idx) => normalizeGsheetSheet(s, idx));
       if (normalizedSheets.length > 0) {
-        loadWorkbookData({ sheets: normalizedSheets }, resolvedId);
+        loadWorkbookData({
+          sheets: normalizedSheets,
+          hasDraft: Boolean(data.hasDraft),
+          fromDraft: Boolean(data.fromDraft),
+          draftRevision: Number(data.draftRevision || 0),
+          draftHistory: data.draftHistory || null
+        }, resolvedId, { preserveView: Boolean(opts && opts.preserveView) });
       } else {
         state.sheets = [];
         renderSheetTabs();
@@ -4638,17 +4929,29 @@
       hideCloudUpdateToast();
     }
 
+    let gsheetPullInFlight = false;
+    let gsheetFreshnessInFlight = false;
+    let lastGsheetFreshnessAt = 0;
+
     async function fetchGsheet(sheetId, opts = {}) {
       const targetId = sheetId || state.gsheetId;
       if (!targetId) {
         markError("ID Google Sheet mancante");
-        return;
+        return false;
       }
       state.gsheetId = targetId;
+      if (opts.forceCloud) {
+        cancelPendingGsheetDraftSync();
+      }
       if (!opts.silent) markSaving();
+      gsheetPullInFlight = true;
 
       try {
-        const res = await fetch(getApiUrl('api/gsheet/pull?id=' + encodeURIComponent(targetId)), {
+        const srcParam = opts.forceCloud ? '&source=cloud' : '';
+        const cidParam = (opts.forceCloud && _getExcelClientId())
+          ? `&clientId=${encodeURIComponent(_getExcelClientId())}`
+          : '';
+        const res = await fetch(getApiUrl(`api/gsheet/pull?id=${encodeURIComponent(targetId)}${srcParam}${cidParam}&_t=${Date.now()}`), {
           cache: 'no-store'
         });
         if (!res.ok) {
@@ -4659,7 +4962,8 @@
         if (data.success === false || data.ok === false) {
           throw new Error(data.error || 'Errore pull Google Sheets');
         }
-        applyGsheetData(data);
+        applyGsheetData(data, { preserveView: Boolean(opts.preserveView) });
+        return true;
       } catch (err) {
         console.warn("Errore caricamento Google Sheets:", err);
         markError("Errore Cloud");
@@ -4669,10 +4973,31 @@
             table.innerHTML = `<tr><td style="padding:24px;color:#991b1b;font-size:13px;">Impossibile caricare il Google Sheet (<code>${escapeHtml(targetId)}</code>): ${escapeHtml(err.message)}</td></tr>`;
           }
         }
+        return false;
+      } finally {
+        gsheetPullInFlight = false;
       }
     }
 
+    async function reloadGsheetFromCloud(opts = {}) {
+      if (!state.isCloudGsheet || !state.gsheetId) return false;
+      cancelPendingGsheetDraftSync();
+      hideCloudUpdateToast();
+      closeConflictModal();
+      const ok = await fetchGsheet(state.gsheetId, {
+        preserveView: opts.preserveView !== false,
+        forceCloud: true,
+        silent: Boolean(opts.silent)
+      });
+      if (ok && !opts.silent) {
+        showExcelToast(opts.toastMsg || 'Aggiornato da Google Sheets', '↻', 'info', 2400);
+      }
+      return ok;
+    }
+
     async function saveGsheetToServer(force = false) {
+      _commitActiveEditorsForSync();
+      cancelPendingGsheetDraftSync();
       if (!state.sheets || state.sheets.length === 0) {
         alert("Salvataggio bloccato: nessun foglio presente!");
         return;
@@ -4687,7 +5012,9 @@
       const payload = {
         id: state.gsheetId,
         sheets: serializeSheetsForGsheetPush(),
-        baseRevisionId: state.currentRevisionId || undefined
+        baseRevisionId: state.currentRevisionId || undefined,
+        baseContentHash: state.currentContentHash || undefined,
+        clientId: _getExcelClientId()
       };
       if (state.gsheetTitle) payload.title = state.gsheetTitle;
       if (force) payload.force = true;
@@ -4717,6 +5044,9 @@
         if (resData.revisionId !== undefined || resData.version !== undefined) {
           state.currentRevisionId = String(resData.revisionId !== undefined ? resData.revisionId : resData.version);
         }
+        if (resData.contentHash) {
+          state.currentContentHash = String(resData.contentHash);
+        }
         if (resData.modifiedTime) {
           state.gsheetModifiedTime = resData.modifiedTime;
         }
@@ -4724,8 +5054,14 @@
           applyCloudHeaderMetadata(resData.title);
         }
 
+        state.fromDraft = false;
+        state.draftPendingSync = false;
+        state.hasDraft = true;
+        state.draftHistory = resData.history || null;
+        state.draftRevision = (resData.history && Number(resData.history.revision)) || 0;
         hideCloudUpdateToast();
         markSaved();
+        updateUndoRedoButtons();
       } catch (err) {
         console.error("Errore salvataggio Google Sheets:", err);
         markError("Errore salvataggio");
@@ -4743,8 +5079,7 @@
         markSaving();
       }
       try {
-        const sourceParam = (opts && opts.forceDisk) ? '&source=disk' : '';
-        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}${sourceParam}&_t=${Date.now()}`), {
+        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}&source=disk&_t=${Date.now()}`), {
           cache: 'no-store'
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -4773,8 +5108,7 @@
       // Tentativo di 3-way merge cella-per-cella quando ci sono modifiche locali non salvate
       let diskData = null;
       try {
-        const sourceParam = (opts && opts.forceDisk) ? '&source=disk' : '';
-        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}${sourceParam}&_t=${Date.now()}`), {
+        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}&source=disk&_t=${Date.now()}`), {
           cache: 'no-store'
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -5014,18 +5348,104 @@
       if (!state.isCloudGsheet || !payload || typeof payload !== 'object') return;
       const targetId = payload.id || payload.sheetId || '';
       if (!targetId || targetId !== state.gsheetId) return;
+      if (state.docSaveState === 'saving' || gsheetPullInFlight) return;
 
       const incomingRev = payload.revisionId !== undefined ? String(payload.revisionId) : '';
-      if (incomingRev && incomingRev === String(state.currentRevisionId || '')) {
+      const incomingHash = payload.contentHash ? String(payload.contentHash) : '';
+      const revSame = Boolean(incomingRev && incomingRev === String(state.currentRevisionId || ''));
+      const modSame = !payload.modifiedTime || payload.modifiedTime === state.gsheetModifiedTime;
+      const hashSame = !incomingHash || !state.currentContentHash || incomingHash === state.currentContentHash;
+      if (revSame && modSame && hashSame) {
         return;
       }
 
-      if (!state.isDirty) {
+      if (!state.isDirty && !state.fromDraft) {
         console.log("[GSHEET SSE] Nuova revisione su Google Sheets. Ricarico silenziosamente...");
-        fetchGsheet(state.gsheetId, { silent: true });
+        fetchGsheet(state.gsheetId, { silent: true, forceCloud: true, preserveView: true }).then((ok) => {
+          if (ok) {
+            showExcelToast('Aggiornato da Google Sheets', '↻', 'info', 2000);
+          }
+        });
       } else {
         showCloudUpdateToast();
       }
+    }
+
+    async function checkGsheetCloudFreshness(opts = {}) {
+      if (!state.isCloudGsheet || !state.gsheetId) return;
+      if (gsheetFreshnessInFlight || gsheetPullInFlight || state.docSaveState === 'saving') return;
+      const now = Date.now();
+      const minGap = opts.force ? 1000 : 3000;
+      if (now - lastGsheetFreshnessAt < minGap) return;
+      gsheetFreshnessInFlight = true;
+      lastGsheetFreshnessAt = now;
+      try {
+        const res = await fetch(getApiUrl(`api/gsheet/meta?id=${encodeURIComponent(state.gsheetId)}&_t=${now}`), {
+          cache: 'no-store'
+        });
+        if (!res.ok) return;
+        const meta = await res.json().catch(() => null);
+        if (!meta || !meta.ok) return;
+
+        const remoteRev = String(meta.revisionId || meta.version || '').trim();
+        const remoteMod = String(meta.modifiedTime || '').trim();
+        const remoteHash = String(meta.contentHash || '').trim();
+
+        const revDiff = Boolean(remoteRev && state.currentRevisionId && remoteRev !== String(state.currentRevisionId));
+        const modDiff = Boolean(remoteMod && state.gsheetModifiedTime && remoteMod !== String(state.gsheetModifiedTime));
+        const hashDiff = Boolean(remoteHash && state.currentContentHash && remoteHash !== String(state.currentContentHash));
+
+        if (!revDiff && !modDiff && !hashDiff) {
+          if (remoteHash && !state.currentContentHash) state.currentContentHash = remoteHash;
+          return;
+        }
+
+        if (!state.isDirty && !state.fromDraft) {
+          const ok = await fetchGsheet(state.gsheetId, { silent: true, forceCloud: true, preserveView: true });
+          if (ok) {
+            showExcelToast('Aggiornato da Google Sheets', '↻', 'info', 2000);
+          }
+        } else {
+          showCloudUpdateToast();
+        }
+      } catch (_) {
+      } finally {
+        gsheetFreshnessInFlight = false;
+      }
+    }
+
+    function handleGsheetDraftChangedPayload(data) {
+      if (!state.isCloudGsheet || !data) return;
+      const targetId = data.id || data.sheetId || '';
+      if (!targetId || targetId !== state.gsheetId) return;
+      const myClientId = _getExcelClientId();
+      if (data.originClientId && myClientId && data.originClientId === myClientId) return;
+      if (xlsxDraftSyncTimer) {
+        clearTimeout(xlsxDraftSyncTimer);
+        xlsxDraftSyncTimer = null;
+      }
+      fetchGsheet(state.gsheetId, { preserveView: true, silent: true }).then((ok) => {
+        if (ok && !data.fromHistory) {
+          const lbl = data.label ? ` (${data.label})` : '';
+          showExcelToast(`Aggiornato in bozza${lbl} — Ctrl+S per salvare su Google Sheets, Ctrl+Z per annullare`, '✦', 'info', 3400);
+        }
+      });
+    }
+
+    function handleFlushGsheetDraftRequest(data) {
+      if (!state.isCloudGsheet || !data || !data.reqId) return;
+      const targetId = data.id || data.sheetId || '';
+      if (!targetId || targetId !== state.gsheetId) return;
+      syncGsheetDraftToServer({ reqId: data.reqId, immediate: true });
+    }
+
+    function handleGsheetDraftDiscardedPayload(data) {
+      if (!state.isCloudGsheet || !data) return;
+      const targetId = data.id || data.sheetId || '';
+      if (!targetId || targetId !== state.gsheetId) return;
+      const myClientId = _getExcelClientId();
+      if (data.originClientId && myClientId && data.originClientId === myClientId) return;
+      fetchGsheet(state.gsheetId, { preserveView: true, forceCloud: true });
     }
 
     function handleFileChangedPayload(data) {
@@ -5093,6 +5513,22 @@
           window.AntigravitySidecarNav.onSse('xlsx_draft_changed', handleXlsxDraftChangedPayload);
           window.AntigravitySidecarNav.onSse('flush_xlsx_draft_request', handleFlushXlsxDraftRequest);
           window.AntigravitySidecarNav.onSse('xlsx_draft_discarded', handleXlsxDraftDiscardedPayload);
+          window.AntigravitySidecarNav.onSse('gsheet_draft_changed', handleGsheetDraftChangedPayload);
+          window.AntigravitySidecarNav.onSse('flush_gsheet_draft_request', handleFlushGsheetDraftRequest);
+          window.AntigravitySidecarNav.onSse('gsheet_draft_discarded', handleGsheetDraftDiscardedPayload);
+          if (typeof window.AntigravitySidecarNav.onSseStatus === 'function') {
+            let gsheetSseSawOffline = false;
+            window.AntigravitySidecarNav.onSseStatus((status) => {
+              if (status === 'offline' || status === 'reconnecting') {
+                gsheetSseSawOffline = true;
+              } else if (status === 'connected' && gsheetSseSawOffline) {
+                gsheetSseSawOffline = false;
+                if (state.isCloudGsheet && state.gsheetId) {
+                  checkGsheetCloudFreshness({ force: true });
+                }
+              }
+            });
+          }
           return;
         }
         const es = new EventSource(getApiUrl('api/events'));
@@ -5109,6 +5545,12 @@
               handleFlushXlsxDraftRequest(data);
             } else if (data.event === 'xlsx_draft_discarded') {
               handleXlsxDraftDiscardedPayload(data);
+            } else if (data.event === 'gsheet_draft_changed') {
+              handleGsheetDraftChangedPayload(data);
+            } else if (data.event === 'flush_gsheet_draft_request') {
+              handleFlushGsheetDraftRequest(data);
+            } else if (data.event === 'gsheet_draft_discarded') {
+              handleGsheetDraftDiscardedPayload(data);
             }
           } catch (_) {}
         });
@@ -5141,6 +5583,15 @@
 
       window.addEventListener('focus', () => {
         document.body.classList.remove('window-blurred');
+        if (state.isCloudGsheet && state.gsheetId) {
+          checkGsheetCloudFreshness();
+        }
+      });
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && state.isCloudGsheet && state.gsheetId) {
+          checkGsheetCloudFreshness();
+        }
       });
 
       window.addEventListener('resize', () => {
@@ -5400,25 +5851,21 @@
       });
 
       document.getElementById('btnSave').addEventListener('click', saveWorkbookToServer);
+      document.getElementById('btnDiscardDraft')?.addEventListener('click', () => discardDraftChanges(false));
       document.getElementById('btnReload').addEventListener('click', async () => {
         if (state.isCloudGsheet) {
-          fetchGsheet(state.gsheetId);
-        } else {
-          const target = state.filepath || state.filename;
           if (state.isDirty || state.fromDraft) {
-            if (xlsxDraftSyncTimer) {
-              clearTimeout(xlsxDraftSyncTimer);
-              xlsxDraftSyncTimer = null;
-            }
-            try {
-              await fetch(getApiUrl('api/xlsx-draft/discard'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ file: target, clientId: _getExcelClientId() })
-              });
-            } catch (_) {}
+            await discardDraftChanges(false);
+          } else {
+            fetchGsheet(state.gsheetId, { preserveView: true, forceCloud: true });
           }
-          fetchFile(target, { preserveView: true, forceDisk: true });
+        } else {
+          if (state.isDirty || state.fromDraft) {
+            await discardDraftChanges(false);
+          } else {
+            const target = state.filepath || state.filename;
+            fetchFile(target, { preserveView: true, forceDisk: true });
+          }
         }
       });
 
@@ -5460,15 +5907,17 @@
       });
 
       document.getElementById('btnToastReloadGsheet')?.addEventListener('click', () => {
-        hideCloudUpdateToast();
-        fetchGsheet(state.gsheetId);
+        reloadGsheetFromCloud({ preserveView: true, toastMsg: 'Aggiornato da Google Sheets' });
       });
       document.getElementById('btnToastCloseGsheet')?.addEventListener('click', hideCloudUpdateToast);
 
-      document.getElementById('btnConflictCancel')?.addEventListener('click', closeConflictModal);
-      document.getElementById('btnConflictReload')?.addEventListener('click', () => {
+      document.getElementById('btnConflictCancel')?.addEventListener('click', () => {
         closeConflictModal();
-        fetchGsheet(state.gsheetId);
+        state.docSaveState = (state.isDirty || state.fromDraft) ? 'dirty' : 'pristine';
+        updateSaveStateUI();
+      });
+      document.getElementById('btnConflictReload')?.addEventListener('click', () => {
+        reloadGsheetFromCloud({ preserveView: true, toastMsg: 'Ricaricato dal Cloud' });
       });
       document.getElementById('btnConflictForce')?.addEventListener('click', () => {
         closeConflictModal();

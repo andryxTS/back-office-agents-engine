@@ -13,7 +13,31 @@ Questa skill definisce il flusso operativo per consentire all'agente di lavorare
 
 ---
 
-## 1. 🔌 Motore Google Sheets: Plugin Ufficiale `/gsheets`
+## 0. ⚡ Editing Rapido in Safe Draft su Foglio Aperto (`POST :3016/api/sheet/ops`)
+
+Quando il foglio Google Sheets è **già aperto** nella Finestra di anteprima (`[BACKOFFICE_ACTIVE_PREVIEW | view=gsheet]`), **usa sempre in 1 sola chiamata locale** `POST http://127.0.0.1:3016/api/sheet/ops` invece di lanciare la CLI `gsheets` più volte:
+- Applica modifiche in **bozza sicura locale** (`%TEMP%/backoffice_gsheet_drafts/`) con **ricalcolo immediato**, **cronologia step-by-step (`Ctrl+Z`/`Ctrl+Y`)**, pulsante **Scarta bozza** e aggiornamento live in anteprima.
+- **Zero scritture premature su Google Cloud**: il foglio reale viene aggiornato solo quando l'utente preme **`Ctrl+S`** (push chirurgico diff cella-per-cella che **salta i fogli non toccati**).
+- Per ispezioni rapide del foglio attivo (metadati `gid`, `usedRange`, `headerRange`, `headers`, celle): `GET http://127.0.0.1:3016/api/sheet/inspect?sheetId=<ID>&sheet=<nome>&range=<A1:J11>`.
+
+```powershell
+# Esempio one-shot: propaga formula in orizzontale + formatta intestazione in corsivo (solo foglio attivo)
+$body = @{
+  sheetId = "<SHEET_ID>"
+  sheet   = "Ordini"
+  ops = @(
+    @{ op = "copy_paste"; from = "A11"; to = "B11"; mode = "all" }
+    @{ op = "format_range"; range = "A1:J1"; italic = $true }
+  )
+} | ConvertTo-Json -Depth 6
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3016/api/sheet/ops" -ContentType "application/json" -Body $body -TimeoutSec 10
+```
+
+Operazioni supportate da `ops`: `set_cells`, `write_range`, `copy_paste` / `propagate_formula` (`mode: "all"|"formula"|"value"|"format"` con shift automatico riferimenti e `$`), `format_range` (chirurgico: `bold`, `italic`, `underline`, `strike`, `color`, `bg`, `align`, `num_format`, `wrap_text`), `clear_range`, `insert_rows`, `delete_rows`, `insert_cols`, `delete_cols`, `add_sheet`, `rename_sheet`, `find_replace`.
+
+---
+
+## 1. 🔌 Motore Google Sheets: Plugin Ufficiale `/gsheets` (Fogli Chiusi / Cloud Diretto)
 
 Tutte le operazioni di lettura, scrittura, formattazione, formule, tabelle, filtri, grafici ed esportazione sono delegate alla CLI ufficiale:
 
@@ -177,7 +201,39 @@ In Antigravity 2.0 l'utente dispone della griglia Google Sheets integrata dirett
   gsheets mutate find-replace <ID> --find "Vecchio" --replace "Nuovo"
   ```
 
-### 4.3 Formattazione, Colori & Layout (`mutate format`)
+### 4.3 Formattazione, Colori & Layout (`mutate format` vs `mutate raw-batch`)
+> ⚠️ **Limiti reali della CLI `gsheets` (evita round-trip `--help`)**:
+> - `mutate format` supporta **solo** `--bold`, `--align`, `--bg-color`, `--fg-color`, `--wrap` (**NON** supporta `--italic`, `--underline`, `--num-format`).
+> - `mutate formula-fill` propaga **solo in verticale** (lungo una colonna), **non** in orizzontale (`A11 -> B11`).
+> - Per `italic`, `underline`, `numberFormat` o propagazioni orizzontali con preservazione degli stili esistenti su fogli **chiusi** (non aperti in anteprima), usa **`gsheets mutate raw-batch <ID> --file <scratch.json>`** in 1 solo comando PowerShell:
+
+```powershell
+# Esempio one-shot raw-batch (copyPaste orizzontale + corsivo preservando bold/colori)
+$tmp = Join-Path $env:TEMP "gs_batch_$([guid]::NewGuid().ToString('N')).json"
+Set-Content -Path $tmp -Encoding utf8 -Value @'
+{
+  "requests": [
+    {
+      "copyPaste": {
+        "source": { "sheetId": 0, "startRowIndex": 10, "endRowIndex": 11, "startColumnIndex": 0, "endColumnIndex": 1 },
+        "destination": { "sheetId": 0, "startRowIndex": 10, "endRowIndex": 11, "startColumnIndex": 1, "endColumnIndex": 2 },
+        "pasteType": "PASTE_NORMAL"
+      }
+    },
+    {
+      "repeatCell": {
+        "range": { "sheetId": 0, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 10 },
+        "cell": { "userEnteredFormat": { "textFormat": { "italic": true } } },
+        "fields": "userEnteredFormat.textFormat.italic"
+      }
+    }
+  ]
+}
+'@
+gsheets mutate raw-batch <ID> --file $tmp --json
+Remove-Item $tmp -ErrorAction SilentlyContinue
+```
+
 - **Attenzione alle Coordinate**: `mutate format` richiede `--sheet-id` (GID numerico) e coordinate zero-based a indici interi, NON la notazione A1:
   ```powershell
   gsheets mutate format <ID> --sheet-id 0 --start-row 0 --end-row 1 --start-col 0 --end-col 5 --bold --align CENTER --bg-color "#1a73e8" --fg-color "#ffffff"

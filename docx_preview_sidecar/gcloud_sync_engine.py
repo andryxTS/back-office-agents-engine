@@ -27,6 +27,7 @@ import sys
 import json
 import time
 import random
+import hashlib
 import argparse
 from typing import Optional, Dict, Any, List, Tuple
 
@@ -669,6 +670,42 @@ def push_gdoc(doc_id: str, html_content: str, title: Optional[str] = None) -> Di
 # 3. GOOGLE SHEETS SYNC: PULL & PUSH
 # ==============================================================================
 
+def _compute_gsheet_content_hash(sp: Dict[str, Any]) -> str:
+    """Fingerprint deterministico SHA-1 (16 hex) di titolo, fogli e valori/formule non vuoti."""
+    title = str((sp.get("properties") or {}).get("title") or "")
+    sheets_sig = []
+    for sh in sp.get("sheets") or []:
+        props = sh.get("properties") or {}
+        sh_name = str(props.get("title") or "")
+        sh_gid = props.get("sheetId", 0)
+        grid_list = sh.get("data") or []
+        row_data = (grid_list[0].get("rowData") or []) if grid_list else []
+        cell_entries = []
+        for r_idx, r_obj in enumerate(row_data):
+            vals = (r_obj or {}).get("values") or []
+            for c_idx, cell in enumerate(vals):
+                if not isinstance(cell, dict) or not cell:
+                    continue
+                uv = cell.get("userEnteredValue")
+                has_uv = isinstance(uv, dict) and len(uv) > 0
+                fv = cell.get("formattedValue")
+                has_fv = fv is not None and str(fv) != ""
+                if has_uv or has_fv:
+                    cell_entries.append([r_idx, c_idx, uv if has_uv else None, str(fv) if has_fv else ""])
+        sheets_sig.append([sh_gid, sh_name, cell_entries])
+    raw = json.dumps({"title": title, "sheets": sheets_sig}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _fetch_gsheet_content_hash(sheet_id: str, sheets_svc=None) -> str:
+    svc = sheets_svc or get_sheets_service()
+    sp = _execute_with_backoff(lambda: svc.spreadsheets().get(
+        spreadsheetId=sheet_id,
+        fields="properties.title,sheets(properties(sheetId,title),data.rowData.values(userEnteredValue,formattedValue))"
+    ).execute())
+    return _compute_gsheet_content_hash(sp)
+
+
 def pull_gsheet(sheet_id: str) -> Dict[str, Any]:
     """
     Legge un intero foglio di calcolo Google Sheets via Google Sheets API v4 (includeGridData=True).
@@ -715,6 +752,7 @@ def pull_gsheet(sheet_id: str) -> Dict[str, Any]:
         spreadsheetId=sheet_id,
         includeGridData=True
     ).execute()
+    content_hash = _compute_gsheet_content_hash(sp)
 
     title = sp.get("properties", {}).get("title") or meta.get("name") or "Foglio Google Sheets"
     if drive_svc:
@@ -909,13 +947,136 @@ def pull_gsheet(sheet_id: str) -> Dict[str, Any]:
         "modifiedTime": modified_time,
         "revisionId": version_str,
         "version": version_str,
+        "contentHash": content_hash,
         "sheets": sheets_out,
     }
 
 
-def push_gsheet(sheet_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+def _infer_gsheet_number_format(pattern: str) -> Dict[str, str]:
+    p = str(pattern or "").strip()
+    if any(sym in p for sym in ("€", "$", "£", "¥")):
+        return {"type": "CURRENCY", "pattern": p}
+    if "%" in p:
+        return {"type": "PERCENT", "pattern": p}
+    return {"type": "NUMBER", "pattern": p}
+
+
+def _normalize_cell_value_for_push(c_info: Dict[str, Any]) -> Any:
+    if not c_info:
+        return ""
+    f_str = c_info.get("f")
+    v_raw = c_info.get("v")
+    if f_str and str(f_str).strip().startswith("="):
+        return str(f_str).strip()
+    if v_raw is not None and str(v_raw) != "":
+        if isinstance(v_raw, (int, float, bool)):
+            return v_raw
+        s_val = str(v_raw).strip()
+        if re.match(r"^-?\d+(\.\d+)?$", s_val):
+            return float(s_val) if "." in s_val else int(s_val)
+        return s_val
+    return ""
+
+
+def _build_granular_style_request(sh_gid: int, r1: int, c1: int, c_info: Dict[str, Any], base_info: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Costruisce una repeatCell chirurgica solo per gli attributi modificati (o presenti senza baseline)."""
+    cell_fmt: Dict[str, Any] = {}
+    fields_list: List[str] = []
+    use_diff = base_info is not None
+    b = base_info or {}
+
+    def _norm_hex(v: Any) -> Optional[str]:
+        if v is None or str(v).strip() == "":
+            return None
+        clean = str(v).strip().lstrip("#").upper()
+        if len(clean) == 3:
+            clean = "".join(ch * 2 for ch in clean)
+        return clean if len(clean) == 6 else None
+
+    txt_fmt: Dict[str, Any] = {}
+    for prop in ("bold", "italic", "underline"):
+        if prop in c_info or (use_diff and prop in b):
+            cur_v = bool(c_info.get(prop, False))
+            if not use_diff or cur_v != bool(b.get(prop, False)):
+                txt_fmt[prop] = cur_v
+                fields_list.append(f"userEnteredFormat.textFormat.{prop}")
+
+    cur_fg = _norm_hex(c_info.get("color"))
+    base_fg = _norm_hex(b.get("color"))
+    if (cur_fg is not None and not use_diff) or (use_diff and cur_fg != base_fg):
+        rgb_fg = hex_to_rgb_float(cur_fg or "000000")
+        if rgb_fg:
+            txt_fmt["foregroundColor"] = rgb_fg
+            fields_list.append("userEnteredFormat.textFormat.foregroundColor")
+
+    if txt_fmt:
+        cell_fmt["textFormat"] = txt_fmt
+
+    cur_bg = _norm_hex(c_info.get("bg"))
+    base_bg = _norm_hex(b.get("bg"))
+    if (cur_bg is not None and not use_diff) or (use_diff and cur_bg != base_bg):
+        rgb_bg = hex_to_rgb_float(cur_bg or "FFFFFF")
+        if rgb_bg:
+            cell_fmt["backgroundColor"] = rgb_bg
+            fields_list.append("userEnteredFormat.backgroundColor")
+
+    cur_align = str(c_info.get("align") or "").lower()
+    base_align = str(b.get("align") or "").lower()
+    if (cur_align in ("left", "center", "right") and not use_diff) or (use_diff and cur_align != base_align and cur_align in ("left", "center", "right")):
+        cell_fmt["horizontalAlignment"] = cur_align.upper()
+        fields_list.append("userEnteredFormat.horizontalAlignment")
+
+    cur_nf = str(c_info.get("num_format") or "").strip()
+    base_nf = str(b.get("num_format") or "").strip()
+    if (cur_nf and not use_diff) or (use_diff and cur_nf != base_nf):
+        if cur_nf:
+            cell_fmt["numberFormat"] = _infer_gsheet_number_format(cur_nf)
+        else:
+            cell_fmt["numberFormat"] = {"type": "NUMBER_FORMAT_TYPE_UNSPECIFIED"}
+        fields_list.append("userEnteredFormat.numberFormat")
+
+    if not cell_fmt or not fields_list:
+        return None
+    return {
+        "repeatCell": {
+            "range": {
+                "sheetId": sh_gid,
+                "startRowIndex": r1 - 1,
+                "endRowIndex": r1,
+                "startColumnIndex": c1 - 1,
+                "endColumnIndex": c1,
+            },
+            "cell": {"userEnteredFormat": cell_fmt},
+            "fields": ",".join(fields_list),
+        }
+    }
+
+
+def _normalize_baseline_sheets(baseline: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    if not baseline or not isinstance(baseline, dict):
+        return {}
+    out: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for sh in baseline.get("sheets") or []:
+        if not isinstance(sh, dict):
+            continue
+        sh_name = (sh.get("name") or sh.get("title") or "").strip()
+        if not sh_name:
+            continue
+        cells_map: Dict[str, Dict[str, Any]] = {}
+        if isinstance(sh.get("cells"), dict):
+            for coord, c_obj in sh["cells"].items():
+                if isinstance(c_obj, dict):
+                    cells_map[str(coord).upper()] = c_obj
+                else:
+                    cells_map[str(coord).upper()] = {"v": c_obj}
+        out[sh_name] = cells_map
+    return out
+
+
+def push_gsheet(sheet_id: str, payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     Sincronizza le modifiche della griglia web direttamente sul Google Sheet nel Cloud.
+    Con 'baseline' esegue push chirurgico (diff cella-per-cella saltando i fogli invariati).
     Integra il BLOCCO SALVAVITA ANTI-SVUOTAMENTO.
     """
     _require_google_deps()
@@ -1056,13 +1217,71 @@ def push_gsheet(sheet_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
 
     value_ranges = []
     format_requests = []
+    touched_sheets: List[str] = []
+    baseline_by_name = _normalize_baseline_sheets(baseline)
 
     for n_sh in normalized_sheets:
         sh_name = n_sh["name"]
         cells_map = n_sh["cells"]
         tab_props = existing_tabs.get(sh_name, {})
         sh_gid = tab_props.get("sheetId", 0)
+        has_base = (sh_name in baseline_by_name) and (sh_name in existing_tabs)
 
+        if has_base:
+            base_cells = baseline_by_name[sh_name]
+            all_coords = set(cells_map.keys()) | set(base_cells.keys())
+            changed_val_cells: List[Tuple[str, Any]] = []
+            sheet_format_reqs: List[Dict[str, Any]] = []
+            max_r, max_c = 1, 1
+
+            for coord in sorted(all_coords):
+                rc = parse_a1_coord(coord)
+                if not rc:
+                    continue
+                r1, c1 = rc
+                if r1 > max_r:
+                    max_r = r1
+                if c1 > max_c:
+                    max_c = c1
+                cur_info = cells_map.get(coord) or {}
+                base_info = base_cells.get(coord) or {}
+
+                cur_val = _normalize_cell_value_for_push(cur_info)
+                base_val = _normalize_cell_value_for_push(base_info)
+                if cur_val != base_val or (type(cur_val) is not type(base_val) and not (isinstance(cur_val, (int, float)) and isinstance(base_val, (int, float)) and float(cur_val) == float(base_val))):
+                    changed_val_cells.append((coord, cur_val))
+
+                fmt_req = _build_granular_style_request(sh_gid, r1, c1, cur_info, base_info=base_info)
+                if fmt_req:
+                    sheet_format_reqs.append(fmt_req)
+
+            # Foglio completamente invariato rispetto alla baseline -> salta al 100%!
+            if not changed_val_cells and not sheet_format_reqs:
+                continue
+
+            touched_sheets.append(sh_name)
+            format_requests.extend(sheet_format_reqs)
+
+            if 1 <= len(changed_val_cells) <= 250:
+                for coord, val in changed_val_cells:
+                    value_ranges.append({"range": f"'{sh_name}'!{coord}", "values": [[val]]})
+            elif len(changed_val_cells) > 250:
+                parsed_all: Dict[Tuple[int, int], Dict[str, Any]] = {}
+                for coord, c_info in cells_map.items():
+                    rc = parse_a1_coord(coord)
+                    if rc:
+                        parsed_all[rc] = c_info
+                bound_r = max_r + 2
+                bound_c = max_c + 2
+                matrix_vals = [
+                    [_normalize_cell_value_for_push(parsed_all.get((r1, c1)) or {}) for c1 in range(1, bound_c + 1)]
+                    for r1 in range(1, bound_r + 1)
+                ]
+                end_col_letter = col_index_to_letter(bound_c)
+                value_ranges.append({"range": f"'{sh_name}'!A1:{end_col_letter}{bound_r}", "values": matrix_vals})
+            continue
+
+        touched_sheets.append(sh_name)
         max_r = 1
         max_c = 1
         parsed_cells: Dict[Tuple[int, int], Dict[str, Any]] = {}
@@ -1089,69 +1308,10 @@ def push_gsheet(sheet_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 if not c_info:
                     row_arr.append("")
                     continue
-
-                f_str = c_info.get("f")
-                v_raw = c_info.get("v")
-
-                if f_str and str(f_str).strip().startswith("="):
-                    row_arr.append(str(f_str).strip())
-                elif v_raw is not None and str(v_raw) != "":
-                    if isinstance(v_raw, (int, float, bool)):
-                        row_arr.append(v_raw)
-                    else:
-                        s_val = str(v_raw).strip()
-                        if re.match(r"^-?\d+(\.\d+)?$", s_val):
-                            row_arr.append(float(s_val) if "." in s_val else int(s_val))
-                        else:
-                            row_arr.append(s_val)
-                else:
-                    row_arr.append("")
-
-                has_custom_style = any(
-                    k in c_info for k in ["bold", "italic", "color", "bg", "align"]
-                )
-                if has_custom_style:
-                    cell_fmt: Dict[str, Any] = {}
-                    fields_list = []
-
-                    txt_fmt: Dict[str, Any] = {}
-                    if "bold" in c_info:
-                        txt_fmt["bold"] = bool(c_info["bold"])
-                    if "italic" in c_info:
-                        txt_fmt["italic"] = bool(c_info["italic"])
-                    if c_info.get("color"):
-                        rgb_fg = hex_to_rgb_float(c_info["color"])
-                        if rgb_fg:
-                            txt_fmt["foregroundColor"] = rgb_fg
-                    if txt_fmt:
-                        cell_fmt["textFormat"] = txt_fmt
-                        fields_list.append("userEnteredFormat.textFormat")
-
-                    if c_info.get("bg"):
-                        rgb_bg = hex_to_rgb_float(c_info["bg"])
-                        if rgb_bg:
-                            cell_fmt["backgroundColor"] = rgb_bg
-                            fields_list.append("userEnteredFormat.backgroundColor")
-
-                    if c_info.get("align") in ["left", "center", "right"]:
-                        cell_fmt["horizontalAlignment"] = c_info["align"].upper()
-                        fields_list.append("userEnteredFormat.horizontalAlignment")
-
-                    if cell_fmt and fields_list:
-                        format_requests.append({
-                            "repeatCell": {
-                                "range": {
-                                    "sheetId": sh_gid,
-                                    "startRowIndex": r1 - 1,
-                                    "endRowIndex": r1,
-                                    "startColumnIndex": c1 - 1,
-                                    "endColumnIndex": c1,
-                                },
-                                "cell": {"userEnteredFormat": cell_fmt},
-                                "fields": ",".join(fields_list),
-                            }
-                        })
-
+                row_arr.append(_normalize_cell_value_for_push(c_info))
+                fmt_req = _build_granular_style_request(sh_gid, r1, c1, c_info, base_info=None)
+                if fmt_req:
+                    format_requests.append(fmt_req)
             matrix_vals.append(row_arr)
 
         end_col_letter = col_index_to_letter(bound_c)
@@ -1167,28 +1327,35 @@ def push_gsheet(sheet_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             }
         ).execute()
 
-    if format_requests and len(format_requests) <= 300:
-        try:
+    if format_requests:
+        for i in range(0, len(format_requests), 400):
+            chunk = format_requests[i:i + 400]
             sheets_svc.spreadsheets().batchUpdate(
                 spreadsheetId=sheet_id,
-                body={"requests": format_requests}
+                body={"requests": chunk}
             ).execute()
-        except Exception:
-            pass
 
     modified_time = ""
     version_str = ""
+    head_rev_str: Optional[str] = None
+    content_hash = ""
     try:
         meta = drive_svc.files().get(
             fileId=sheet_id,
-            fields="id,name,modifiedTime,version"
+            fields="id,name,modifiedTime,version,headRevisionId"
         ).execute()
         modified_time = meta.get("modifiedTime", "")
         version_str = str(meta.get("version", ""))
+        if meta.get("headRevisionId") is not None:
+            head_rev_str = str(meta["headRevisionId"])
+    except Exception:
+        pass
+    try:
+        content_hash = _fetch_gsheet_content_hash(sheet_id, sheets_svc=sheets_svc)
     except Exception:
         pass
 
-    return {
+    res: Dict[str, Any] = {
         "ok": True,
         "success": True,
         "sheetId": sheet_id,
@@ -1196,10 +1363,16 @@ def push_gsheet(sheet_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         "title": new_title or sp_meta.get("properties", {}).get("title", "Foglio Google Sheets"),
         "updatedCells": total_non_empty_cells,
         "sheetsCount": len(normalized_sheets),
+        "touchedSheets": touched_sheets,
         "modifiedTime": modified_time,
         "revisionId": version_str,
         "version": version_str,
     }
+    if head_rev_str is not None:
+        res["headRevisionId"] = head_rev_str
+    if content_hash:
+        res["contentHash"] = content_hash
+    return res
 
 
 # ==============================================================================
@@ -1465,6 +1638,16 @@ def check_metadata(file_id: str, file_type: Optional[str] = None, fast: bool = F
     if meta.get("headRevisionId") is not None:
         out["headRevisionId"] = str(meta["headRevisionId"])
 
+    if ftype == "gsheet":
+        try:
+            content_hash = _fetch_gsheet_content_hash(file_id)
+            if content_hash:
+                out["contentHash"] = content_hash
+        except Exception as sh_err:
+            if _is_quota_http_error(sh_err):
+                out["isQuotaError"] = True
+                raise
+
     return out
 
 
@@ -1493,6 +1676,7 @@ def main():
     p_push_sheet = subparsers.add_parser("push-gsheet", aliases=["push_gsheet"], help="Salva modifiche su Google Sheet nel Cloud")
     p_push_sheet.add_argument("sheet_id", help="ID del Google Sheet")
     p_push_sheet.add_argument("--payload-file", help="File JSON con il payload dei fogli")
+    p_push_sheet.add_argument("--baseline-file", dest="baseline_file", default=None, help="File JSON baseline per push chirurgico")
 
     p_create = subparsers.add_parser("create", help="Crea un nuovo Google Doc o Google Sheet")
     p_create.add_argument("--type", choices=["gdoc", "gsheet"], default="gdoc")
@@ -1560,7 +1744,14 @@ def main():
                     payload = json.load(f)
             else:
                 payload = json.loads(sys.stdin.read())
-            res = push_gsheet(args.sheet_id, payload)
+            baseline_data = None
+            if getattr(args, "baseline_file", None) and os.path.exists(args.baseline_file):
+                try:
+                    with open(args.baseline_file, "r", encoding="utf-8") as bf:
+                        baseline_data = json.load(bf)
+                except Exception:
+                    baseline_data = None
+            res = push_gsheet(args.sheet_id, payload, baseline=baseline_data)
             print(json.dumps(res, ensure_ascii=False))
             sys.exit(0)
 

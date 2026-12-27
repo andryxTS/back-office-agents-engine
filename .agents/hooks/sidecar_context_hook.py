@@ -187,7 +187,7 @@ def _extract_delta_state(target: Dict[str, Any]) -> Tuple[bool, str, str, Dict[s
     is_cloud = bool(target.get("isCloud") or view in ("gdoc", "gsheet"))
     client_dirty = bool(target.get("clientDirty")) if "clientDirty" in target else bool(target.get("isDirty"))
     draft_updated_by = str(target.get("draftUpdatedBy") or "").strip().lower()
-    user_dirty = view in ("docx", "excel") and not is_cloud and client_dirty and draft_updated_by != "agent"
+    user_dirty = view in ("docx", "excel", "gsheet") and client_dirty and draft_updated_by != "agent"
     ed = target.get("editorState") if isinstance(target.get("editorState"), dict) else {}
     sel = ed.get("selection") if isinstance(ed.get("selection"), dict) else {}
     sel_text = str(sel.get("text") or "").strip()
@@ -289,15 +289,30 @@ def _extract_spreadsheet_state(target: Dict[str, Any]) -> Tuple[bool, str, Dict[
 def _format_spreadsheet_lines(sp: Dict[str, Any]) -> list:
     out = []
     sheet_name = str(sp.get("sheetName") or "").strip()
+    sheet_gid = sp.get("sheetGid")
+    used_range = str(sp.get("usedRange") or "").strip()
     sheet_count = int(sp.get("sheetCount") or 0)
     sheet_names = sp.get("sheetNames") if isinstance(sp.get("sheetNames"), list) else []
     if sheet_name:
-        extra = ""
+        meta_parts = []
+        if sheet_gid is not None:
+            meta_parts.append(f"gid={sheet_gid}")
+        if used_range:
+            meta_parts.append(f"range usato={used_range}")
         if sheet_count > 1 and sheet_names:
             listed = ", ".join(str(n) for n in sheet_names[:10] if str(n).strip())
             if listed:
-                extra = f" (fogli: {listed})"
+                meta_parts.append(f"fogli: {listed}")
+        extra = f" ({', '.join(meta_parts)})" if meta_parts else ""
         out.append(f"Foglio attivo: {sheet_name!r}{extra}")
+
+    header_range = str(sp.get("headerRange") or "").strip()
+    headers = sp.get("headers") if isinstance(sp.get("headers"), list) else []
+    if header_range and headers:
+        h_text = " | ".join(str(h) for h in headers[:18])
+        if len(h_text) > 400:
+            h_text = h_text[:397] + "..."
+        out.append(f"Intestazione ({header_range}): {h_text}")
 
     coord = str(sp.get("activeCoord") or "").strip()
     range_ref = str(sp.get("rangeRef") or coord).strip()
@@ -431,8 +446,13 @@ def _build_delta_message(
         if view == "excel":
             lines.append(
                 "Modifiche manuali non salvate in Excel Grid sul documento aperto: "
-                "esegui prima `python tools/active_context.py --json --flush-draft` e applica "
-                "le modifiche `openpyxl` ESCLUSIVAMENTE su `working_path` (bozza `.draft.xlsx`, MAI sul file originale su disco)."
+                "per modifiche standard usa direttamente `POST http://127.0.0.1:3016/api/sheet/ops` (esegue il flush automatico della bozza); "
+                "per `openpyxl` esegui prima `python tools/active_context.py --json --flush-draft` e modifica ESCLUSIVAMENTE `working_path`."
+            )
+        elif view == "gsheet":
+            lines.append(
+                "Modifiche manuali non salvate su Google Sheets aperto in anteprima: "
+                "usa `POST http://127.0.0.1:3016/api/sheet/ops` (esegue automaticamente il flush della bozza prima di applicare le modifiche)."
             )
         else:
             lines.append(
@@ -584,10 +604,21 @@ def _build_system_message(target: Dict[str, Any], source: str) -> str:
         elif working_path and working_path.lower() != primary_path.lower():
             lines.append(f"Bozza attiva (workingPath): `{working_path}`")
             lines.append(
-                f"Questo file è APERTO nella Finestra di anteprima: leggi e modifica ESCLUSIVAMENTE `{working_path}` con `openpyxl` "
-                "(MAI sovrascrivere il file originale su disco!). Salvando la bozza l'anteprima si aggiorna in diretta "
-                "e l'utente potrà confermare con `Ctrl+S` o annullare con `Ctrl+Z`."
+                f"Questo file è APERTO nella Finestra di anteprima: per modifiche rapide (celle, formule, propagazioni, formattazione) "
+                f"usa in 1 chiamata `POST http://127.0.0.1:3016/api/sheet/ops` (Safe Draft + cronologia Ctrl+Z + anteprima live); "
+                f"per script `openpyxl` complessi leggi e modifica ESCLUSIVAMENTE `{working_path}` (MAI sovrascrivere il file originale su disco!)."
             )
+    elif view == "gsheet" and is_cloud:
+        cid = sheet_id or primary_path
+        client_dirty = bool(target.get("clientDirty")) if "clientDirty" in target else bool(target.get("isDirty"))
+        draft_rev = int(target.get("draftRevision") or 0)
+        if client_dirty or has_draft:
+            lines.append(f"Stato bozza Cloud: attiva (rev={draft_rev}, modificata={client_dirty}).")
+        lines.append(
+            f"Per MODIFICHE sul foglio aperto usa in 1 chiamata `POST http://127.0.0.1:3016/api/sheet/ops` "
+            f"(applica le modifiche in bozza sicura con ricalcolo, cronologia Ctrl+Z e anteprima live senza toccare Google Sheets finché l'utente non preme Ctrl+S); "
+            f"per ispezioni rapide usa `GET http://127.0.0.1:3016/api/sheet/inspect?sheetId={cid}`."
+        )
 
     ed = target.get("editorState") if isinstance(target.get("editorState"), dict) else {}
     sel = ed.get("selection") if isinstance(ed.get("selection"), dict) else {}
