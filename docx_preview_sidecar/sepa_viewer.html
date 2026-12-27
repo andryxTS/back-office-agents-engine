@@ -242,7 +242,7 @@
       background-color: var(--paper-bg);
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0,0,0,0.1);
       border-radius: 3px;
-      padding: 16mm 16mm 20mm;
+      padding: 14mm 9mm 18mm;
       margin: 0 auto;
       position: relative;
       color: var(--text-main);
@@ -454,10 +454,13 @@
     .table-container {
       margin-bottom: 18px;
       overflow-x: auto;
+      width: 100%;
+      -webkit-overflow-scrolling: touch;
     }
     .sepa-table {
       width: 100%;
-      table-layout: fixed;
+      min-width: 680px;
+      table-layout: auto;
       border-collapse: collapse;
       font-size: 11px;
       border: 1px solid var(--border-color);
@@ -467,13 +470,11 @@
       color: var(--sepa-emerald);
       font-weight: 700;
       text-align: left;
-      padding: 6px 5px;
+      padding: 6px 6px;
       border-bottom: 1px solid var(--border-color);
       border-right: 1px solid var(--border-light);
-      white-space: normal;
+      white-space: nowrap;
       line-height: 1.2;
-      overflow: hidden;
-      text-overflow: ellipsis;
       font-size: 10.5px;
     }
     .sepa-table th.num, .sepa-table td.num {
@@ -483,13 +484,23 @@
       text-align: center;
     }
     .sepa-table td {
-      padding: 7px 5px;
+      padding: 7px 6px;
       border-bottom: 1px solid var(--border-light);
       border-right: 1px solid var(--border-light);
       vertical-align: top;
-      word-wrap: break-word;
-      overflow-wrap: break-word;
+      word-break: normal;
+      overflow-wrap: normal;
     }
+    .sepa-table td.num, .sepa-table td.center {
+      white-space: nowrap;
+    }
+    .sepa-table .col-idx { width: 26px; min-width: 26px; white-space: nowrap; }
+    .sepa-table .col-beneficiary { min-width: 136px; }
+    .sepa-table .col-iban { min-width: 144px; }
+    .sepa-table .col-bic { min-width: 88px; white-space: nowrap; }
+    .sepa-table .col-amount { min-width: 80px; white-space: nowrap; }
+    .sepa-table .col-causale { min-width: 148px; }
+    .sepa-table .col-status { min-width: 74px; white-space: nowrap; }
     .sepa-table tr:nth-child(even) {
       background-color: #fafafa;
     }
@@ -603,7 +614,8 @@
       color: #0f172a;
       letter-spacing: 0.2px;
       line-height: 1.3;
-      word-break: break-all;
+      word-break: normal;
+      overflow-wrap: normal;
     }
     .bic-tag {
       font-family: monospace;
@@ -615,6 +627,7 @@
       border: 1px solid #e2e8f0;
       display: inline-block;
       margin-top: 2px;
+      white-space: nowrap;
     }
     .e2e-id {
       font-family: monospace;
@@ -622,11 +635,15 @@
       color: #0284c7;
       display: block;
       margin-bottom: 2px;
+      white-space: nowrap;
     }
     .remittance-text {
       color: var(--text-main);
       font-size: 11px;
       line-height: 1.35;
+      display: block;
+      word-break: normal;
+      overflow-wrap: break-word;
     }
 
     /* BADGE STATO IBAN */
@@ -730,6 +747,36 @@
       min-height: auto;
       padding: 12px 14px;
     }
+    body.embed-mode .sepa-header {
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    body.embed-mode .kpi-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    body.embed-mode .debtor-body {
+      grid-template-columns: 1fr;
+    }
+    body.embed-mode .audit-footer {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    @media (max-width: 640px) {
+      .sepa-header {
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .kpi-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .debtor-body {
+        grid-template-columns: 1fr;
+      }
+      .audit-footer {
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+    }
 
     @media print {
       @page {
@@ -763,6 +810,18 @@
       }
       .table-container {
         overflow: visible !important;
+      }
+      .sepa-table {
+        min-width: 0 !important;
+        width: 100% !important;
+        font-size: 9.5px !important;
+      }
+      .sepa-table th, .sepa-table td {
+        min-width: 0 !important;
+        padding: 4px 4px !important;
+      }
+      .sepa-table th {
+        white-space: normal !important;
       }
       .sepa-table thead {
         display: table-header-group;
@@ -961,13 +1020,13 @@
         <table class="sepa-table" id="transactions-table">
           <thead>
             <tr>
-              <th class="center" style="width: 24px;">#</th>
-              <th style="width: 21%;">Beneficiario</th>
-              <th style="width: 21%;">IBAN Accreditato</th>
-              <th style="width: 74px;">BIC</th>
-              <th class="num" style="width: 78px;">Importo (€)</th>
-              <th>Causale / EndToEndId</th>
-              <th class="center" style="width: 80px;">Validazione</th>
+              <th class="center col-idx">#</th>
+              <th class="col-beneficiary">Beneficiario</th>
+              <th class="col-iban">IBAN Accreditato</th>
+              <th class="col-bic">BIC</th>
+              <th class="num col-amount">Importo (€)</th>
+              <th class="col-causale">Causale / EndToEndId</th>
+              <th class="center col-status">Validazione</th>
             </tr>
           </thead>
           <tbody id="transactions-tbody">
@@ -1298,21 +1357,21 @@
         if (!isIbanValid) invalidIbansCount++;
 
         tr.innerHTML = `
-          <td class="center" style="font-weight:600; color:var(--text-muted);">${num}</td>
-          <td>
+          <td class="center col-idx" style="font-weight:600; color:var(--text-muted);">${num}</td>
+          <td class="col-beneficiary">
             <div class="creditor-name">${escapeHtml(credName)}</div>
             ${credAddr ? `<div class="creditor-address">${escapeHtml(credAddr)}</div>` : ''}
           </td>
-          <td>
+          <td class="col-iban">
             <div class="iban-cell" title="Clicca per copiare" onclick="copyCreditorIban('${rawIban}')" style="cursor:pointer;">${formatIban(rawIban)}</div>
           </td>
-          <td><span class="bic-tag">${escapeHtml(txBic)}</span></td>
-          <td class="num" style="font-weight:700; color:var(--sepa-emerald);">${formatEuro(amount)}</td>
-          <td>
+          <td class="col-bic"><span class="bic-tag">${escapeHtml(txBic)}</span></td>
+          <td class="num col-amount" style="font-weight:700; color:var(--sepa-emerald);">${formatEuro(amount)}</td>
+          <td class="col-causale">
             <span class="e2e-id">${escapeHtml(e2e)}</span>
             <span class="remittance-text">${escapeHtml(remittance)}</span>
           </td>
-          <td class="center">
+          <td class="center col-status">
             <span class="iban-status-pill ${isIbanValid ? 'valid' : 'invalid'}" title="${escapeHtml(isIbanValid ? 'IBAN Corretto (ISO 7064 & CIN ABI)' : (validation.error || 'Errore IBAN'))}">
               ${isIbanValid ? '✓ Valido' : '✗ Errore'}
             </span>
