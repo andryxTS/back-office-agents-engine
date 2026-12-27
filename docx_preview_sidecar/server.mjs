@@ -1160,7 +1160,81 @@ const activeClients = new Map();
 const sseClients = new Map();
 const MAX_SSE_CLIENTS = 4;
 const ACTIVE_PING_TTL_MS = 10000;
+const DIRECT_AGY_BROWSER_IDLE_MS = Math.max(1000, parseInt(process.env.BACKOFFICE_DIRECT_BROWSER_IDLE_MS, 10) || 120000);
 const DOCK_CONTROL_PATH = path.join(ENGINE_ROOT, 'tools', 'dock_control.py');
+
+// Prima osservazione di ogni conversazione che interroga /api/active-context?conversationId=...
+const conversationFirstSeenAt = new Map();
+
+function trackConversationFirstSeen(convId, now = Date.now(), chatStartedAtMs = 0) {
+    if (!convId) return 0;
+    const rawStart = Number(chatStartedAtMs);
+    const validStart = Number.isFinite(rawStart) && rawStart > 0 ? Math.min(now, rawStart) : 0;
+    if (!conversationFirstSeenAt.has(convId)) {
+        if (conversationFirstSeenAt.size >= 200) {
+            const oldestKey = conversationFirstSeenAt.keys().next().value;
+            if (oldestKey) conversationFirstSeenAt.delete(oldestKey);
+        }
+        conversationFirstSeenAt.set(convId, validStart || now);
+    } else if (validStart > 0) {
+        const stored = conversationFirstSeenAt.get(convId);
+        if (validStart < stored) {
+            conversationFirstSeenAt.set(convId, validStart);
+        }
+    }
+    return conversationFirstSeenAt.get(convId);
+}
+
+function getRealActivityTimestamp(item) {
+    if (!item) return 0;
+    return Math.max(
+        Number(item.lastInteractionAt) || 0,
+        Number(item.lastFocusedAt) || 0,
+        Number(item.lastRealActivityAt) || 0,
+        Number(item.firstConnectedAt) || 0,
+        Number(item.connectedAt) || 0
+    );
+}
+
+function isUnclaimedTooOldForConversation(item, convId, now = Date.now(), convBirthTs = 0) {
+    if (!convId || !item) return false;
+    if (item.ownerConversationId) return false;
+    if (item.focused === true) return false;
+    const birthTs = convBirthTs || trackConversationFirstSeen(convId, now);
+    const lastRealTs = getRealActivityTimestamp(item);
+    if (!lastRealTs) return false;
+    return (birthTs - lastRealTs) > UNCLAIMED_PRE_CHAT_GRACE_MS;
+}
+
+function isOwnedByOtherConversation(item, convId, now = Date.now()) {
+    if (!convId || !item) return false;
+    const owner = item.ownerConversationId || null;
+    if (!owner || owner === convId) return false;
+    const convFirstSeen = trackConversationFirstSeen(convId, now);
+    const realUserTs = Math.max(Number(item.lastInteractionAt) || 0, Number(item.lastFocusedAt) || 0);
+    if (realUserTs > convFirstSeen) {
+        return false;
+    }
+    return true;
+}
+
+function detectClientTransport(reqHeaders, existing) {
+    const ua = String((reqHeaders && reqHeaders['user-agent']) || (existing && existing.userAgent) || '');
+    const viaBridge = Boolean((reqHeaders && reqHeaders['x-antigravity-sidecar-bridge'] === '1') || /Electron\//i.test(ua) || (existing && existing.viaBridge));
+    const isDirectAgyBrowser = Boolean(!viaBridge && /Antigravity\//i.test(ua) && !/Electron\//i.test(ua));
+    return { ua, viaBridge, isDirectAgyBrowser };
+}
+
+function isClientBackgroundIdle(c, now = Date.now()) {
+    if (!c || !c.isDirectAgyBrowser) return false;
+    if (c.focused === true) return false;
+    const lastRealActivityAt = Math.max(
+        Number(c.lastInteractionAt) || 0,
+        Number(c.lastFocusedAt) || 0,
+        Number(c.firstConnectedAt || c.connectedAt) || 0
+    );
+    return (now - lastRealActivityAt) > DIRECT_AGY_BROWSER_IDLE_MS;
+}
 let lastDockExpandNotifyAt = 0;
 
 function notifyDockExpandIfFocused() {
@@ -1282,6 +1356,10 @@ function getValidPendingNavigate({ consume = false } = {}) {
 
 // Finestra di continuità sessione documento attivo per handoff trasparente su remount iframe Antigravity (es. Nuova Chat -> Conversazione)
 const REMOUNT_HANDOFF_WINDOW_MS = Math.max(500, parseInt(process.env.BACKOFFICE_HANDOFF_WINDOW_MS, 10) || 20000);
+const UNCLAIMED_PRE_CHAT_GRACE_MS = Math.max(
+    1000,
+    parseInt(process.env.BACKOFFICE_UNCLAIMED_PRE_CHAT_GRACE_MS, 10) || REMOUNT_HANDOFF_WINDOW_MS
+);
 const QUOTED_SELECTION_TTL_MS = 5 * 60 * 1000;
 const UI_SCROLL_TTL_MS = 15 * 60 * 1000;
 const lastQuotedSelectionsByFile = new Map();
@@ -1401,6 +1479,15 @@ function recordActiveDocumentSession(data, now = Date.now()) {
                 : '/?file=' + encodeURIComponent(resolvedDisplayPath || nextFile || '') + (nextView === 'sepa' ? '&view=sepa' : ''))
     );
 
+    const incomingRealTs = data.lastRealActivityAt !== undefined
+        ? Number(data.lastRealActivityAt) || 0
+        : Math.max(
+            Number(data.lastInteractionAt) || 0,
+            Number(data.lastFocusedAt) || 0,
+            Number(data.firstConnectedAt) || 0,
+            Number(data.connectedAt) || 0
+        );
+
     const candidate = {
         view: nextView || null,
         mode: isSplit ? 'split' : null,
@@ -1418,10 +1505,12 @@ function recordActiveDocumentSession(data, now = Date.now()) {
         url: nextTargetUrl,
         targetUrl: nextTargetUrl,
         clientId: data.clientId || null,
+        ownerConversationId: data.ownerConversationId !== undefined ? (data.ownerConversationId || null) : undefined,
         editorState: data.editorState !== undefined ? data.editorState : null,
         isDirty: Boolean(data.isDirty),
         hasDraft: Boolean(data.hasDraft),
         lastQuotedSelection: data.lastQuotedSelection !== undefined ? data.lastQuotedSelection : null,
+        lastRealActivityAt: incomingRealTs || now,
         lastActiveAt: now
     };
 
@@ -1429,11 +1518,15 @@ function recordActiveDocumentSession(data, now = Date.now()) {
     if (prev && _isSameSessionTarget(prev, candidate)) {
         if (!candidate.view && prev.view) candidate.view = prev.view;
         if (!candidate.title && prev.title) candidate.title = prev.title;
+        if (candidate.ownerConversationId === undefined) candidate.ownerConversationId = prev.ownerConversationId || null;
         if (candidate.editorState == null && prev.editorState != null) candidate.editorState = prev.editorState;
         if (candidate.lastQuotedSelection == null && prev.lastQuotedSelection != null) candidate.lastQuotedSelection = prev.lastQuotedSelection;
         if (data.isDirty === undefined && prev.isDirty) candidate.isDirty = prev.isDirty;
         if (data.hasDraft === undefined && prev.hasDraft) candidate.hasDraft = prev.hasDraft;
         if (!candidate.table && prev.table) candidate.table = prev.table;
+        candidate.lastRealActivityAt = Math.max(prev.lastRealActivityAt || 0, incomingRealTs || 0) || now;
+    } else if (candidate.ownerConversationId === undefined) {
+        candidate.ownerConversationId = null;
     }
 
     lastActiveDocumentSession = candidate;
@@ -4354,7 +4447,7 @@ const server = http.createServer(async (req, res) => {
                 if (navData.launcher === true || navData.view === 'launcher') {
                     clearActiveDocumentSession();
                 } else {
-                    recordActiveDocumentSession(navData, now);
+                    recordActiveDocumentSession({ ...navData, ownerConversationId: null, lastRealActivityAt: now }, now);
                 }
 
                 if (shouldPersistPending) {
@@ -4649,9 +4742,14 @@ const server = http.createServer(async (req, res) => {
                             }
                         }
                     }
+                    const quoteNow = Date.now();
+                    targetClient.ownerConversationId = null;
+                    targetClient.lastInteractionAt = quoteNow;
                     if (lastActiveDocumentSession && (lastActiveDocumentSession.clientId === targetClient.clientId || _isSameSessionTarget(lastActiveDocumentSession, targetClient))) {
+                        lastActiveDocumentSession.ownerConversationId = null;
+                        lastActiveDocumentSession.lastRealActivityAt = quoteNow;
                         lastActiveDocumentSession.lastQuotedSelection = quoteRecord;
-                        lastActiveDocumentSession.lastActiveAt = Date.now();
+                        lastActiveDocumentSession.lastActiveAt = quoteNow;
                     }
                 } else if (payload.file) {
                     const resolvedQuoted = resolveWorkspaceFile(payload.file);
@@ -4772,11 +4870,17 @@ const server = http.createServer(async (req, res) => {
     // 1g. ACTIVE CONTEXT (GET /api/active-context)
     if (pathname.endsWith('/api/active-context') && req.method === 'GET') {
         const now = Date.now();
+        const reqConvId = (parsedUrl.searchParams.get('conversationId') || '').trim();
+        const shouldClaim = parsedUrl.searchParams.get('claim') !== '0';
+        const rawChatStartedAt = parseInt(parsedUrl.searchParams.get('chatStartedAt') || '', 10);
+        const validChatStartedAt = Number.isFinite(rawChatStartedAt) && rawChatStartedAt > 0 ? Math.min(now, rawChatStartedAt) : 0;
+        const convBirthTs = reqConvId ? trackConversationFirstSeen(reqConvId, now, validChatStartedAt) : 0;
         const clientList = [];
 
         for (const c of activeClients.values()) {
             const pingAgeMs = c.lastActivePingAt ? Math.max(0, now - c.lastActivePingAt) : null;
-            const isStale = c.visible === false || !c.lastActivePingAt || (now - c.lastActivePingAt) > ACTIVE_PING_TTL_MS;
+            const backgroundIdle = isClientBackgroundIdle(c, now);
+            const isStale = c.visible === false || backgroundIdle || !c.lastActivePingAt || (now - c.lastActivePingAt) > ACTIVE_PING_TTL_MS;
             const effectiveVisible = !isStale && c.visible !== false;
             const effectiveFocused = effectiveVisible ? Boolean(c.focused) : false;
             const knownRevTitle = (c.docId || c.sheetId || c.file)
@@ -4830,6 +4934,11 @@ const server = http.createServer(async (req, res) => {
                 lastActivePingAt: c.lastActivePingAt || null,
                 lastFocusedAt: c.lastFocusedAt || 0,
                 lastInteractionAt: c.lastInteractionAt || 0,
+                firstConnectedAt: c.firstConnectedAt || c.connectedAt,
+                viaBridge: Boolean(c.viaBridge),
+                isDirectAgyBrowser: Boolean(c.isDirectAgyBrowser),
+                backgroundIdle,
+                ownerConversationId: c.ownerConversationId || null,
                 uptimeMs: Math.max(0, now - (c.connectedAt || now)),
                 userAgent: c.userAgent || '',
                 isDirty: Boolean(c.isDirty || draftHasUnsavedDelta),
@@ -4877,18 +4986,51 @@ const server = http.createServer(async (req, res) => {
                 const ub = _userActivityTs(b);
                 if ((ua > 0) !== (ub > 0)) return ub > 0 ? 1 : -1;
             }
+            if (_userActivityTs(a) === _userActivityTs(b) && Boolean(a.viaBridge) !== Boolean(b.viaBridge)) {
+                return b.viaBridge ? 1 : -1;
+            }
             const actDiff = _activityTs(b) - _activityTs(a);
             if (actDiff !== 0) return actDiff;
             return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
         });
 
-        const activeTopLevel = clientList.filter(c => !c.embed && !c.stale && c.visible !== false);
+        const activeTopLevel = clientList.filter(c => {
+            if (c.embed || c.stale || c.visible === false) return false;
+            if (reqConvId && isOwnedByOtherConversation(c, reqConvId, now)) return false;
+            if (reqConvId && isUnclaimedTooOldForConversation(c, reqConvId, now, convBirthTs)) return false;
+            return true;
+        });
         const isOpen = activeTopLevel.length > 0;
         const activeClient = activeTopLevel[0] || null;
+        if (reqConvId && shouldClaim && activeClient) {
+            const rawActive = activeClients.get(activeClient.clientId);
+            if (rawActive) {
+                rawActive.ownerConversationId = reqConvId;
+                activeClient.ownerConversationId = reqConvId;
+                if (lastActiveDocumentSession && _isSameSessionTarget(lastActiveDocumentSession, rawActive)) {
+                    lastActiveDocumentSession.ownerConversationId = reqConvId;
+                }
+            }
+        }
         const pendingNavigate = getValidPendingNavigate({ consume: false });
         const recentSession = getValidActiveDocumentSession({ refresh: false });
+        const recentBlockedByOwner = Boolean(
+            reqConvId &&
+            recentSession &&
+            recentSession.ownerConversationId &&
+            recentSession.ownerConversationId !== reqConvId
+        );
+        const recentBlockedByAge = Boolean(
+            reqConvId &&
+            recentSession &&
+            isUnclaimedTooOldForConversation(recentSession, reqConvId, now, convBirthTs)
+        );
         let lastActiveDocument = null;
-        if (recentSession) {
+        if (recentSession && !recentBlockedByOwner && !recentBlockedByAge) {
+            if (reqConvId && shouldClaim && !recentSession.ownerConversationId && !activeClient && lastActiveDocumentSession) {
+                lastActiveDocumentSession.ownerConversationId = reqConvId;
+                recentSession.ownerConversationId = reqConvId;
+            }
             const recentIsDocx = Boolean(!recentSession.isCloud && recentSession.fullPath && recentSession.fullPath.toLowerCase().endsWith('.docx'));
             const recentIsXlsx = Boolean(!recentSession.isCloud && recentSession.fullPath && isSpreadsheetTargetPath(recentSession.fullPath));
             const recentDraftInfo = recentIsDocx
@@ -4937,6 +5079,7 @@ const server = http.createServer(async (req, res) => {
                 mirror: recentMirrorInfo,
                 editorState: recentSession.editorState || null,
                 lastQuotedSelection: effRecentQuoted,
+                ownerConversationId: recentSession.ownerConversationId || null,
                 ageMs: recentSession.ageMs,
                 lastActiveAt: recentSession.lastActiveAt
             };
@@ -4970,7 +5113,7 @@ const server = http.createServer(async (req, res) => {
             const {
                 clientId, action, visible, focused, view, file, left, right, table, embed, rafAlive,
                 docId, sheetId, isCloud, title, editorState, isDirty, hasDraft, draftPendingSync,
-                userAction, lastUserEventAt
+                userAction, lastUserEventAt, clientBornAt, reconnect
             } = payload;
 
             if (!clientId) {
@@ -4989,6 +5132,9 @@ const server = http.createServer(async (req, res) => {
 
             let entry = activeClients.get(clientId);
             const now = Date.now();
+            const transport = detectClientTransport(req.headers, entry);
+            const parsedBornAt = Number(clientBornAt);
+            const validBornAt = Number.isFinite(parsedBornAt) && parsedBornAt > 0 ? Math.min(now, parsedBornAt) : null;
 
             const effectiveView = view !== undefined ? view : (entry ? entry.view : null);
             const hasCloudHint = isCloud !== undefined
@@ -4997,9 +5143,20 @@ const server = http.createServer(async (req, res) => {
                     (entry && entry.isCloud && view === undefined && file === undefined));
 
             if (entry) {
+                const prevTargetKey = String(entry.fullPath || entry.docId || entry.sheetId || entry.file || '').replace(/\\/g, '/').toLowerCase();
                 const isHeartbeat = action === 'heartbeat';
                 const prevFocused = Boolean(entry.focused);
                 const prevDirty = Boolean(entry.isDirty);
+                const prevPresenceCount = Number(entry.presenceCount) || 0;
+                entry.presenceCount = prevPresenceCount + 1;
+                entry.viaBridge = transport.viaBridge;
+                entry.isDirectAgyBrowser = transport.isDirectAgyBrowser;
+                if (!entry.userAgent && transport.ua) entry.userAgent = transport.ua;
+                if (validBornAt !== null) {
+                    entry.firstConnectedAt = Math.min(entry.firstConnectedAt || now, validBornAt);
+                } else if (!entry.firstConnectedAt) {
+                    entry.firstConnectedAt = entry.connectedAt || now;
+                }
                 const prevEdStr = entry.editorState ? JSON.stringify({
                     selection: entry.editorState.selection || null,
                     cursor: entry.editorState.cursor || null,
@@ -5039,7 +5196,7 @@ const server = http.createServer(async (req, res) => {
                     focusChangedToTrue ||
                     blurredFromFocus ||
                     editorChanged ||
-                    (isDirty === true && !prevDirty)
+                    (!reconnect && prevPresenceCount > 0 && isDirty === true && !prevDirty)
                 );
                 if (interacted) {
                     entry.lastInteractionAt = now;
@@ -5095,8 +5252,14 @@ const server = http.createServer(async (req, res) => {
                     }
                 }
 
+                const nextTargetKey = String(entry.fullPath || entry.docId || entry.sheetId || entry.file || '').replace(/\\/g, '/').toLowerCase();
+                if (prevTargetKey && nextTargetKey && prevTargetKey !== nextTargetKey) {
+                    entry.ownerConversationId = null;
+                }
+
                 if (visible === false || entry.visible === false) {
                     entry.visible = false;
+                    entry.lastHiddenAt = now;
                     entry.rafAlive = rafAlive !== undefined ? Boolean(rafAlive) : false;
                 } else {
                     entry.lastActivePingAt = now;
@@ -5119,7 +5282,9 @@ const server = http.createServer(async (req, res) => {
                                 }
                             }
                         }
-                        if (!hasNewerActiveOther) {
+                        const skipRecordBg = isClientBackgroundIdle(entry, now) ||
+                            (action === 'heartbeat' && entry.isDirectAgyBrowser && !entry.focused);
+                        if (!hasNewerActiveOther && !skipRecordBg) {
                             recordActiveDocumentSession(entry, now);
                         }
                     }
@@ -5174,12 +5339,18 @@ const server = http.createServer(async (req, res) => {
                     visible: isClientVisible,
                     focused: focused !== undefined ? Boolean(focused) : true,
                     connectedAt: now,
+                    firstConnectedAt: validBornAt !== null ? validBornAt : now,
+                    presenceCount: 1,
+                    viaBridge: transport.viaBridge,
+                    isDirectAgyBrowser: transport.isDirectAgyBrowser,
+                    ownerConversationId: null,
                     lastSeenAt: now,
                     lastActivePingAt: isClientVisible ? now : 0,
+                    lastHiddenAt: isClientVisible ? 0 : now,
                     lastFocusedAt: focused === true ? now : 0,
                     lastInteractionAt: (userAction === true || focused === true) ? now : 0,
                     rafAlive: isRafAlive,
-                    userAgent: req.headers['user-agent'] || '',
+                    userAgent: transport.ua,
                     editorState: editorState !== undefined ? sanitizeEditorState(editorState) : null,
                     isDirty: isDirty !== undefined ? Boolean(isDirty) : false,
                     hasDraft: hasDraft !== undefined ? Boolean(hasDraft) : false,
@@ -5191,7 +5362,7 @@ const server = http.createServer(async (req, res) => {
                     _recordUiScrollIfValid(newClientEntry.fullPath, newClientEntry.editorState, newClientEntry.connectedAt, now);
                     _recordUiCursorIfValid(newClientEntry.fullPath, newClientEntry.editorState, newClientEntry.connectedAt, now);
                 }
-                if (isClientVisible && !newClientEntry.embed && newClientEntry.view !== 'launcher' && newClientEntry.view !== 'home') {
+                if (isClientVisible && !newClientEntry.embed && newClientEntry.view !== 'launcher' && newClientEntry.view !== 'home' && !isClientBackgroundIdle(newClientEntry, now)) {
                     recordActiveDocumentSession(newClientEntry, now);
                 }
                 if (newClientEntry.view === 'docx' && !newClientEntry.isCloud && newClientEntry.fullPath && newClientEntry.fullPath.toLowerCase().endsWith('.docx')) {
@@ -5220,17 +5391,31 @@ const server = http.createServer(async (req, res) => {
         // Chiudi subito eventuali stream precedenti dello stesso clientId per evitare accumulo di slot TCP
         closeSseByClientId(clientId, { removeActive: false });
 
-        // Limita il pool SSE a MAX_SSE_CLIENTS (4) chiudendo i flussi più vecchi prima di saturare i 6 slot Chromium
+        // Limita il pool SSE a MAX_SSE_CLIENTS (4): sfratta prima client nascosti/idle/stale senza cancellare i metadati in activeClients
         while (sseClients.size >= MAX_SSE_CLIENTS) {
-            let oldest = null;
+            const evictNow = Date.now();
+            let victim = null;
             for (const item of sseClients.values()) {
-                if (!oldest || item.connectedAt < oldest.connectedAt) {
-                    oldest = item;
+                const c = activeClients.get(item.clientId);
+                const isInactive = !c || c.visible === false || isClientBackgroundIdle(c, evictNow) || !c.lastActivePingAt || (evictNow - c.lastActivePingAt) > ACTIVE_PING_TTL_MS;
+                if (isInactive && (!victim || item.connectedAt < victim.connectedAt)) {
+                    victim = item;
                 }
             }
-            if (!oldest) break;
-            console.log(`[SSE POOL] Limite ${MAX_SSE_CLIENTS} stream attivi raggiunto: chiudo il più vecchio (${oldest.clientId})`);
-            removeSseEntry(oldest, { destroyStream: true, removeActiveIfSame: true });
+            if (!victim) {
+                for (const item of sseClients.values()) {
+                    if (!victim || item.connectedAt < victim.connectedAt) {
+                        victim = item;
+                    }
+                }
+            }
+            if (!victim) break;
+            console.log(`[SSE POOL] Limite ${MAX_SSE_CLIENTS} stream attivi raggiunto: chiudo ${victim.clientId}`);
+            const victimActive = activeClients.get(victim.clientId);
+            removeSseEntry(victim, { destroyStream: true, removeActiveIfSame: false });
+            if (victimActive && victimActive.res === victim.res) {
+                victimActive.res = null;
+            }
         }
 
         if (req.socket) {
@@ -5307,8 +5492,22 @@ const server = http.createServer(async (req, res) => {
         }
 
         const now = Date.now();
-        const clientVisible = visibleParam !== null ? isVisible : (existing ? existing.visible !== false : true);
-        const clientFocused = focusedParam !== null ? isFocused : (existing ? existing.focused !== false : true);
+        const bornAtParam = parseInt(params.get('bornAt') || '', 10);
+        const validBornAtParam = Number.isFinite(bornAtParam) && bornAtParam > 0 ? Math.min(now, bornAtParam) : null;
+        const transport = detectClientTransport(req.headers, existing);
+        let clientVisible = visibleParam !== null ? isVisible : (existing ? existing.visible !== false : true);
+        let clientFocused = focusedParam !== null ? isFocused : (existing ? existing.focused !== false : true);
+        // Guardia anti-race su reconnect SSE stale: se il client e' stato marcato nascosto negli ultimi 5s, non promuoverlo a live
+        if (existing && existing.visible === false && existing.lastHiddenAt && (now - existing.lastHiddenAt) < 5000) {
+            clientVisible = false;
+            clientFocused = false;
+        }
+        const isNewTarget = !existing ||
+            existing.file !== effectiveFile ||
+            existing.docId !== effectiveDocId ||
+            existing.sheetId !== effectiveSheetId ||
+            existing.left !== (leftParam || (existing ? existing.left : null)) ||
+            existing.right !== (rightParam || (existing ? existing.right : null));
         const clientEntry = {
             clientId,
             res,
@@ -5327,12 +5526,18 @@ const server = http.createServer(async (req, res) => {
             visible: clientVisible,
             focused: clientFocused,
             connectedAt: existing?.connectedAt || now,
+            firstConnectedAt: existing?.firstConnectedAt || validBornAtParam || now,
+            presenceCount: existing ? (existing.presenceCount || 0) : 0,
+            viaBridge: transport.viaBridge,
+            isDirectAgyBrowser: transport.isDirectAgyBrowser,
+            ownerConversationId: (!isNewTarget && existing) ? (existing.ownerConversationId || null) : null,
             lastSeenAt: now,
-            lastActivePingAt: clientVisible !== false ? now : 0,
+            lastActivePingAt: clientVisible !== false ? now : (existing ? (existing.lastActivePingAt || 0) : 0),
+            lastHiddenAt: existing ? (existing.lastHiddenAt || 0) : (clientVisible ? 0 : now),
             lastFocusedAt: existing ? (existing.lastFocusedAt || 0) : (clientFocused ? now : 0),
             lastInteractionAt: existing ? (existing.lastInteractionAt || 0) : (clientFocused ? now : 0),
             rafAlive: clientVisible !== false,
-            userAgent: req.headers['user-agent'] || (existing ? existing.userAgent : ''),
+            userAgent: transport.ua,
             editorState: existing ? (existing.editorState || null) : null,
             isDirty: existing ? Boolean(existing.isDirty) : false,
             hasDraft: existing ? Boolean(existing.hasDraft) : false,
@@ -5356,13 +5561,7 @@ const server = http.createServer(async (req, res) => {
             clientEntry.right ||
             (clientEntry.view && clientEntry.view !== 'launcher' && clientEntry.view !== 'home')
         );
-        const isNewTarget = !existing ||
-            existing.file !== clientEntry.file ||
-            existing.docId !== clientEntry.docId ||
-            existing.sheetId !== clientEntry.sheetId ||
-            existing.left !== clientEntry.left ||
-            existing.right !== clientEntry.right;
-        if (isViewerClient && !clientEntry.embed && clientEntry.visible !== false) {
+        if (isViewerClient && !clientEntry.embed && clientEntry.visible !== false && !isClientBackgroundIdle(clientEntry, now)) {
             recordActiveDocumentSession(clientEntry, now);
         }
         if (isViewerClient && clientEntry.visible !== false && isNewTarget) {

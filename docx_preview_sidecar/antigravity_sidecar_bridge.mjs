@@ -252,6 +252,7 @@ const bridgeServer = http.createServer(async (req, res) => {
     const proxyHeaders = { ...req.headers };
     proxyHeaders.host = `${BACKEND_HOST}:${BACKEND_PORT}`;
     proxyHeaders['accept-encoding'] = 'identity';
+    proxyHeaders['x-antigravity-sidecar-bridge'] = '1';
 
     let isSseResponse = isSseRoute;
     let upstreamRes = null;

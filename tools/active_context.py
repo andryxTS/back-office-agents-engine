@@ -21,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -71,8 +72,12 @@ def read_dock_state() -> Dict[str, Any]:
         return {}
 
 
-def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
-    url = "http://127.0.0.1:3016/api/active-context"
+def query_sidecar_3016(
+    timeout_sec: float = 1.5,
+    conversation_id: Optional[str] = None,
+    base_url: str = "http://127.0.0.1:3016",
+) -> Dict[str, Any]:
+    url = f"{base_url.rstrip('/')}/api/active-context"
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
@@ -82,10 +87,83 @@ def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
             data = json.loads(raw)
             ac = data.get("activeClient") or {}
             lad = data.get("lastActiveDocument") or {}
-            return {
-                "online": True,
-                "is_open": bool(data.get("isOpen")),
-                "active_client": {
+            now_ms = int(time.time() * 1000)
+
+            active_client_obj = None
+            scope = None
+            preview_scope_hint = None
+            if ac:
+                last_real_ts = max(
+                    int(ac.get("lastInteractionAt") or 0),
+                    int(ac.get("lastFocusedAt") or 0),
+                    int(ac.get("firstConnectedAt") or 0),
+                    int(ac.get("connectedAt") or 0),
+                )
+                last_activity_age_sec = (
+                    round(max(0.0, (now_ms - last_real_ts) / 1000.0), 1)
+                    if last_real_ts > 0
+                    else None
+                )
+                owner_conv = ac.get("ownerConversationId") or None
+                in_current_chat: Optional[bool] = None
+                if conversation_id:
+                    if owner_conv == conversation_id:
+                        in_current_chat = True
+                        scope = "current_chat"
+                        preview_scope_hint = "Documento aperto nella Finestra di anteprima di questa chat."
+                    elif owner_conv and owner_conv != conversation_id:
+                        in_current_chat = False
+                        scope = "other_chat_or_window"
+                        preview_scope_hint = (
+                            "ATTENZIONE: questo documento risulta aperto nella Finestra di anteprima "
+                            "di un'altra chat/finestra recente (non risulta attivo in questa chat). "
+                            "Comunicalo chiaramente come 'aperto nell'anteprima di un'altra chat o finestra recente', "
+                            "NON come aperto nella chat corrente."
+                        )
+                    elif not ac.get("focused") and last_activity_age_sec is not None and last_activity_age_sec > 20.0:
+                        in_current_chat = False
+                        scope = "other_chat_or_window"
+                        preview_scope_hint = (
+                            f"ATTENZIONE: questo documento e' stato aperto in un'altra finestra/chat "
+                            f"circa {int(last_activity_age_sec)}s fa senza attivita' recente in questa chat. "
+                            "Comunicalo come 'aperto nell'anteprima di un'altra chat o finestra recente', "
+                            "NON come aperto nella chat corrente."
+                        )
+                    else:
+                        in_current_chat = None
+                        scope = "global_recent"
+                        preview_scope_hint = (
+                            "Documento aperto di recente nella Finestra di anteprima "
+                            "(verifica se appartiene a questa chat o a un'altra finestra)."
+                        )
+                else:
+                    if owner_conv or (
+                        not ac.get("focused")
+                        and last_activity_age_sec is not None
+                        and last_activity_age_sec > 20.0
+                    ):
+                        scope = "global_unverified_chat"
+                        age_note = (
+                            f" (ultima attivita' reale ~{int(last_activity_age_sec)}s fa)"
+                            if last_activity_age_sec is not None
+                            else ""
+                        )
+                        preview_scope_hint = (
+                            f"NOTA: questa verifica e' globale su tutte le chat/finestre{age_note}. "
+                            "Se in questa chat NON hai ricevuto [BACKOFFICE_ACTIVE_PREVIEW], "
+                            "il pannello di anteprima di questa chat e' chiuso e questo documento "
+                            "e' aperto nell'anteprima di un'altra chat o finestra recente: "
+                            "comunicalo come tale e NON come aperto nella chat corrente."
+                        )
+                    else:
+                        scope = "global_recent"
+                        preview_scope_hint = (
+                            "NOTA: verifica globale su tutte le chat/finestre; se in questa chat "
+                            "NON hai ricevuto [BACKOFFICE_ACTIVE_PREVIEW], precisa che risulta aperto "
+                            "nell'anteprima di un'altra chat/finestra recente."
+                        )
+
+                active_client_obj = {
                     "view": ac.get("view"),
                     "full_path": ac.get("fullPath"),
                     "resolved_path": ac.get("resolvedPath"),
@@ -108,9 +186,35 @@ def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
                     "draft_revision": ac.get("draftRevision", 0),
                     "editor_state": ac.get("editorState"),
                     "last_quoted_selection": ac.get("lastQuotedSelection"),
+                    "owner_conversation_id": owner_conv,
+                    "via_bridge": bool(ac.get("viaBridge")),
+                    "is_direct_agy_browser": bool(ac.get("isDirectAgyBrowser")),
+                    "background_idle": bool(ac.get("backgroundIdle")),
+                    "last_activity_age_sec": last_activity_age_sec,
+                    "in_current_chat": in_current_chat,
                 }
-                if ac
-                else None,
+            elif lad:
+                lad_owner = lad.get("ownerConversationId") or None
+                if conversation_id and lad_owner and lad_owner != conversation_id:
+                    scope = "other_chat_or_window"
+                    preview_scope_hint = (
+                        "ATTENZIONE: questo documento risulta nell'anteprima recente di un'altra chat/finestra. "
+                        "Comunicalo come 'aperto di recente nell'anteprima di un'altra chat o finestra', "
+                        "NON come aperto nella chat corrente."
+                    )
+                else:
+                    scope = "recent_handoff"
+                    preview_scope_hint = (
+                        "NOTA: nessun pannello attualmente aperto; questo e' l'ultimo documento "
+                        "aperto di recente nella Finestra di anteprima."
+                    )
+
+            return {
+                "online": True,
+                "is_open": bool(data.get("isOpen")),
+                "scope": scope,
+                "preview_scope_hint": preview_scope_hint,
+                "active_client": active_client_obj,
                 "last_active_document": {
                     "view": lad.get("view"),
                     "full_path": lad.get("fullPath"),
@@ -131,13 +235,14 @@ def query_sidecar_3016(timeout_sec: float = 1.5) -> Dict[str, Any]:
                     "draft_revision": lad.get("draftRevision", 0),
                     "editor_state": lad.get("editorState"),
                     "last_quoted_selection": lad.get("lastQuotedSelection"),
+                    "owner_conversation_id": lad.get("ownerConversationId") or None,
                     "age_ms": lad.get("ageMs"),
                 }
                 if lad
                 else None,
             }
     except Exception:
-        return {"online": False, "is_open": False, "active_client": None, "last_active_document": None}
+        return {"online": False, "is_open": False, "scope": None, "preview_scope_hint": None, "active_client": None, "last_active_document": None}
 
 
 def ensure_sidecar_draft(file_path: Optional[str] = None, timeout_sec: float = 4.0) -> Dict[str, Any]:
@@ -332,7 +437,8 @@ def build_suggested_active_files(
     if ac and ac.get("visible") and ac.get("view") not in (None, "", "launcher"):
         canonical_path = ac.get("full_path") or ac.get("resolved_path")
         working_path = ac.get("working_path")
-        add(canonical_path, f"sidecar_3016:{ac.get('view')}")
+        reason_prefix = "sidecar_3016_other_chat" if sidecar.get("scope") == "other_chat_or_window" else "sidecar_3016"
+        add(canonical_path, f"{reason_prefix}:{ac.get('view')}")
         if canonical_path:
             added_sidecar_doc = True
         if working_path and canonical_path and working_path != canonical_path and suggestions:
@@ -380,9 +486,14 @@ def build_suggested_active_files(
     return suggestions
 
 
-def collect_active_context(recent_limit: int = 8, sidecar_only: bool = False) -> Dict[str, Any]:
+def collect_active_context(
+    recent_limit: int = 8,
+    sidecar_only: bool = False,
+    conversation_id: Optional[str] = None,
+    sidecar_base_url: str = "http://127.0.0.1:3016",
+) -> Dict[str, Any]:
     dock = {} if sidecar_only else read_dock_state()
-    sidecar = query_sidecar_3016()
+    sidecar = query_sidecar_3016(conversation_id=conversation_id, base_url=sidecar_base_url)
     if sidecar_only:
         office_docs: List[Dict[str, str]] = []
         explorer_windows: List[Dict[str, Any]] = []
@@ -401,7 +512,7 @@ def collect_active_context(recent_limit: int = 8, sidecar_only: bool = False) ->
         recent_downloads=downloads,
     )
 
-    return {
+    result: Dict[str, Any] = {
         "ok": True,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "dock_last_window": dock,
@@ -411,6 +522,9 @@ def collect_active_context(recent_limit: int = 8, sidecar_only: bool = False) ->
         "recent_downloads": downloads,
         "suggested_active_files": suggestions,
     }
+    if sidecar.get("preview_scope_hint"):
+        result["sidecar_hint"] = sidecar.get("preview_scope_hint")
+    return result
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -420,6 +534,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--flush-draft", "--ensure-draft", dest="flush_draft", action="store_true", help="Chiede a :3016 il flush immediato della bozza Word attiva e restituisce working_path.")
     parser.add_argument("--sidecar-only", action="store_true", help="Interroga solo :3016 saltando probe COM/Download (~80ms).")
     parser.add_argument("--full", action="store_true", help="Forza scansione completa (COM + Download) anche con --flush-draft.")
+    parser.add_argument("--conversation-id", default=None, help="ID della chat corrente per distinguere i pannelli di altre chat/finestre.")
     args = parser.parse_args(argv)
 
     draft_ensure = None
@@ -427,7 +542,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         draft_ensure = ensure_sidecar_draft()
 
     use_sidecar_only = bool(args.sidecar_only or (args.flush_draft and not args.full))
-    data = collect_active_context(recent_limit=max(1, min(args.recent_limit, 30)), sidecar_only=use_sidecar_only)
+    data = collect_active_context(
+        recent_limit=max(1, min(args.recent_limit, 30)),
+        sidecar_only=use_sidecar_only,
+        conversation_id=args.conversation_id,
+    )
     if draft_ensure is not None:
         data["draft_ensure"] = draft_ensure
 
@@ -459,6 +578,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
         print("Contesto attivo rilevato:")
+        if data.get("sidecar_hint"):
+            print(f"Nota: {data['sidecar_hint']}")
         for s in data["suggested_active_files"]:
             extra = f" [bozza: {s['working_path']}]" if s.get("working_path") else ""
             print(f" - [{s['reason']}] {s['path']}{extra}")

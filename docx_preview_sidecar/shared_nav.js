@@ -20,6 +20,7 @@
   }
 
   var clientId = generateClientId();
+  var clientBornAt = Date.now();
   global.__AGY_CLIENT_ID = clientId;
 
   // 1b. GOOGLE DOCS / SHEETS ID EXTRACTION HELPERS
@@ -412,7 +413,7 @@
   }
 
   function isRafAlive() {
-    return (Date.now() - lastRafAt) < 2000;
+    return (Date.now() - lastRafAt) < 2500;
   }
 
   function isCurrentlyVisible() {
@@ -454,9 +455,7 @@
         bodyIntersecting = isIntersecting;
 
         if (!isIntersecting) {
-          lastReportedVisible = false;
-          currentContext.visible = false;
-          sendPresence('update', { visible: false, rafAlive: false });
+          pauseSse(false);
         } else {
           if (isRafAlive() && !isHiddenOrCollapsed()) {
             lastReportedVisible = true;
@@ -464,6 +463,9 @@
             currentContext.visible = true;
             currentContext.focused = hasFocusNow();
             sendPresence('update', { visible: true, rafAlive: true, focused: currentContext.focused });
+            if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
+              getSse();
+            }
           }
         }
       }, { threshold: 0 });
@@ -492,11 +494,9 @@
       var currentlyVisible = rafAlive && !isHiddenOrCollapsed() && bodyIntersecting !== false;
 
       if (!currentlyVisible) {
-        if (lastReportedVisible !== false) {
-          lastReportedVisible = false;
+        if (lastReportedVisible !== false || global.__AGY_SSE) {
           rafPaused = !rafAlive;
-          currentContext.visible = false;
-          sendPresence('update', { visible: false, rafAlive: rafAlive });
+          pauseSse(rafAlive);
         }
         return;
       }
@@ -508,6 +508,9 @@
         currentContext.visible = true;
         currentContext.focused = hasFocusNow();
         sendPresence('update', { visible: true, rafAlive: true, focused: currentContext.focused });
+        if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
+          getSse();
+        }
       }
 
       if (now - lastHeartbeatSentAt >= HEARTBEAT_INTERVAL_MS) {
@@ -555,6 +558,7 @@
     var payload = {
       action: act,
       clientId: currentContext.clientId,
+      clientBornAt: clientBornAt,
       view: currentContext.view || '',
       file: currentContext.file || '',
       left: currentContext.left || '',
@@ -648,6 +652,25 @@
       global.clearTimeout(sseReconnectTimer);
       sseReconnectTimer = null;
     }
+  }
+
+  function pauseSse(rafAliveVal) {
+    clearSseReconnectTimer();
+    sseReconnectAttempts = 0;
+    var sse = global.__AGY_SSE;
+    if (sse) {
+      try {
+        sse.close();
+      } catch (_) {}
+      global.__AGY_SSE = null;
+    }
+    setSseStatus('offline');
+    lastReportedVisible = false;
+    currentContext.visible = false;
+    sendPresence('update', {
+      visible: false,
+      rafAlive: rafAliveVal !== undefined ? Boolean(rafAliveVal) : false
+    });
   }
 
   function closeSse() {
@@ -760,10 +783,8 @@
       });
 
       global.document.addEventListener('freeze', function () {
-        lastReportedVisible = false;
         rafPaused = true;
-        currentContext.visible = false;
-        sendPresence('update', { visible: false, rafAlive: false });
+        pauseSse(false);
       });
 
       global.document.addEventListener('resume', function () {
@@ -774,6 +795,9 @@
           currentContext.visible = true;
           currentContext.focused = hasFocusNow();
           sendPresence('update', { visible: true, rafAlive: true, focused: currentContext.focused });
+          if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
+            getSse();
+          }
         }
         if (typeof global.requestAnimationFrame === 'function') {
           global.requestAnimationFrame(rafLoop);
@@ -811,6 +835,7 @@
       };
       global.document.addEventListener('pointerdown', notifyUserInteraction, { passive: true, capture: true });
       global.document.addEventListener('keydown', notifyUserInteraction, { passive: true, capture: true });
+      global.document.addEventListener('wheel', notifyUserInteraction, { passive: true, capture: true });
     }
   }
 
@@ -939,6 +964,7 @@
       sp.set('embed', ctx.embed ? '1' : '0');
       sp.set('visible', ctx.visible ? '1' : '0');
       sp.set('focused', ctx.focused ? '1' : '0');
+      sp.set('bornAt', String(clientBornAt));
       return sp.toString();
     }
     var parts = [];
@@ -955,17 +981,18 @@
     parts.push('embed=' + (ctx.embed ? '1' : '0'));
     parts.push('visible=' + (ctx.visible ? '1' : '0'));
     parts.push('focused=' + (ctx.focused ? '1' : '0'));
+    parts.push('bornAt=' + encodeURIComponent(String(clientBornAt)));
     return parts.join('&');
   }
 
   function scheduleSseReconnect() {
-    if (sseReconnectTimer || isHiddenOrCollapsed()) return;
+    if (sseReconnectTimer || !isCurrentlyVisible()) return;
     var delayMs = SSE_BACKOFF_STEPS_MS[Math.min(sseReconnectAttempts, SSE_BACKOFF_STEPS_MS.length - 1)];
     sseReconnectAttempts += 1;
     setSseStatus('reconnecting');
     sseReconnectTimer = global.setTimeout(function () {
       sseReconnectTimer = null;
-      if (!isHiddenOrCollapsed()) {
+      if (isCurrentlyVisible()) {
         getSse();
       }
     }, delayMs);
@@ -1019,7 +1046,7 @@
       return null;
     }
 
-    if (isHiddenOrCollapsed()) {
+    if (!isCurrentlyVisible()) {
       return null;
     }
 
@@ -1047,7 +1074,7 @@
         clearSseReconnectTimer();
         setSseStatus('connected');
         if (wasReconnect) {
-          sendPresence('update');
+          sendPresence('update', { reconnect: true });
           checkPendingNavigate();
         }
       });
@@ -1080,16 +1107,18 @@
       });
 
       sse.addEventListener('error', function () {
-        if (isHiddenOrCollapsed()) {
-          closeSse();
+        if (!isCurrentlyVisible()) {
+          pauseSse(isRafAlive());
           return;
         }
-        if (sse.readyState === 2) {
-          setSseStatus('offline');
-          scheduleSseReconnect();
-        } else {
-          setSseStatus('reconnecting');
+        try {
+          sse.close();
+        } catch (_) {}
+        if (global.__AGY_SSE === sse) {
+          global.__AGY_SSE = null;
         }
+        setSseStatus('reconnecting');
+        scheduleSseReconnect();
       });
 
       bindTrackedSseMethods(sse);

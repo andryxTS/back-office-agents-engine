@@ -16,7 +16,10 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
+import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -89,8 +92,51 @@ def _is_service_or_subagent(conv_id: str, transcript_path: str) -> bool:
         return False
 
 
-def _fetch_active_context(base_url: str, timeout_sec: float = HTTP_TIMEOUT_SEC) -> Optional[Dict[str, Any]]:
+def _resolve_chat_started_at_ms(transcript_path: str, state: Dict[str, Any]) -> Tuple[int, bool]:
+    cached = state.get("chat_created_at_ms")
+    if isinstance(cached, int) and cached > 0:
+        return cached, False
+
+    if transcript_path:
+        p = Path(transcript_path)
+        if p.is_file():
+            try:
+                with p.open("r", encoding="utf-8", errors="replace") as f:
+                    first_line = f.readline(4096).strip()
+                if first_line.startswith("{"):
+                    obj = json.loads(first_line)
+                    raw_ts = str(obj.get("created_at") or "").strip() if isinstance(obj, dict) else ""
+                    if raw_ts:
+                        iso = raw_ts[:-1] + "+00:00" if raw_ts.endswith("Z") else raw_ts
+                        ts_ms = int(datetime.fromisoformat(iso).timestamp() * 1000)
+                        if ts_ms > 0:
+                            state["chat_created_at_ms"] = ts_ms
+                            return ts_ms, True
+            except Exception:
+                pass
+
+    now_ms = int(time.time() * 1000)
+    state["chat_created_at_ms"] = now_ms
+    return now_ms, True
+
+
+def _fetch_active_context(
+    base_url: str,
+    timeout_sec: float = HTTP_TIMEOUT_SEC,
+    conversation_id: str = "",
+    claim: bool = True,
+    chat_started_at_ms: int = 0,
+) -> Optional[Dict[str, Any]]:
     url = f"{base_url.rstrip('/')}/api/active-context"
+    if conversation_id:
+        params: Dict[str, str] = {
+            "conversationId": conversation_id,
+            "claim": "1" if claim else "0",
+        }
+        if chat_started_at_ms > 0:
+            params["chatStartedAt"] = str(chat_started_at_ms)
+        qs = urllib.parse.urlencode(params)
+        url = f"{url}?{qs}"
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
@@ -613,11 +659,22 @@ def main() -> None:
         _emit({})
         return
 
+    state_dirty = False
+    chat_started_at_ms, created_dirty = _resolve_chat_started_at_ms(transcript_path, state)
+    if created_dirty:
+        state_dirty = True
+
     base_url = os.environ.get("BACKOFFICE_SIDECAR_URL", DEFAULT_SIDECAR_URL).strip() or DEFAULT_SIDECAR_URL
-    data = _fetch_active_context(base_url, timeout_sec=HTTP_TIMEOUT_SEC)
+    can_claim_now = state.get("skip_service_chat") is False
+    data = _fetch_active_context(
+        base_url,
+        timeout_sec=HTTP_TIMEOUT_SEC,
+        conversation_id=conv_id,
+        claim=can_claim_now,
+        chat_started_at_ms=chat_started_at_ms,
+    )
     sidecar_online = data is not None
 
-    state_dirty = False
     new_uploads: list = []
     extract_fn = resolve_fn = format_fn = None
     try:
@@ -657,6 +714,14 @@ def main() -> None:
             return
         state["skip_service_chat"] = False
         state_dirty = True
+        if conv_id and target:
+            _fetch_active_context(
+                base_url,
+                timeout_sec=HTTP_TIMEOUT_SEC,
+                conversation_id=conv_id,
+                claim=True,
+                chat_started_at_ms=chat_started_at_ms,
+            )
 
     upload_msg = ""
     if new_uploads and resolve_fn and format_fn:

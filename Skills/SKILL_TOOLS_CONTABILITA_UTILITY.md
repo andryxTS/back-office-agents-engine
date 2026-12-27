@@ -307,8 +307,9 @@ python tools/drive_mirror.py remote-put --source <id> --local-file "<file>" [--r
 
 - **Contesto Passivo (`tools/active_context.py`)**: da usare quando l'utente usa riferimenti impliciti (*"questo file"*, *"il documento aperto"*, *"questa cartella"*, *"l'ultimo PDF scaricato"*) senza specificare il percorso. Legge in `<150ms` (zero screenshot): `ahk_suite/dock_state.json` (`last_work_hwnd`/`exe`/`title`), `:3016/api/active-context`, documenti Office aperti via COM (Word/Excel/PowerPoint), finestre/selezioni Esplora Risorse e ultimi Download reali.
   ```powershell
-  python tools/active_context.py --json
+  python tools/active_context.py --json [--conversation-id <id>]
   ```
+  - **Comunicazione precisa all'utente**: se `sidecar_hint` / `sidecar_3016.preview_scope_hint` segnala un'altra chat/finestra (oppure se in questa chat **non** hai ricevuto `[BACKOFFICE_ACTIVE_PREVIEW]`), **non** dire che il documento è aperto nella Finestra di anteprima corrente: dillo chiaramente come *"aperto nell'anteprima di un'altra chat o finestra recente"*.
 - **Iniezione Percorso in Chat (`tools/inject_chat_path.py`)**: invia `INJECT_PATH|<paths>` (o `INJECT_EXPLORER_SELECTION`) al daemon `AntigravityBackOfficeAHKDaemon_IPC` via `WM_COPYDATA` senza upload binario (bypassa limite 20 MB).
   ```powershell
   python tools/inject_chat_path.py "D:\Documenti\contratto.pdf" --json

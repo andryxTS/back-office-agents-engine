@@ -1149,6 +1149,669 @@ class TestSidecarRemountAndContextHook(unittest.TestCase):
         self.assertIn("Nessun documento Word attivo", res_no_doc.get("error", ""))
         self.assertIn("--file", res_no_doc.get("hint", ""))
 
+    def _open_sse_stream(self, query_params, headers=None, port=None):
+        import http.client
+
+        target_port = port or self.server_port
+        conn = http.client.HTTPConnection("127.0.0.1", target_port, timeout=5.0)
+        qs = urllib.parse.urlencode(query_params)
+        req_headers = {"Accept": "text/event-stream"}
+        if headers:
+            req_headers.update(headers)
+        conn.request("GET", f"/api/events?{qs}", headers=req_headers)
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 200)
+        # Read initial ': connected\n...' chunk so server finishes registration
+        line = resp.readline()
+        self.assertTrue(line)
+        return conn, resp
+
+    def test_10_sse_pool_eviction_prefers_hidden_and_preserves_metadata(self):
+        self._clear_session()
+        conns = []
+        try:
+            # 1 visible active client with dirty state and real user interaction
+            c_vis, _ = self._open_sse_stream({
+                "clientId": "evict_vis_1",
+                "view": "docx",
+                "file": str(self.sample_docx),
+                "visible": "1",
+                "focused": "0",
+            })
+            conns.append(c_vis)
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={
+                    "clientId": "evict_vis_1",
+                    "action": "interact",
+                    "view": "docx",
+                    "file": str(self.sample_docx),
+                    "visible": True,
+                    "focused": False,
+                    "userAction": True,
+                    "isDirty": True,
+                },
+            )
+            time.sleep(0.05)
+
+            # 3 hidden SSE clients fill MAX_SSE_CLIENTS (4)
+            for idx in range(1, 4):
+                c_hid, _ = self._open_sse_stream({
+                    "clientId": f"evict_hid_{idx}",
+                    "view": "pdf",
+                    "file": str(self.second_docx),
+                    "visible": "0",
+                    "focused": "0",
+                })
+                conns.append(c_hid)
+                time.sleep(0.03)
+
+            # 5th connection (visible) on same target must evict a HIDDEN stream, NOT evict_vis_1
+            c_vis2, _ = self._open_sse_stream({
+                "clientId": "evict_vis_2",
+                "view": "docx",
+                "file": str(self.sample_docx),
+                "visible": "1",
+                "focused": "0",
+            })
+            conns.append(c_vis2)
+            time.sleep(0.05)
+
+            _, ctx = http_json(f"{self.base_url}/api/active-context")
+            by_id = {c["clientId"]: c for c in (ctx.get("clients") or [])}
+            self.assertIn("evict_vis_1", by_id)
+            self.assertTrue(by_id["evict_vis_1"].get("isDirty"))
+            self.assertGreater(by_id["evict_vis_1"].get("lastInteractionAt", 0), 0)
+            self.assertEqual((ctx.get("activeClient") or {}).get("clientId"), "evict_vis_1")
+        finally:
+            for c in conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            for cid in ("evict_vis_1", "evict_hid_1", "evict_hid_2", "evict_hid_3", "evict_vis_2"):
+                try:
+                    http_json(f"{self.base_url}/api/client-presence", method="POST", body={"clientId": cid, "action": "leave"})
+                except Exception:
+                    pass
+            self._clear_session()
+
+    def test_11_dirty_reconnect_does_not_forge_last_interaction(self):
+        self._clear_session()
+        conns = []
+        try:
+            # Client B: connects via SSE first (older tab)
+            c_b, _ = self._open_sse_stream({
+                "clientId": "dirty_reconn_b",
+                "view": "docx",
+                "file": str(self.second_docx),
+                "visible": "1",
+                "focused": "0",
+            })
+            conns.append(c_b)
+            time.sleep(0.05)
+
+            # Client A: real user interaction
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={
+                    "clientId": "dirty_real_a",
+                    "action": "interact",
+                    "view": "docx",
+                    "file": str(self.sample_docx),
+                    "visible": True,
+                    "focused": False,
+                    "userAction": True,
+                },
+            )
+            time.sleep(0.05)
+
+            # Client B sends initial update with isDirty=True (and reconnect=True)
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={
+                    "clientId": "dirty_reconn_b",
+                    "action": "update",
+                    "view": "docx",
+                    "file": str(self.second_docx),
+                    "visible": True,
+                    "focused": False,
+                    "isDirty": True,
+                    "reconnect": True,
+                },
+            )
+
+            _, ctx = http_json(f"{self.base_url}/api/active-context")
+            by_id = {c["clientId"]: c for c in (ctx.get("clients") or [])}
+            self.assertEqual(by_id["dirty_reconn_b"].get("lastInteractionAt", 0), 0)
+            self.assertEqual((ctx.get("activeClient") or {}).get("clientId"), "dirty_real_a")
+        finally:
+            for c in conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            for cid in ("dirty_real_a", "dirty_reconn_b"):
+                try:
+                    http_json(f"{self.base_url}/api/client-presence", method="POST", body={"clientId": cid, "action": "leave"})
+                except Exception:
+                    pass
+            self._clear_session()
+
+    def test_12_hidden_client_reconnect_race_does_not_become_live(self):
+        self._clear_session()
+        conns = []
+        try:
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={
+                    "clientId": "race_hid_1",
+                    "action": "update",
+                    "view": "pdf",
+                    "file": str(self.sample_docx),
+                    "visible": False,
+                    "focused": False,
+                    "rafAlive": False,
+                },
+            )
+            # Stale reconnect arrives with visible=1&focused=1 within 5s
+            c_race, _ = self._open_sse_stream({
+                "clientId": "race_hid_1",
+                "view": "pdf",
+                "file": str(self.sample_docx),
+                "visible": "1",
+                "focused": "1",
+            })
+            conns.append(c_race)
+
+            _, ctx = http_json(f"{self.base_url}/api/active-context")
+            self.assertIsNone(ctx.get("activeClient"))
+            by_id = {c["clientId"]: c for c in (ctx.get("clients") or [])}
+            self.assertFalse(by_id["race_hid_1"].get("visible"))
+            self.assertTrue(by_id["race_hid_1"].get("stale"))
+        finally:
+            for c in conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            try:
+                http_json(f"{self.base_url}/api/client-presence", method="POST", body={"clientId": "race_hid_1", "action": "leave"})
+            except Exception:
+                pass
+            self._clear_session()
+
+    def test_14_conversation_ownership_prevents_cross_chat_leak(self):
+        self._clear_session()
+        file_str = str(self.sample_docx)
+        try:
+            # Sidecar bridge panel opens sample_docx (visible=True, focused=False)
+            req = urllib.request.Request(
+                f"{self.base_url}/api/client-presence",
+                data=json.dumps({
+                    "clientId": "owner_c1",
+                    "action": "update",
+                    "view": "docx",
+                    "file": file_str,
+                    "visible": True,
+                    "focused": False,
+                    "rafAlive": True,
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "X-Antigravity-Sidecar-Bridge": "1",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+
+            def make_hook_dir(prefix):
+                td = Path(tempfile.mkdtemp(prefix=prefix))
+                sf = td / "scratch" / ".sidecar_context_hook_state.json"
+                sf.parent.mkdir(parents=True, exist_ok=True)
+                sf.write_text(json.dumps({"skip_service_chat": False}), encoding="utf-8")
+                return td
+
+            dir_a = make_hook_dir("hook_owner_a_")
+            dir_b = make_hook_dir("hook_owner_b_")
+            dir_c = make_hook_dir("hook_owner_c_")
+            try:
+                # 1. Chat A sees the document and claims ownership
+                res_a = run_hook(
+                    {"conversationId": "conv-chat-a", "artifactDirectoryPath": str(dir_a), "transcriptPath": "", "invocationNum": 0},
+                    self.base_url,
+                )
+                self.assertIn("injectSteps", res_a)
+                msg_a = res_a["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("[BACKOFFICE_ACTIVE_PREVIEW | source=live | view=docx]", msg_a)
+                self.assertIn("Relazione_Alfa.docx", msg_a)
+
+                # 2. Brand-new Chat B MUST NOT inherit Chat A's open sidecar panel (Test 1 scenario)
+                res_b1 = run_hook(
+                    {"conversationId": "conv-chat-b", "artifactDirectoryPath": str(dir_b), "transcriptPath": "", "invocationNum": 0},
+                    self.base_url,
+                )
+                self.assertEqual(res_b1, {})
+
+                # 3. Chat A continues editing seamlessly (cursor delta)
+                http_json(
+                    f"{self.base_url}/api/client-presence",
+                    method="POST",
+                    body={
+                        "clientId": "owner_c1",
+                        "action": "update",
+                        "view": "docx",
+                        "file": file_str,
+                        "visible": True,
+                        "focused": False,
+                        "editorState": {
+                            "selection": {"hasSelection": True, "text": "Alfa Impianti", "page": 1}
+                        },
+                    },
+                )
+                res_a2 = run_hook(
+                    {"conversationId": "conv-chat-a", "artifactDirectoryPath": str(dir_a), "transcriptPath": "", "invocationNum": 0},
+                    self.base_url,
+                )
+                self.assertIn("injectSteps", res_a2)
+                self.assertIn("Alfa Impianti", res_a2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+                # 4. User switches to Chat B and explicitly interacts with the panel -> handoff to Chat B
+                time.sleep(0.05)
+                http_json(
+                    f"{self.base_url}/api/client-presence",
+                    method="POST",
+                    body={
+                        "clientId": "owner_c1",
+                        "action": "interact",
+                        "view": "docx",
+                        "file": file_str,
+                        "visible": True,
+                        "focused": False,
+                        "userAction": True,
+                    },
+                )
+                res_b2 = run_hook(
+                    {"conversationId": "conv-chat-b", "artifactDirectoryPath": str(dir_b), "transcriptPath": "", "invocationNum": 0},
+                    self.base_url,
+                )
+                self.assertIn("injectSteps", res_b2)
+                self.assertIn("[BACKOFFICE_ACTIVE_PREVIEW | source=live | view=docx]", res_b2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+                # 5. Panel leaves -> recent session belongs to Chat B only, NOT brand-new Chat C
+                http_json(
+                    f"{self.base_url}/api/client-presence",
+                    method="POST",
+                    body={"clientId": "owner_c1", "action": "leave"},
+                )
+                res_c = run_hook(
+                    {"conversationId": "conv-chat-c", "artifactDirectoryPath": str(dir_c), "transcriptPath": "", "invocationNum": 0},
+                    self.base_url,
+                )
+                self.assertEqual(res_c, {})
+                _, ctx_b = http_json(f"{self.base_url}/api/active-context?conversationId=conv-chat-b")
+                self.assertIsNotNone(ctx_b.get("lastActiveDocument"))
+                self.assertEqual(ctx_b["lastActiveDocument"].get("ownerConversationId"), "conv-chat-b")
+            finally:
+                for d in (dir_a, dir_b, dir_c):
+                    shutil.rmtree(d, ignore_errors=True)
+        finally:
+            try:
+                http_json(f"{self.base_url}/api/client-presence", method="POST", body={"clientId": "owner_c1", "action": "leave"})
+            except Exception:
+                pass
+            self._clear_session()
+
+    def test_15_unclaimed_old_document_does_not_leak_into_new_chat(self):
+        self._clear_session()
+        file_str = str(self.sample_docx)
+        from datetime import datetime, timezone, timedelta
+
+        def make_hook_dir(prefix, transcript_created_at=None):
+            td = Path(tempfile.mkdtemp(prefix=prefix))
+            sf = td / "scratch" / ".sidecar_context_hook_state.json"
+            sf.parent.mkdir(parents=True, exist_ok=True)
+            sf.write_text(json.dumps({"skip_service_chat": False}), encoding="utf-8")
+            tr_path = ""
+            if transcript_created_at is not None:
+                tr_file = td / "transcript.jsonl"
+                tr_file.write_text(
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "created_at": transcript_created_at}) + "\n",
+                    encoding="utf-8",
+                )
+                tr_path = str(tr_file)
+            return td, tr_path
+
+        dir_new, _ = make_hook_dir("hook_unclaimed_new_")
+        older_iso = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat().replace("+00:00", "Z")
+        dir_old, tr_old = make_hook_dir("hook_unclaimed_old_", transcript_created_at=older_iso)
+        try:
+            # 1. Open sidecar:// bridge client WITHOUT sending any chat message (unclaimed)
+            req = urllib.request.Request(
+                f"{self.base_url}/api/client-presence",
+                data=json.dumps({
+                    "clientId": "unclaimed_old_c1",
+                    "action": "update",
+                    "view": "docx",
+                    "file": file_str,
+                    "visible": True,
+                    "focused": False,
+                    "rafAlive": True,
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "X-Antigravity-Sidecar-Bridge": "1",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+
+            # 2. Wait past BACKOFFICE_HANDOFF_WINDOW_MS (1800ms) with passive heartbeat only
+            time.sleep(2.0)
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={
+                    "clientId": "unclaimed_old_c1",
+                    "action": "heartbeat",
+                    "view": "docx",
+                    "file": file_str,
+                    "visible": True,
+                    "focused": False,
+                    "rafAlive": True,
+                },
+            )
+
+            # 3. Brand-new chat MUST NOT receive the unclaimed pre-chat document (live or recent)
+            res_new = run_hook(
+                {"conversationId": "conv-brand-new", "artifactDirectoryPath": str(dir_new), "transcriptPath": "", "invocationNum": 0},
+                self.base_url,
+            )
+            self.assertEqual(res_new, {})
+
+            # 4. Existing chat created BEFORE the document opened DOES still see and claim it
+            res_old = run_hook(
+                {"conversationId": "conv-older-chat", "artifactDirectoryPath": str(dir_old), "transcriptPath": tr_old, "invocationNum": 0},
+                self.base_url,
+            )
+            self.assertIn("injectSteps", res_old)
+            msg_old = res_old["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[BACKOFFICE_ACTIVE_PREVIEW | source=live | view=docx]", msg_old)
+            self.assertIn("Relazione_Alfa.docx", msg_old)
+
+            # 5. Once user explicitly interacts AFTER conv-brand-new started, conv-brand-new sees it immediately
+            time.sleep(0.05)
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={
+                    "clientId": "unclaimed_old_c1",
+                    "action": "interact",
+                    "view": "docx",
+                    "file": file_str,
+                    "visible": True,
+                    "focused": False,
+                    "userAction": True,
+                },
+            )
+            res_new_after = run_hook(
+                {"conversationId": "conv-brand-new", "artifactDirectoryPath": str(dir_new), "transcriptPath": "", "invocationNum": 0},
+                self.base_url,
+            )
+            self.assertIn("injectSteps", res_new_after)
+            self.assertIn("[BACKOFFICE_ACTIVE_PREVIEW | source=live | view=docx]", res_new_after["injectSteps"][0]["systemMessage"]["systemMessage"])
+        finally:
+            shutil.rmtree(dir_new, ignore_errors=True)
+            shutil.rmtree(dir_old, ignore_errors=True)
+            try:
+                http_json(f"{self.base_url}/api/client-presence", method="POST", body={"clientId": "unclaimed_old_c1", "action": "leave"})
+            except Exception:
+                pass
+            self._clear_session()
+
+    def test_16_active_context_cli_emits_other_chat_scope_hint(self):
+        self._clear_session()
+        file_str = str(self.sample_docx)
+        try:
+            req = urllib.request.Request(
+                f"{self.base_url}/api/client-presence",
+                data=json.dumps({
+                    "clientId": "hint_c1",
+                    "action": "update",
+                    "view": "docx",
+                    "file": file_str,
+                    "visible": True,
+                    "focused": False,
+                    "rafAlive": True,
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "X-Antigravity-Sidecar-Bridge": "1",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+
+            # Claim by conv-owner-16
+            http_json(f"{self.base_url}/api/active-context?conversationId=conv-owner-16&claim=1")
+
+            # Same conversation -> current_chat
+            ctx_owner = active_context_mod.collect_active_context(
+                sidecar_only=True,
+                conversation_id="conv-owner-16",
+                sidecar_base_url=self.base_url,
+            )
+            self.assertEqual(ctx_owner["sidecar_3016"]["scope"], "current_chat")
+            self.assertTrue(ctx_owner["sidecar_3016"]["active_client"]["in_current_chat"])
+
+            # Different conversation -> other_chat_or_window
+            ctx_other = active_context_mod.collect_active_context(
+                sidecar_only=True,
+                conversation_id="conv-other-16",
+                sidecar_base_url=self.base_url,
+            )
+            self.assertEqual(ctx_other["sidecar_3016"]["scope"], "other_chat_or_window")
+            self.assertFalse(ctx_other["sidecar_3016"]["active_client"]["in_current_chat"])
+            self.assertEqual(ctx_other["suggested_active_files"][0]["reason"], "sidecar_3016_other_chat:docx")
+            self.assertIn("un'altra chat", ctx_other.get("sidecar_hint", ""))
+
+            # No conversation_id -> global_unverified_chat
+            ctx_global = active_context_mod.collect_active_context(
+                sidecar_only=True,
+                sidecar_base_url=self.base_url,
+            )
+            self.assertEqual(ctx_global["sidecar_3016"]["scope"], "global_unverified_chat")
+            self.assertIn("[BACKOFFICE_ACTIVE_PREVIEW]", ctx_global.get("sidecar_hint", ""))
+        finally:
+            try:
+                http_json(f"{self.base_url}/api/client-presence", method="POST", body={"clientId": "hint_c1", "action": "leave"})
+            except Exception:
+                pass
+            self._clear_session()
+
+
+class TestDirectBrowserIdleVsBridge(unittest.TestCase):
+    def test_13_direct_antigravity_browser_idle_vs_sidecar_bridge(self):
+        port = find_free_port(3061)
+        base_url = f"http://127.0.0.1:{port}"
+        temp_dir = tempfile.mkdtemp(prefix="test_direct_idle_")
+        sample_docx = Path(temp_dir) / "Relazione_Idle.docx"
+        doc = Document()
+        doc.add_heading("TEST IDLE", level=1)
+        doc.add_paragraph("Testo di verifica.")
+        doc.save(str(sample_docx))
+
+        env = os.environ.copy()
+        env["ANTIGRAVITY_SIDECAR_WEB_PORT"] = str(port)
+        env["BACKOFFICE_DOCS_DIR"] = str(temp_dir)
+        env["BACKOFFICE_HANDOFF_WINDOW_MS"] = "1000"
+        env["BACKOFFICE_DIRECT_BROWSER_IDLE_MS"] = "1000"
+        log_path = os.path.join(temp_dir, "test_13_server.log")
+        log_fh = open(log_path, "w+", encoding="utf-8", errors="replace")
+        proc = subprocess.Popen(
+            ["node", str(SERVER_MJS)],
+            env=env,
+            cwd=str(WORKSPACE_DIR),
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            deadline = time.time() + 8.0
+            ready = False
+            last_err = None
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    break
+                try:
+                    with urllib.request.urlopen(f"{base_url}/api/active-context", timeout=1.5) as r:
+                        if r.status == 200:
+                            ready = True
+                            break
+                except Exception as exc:
+                    last_err = exc
+                    time.sleep(0.15)
+            log_fh.flush()
+            log_fh.seek(0)
+            self.assertTrue(ready, f"Temp server for test_13 did not start (port={port}, poll={proc.poll()}, err={last_err}):\n{log_fh.read()[-1200:]}")
+
+            direct_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Safari/537.36 Antigravity/2.43.1"
+
+            def post_presence(body, headers=None):
+                data = json.dumps(body).encode("utf-8")
+                hdrs = {"Content-Type": "application/json", "Accept": "application/json"}
+                if headers:
+                    hdrs.update(headers)
+                req = urllib.request.Request(f"{base_url}/api/client-presence", data=data, headers=hdrs, method="POST")
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            # A) Direct Antigravity browser tab (visible=True, focused=False)
+            post_presence(
+                {
+                    "clientId": "direct_browser_1",
+                    "action": "update",
+                    "view": "gdoc",
+                    "docId": "doc_idle_test",
+                    "visible": True,
+                    "focused": False,
+                    "rafAlive": True,
+                },
+                headers={"User-Agent": direct_ua},
+            )
+            _, ctx_init = http_json(f"{base_url}/api/active-context")
+            self.assertEqual((ctx_init.get("activeClient") or {}).get("clientId"), "direct_browser_1")
+            self.assertTrue((ctx_init.get("activeClient") or {}).get("isDirectAgyBrowser"))
+
+            # Wait past idle window (1000ms) while sending only passive heartbeats
+            time.sleep(1.15)
+            post_presence(
+                {
+                    "clientId": "direct_browser_1",
+                    "action": "heartbeat",
+                    "view": "gdoc",
+                    "docId": "doc_idle_test",
+                    "visible": True,
+                    "focused": False,
+                    "rafAlive": True,
+                },
+                headers={"User-Agent": direct_ua},
+            )
+            _, ctx_idle = http_json(f"{base_url}/api/active-context")
+            self.assertIsNone(ctx_idle.get("activeClient"))
+            by_id = {c["clientId"]: c for c in (ctx_idle.get("clients") or [])}
+            self.assertTrue(by_id["direct_browser_1"].get("backgroundIdle"))
+            self.assertTrue(by_id["direct_browser_1"].get("stale"))
+
+            with tempfile.TemporaryDirectory(prefix="test_hook_idle_") as td:
+                state_file = Path(td) / "scratch" / ".sidecar_context_hook_state.json"
+                state_file.parent.mkdir(parents=True, exist_ok=True)
+                state_file.write_text(json.dumps({"skip_service_chat": False}), encoding="utf-8")
+                hook_res = run_hook(
+                    {"conversationId": "conv-idle-test", "artifactDirectoryPath": td, "transcriptPath": "", "invocationNum": 0},
+                    base_url,
+                )
+                self.assertEqual(hook_res, {})
+
+            # User interacts -> immediately active again
+            post_presence(
+                {
+                    "clientId": "direct_browser_1",
+                    "action": "interact",
+                    "view": "gdoc",
+                    "docId": "doc_idle_test",
+                    "visible": True,
+                    "focused": False,
+                    "userAction": True,
+                    "rafAlive": True,
+                },
+                headers={"User-Agent": direct_ua},
+            )
+            _, ctx_wake = http_json(f"{base_url}/api/active-context")
+            self.assertEqual((ctx_wake.get("activeClient") or {}).get("clientId"), "direct_browser_1")
+
+            # B) Sidecar bridge client stays active past idle threshold with passive heartbeat only
+            post_presence(
+                {
+                    "clientId": "direct_browser_1",
+                    "action": "leave",
+                },
+                headers={"User-Agent": direct_ua},
+            )
+            post_presence(
+                {
+                    "clientId": "bridge_pane_1",
+                    "action": "update",
+                    "view": "docx",
+                    "file": str(sample_docx),
+                    "visible": True,
+                    "focused": False,
+                    "rafAlive": True,
+                },
+                headers={"X-Antigravity-Sidecar-Bridge": "1"},
+            )
+            time.sleep(1.15)
+            post_presence(
+                {
+                    "clientId": "bridge_pane_1",
+                    "action": "heartbeat",
+                    "view": "docx",
+                    "file": str(sample_docx),
+                    "visible": True,
+                    "focused": False,
+                    "rafAlive": True,
+                },
+                headers={"X-Antigravity-Sidecar-Bridge": "1"},
+            )
+            _, ctx_bridge = http_json(f"{base_url}/api/active-context")
+            self.assertEqual((ctx_bridge.get("activeClient") or {}).get("clientId"), "bridge_pane_1")
+            self.assertTrue((ctx_bridge.get("activeClient") or {}).get("viaBridge"))
+            self.assertFalse((ctx_bridge.get("activeClient") or {}).get("backgroundIdle"))
+        finally:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                log_fh.close()
+            except Exception:
+                pass
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
