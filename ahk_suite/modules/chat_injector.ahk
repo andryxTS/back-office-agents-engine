@@ -15,6 +15,13 @@ global gComposerButtonCond := 0
 global UIA_HasKeyboardFocusPropertyId := 30008
 global UIA_AriaRolePropertyId := 30101
 global UIA_ComboBoxControlTypeId := 50003
+global UIA_ValuePatternId := 10002
+global UIA_TextPatternId := 10014
+global UIA_HyperlinkControlTypeId := 50005
+global UIA_ListItemControlTypeId := 50007
+global UIA_TabItemControlTypeId := 50019
+global UIA_TreeItemControlTypeId := 50024
+global UIA_WindowControlTypeId := 50032
 
 ; ------------------------------------------------------------------------------
 ; Smart Ctrl+V inside Antigravity.exe (intercepts ONLY CF_HDROP file copies)
@@ -35,6 +42,15 @@ $^v:: {
     if (formatted = "") {
         Send("^v")
         return
+    }
+    if (InStr(formatted, "`n") > 0) {
+        try {
+            EnsureUiaInitialized()
+            nlCheck := NeedsLeadingNewlineBeforeCaret(GetFocusedUiaElement(), 0)
+            if (nlCheck && nlCheck.needs)
+                formatted := "`n" formatted
+        } catch {
+        }
     }
     savedClip := ClipboardAll()
     gBypassSmartPaste := true
@@ -271,13 +287,160 @@ IsForbiddenSidecarElement(el) {
     return false
 }
 
-IsComposerFocused(target) {
+CheckElementLeadingNewlineViaTextPattern(el) {
+    global UIA_TextPatternId
+    if (!el)
+        return { ok: false, needs: false, method: "tp_no_el" }
+    try {
+        patPtr := 0
+        if (ComCall(16, el, "Int", UIA_TextPatternId, "Ptr*", &patPtr) != 0 || !patPtr)
+            return { ok: false, needs: false, method: "tp_unsupported" }
+        unk := ComValue(13, patPtr)
+        tp := ComObjQuery(unk, "{32eba289-3583-42c9-9c59-3b6d9a1e9b6a}") ; IUIAutomationTextPattern
+        if (!tp)
+            return { ok: false, needs: false, method: "tp_qi_failed" }
+
+        arrPtr := 0
+        if (ComCall(5, tp, "Ptr*", &arrPtr) != 0 || !arrPtr) ; GetSelection
+            return { ok: false, needs: false, method: "tp_no_sel" }
+        arr := ComValue(13, arrPtr)
+        len := 0
+        if (ComCall(3, arr, "Int*", &len) != 0 || len <= 0) ; Length
+            return { ok: false, needs: false, method: "tp_empty_sel" }
+
+        selPtr := 0
+        if (ComCall(4, arr, "Int", 0, "Ptr*", &selPtr) != 0 || !selPtr) ; GetElement(0)
+            return { ok: false, needs: false, method: "tp_no_range" }
+        selRange := ComValue(13, selPtr)
+
+        ; Strategia A: controlla il testo prima del cursore nel paragrafo corrente (TextUnit_Paragraph = 4)
+        try {
+            clonePtr := 0
+            if (ComCall(3, selRange, "Ptr*", &clonePtr) = 0 && clonePtr) { ; Clone
+                paraRange := ComValue(13, clonePtr)
+                ; MoveEndpointByRange(End=1, selRange, Start=0) -> collassa su start del caret
+                if (ComCall(15, paraRange, "Int", 1, "Ptr", selRange.Ptr, "Int", 0) = 0
+                    && ComCall(6, paraRange, "Int", 4) = 0 ; ExpandToEnclosingUnit(TextUnit_Paragraph)
+                    && ComCall(15, paraRange, "Int", 1, "Ptr", selRange.Ptr, "Int", 0) = 0) {
+                    bstrPara := 0
+                    if (ComCall(12, paraRange, "Int", -1, "Ptr*", &bstrPara) = 0) { ; GetText(-1)
+                        beforePara := bstrPara ? StrGet(bstrPara, "UTF-16") : ""
+                        if (bstrPara)
+                            DllCall("oleaut32\SysFreeString", "Ptr", bstrPara)
+                        if (Trim(beforePara, " `t`r`n") = "")
+                            return { ok: true, needs: false, method: "tp_para_bol" }
+                        if (RegExMatch(beforePara, "[\r\n][ `t]*$"))
+                            return { ok: true, needs: false, method: "tp_para_after_nl" }
+                        return { ok: true, needs: true, method: "tp_para_inline" }
+                    }
+                }
+            }
+        } catch {
+        }
+
+        ; Strategia B: fallback controllando 1 carattere prima del cursore
+        try {
+            clonePtr2 := 0
+            if (ComCall(3, selRange, "Ptr*", &clonePtr2) = 0 && clonePtr2) { ; Clone
+                chRange := ComValue(13, clonePtr2)
+                if (ComCall(15, chRange, "Int", 1, "Ptr", selRange.Ptr, "Int", 0) = 0) {
+                    moved := 0
+                    ; MoveEndpointByUnit(Start=0, TextUnit_Character=0, -1, &moved)
+                    if (ComCall(14, chRange, "Int", 0, "Int", 0, "Int", -1, "Int*", &moved) = 0) {
+                        if (moved = 0)
+                            return { ok: true, needs: false, method: "tp_char_start" }
+                        bstrCh := 0
+                        if (ComCall(12, chRange, "Int", 4, "Ptr*", &bstrCh) = 0) { ; GetText(4)
+                            prevCh := bstrCh ? StrGet(bstrCh, "UTF-16") : ""
+                            if (bstrCh)
+                                DllCall("oleaut32\SysFreeString", "Ptr", bstrCh)
+                            if (prevCh = "" || RegExMatch(prevCh, "[\r\n]$"))
+                                return { ok: true, needs: false, method: "tp_char_bol" }
+                            return { ok: true, needs: true, method: "tp_char_inline" }
+                        }
+                    }
+                }
+            }
+        } catch {
+        }
+    } catch {
+    }
+    return { ok: false, needs: false, method: "tp_failed" }
+}
+
+CheckElementLeadingNewlineViaValuePattern(el) {
+    global UIA_ValuePatternId
+    if (!el)
+        return { ok: false, needs: false, method: "vp_no_el" }
+    try {
+        patPtr := 0
+        if (ComCall(16, el, "Int", UIA_ValuePatternId, "Ptr*", &patPtr) != 0 || !patPtr)
+            return { ok: false, needs: false, method: "vp_unsupported" }
+        unk := ComValue(13, patPtr)
+        vp := ComObjQuery(unk, "{a94cd8b1-0844-4cd6-9d2d-640537ab39e9}") ; IUIAutomationValuePattern
+        if (!vp)
+            return { ok: false, needs: false, method: "vp_qi_failed" }
+        bstrVal := 0
+        if (ComCall(4, vp, "Ptr*", &bstrVal) = 0) { ; get_CurrentValue
+            val := bstrVal ? StrGet(bstrVal, "UTF-16") : ""
+            if (bstrVal)
+                DllCall("oleaut32\SysFreeString", "Ptr", bstrVal)
+            if (Trim(val, " `t`r`n") = "")
+                return { ok: true, needs: false, method: "vp_empty" }
+            if (RegExMatch(val, "[\r\n][ `t]*$"))
+                return { ok: true, needs: false, method: "vp_trailing_nl" }
+            return { ok: true, needs: true, method: "vp_nonempty" }
+        }
+    } catch {
+    }
+    return { ok: false, needs: false, method: "vp_failed" }
+}
+
+NeedsLeadingNewlineBeforeCaret(focEl, targetEl := 0) {
+    if (focEl) {
+        r := CheckElementLeadingNewlineViaTextPattern(focEl)
+        if (r.ok)
+            return r
+    }
+    if (targetEl && (!focEl || targetEl != focEl)) {
+        r := CheckElementLeadingNewlineViaTextPattern(targetEl)
+        if (r.ok)
+            return r
+    }
+    if (focEl) {
+        r := CheckElementLeadingNewlineViaValuePattern(focEl)
+        if (r.ok)
+            return r
+    }
+    if (targetEl && (!focEl || targetEl != focEl)) {
+        r := CheckElementLeadingNewlineViaValuePattern(targetEl)
+        if (r.ok)
+            return r
+    }
+    return { ok: false, needs: false, method: "unavailable" }
+}
+
+IsNonEditableFocusControlType(ct) {
+    global UIA_ButtonControlTypeId, UIA_MenuItemControlTypeId, UIA_HyperlinkControlTypeId
+    global UIA_ListItemControlTypeId, UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId
+    global UIA_WindowControlTypeId, UIA_PaneControlTypeId
+    return (ct = UIA_ButtonControlTypeId || ct = UIA_MenuItemControlTypeId
+        || ct = UIA_HyperlinkControlTypeId || ct = UIA_ListItemControlTypeId
+        || ct = UIA_TabItemControlTypeId || ct = UIA_TreeItemControlTypeId
+        || ct = UIA_WindowControlTypeId || ct = UIA_PaneControlTypeId)
+}
+
+IsComposerFocused(target, targetHwnd := 0) {
+    if (targetHwnd > 0 && DllCall("User32\GetForegroundWindow", "Ptr") != targetHwnd)
+        return false
     if (target.el && GetHasKeyboardFocus(target.el))
         return true
     foc := GetFocusedUiaElement()
     if (!foc)
         return false
     if (IsForbiddenSidecarElement(foc))
+        return false
+    if (IsNonEditableFocusControlType(GetElementControlType(foc)))
         return false
     focName := StrLower(Trim(GetElementName(foc)))
     if (IsComposerKeywordName(focName))
@@ -318,11 +481,13 @@ ResolveComposerClickTarget(root, agyHwnd, allowGeoFallback := true) {
                 continue
             nm := GetElementName(el)
             nmLow := StrLower(Trim(nm))
-            if (nmLow == "search for content to open" || nmLow == "foglio documento word"
+            if (nmLow == "search for content to open" || nmLow == "cerca contenuti da aprire"
+                || nmLow == "search tabs, files and more" || nmLow == "cerca schede, file e altro"
+                || nmLow == "foglio documento word"
                 || InStr(nmLow, "foglio documento") || InStr(nmLow, "editor word")
                 || InStr(nmLow, "documento attivo") || InStr(nmLow, "stile paragrafo")
                 || InStr(nmLow, "famiglia carattere") || InStr(nmLow, "dimensione carattere")
-                || nmLow == "open ide") {
+                || nmLow == "open ide" || nmLow == "apri ide") {
                 continue
             }
             rc := GetBoundingRectangle(el)
@@ -332,7 +497,8 @@ ResolveComposerClickTarget(root, agyHwnd, allowGeoFallback := true) {
             if (rc.top < (winT + 90))
                 continue
             bonus := 0
-            if (nmLow == "message input" || InStr(nmLow, "message input")) {
+            if (nmLow == "message input" || InStr(nmLow, "message input")
+                || nmLow == "input del messaggio" || InStr(nmLow, "input del messaggio")) {
                 bonus := 10000
             } else if (InStr(nmLow, "ask") || InStr(nmLow, "chiedi") || InStr(nmLow, "message")
                 || InStr(nmLow, "messaggio") || InStr(nmLow, "prompt") || InStr(nmLow, "chat")
@@ -360,8 +526,8 @@ ResolveComposerClickTarget(root, agyHwnd, allowGeoFallback := true) {
         }
         if (bestEl) {
             rc := GetBoundingRectangle(bestEl)
-            cx := Round(rc.left + Min(120, Max(36, rc.width * 0.35)))
-            cy := Round(rc.top + rc.height / 2.0)
+            cx := Round(rc.left + Max(16, rc.width - 16))
+            cy := Round(rc.top + Max(10, rc.height - 10))
             return { ok: true, tier: "uia_composer", el: bestEl, cx: cx, cy: cy }
         }
     }
@@ -374,10 +540,15 @@ ResolveComposerClickTarget(root, agyHwnd, allowGeoFallback := true) {
             if (GetIsOffscreen(b))
                 continue
             nmLow := StrLower(Trim(GetElementName(b)))
-            isComposerBtn := (InStr(nmLow, "add context") || InStr(nmLow, "select model")
-                || InStr(nmLow, "record voice memo") || InStr(nmLow, "start voice mode")
-                || InStr(nmLow, "cancel (ctrl+d)") || InStr(nmLow, "send message")
-                || InStr(nmLow, "agent permissions") || nmLow == "send" || nmLow == "submit"
+            isComposerBtn := (InStr(nmLow, "add context") || InStr(nmLow, "aggiungi contesto")
+                || InStr(nmLow, "select model") || InStr(nmLow, "seleziona modello")
+                || InStr(nmLow, "record voice memo") || InStr(nmLow, "registra memo vocale")
+                || InStr(nmLow, "start voice mode") || InStr(nmLow, "avvia la modalità vocale")
+                || InStr(nmLow, "modalità vocale")
+                || InStr(nmLow, "cancel (ctrl+d)") || InStr(nmLow, "annulla (ctrl+d)")
+                || InStr(nmLow, "send message") || InStr(nmLow, "invia messaggio")
+                || InStr(nmLow, "agent permissions") || InStr(nmLow, "autorizzazioni")
+                || nmLow == "send" || nmLow == "submit"
                 || nmLow == "invia" || nmLow == "allega")
             if (!isComposerBtn)
                 continue
@@ -473,7 +644,7 @@ ResolveComposerTargetWithWarmup(hwnd, allowGeoFallback := false, maxWaitMs := 15
     }
 }
 
-FocusComposerAndPaste(hwnd, target, textToPaste) {
+FocusComposerAndPaste(hwnd, target, textToPaste, isMultiFile := false) {
     if (!WaitForForeground(hwnd, 200)) {
         FocusAntigravityWindow(hwnd)
         WaitForForeground(hwnd, 200)
@@ -481,28 +652,65 @@ FocusComposerAndPaste(hwnd, target, textToPaste) {
     }
 
     focused := false
+    focusMethod := ""
 
-    ; Tentativo 1: click + UIA SetFocus + polling conferma focus
-    FastClickPoint(target.cx, target.cy, hwnd)
-    if (target.el) {
-        TrySetUiaFocus(target.el)
-    }
-    tFocus := A_TickCount
-    nudged := false
-    while ((A_TickCount - tFocus) < 160) {
-        if (IsComposerFocused(target)) {
+    ; Fase 1 — Zero-Click: se il composer è già focalizzato, preserva il caret esatto
+    tZero := A_TickCount
+    while ((A_TickCount - tZero) < 60) {
+        if (IsComposerFocused(target, hwnd)) {
             focused := true
+            focusMethod := "already_focused"
             break
-        }
-        if (!nudged && (A_TickCount - tFocus) >= 70) {
-            nudged := true
-            if (target.el)
-                TrySetUiaFocus(target.el)
         }
         Sleep 15
     }
 
-    ; Tentativo 2: click sul centro fresco dell'elemento + UIA SetFocus + polling
+    ; Fase 2 — Zero-Click: UIA SetFocus senza cliccare (preserva il caret interno in Chromium)
+    if (!focused && target.el) {
+        TrySetUiaFocus(target.el)
+        tUia := A_TickCount
+        nudged := false
+        while ((A_TickCount - tUia) < 180) {
+            if (IsComposerFocused(target, hwnd)) {
+                focused := true
+                focusMethod := "uia_setfocus"
+                break
+            }
+            if (!nudged && (A_TickCount - tUia) >= 80) {
+                nudged := true
+                TrySetUiaFocus(target.el)
+            }
+            Sleep 15
+        }
+    }
+
+    ; Fase 3 — Fallback click fondo-destra (solo se zero-click non è bastato)
+    if (!focused) {
+        endX := target.cx
+        endY := target.cy
+        if (target.el) {
+            rcEnd := GetBoundingRectangle(target.el)
+            if (rcEnd.ok && rcEnd.width > 16 && rcEnd.height > 10) {
+                endX := Round(rcEnd.left + Max(16, rcEnd.width - 16))
+                endY := Round(rcEnd.top + Max(10, rcEnd.height - 10))
+            }
+        }
+        FastClickPoint(endX, endY, hwnd)
+        if (target.el) {
+            TrySetUiaFocus(target.el)
+        }
+        tFocus := A_TickCount
+        while ((A_TickCount - tFocus) < 160) {
+            if (IsComposerFocused(target, hwnd)) {
+                focused := true
+                focusMethod := "click_end_fallback"
+                break
+            }
+            Sleep 15
+        }
+    }
+
+    ; Fase 4 — Fallback click centro fresco dell'elemento
     if (!focused) {
         retryX := target.cx
         retryY := target.cy
@@ -519,8 +727,9 @@ FocusComposerAndPaste(hwnd, target, textToPaste) {
         }
         tFocus2 := A_TickCount
         while ((A_TickCount - tFocus2) < 160) {
-            if (IsComposerFocused(target)) {
+            if (IsComposerFocused(target, hwnd)) {
                 focused := true
+                focusMethod := "click_center_fallback"
                 break
             }
             Sleep 15
@@ -541,18 +750,30 @@ FocusComposerAndPaste(hwnd, target, textToPaste) {
         A_Clipboard := ""
         A_Clipboard := textToPaste
         ClipWait(0.5)
-        return { pasted: false, reason: "focus_not_confirmed" }
+        return { pasted: false, reason: "focus_not_confirmed", focusMethod: "none", leadNl: false, leadNlMethod: "skipped" }
+    }
+
+    finalText := textToPaste
+    leadNlAdded := false
+    leadNlMethod := "none"
+    if (isMultiFile && SubStr(finalText, 1, 1) != "`n" && SubStr(finalText, 1, 1) != "`r") {
+        nlCheck := NeedsLeadingNewlineBeforeCaret(GetFocusedUiaElement(), target.el)
+        leadNlMethod := nlCheck.method
+        if (nlCheck.needs) {
+            finalText := "`n" finalText
+            leadNlAdded := true
+        }
     }
 
     Sleep 25
     A_Clipboard := ""
-    A_Clipboard := textToPaste
+    A_Clipboard := finalText
     if ClipWait(0.5) {
         Send("^v")
         Sleep 180
-        return { pasted: true, reason: "focused" }
+        return { pasted: true, reason: "focused", focusMethod: focusMethod, leadNl: leadNlAdded, leadNlMethod: leadNlMethod }
     }
-    return { pasted: false, reason: "clipboard_wait_failed" }
+    return { pasted: false, reason: "clipboard_wait_failed", focusMethod: focusMethod, leadNl: leadNlAdded, leadNlMethod: leadNlMethod }
 }
 
 TrySetUiaFocus(el) {
@@ -605,9 +826,10 @@ HandleInjectPathsInChat(rawPayload, targetHwnd := 0) {
 
     savedClip := ClipboardAll()
     pasteRes := 0
+    isMultiFile := (InStr(formatted, "`n") > 0)
     gBypassSmartPaste := true
     try {
-        pasteRes := FocusComposerAndPaste(hwnd, target, formatted)
+        pasteRes := FocusComposerAndPaste(hwnd, target, formatted, isMultiFile)
         elapsed := Round(QpcElapsedMs(tStart), 1)
         if (!pasteRes || !pasteRes.pasted) {
             ShowAutoHideTip("Percorso copiato — clicca la chat e premi Ctrl+V", 2600)
@@ -615,7 +837,7 @@ HandleInjectPathsInChat(rawPayload, targetHwnd := 0) {
             return { ok: true, mode: "clipboard_fallback", reason: (pasteRes ? pasteRes.reason : "unknown"), tier: target.tier, count: paths.Length, elapsedMs: elapsed }
         }
         ShowAutoHideTip("Allegato in chat (" paths.Length " " (paths.Length = 1 ? "elemento" : "elementi") ")", 1500)
-        LogMsg("INFO", "HandleInjectPathsInChat OK | tier=" target.tier " | pt=" target.cx "," target.cy " | attempts=" target.attempts " | warmupMs=" target.warmupMs "ms | count=" paths.Length " | elapsedMs=" elapsed "ms")
+        LogMsg("INFO", "HandleInjectPathsInChat OK | tier=" target.tier " | focus=" pasteRes.focusMethod " | leadNl=" (pasteRes.leadNl ? 1 : 0) "(" pasteRes.leadNlMethod ") | pt=" target.cx "," target.cy " | attempts=" target.attempts " | warmupMs=" target.warmupMs "ms | count=" paths.Length " | elapsedMs=" elapsed "ms")
         return { ok: true, mode: "injected", tier: target.tier, count: paths.Length, elapsedMs: elapsed }
     } finally {
         if (pasteRes && pasteRes.pasted)
@@ -659,7 +881,7 @@ HandleInjectTextInChat(rawText, targetHwnd := 0) {
     pasteRes := 0
     gBypassSmartPaste := true
     try {
-        pasteRes := FocusComposerAndPaste(hwnd, target, textToPaste)
+        pasteRes := FocusComposerAndPaste(hwnd, target, textToPaste, false)
         elapsed := Round(QpcElapsedMs(tStart), 1)
         if (!pasteRes || !pasteRes.pasted) {
             ShowAutoHideTip("Passaggio copiato — clicca la chat e premi Ctrl+V", 2600)
@@ -667,7 +889,7 @@ HandleInjectTextInChat(rawText, targetHwnd := 0) {
             return { ok: true, mode: "clipboard_fallback", reason: (pasteRes ? pasteRes.reason : "unknown"), tier: target.tier, length: StrLen(textToPaste), elapsedMs: elapsed }
         }
         ShowAutoHideTip("Passaggio pronto in chat", 1300)
-        LogMsg("INFO", "HandleInjectTextInChat OK | tier=" target.tier " | pt=" target.cx "," target.cy " | attempts=" target.attempts " | warmupMs=" target.warmupMs "ms | len=" StrLen(textToPaste) " | elapsedMs=" elapsed "ms")
+        LogMsg("INFO", "HandleInjectTextInChat OK | tier=" target.tier " | focus=" pasteRes.focusMethod " | pt=" target.cx "," target.cy " | attempts=" target.attempts " | warmupMs=" target.warmupMs "ms | len=" StrLen(textToPaste) " | elapsedMs=" elapsed "ms")
         return { ok: true, mode: "injected", tier: target.tier, length: StrLen(textToPaste), elapsedMs: elapsed }
     } finally {
         if (pasteRes && pasteRes.pasted)
