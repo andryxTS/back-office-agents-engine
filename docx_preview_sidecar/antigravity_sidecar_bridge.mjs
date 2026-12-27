@@ -232,7 +232,7 @@ const bridgeServer = http.createServer(async (req, res) => {
     const cleanPathNoTrail = cleanPath.length > 1 ? cleanPath.replace(/\/+$/, '') : cleanPath;
     const acceptHeader = String(req.headers['accept'] || '').toLowerCase();
     const isSseRoute = cleanPathNoTrail.endsWith('/api/events') || acceptHeader.includes('text/event-stream');
-    const NON_SSE_TIMEOUT_MS = 30000;
+    const NON_SSE_TIMEOUT_MS = cleanPathNoTrail.endsWith('/api/browse-native') ? 130000 : 30000;
 
     try {
         await ensureBackend3016();

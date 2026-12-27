@@ -15,6 +15,7 @@ import re
 import json
 import csv
 import argparse
+from datetime import datetime, date
 from typing import Optional, Dict, Any, List
 
 if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
@@ -497,6 +498,78 @@ def evaluate_formula_fallback(formula_str: str, ws, ws_vals=None, cache: Optiona
         return None
 
 
+def _is_date_number_format(num_fmt: Optional[str]) -> bool:
+    """Ritorna True se il formato numerico Excel rappresenta una data (escludendo valuta/percentuale/numeri)."""
+    if not num_fmt or str(num_fmt).strip().lower() == 'general':
+        return False
+    cleaned = re.sub(r'\[[^\]]*\]', '', str(num_fmt))
+    cleaned = re.sub(r'"[^"]*"', '', cleaned)
+    if any(ch in cleaned for ch in ('€', '$', '£', '#', '%')):
+        return False
+    return bool(re.search(r'[dmyga]', cleaned, re.IGNORECASE))
+
+
+def _parse_date_value(val: Any, cell_type: Optional[str] = None, num_fmt: Optional[str] = None) -> Optional[Any]:
+    """
+    Converte stringhe data ISO (incluso legacy T00:00:00) o italiane GG/MM/AAAA in oggetti date/datetime nativi.
+    Ritorna None se il valore non è una data valida.
+    """
+    if isinstance(val, (datetime, date)):
+        return val
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not s or s.startswith('='):
+        return None
+
+    # 1. ISO date o ISO midnight (es. 2026-10-25 oppure 2026-10-25T00:00:00)
+    m_iso_date = re.match(r'^(\d{4})-(\d{2})-(\d{2})(?:[T ]00:00:00(?:\.0+)?)?$', s)
+    if m_iso_date:
+        try:
+            y, mo, d = int(m_iso_date.group(1)), int(m_iso_date.group(2)), int(m_iso_date.group(3))
+            return date(y, mo, d)
+        except ValueError:
+            return None
+
+    # 2. ISO datetime con orario
+    m_iso_dt = re.match(r'^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$', s)
+    if m_iso_dt:
+        try:
+            y, mo, d = int(m_iso_dt.group(1)), int(m_iso_dt.group(2)), int(m_iso_dt.group(3))
+            hh, mm = int(m_iso_dt.group(4)), int(m_iso_dt.group(5))
+            ss = int(m_iso_dt.group(6) or 0)
+            if hh == 0 and mm == 0 and ss == 0:
+                return date(y, mo, d)
+            return datetime(y, mo, d, hh, mm, ss)
+        except ValueError:
+            return None
+
+    # 3. Formato italiano/europeo GG/MM/AAAA (sempre) o GG-MM-AAAA / GG.MM.AAAA (se tipo d o formato data)
+    m_it = re.match(r'^(\d{1,2})([/\-.])(\d{1,2})\2(\d{2}|\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$', s)
+    if m_it:
+        sep = m_it.group(2)
+        if sep != '/' and cell_type != 'd' and not _is_date_number_format(num_fmt):
+            return None
+        try:
+            d = int(m_it.group(1))
+            mo = int(m_it.group(3))
+            y = int(m_it.group(4))
+            if y < 100:
+                y = (2000 + y) if y < 70 else (1900 + y)
+            if m_it.group(5) is not None:
+                hh = int(m_it.group(5))
+                mm = int(m_it.group(6))
+                ss = int(m_it.group(7) or 0)
+                if hh == 0 and mm == 0 and ss == 0:
+                    return date(y, mo, d)
+                return datetime(y, mo, d, hh, mm, ss)
+            return date(y, mo, d)
+        except ValueError:
+            return None
+
+    return None
+
+
 def read_xlsx_file(file_path: str, display_path: Optional[str] = None) -> Dict[str, Any]:
     """Legge un file .xlsx e restituisce JSON completo con fogli, celle, formule, merge, bordi, altezze e stili."""
     if not os.path.exists(file_path):
@@ -617,12 +690,32 @@ def read_xlsx_file(file_path: str, display_path: Optional[str] = None) -> Dict[s
                     t = 'b'
                 elif isinstance(display_val, (int, float)):
                     t = 'n'
+                elif isinstance(display_val, datetime):
+                    t = 'd'
+                    if (display_val.hour == 0 and display_val.minute == 0 and
+                            display_val.second == 0 and display_val.microsecond == 0):
+                        display_val = display_val.strftime('%Y-%m-%d')
+                    else:
+                        display_val = display_val.strftime('%Y-%m-%d %H:%M:%S')
+                elif isinstance(display_val, date):
+                    t = 'd'
+                    display_val = display_val.strftime('%Y-%m-%d')
                 elif hasattr(display_val, 'isoformat'):
                     t = 'd'
                     display_val = display_val.isoformat()
                 elif display_val is not None:
                     t = 's'
-                    display_val = str(display_val)
+                    s_val = str(display_val)
+                    # Auto-riparazione legacy in lettura: stringhe 'YYYY-MM-DDT00:00:00' salvate come testo
+                    if re.match(r'^(\d{4})-(\d{2})-(\d{2})T00:00:00(?:\.0+)?$', s_val.strip()):
+                        parsed_legacy = _parse_date_value(s_val, cell_type='d')
+                        if parsed_legacy is not None:
+                            t = 'd'
+                            display_val = parsed_legacy.strftime('%Y-%m-%d')
+                        else:
+                            display_val = s_val
+                    else:
+                        display_val = s_val
                 else:
                     display_val = ""
 
@@ -771,7 +864,7 @@ def inspect_or_read(file_path: str, display_path: Optional[str] = None) -> Dict[
         raise ValueError(f"Formato non supportato: {ext}. Supportati solo .xlsx e .csv.")
 
 
-def save_csv_file(target_file: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+def save_csv_file(target_file: str, payload: Dict[str, Any], no_backup: bool = False) -> Dict[str, Any]:
     """
     Salva o aggiorna un file .csv in testo UTF-8 preservando delimitatore e BOM originali.
     Integra il BLOCCO SALVAVITA ANTI-SVUOTAMENTO e backup .bak automatico.
@@ -816,6 +909,16 @@ def save_csv_file(target_file: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             str_val = "TRUE"
         elif val is False:
             str_val = "FALSE"
+        elif c_info.get("t") == "d" and isinstance(val, str):
+            parsed_csv_dt = _parse_date_value(val, cell_type='d', num_fmt=c_info.get("num_format"))
+            if parsed_csv_dt is not None:
+                nf_up = str(c_info.get("num_format") or "").upper()
+                if "YYYY-MM-DD" in nf_up:
+                    str_val = parsed_csv_dt.strftime('%Y-%m-%d %H:%M') if isinstance(parsed_csv_dt, datetime) else parsed_csv_dt.strftime('%Y-%m-%d')
+                else:
+                    str_val = parsed_csv_dt.strftime('%d/%m/%Y %H:%M') if isinstance(parsed_csv_dt, datetime) else parsed_csv_dt.strftime('%d/%m/%Y')
+            else:
+                str_val = str(val)
         else:
             str_val = str(val)
 
@@ -836,10 +939,11 @@ def save_csv_file(target_file: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     valid_delimiters = {',', ';', '\t', '|'}
     disk_fmt: Optional[Dict[str, Any]] = None
     if os.path.exists(target_file):
-        try:
-            shutil.copy2(target_file, target_file + ".bak")
-        except Exception:
-            pass
+        if not no_backup:
+            try:
+                shutil.copy2(target_file, target_file + ".bak")
+            except Exception:
+                pass
         disk_fmt = detect_csv_format(target_file)
 
     payload_delim = payload.get("csv_delimiter")
@@ -894,13 +998,13 @@ def save_csv_file(target_file: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def save_xlsx_file(target_file: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+def save_xlsx_file(target_file: str, payload: Dict[str, Any], no_backup: bool = False) -> Dict[str, Any]:
     """
     Salva o aggiorna un file .xlsx (o .csv tramite delega a save_csv_file) applicando chirurgicamente le modifiche ricevute.
     Integra il BLOCCO SALVAVITA ANTI-SVUOTAMENTO.
     """
     if os.path.splitext(target_file)[1].lower() == '.csv':
-        return save_csv_file(target_file, payload)
+        return save_csv_file(target_file, payload, no_backup=no_backup)
 
     sheets = payload.get("sheets", [])
 
@@ -922,10 +1026,11 @@ def save_xlsx_file(target_file: str, payload: Dict[str, Any]) -> Dict[str, Any]:
 
     # Apertura file esistente per preservare grafici, macro, bordi, merge o metadati, oppure creazione nuovo
     if os.path.exists(target_file) and target_file.lower().endswith(('.xlsx', '.xlsm')):
-        try:
-            shutil.copy2(target_file, target_file + ".bak")
-        except Exception:
-            pass
+        if not no_backup:
+            try:
+                shutil.copy2(target_file, target_file + ".bak")
+            except Exception:
+                pass
         wb = load_workbook(target_file, data_only=False)
     else:
         wb = Workbook()
@@ -959,11 +1064,16 @@ def save_xlsx_file(target_file: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             val = c_info.get("v")
 
             # Scrittura formula o valore
+            parsed_dt = None
+            was_general_fmt = (not target_cell.number_format or target_cell.number_format == 'General')
             if formula and str(formula).strip().startswith('='):
                 target_cell.value = str(formula).strip()
             else:
                 if val is not None:
-                    if isinstance(val, str) and re.match(r'^-?\d+(\.\d+)?$', val.strip()):
+                    parsed_dt = _parse_date_value(val, cell_type=c_info.get("t"), num_fmt=c_info.get("num_format"))
+                    if parsed_dt is not None:
+                        target_cell.value = parsed_dt
+                    elif isinstance(val, str) and re.match(r'^-?\d+(\.\d+)?$', val.strip()):
                         try:
                             if '.' in val:
                                 target_cell.value = float(val.strip())
@@ -1048,6 +1158,8 @@ def save_xlsx_file(target_file: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             num_fmt = c_info.get("num_format")
             if num_fmt:
                 target_cell.number_format = str(num_fmt)
+            elif parsed_dt is not None and was_general_fmt:
+                target_cell.number_format = 'DD/MM/YYYY HH:MM' if isinstance(parsed_dt, datetime) else 'DD/MM/YYYY'
 
         # Dimensioni colonne se fornite
         col_widths = sheet_data.get("col_widths", {})
@@ -1091,8 +1203,18 @@ def save_xlsx_file(target_file: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     if not os.path.exists(target_dir):
         os.makedirs(target_dir, exist_ok=True)
 
-    # Salvataggio su disco
-    wb.save(target_file)
+    # Salvataggio atomico su disco (tmp + os.replace)
+    tmp_path = f"{target_file}.tmp.{os.getpid()}"
+    wb.save(tmp_path)
+    try:
+        os.replace(tmp_path, target_file)
+    except PermissionError:
+        wb.save(target_file)
+        try:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        except Exception:
+            pass
 
     return {
         "success": True,
@@ -1125,6 +1247,7 @@ def main():
     save_parser.add_argument("file", help="Percorso del file .xlsx di output")
     save_parser.add_argument("payload", nargs="?", default="-", help="File JSON del payload o '-' per leggere da stdin")
     save_parser.add_argument("--payload", dest="payload_opt", default=None, help="Percorso file JSON del payload (opzionale)")
+    save_parser.add_argument("--no-backup", dest="no_backup", action="store_true", help="Non creare copia .bak (usato per bozze shadow)")
 
     args = parser.parse_args()
 
@@ -1173,7 +1296,7 @@ def main():
             sys.exit(1)
 
         try:
-            res = save_xlsx_file(args.file, payload_data)
+            res = save_xlsx_file(args.file, payload_data, no_backup=getattr(args, "no_backup", False))
             print(json.dumps(res, ensure_ascii=False))
             sys.exit(0)
         except Exception as e:

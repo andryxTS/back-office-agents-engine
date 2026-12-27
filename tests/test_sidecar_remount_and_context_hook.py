@@ -686,6 +686,387 @@ class TestSidecarRemountAndContextHook(unittest.TestCase):
             self.assertIn("[BACKOFFICE_ACTIVE_PREVIEW", msg9)
             self.assertIn("Contratto_Beta.docx", msg9)
 
+    def test_07d_cursor_context_mirror_and_hook_delta(self):
+        # 1. End-to-end server.mjs: POST editorState.cursor -> GET /api/active-context returns format & mirror.cursorRange
+        file1 = str(self.sample_docx)
+        http_json(
+            f"{self.base_url}/api/draft/ensure",
+            method="POST",
+            body={"file": file1, "flush": False, "createIfMissing": True},
+        )
+        http_json(
+            f"{self.base_url}/api/client-presence",
+            method="POST",
+            body={
+                "clientId": "hook_cursor_c1",
+                "action": "update",
+                "view": "docx",
+                "file": file1,
+                "visible": True,
+                "focused": False,
+                "editorState": {
+                    "selection": {"hasSelection": False, "text": "", "length": 0},
+                    "cursor": {
+                        "hasCursor": True,
+                        "blockIndex": 1,
+                        "blockTag": "p",
+                        "blockText": "Alfa Impianti",
+                        "offsetInBlock": 4,
+                        "beforeCaret": "Alfa",
+                        "afterCaret": " Impianti",
+                        "wordAtCaret": "Alfa",
+                        "format": {"bold": True, "italic": True, "underline": False, "strike": False, "inLink": False},
+                        "heading": "",
+                        "page": 1,
+                        "inTable": False,
+                        "tableCell": None,
+                    },
+                },
+            },
+        )
+        try:
+            _, ctx = http_json(f"{self.base_url}/api/active-context")
+            ac = ctx.get("activeClient") or {}
+            cur = ((ac.get("editorState") or {}).get("cursor") or {})
+            self.assertTrue(cur.get("hasCursor"))
+            self.assertTrue((cur.get("format") or {}).get("bold"))
+            self.assertTrue((cur.get("format") or {}).get("italic"))
+            self.assertEqual(cur.get("wordAtCaret"), "Alfa")
+            mirror = ac.get("mirror") or {}
+            if mirror.get("mirrorPath"):
+                cr = mirror.get("cursorRange") or {}
+                self.assertIsInstance(cr.get("line"), int)
+                self.assertGreaterEqual(cr.get("line"), 1)
+                self.assertIn("alfa", cr.get("snippet", "").lower())
+
+            # 2. Hook: initial injection, dedup, cursor move delta, selection priority
+            with tempfile.TemporaryDirectory(prefix="test_hook_cursor_") as td:
+                art_dir = Path(td)
+                payload = {
+                    "conversationId": "conv-cursor-test",
+                    "artifactDirectoryPath": str(art_dir),
+                    "transcriptPath": "",
+                    "invocationNum": 0,
+                }
+                r1 = run_hook(payload, self.base_url)
+                self.assertIn("injectSteps", r1)
+                msg1 = r1["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("[BACKOFFICE_ACTIVE_PREVIEW", msg1)
+                self.assertIn("Cursore utente posizionato", msg1)
+                self.assertIn("|", msg1)
+                self.assertIn("stile=[grassetto, corsivo]", msg1)
+                if mirror.get("mirrorPath"):
+                    self.assertIn("Riga del cursore nel mirror: L", msg1)
+
+                # Same cursor -> {}
+                self.assertEqual(run_hook(payload, self.base_url), {})
+
+                # Move cursor -> [BACKOFFICE_PREVIEW_UPDATE]
+                http_json(
+                    f"{self.base_url}/api/client-presence",
+                    method="POST",
+                    body={
+                        "clientId": "hook_cursor_c1",
+                        "action": "update",
+                        "view": "docx",
+                        "file": file1,
+                        "visible": True,
+                        "focused": False,
+                        "editorState": {
+                            "selection": {"hasSelection": False, "text": "", "length": 0},
+                            "cursor": {
+                                "hasCursor": True,
+                                "blockIndex": 2,
+                                "blockTag": "p",
+                                "blockText": "Contratto manutenzione",
+                                "offsetInBlock": 9,
+                                "beforeCaret": "Contratto",
+                                "afterCaret": " manutenzione",
+                                "wordAtCaret": "Contratto",
+                                "format": {"bold": False, "italic": False, "underline": False, "strike": False, "inLink": False},
+                                "heading": "",
+                                "page": 1,
+                                "inTable": False,
+                                "tableCell": None,
+                            },
+                        },
+                    },
+                )
+                r2 = run_hook(payload, self.base_url)
+                self.assertIn("injectSteps", r2)
+                msg2 = r2["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("[BACKOFFICE_PREVIEW_UPDATE | view=docx]", msg2)
+                self.assertIn("Cursore utente posizionato", msg2)
+                self.assertIn("stile=[normale]", msg2)
+
+                # Active text selection takes priority (no cursor noise)
+                http_json(
+                    f"{self.base_url}/api/client-presence",
+                    method="POST",
+                    body={
+                        "clientId": "hook_cursor_c1",
+                        "action": "update",
+                        "view": "docx",
+                        "file": file1,
+                        "visible": True,
+                        "focused": False,
+                        "editorState": {
+                            "selection": {"hasSelection": True, "text": "Alfa Impianti", "length": 13, "page": 1},
+                            "cursor": {
+                                "hasCursor": True,
+                                "blockIndex": 1,
+                                "blockTag": "p",
+                                "blockText": "Alfa Impianti",
+                                "offsetInBlock": 13,
+                                "beforeCaret": "Alfa Impianti",
+                                "afterCaret": "",
+                                "wordAtCaret": "Impianti",
+                                "format": {"bold": False, "italic": False},
+                                "heading": "",
+                                "page": 1,
+                                "inTable": False,
+                                "tableCell": None,
+                            },
+                        },
+                    },
+                )
+                r3 = run_hook(payload, self.base_url)
+                self.assertIn("injectSteps", r3)
+                msg3 = r3["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("Selezione utente attiva", msg3)
+                self.assertNotIn("Cursore utente posizionato", msg3)
+        finally:
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={"clientId": "hook_cursor_c1", "action": "leave"},
+            )
+            self._clear_session()
+
+    def test_07e_excel_spreadsheet_cursor_and_hook_delta(self):
+        file_xlsx = "D:/docs/budget_test.xlsx"
+        http_json(
+            f"{self.base_url}/api/client-presence",
+            method="POST",
+            body={
+                "clientId": "hook_excel_c1",
+                "action": "update",
+                "view": "excel",
+                "file": file_xlsx,
+                "visible": True,
+                "focused": False,
+                "editorState": {
+                    "spreadsheet": {
+                        "sheetName": "Riepilogo",
+                        "sheetIndex": 0,
+                        "sheetCount": 2,
+                        "sheetNames": ["Riepilogo", "Dettaglio"],
+                        "activeCoord": "D4",
+                        "activeCol": 4,
+                        "activeRow": 4,
+                        "value": "€ 550,00",
+                        "formula": "=B4-C4",
+                        "numFormat": "€ #,##0.00",
+                        "format": {"bold": True, "italic": False, "underline": False, "align": "right", "color": "107C41", "bg": ""},
+                        "rowHeader": "Infrastruttura",
+                        "colHeader": "Scostamento",
+                        "rangeRef": "D4",
+                        "isMultiCell": False,
+                        "rangeRows": 1,
+                        "rangeCols": 1,
+                        "selectedPreview": [],
+                    }
+                },
+            },
+        )
+        try:
+            _, ctx = http_json(f"{self.base_url}/api/active-context")
+            ac = ctx.get("activeClient") or {}
+            sp = ((ac.get("editorState") or {}).get("spreadsheet") or {})
+            self.assertEqual(sp.get("sheetName"), "Riepilogo")
+            self.assertEqual(sp.get("activeCoord"), "D4")
+            self.assertEqual(sp.get("formula"), "=B4-C4")
+            self.assertTrue((sp.get("format") or {}).get("bold"))
+
+            with tempfile.TemporaryDirectory(prefix="test_hook_excel_") as td:
+                art_dir = Path(td)
+                payload = {
+                    "conversationId": "conv-excel-test",
+                    "artifactDirectoryPath": str(art_dir),
+                    "transcriptPath": "",
+                    "invocationNum": 0,
+                }
+                r1 = run_hook(payload, self.base_url)
+                self.assertIn("injectSteps", r1)
+                msg1 = r1["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("[BACKOFFICE_ACTIVE_PREVIEW | source=live | view=excel]", msg1)
+                self.assertIn("Foglio attivo: 'Riepilogo'", msg1)
+                self.assertIn("Cella attiva D4", msg1)
+                self.assertIn("formula='=B4-C4'", msg1)
+                self.assertIn("stile=[grassetto]", msg1)
+
+                # Dedup
+                self.assertEqual(run_hook(payload, self.base_url), {})
+
+                # Multi-cell selection delta
+                http_json(
+                    f"{self.base_url}/api/client-presence",
+                    method="POST",
+                    body={
+                        "clientId": "hook_excel_c1",
+                        "action": "update",
+                        "view": "excel",
+                        "file": file_xlsx,
+                        "visible": True,
+                        "focused": False,
+                        "editorState": {
+                            "spreadsheet": {
+                                "sheetName": "Riepilogo",
+                                "sheetIndex": 0,
+                                "sheetCount": 2,
+                                "sheetNames": ["Riepilogo", "Dettaglio"],
+                                "activeCoord": "B4",
+                                "activeCol": 2,
+                                "activeRow": 4,
+                                "value": "4500",
+                                "formula": "",
+                                "numFormat": "€ #,##0.00",
+                                "format": {"bold": False, "italic": False, "underline": False, "align": "right", "color": "", "bg": ""},
+                                "rowHeader": "Infrastruttura",
+                                "colHeader": "Budget",
+                                "rangeRef": "B4:C5",
+                                "isMultiCell": True,
+                                "rangeRows": 2,
+                                "rangeCols": 2,
+                                "selectedPreview": [["4500", "3950"], ["2200", "2150"]],
+                            }
+                        },
+                    },
+                )
+                r2 = run_hook(payload, self.base_url)
+                self.assertIn("injectSteps", r2)
+                msg2 = r2["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("[BACKOFFICE_PREVIEW_UPDATE | view=excel]", msg2)
+                self.assertIn("Intervallo selezionato: B4:C5 (2x2, cella attiva=B4)", msg2)
+                self.assertIn("Anteprima intervallo:", msg2)
+                self.assertIn("4500 | 3950", msg2)
+        finally:
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={"clientId": "hook_excel_c1", "action": "leave"},
+            )
+            self._clear_session()
+
+    def test_07f_multi_client_heartbeat_does_not_steal_active_client(self):
+        file_xlsx = "D:/docs/multi_tab_test.xlsx"
+        try:
+            # 1. User interacts on c_real (cell B6)
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={
+                    "clientId": "c_real",
+                    "action": "editor_state",
+                    "view": "excel",
+                    "file": file_xlsx,
+                    "visible": True,
+                    "focused": False,
+                    "userAction": True,
+                    "editorState": {
+                        "spreadsheet": {
+                            "sheetName": "Riepilogo",
+                            "activeCoord": "B6",
+                            "rangeRef": "B6",
+                            "value": "Manodopera",
+                        }
+                    },
+                },
+            )
+            time.sleep(0.05)
+
+            # 2. Secondary/background tab mounts later at A1 (no userAction)
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={
+                    "clientId": "c_bg",
+                    "action": "update",
+                    "view": "excel",
+                    "file": file_xlsx,
+                    "visible": True,
+                    "focused": False,
+                    "editorState": {
+                        "spreadsheet": {
+                            "sheetName": "Riepilogo",
+                            "activeCoord": "A1",
+                            "rangeRef": "A1",
+                            "value": "Titolo",
+                        }
+                    },
+                },
+            )
+            time.sleep(0.05)
+
+            # 3. Multiple passive heartbeats from c_bg must NOT steal activeClient
+            for _ in range(3):
+                http_json(
+                    f"{self.base_url}/api/client-presence",
+                    method="POST",
+                    body={
+                        "clientId": "c_bg",
+                        "action": "heartbeat",
+                        "view": "excel",
+                        "file": file_xlsx,
+                        "visible": True,
+                        "focused": False,
+                        "editorState": {
+                            "spreadsheet": {
+                                "sheetName": "Riepilogo",
+                                "activeCoord": "A1",
+                                "rangeRef": "A1",
+                                "value": "Titolo",
+                            }
+                        },
+                    },
+                )
+            _, ctx1 = http_json(f"{self.base_url}/api/active-context")
+            ac1 = ctx1.get("activeClient") or {}
+            self.assertEqual(ac1.get("clientId"), "c_real")
+            self.assertEqual(((ac1.get("editorState") or {}).get("spreadsheet") or {}).get("activeCoord"), "B6")
+
+            # 4. Real user interaction on c_bg switches activeClient immediately to c_bg (C9)
+            time.sleep(0.05)
+            http_json(
+                f"{self.base_url}/api/client-presence",
+                method="POST",
+                body={
+                    "clientId": "c_bg",
+                    "action": "editor_state",
+                    "view": "excel",
+                    "file": file_xlsx,
+                    "visible": True,
+                    "focused": False,
+                    "userAction": True,
+                    "editorState": {
+                        "spreadsheet": {
+                            "sheetName": "Riepilogo",
+                            "activeCoord": "C9",
+                            "rangeRef": "C9",
+                            "value": "Totale",
+                        }
+                    },
+                },
+            )
+            _, ctx2 = http_json(f"{self.base_url}/api/active-context")
+            ac2 = ctx2.get("activeClient") or {}
+            self.assertEqual(ac2.get("clientId"), "c_bg")
+            self.assertEqual(((ac2.get("editorState") or {}).get("spreadsheet") or {}).get("activeCoord"), "C9")
+        finally:
+            http_json(f"{self.base_url}/api/client-presence", method="POST", body={"clientId": "c_real", "action": "leave"})
+            http_json(f"{self.base_url}/api/client-presence", method="POST", body={"clientId": "c_bg", "action": "leave"})
+            self._clear_session()
+
     def test_08_sidecar_opener_launch_or_wake_support(self):
         opener_ahk = WORKSPACE_DIR / "ahk_suite" / "modules" / "sidecar_opener.ahk"
         content = opener_ahk.read_text(encoding="utf-8")

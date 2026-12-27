@@ -8,15 +8,10 @@ description: >-
 
 Esegui questa procedura in modalità rapida senza preamboli né esplorazioni superflue.
 
-## 1. Pre-Flight Check `:3016`
+## 1. Zero Pre-Flight su `sidecar://` (Auto-Avvio Nativo)
 
-Verifica che la Unified Back-Office Suite sia attiva sulla porta `3016`:
-
-```powershell
-try { (curl.exe -s --max-time 3 http://127.0.0.1:3016/api/list-docs).Trim().Length -gt 0 } catch { $false }
-```
-
-Se restituisce `$false` (offline), avviala in background senza finestre e ricontrolla:
+- **Percorso assoluto esplicito o Launcher (`/apri` senza file)**: **0 tool call** — NON eseguire `curl`, `Test-Path` né `schtasks`. Il bridge nativo del plugin (`sidecar://backoffice-suite/docx_preview/...`) garantisce già in autonomia l'avvio di `:3016` (`ensureBackend3016()`). Emetti direttamente il link `sidecar://` nella stessa risposta.
+- **Recovery (SOLO su errore effettivo o segnalazione utente di anteprima offline, oppure prima di chiamate API dirette a `:3016` che falliscono)**:
 
 ```powershell
 schtasks /run /tn "AntigravityWordServer"
@@ -39,12 +34,5 @@ schtasks /run /tn "AntigravityWordServer"
   - **Pagine / Guide HTML (`.html`, `.htm`)**: `👉 **[Visualizza <nome.html>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` *(per consegnare anche azioni OS rapide, abbina `bo_file_card`)*
   - **Google Docs / Sheets**: `👉 **[Apri su Google Docs Cloud A4](sidecar://backoffice-suite/docx_preview/?gdoc=<ID>)**` | `👉 **[Apri su Google Sheets Cloud Grid](sidecar://backoffice-suite/docx_preview/?gsheet=<ID>)**`
   - **Confronto Split-View**: `👉 **[Apri Confronto Split-View: <fileA> vs <fileB>](sidecar://backoffice-suite/docx_preview/?left=<pathA>&right=<pathB>)**`
-- **Liste multi-file (2+ file nella stessa risposta) o link secondari/esterni**: usa `http://127.0.0.1:3016/...` per tutti i file della lista (oppure `sidecar://backoffice-suite/docx_preview/...` solo per il file principale e `http://127.0.0.1:3016/...` per gli altri), così da non sovrascrivere ripetutamente il pannello laterale.
+- **Liste multi-file (2+ file nella stessa risposta) o link secondari/esterni**: usa `http://127.0.0.1:3016/...` per tutti i file della lista (oppure `sidecar://backoffice-suite/docx_preview/...` solo per il file principale e `http://127.0.0.1:3016/...` per gli altri), così da non sovrascrivere ripetutamente il pannello laterale. Disponi sempre ogni link in elenco puntato (`- 👉 **[...](...)**`) o separato da una riga vuota (mai inline).
 - **Divieto tassativo**: non emettere mai link `file:///` o URL grezzi duplicati, e non mostrare mai `:3016`, `sidecar`, `browser interno`, `minibrowser` o `Floating Composer` nel testo visibile all'utente.
-
-## 3. Promemoria Operativo & Dual-Mode UX (2 righe obbligatorie sotto il link)
-
-Includi sempre esattamente queste 2 righe sintetiche e Zero-Tech sotto al link (adattando il suggerimento tra *Focus In-App* per lavorare sul documento e *Affiancamento Dock* se l'utente deve confrontare programmi Windows o web app esterne a sinistra):
-
-> 💡 **Nella Finestra di anteprima / in chat:** puoi consultare o modificare il file dal vivo (`Ctrl+S`, con copia di sicurezza automatica); per lavorare più comodo puoi massimizzare la Finestra di anteprima e usare la barra rapida o la dettatura vocale in basso per chiedermi aggiornamenti senza uscire dal documento (oppure usare **Antigravity Dock** se vuoi affiancare altri programmi a sinistra).  
-> ⚠️ **Da evitare:** non aprire contemporaneamente lo stesso file Word/Excel sul desktop mentre è aperto in anteprima (rischio conflitti di salvataggio) e non alterare manualmente i file firmati (`.p7m`, in sola lettura per preservarne la firma digitale).

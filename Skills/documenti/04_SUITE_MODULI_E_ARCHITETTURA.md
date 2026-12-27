@@ -22,7 +22,7 @@ description: Architettura Antigravity 2.0 Standalone della Unified Back-Office S
 - **Artifact HTML standalone opzionale**: `python docx_preview_sidecar/docx_wysiwyg_generator.py "<doc.docx>" --outDir "<appDataDir>\brain\<conversation-id>"`.
 
 ## 2. Catalogo degli 11 Moduli Suite (+ Split-View) & Link Markdown
-> **Regole invarianti**: `\` → `/`, spazi → `%20`, **zero `file:///`**, **zero URL grezzi**. Singolo file: **`sidecar://backoffice-suite/docx_preview/...`** (auto-open). Multi-file (2+): `http://127.0.0.1:3016/...` per evitare sovrascritture del pannello.
+> **Regole invarianti**: `\` → `/`, spazi → `%20`, **zero `file:///`**, **zero URL grezzi**. Singolo file: **`sidecar://backoffice-suite/docx_preview/...`** (auto-open). Multi-file (2+): `http://127.0.0.1:3016/...` per evitare sovrascritture del pannello; disponi sempre i link come elenco puntato (`- 👉`) o separati da una riga vuota (mai inline).
 
 | Modulo / Formato | Vista | Pattern Link Markdown |
 | :--- | :--- | :--- |

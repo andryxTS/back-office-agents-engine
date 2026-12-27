@@ -523,8 +523,59 @@ def fill_xlsx_template(template_path: Union[str, Path], data: Dict[str, Any], ou
                 original_height = ws.row_dimensions[row_idx].height
 
                 if num_items == 0:
+                    # Salva e rimuovi temporaneamente merge e altezze sotto/su row_idx prima di delete_rows
+                    merged_snapshot = [
+                        (r.min_col, r.min_row, r.max_col, r.max_row)
+                        for r in list(ws.merged_cells.ranges)
+                    ]
+                    saved_heights = {
+                        r: ws.row_dimensions[r].height
+                        for r in list(ws.row_dimensions.keys())
+                        if r > row_idx and ws.row_dimensions[r].height is not None
+                    }
+                    for min_col, min_row, max_col, max_row in merged_snapshot:
+                        if max_row >= row_idx:
+                            ws.unmerge_cells(
+                                start_row=min_row,
+                                start_column=min_col,
+                                end_row=max_row,
+                                end_column=max_col,
+                            )
+
                     # Rimuovi la riga se la lista è vuota
                     ws.delete_rows(row_idx, 1)
+
+                    # Riallinea altezze riga spostate verso l'alto di 1
+                    for old_r in sorted(saved_heights.keys()):
+                        ws.row_dimensions[old_r - 1].height = saved_heights[old_r]
+                    last_old_r = max(saved_heights.keys(), default=None)
+                    if last_old_r is not None and last_old_r not in {r - 1 for r in saved_heights}:
+                        ws.row_dimensions[last_old_r].height = None
+
+                    # Ri-applica i merge riallineati
+                    for min_col, min_row, max_col, max_row in merged_snapshot:
+                        if max_row < row_idx:
+                            continue
+                        if min_row > row_idx:
+                            ws.merge_cells(
+                                start_row=min_row - 1,
+                                start_column=min_col,
+                                end_row=max_row - 1,
+                                end_column=max_col,
+                            )
+                        elif min_row == row_idx and max_row == row_idx:
+                            # Range interamente sulla riga eliminata: scartato
+                            continue
+                        else:
+                            # Range che attraversava row_idx: ridotto di 1 riga se restano >= 2 celle
+                            new_end_row = max_row - 1
+                            if (new_end_row > min_row) or (max_col > min_col):
+                                ws.merge_cells(
+                                    start_row=min_row,
+                                    start_column=min_col,
+                                    end_row=new_end_row,
+                                    end_column=max_col,
+                                )
                 elif num_items == 1:
                     # Popola direttamente la riga corrente
                     item_ctx = dict(data)
@@ -543,8 +594,35 @@ def fill_xlsx_template(template_path: Union[str, Path], data: Dict[str, Any], ou
                         c = ws.cell(row=row_idx, column=col_idx)
                         c.value = render_cell_value(original_values[col_idx - 1], item_ctx)
                 else:
+                    delta = num_items - 1
+
+                    # Salva e rimuovi temporaneamente merge e altezze sotto/su row_idx prima di insert_rows
+                    merged_snapshot = [
+                        (r.min_col, r.min_row, r.max_col, r.max_row)
+                        for r in list(ws.merged_cells.ranges)
+                    ]
+                    saved_heights = {
+                        r: ws.row_dimensions[r].height
+                        for r in list(ws.row_dimensions.keys())
+                        if r > row_idx and ws.row_dimensions[r].height is not None
+                    }
+                    for min_col, min_row, max_col, max_row in merged_snapshot:
+                        if max_row >= row_idx:
+                            ws.unmerge_cells(
+                                start_row=min_row,
+                                start_column=min_col,
+                                end_row=max_row,
+                                end_column=max_col,
+                            )
+
                     # Inserisci num_items - 1 righe subito sotto row_idx
-                    ws.insert_rows(row_idx + 1, amount=num_items - 1)
+                    ws.insert_rows(row_idx + 1, amount=delta)
+
+                    # Ripristina altezze spostate verso il basso di delta e azzera slot appena inseriti
+                    for old_r in sorted(saved_heights.keys(), reverse=True):
+                        ws.row_dimensions[old_r + delta].height = saved_heights[old_r]
+                    for r in range(row_idx + 1, row_idx + 1 + delta):
+                        ws.row_dimensions[r].height = None
 
                     # Popola la riga row_idx con item 0
                     item0_ctx = dict(data)
@@ -586,6 +664,33 @@ def fill_xlsx_template(template_path: Union[str, Path], data: Dict[str, Any], ou
                             dst_c = ws.cell(row=target_row, column=col_idx)
                             copy_openpyxl_cell_style(src_c, dst_c)
                             dst_c.value = render_cell_value(original_values[col_idx - 1], item_k_ctx)
+
+                    # Ri-applica i merge DOPO aver scritto tutte le celle (evita errori su MergedCell read-only)
+                    for min_col, min_row, max_col, max_row in merged_snapshot:
+                        if max_row < row_idx:
+                            continue
+                        if min_row > row_idx:
+                            ws.merge_cells(
+                                start_row=min_row + delta,
+                                start_column=min_col,
+                                end_row=max_row + delta,
+                                end_column=max_col,
+                            )
+                        elif min_row == row_idx and max_row == row_idx:
+                            for k in range(0, num_items):
+                                ws.merge_cells(
+                                    start_row=row_idx + k,
+                                    start_column=min_col,
+                                    end_row=row_idx + k,
+                                    end_column=max_col,
+                                )
+                        else:
+                            ws.merge_cells(
+                                start_row=min_row,
+                                start_column=min_col,
+                                end_row=max_row + delta,
+                                end_column=max_col,
+                            )
 
             else:
                 # Riga statica: sostituisci normalmente i tag presenti
@@ -765,7 +870,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fill = subparsers.add_parser("fill", help="Compila un singolo documento template")
     p_fill.add_argument("template", help="Percorso del file template .docx o .xlsx")
     p_fill.add_argument("--out", required=True, help="Percorso del file compilato di destinazione")
-    p_fill.add_argument("--data", help="Dati in formato JSON stringa (es. '{\"CLIENTE\": \"Rossi\"}')")
+    p_fill.add_argument("--data", help="Dati in formato JSON stringa oppure percorso di un file .json")
     p_fill.add_argument("--data-file", help="File JSON contenente i dati di compilazione")
     p_fill.add_argument("--dry-run", action="store_true", help="Esegue solo l'ispezione dei tag senza generare il file")
     p_fill.add_argument("--json", action="store_true", help="Formatta l'esito dell'operazione come JSON")
@@ -818,11 +923,24 @@ def main():
 
             data = {}
             if args.data:
+                is_file = False
                 try:
-                    data.update(json.loads(args.data))
-                except json.JSONDecodeError as e:
-                    sys.stderr.write(f"Errore parsing JSON in --data: {e}\n")
-                    sys.exit(1)
+                    is_file = Path(args.data).is_file()
+                except OSError:
+                    is_file = False
+                if is_file:
+                    try:
+                        with open(args.data, "r", encoding="utf-8") as f:
+                            data.update(json.load(f))
+                    except json.JSONDecodeError as e:
+                        sys.stderr.write(f"Errore parsing JSON nel file --data '{args.data}': {e}\n")
+                        sys.exit(1)
+                else:
+                    try:
+                        data.update(json.loads(args.data))
+                    except json.JSONDecodeError as e:
+                        sys.stderr.write(f"Errore parsing JSON in --data: {e}\n")
+                        sys.exit(1)
             if args.data_file:
                 with open(args.data_file, "r", encoding="utf-8") as f:
                     data.update(json.load(f))

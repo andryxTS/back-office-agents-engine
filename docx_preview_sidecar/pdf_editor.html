@@ -228,7 +228,7 @@
       padding: 16px 12px 72px 12px;
       display: flex;
       flex-direction: column;
-      align-items: center;
+      align-items: flex-start;
       gap: 16px;
       background: #1e293b;
     }
@@ -239,13 +239,59 @@
       box-shadow: 0 4px 18px rgba(0, 0, 0, 0.38);
       border-radius: 2px;
       flex-shrink: 0;
+      margin: 0 auto;
       overflow: hidden;
+    }
+
+    body.pdf-view-mode.pdfjs-mode-pan .pdfjs-viewer-desk,
+    body.pdf-view-mode.pdfjs-mode-pan .pdfjs-page-wrap {
+      cursor: grab !important;
+    }
+
+    body.pdf-view-mode.pdfjs-mode-pan.pdfjs-panning,
+    body.pdf-view-mode.pdfjs-mode-pan.pdfjs-panning .pdfjs-viewer-desk,
+    body.pdf-view-mode.pdfjs-mode-pan.pdfjs-panning .pdfjs-page-wrap,
+    body.pdf-view-mode.pdfjs-mode-pan.pdfjs-panning * {
+      cursor: grabbing !important;
+      user-select: none !important;
+    }
+
+    body.pdf-view-mode.pdfjs-mode-pan .pdfjs-text-layer {
+      pointer-events: none !important;
+      user-select: none !important;
+      -webkit-user-select: none !important;
     }
 
     .pdfjs-page-wrap canvas {
       display: block;
       width: 100%;
       height: 100%;
+    }
+
+    .pdfjs-text-layer {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      line-height: 1;
+      text-align: initial;
+      opacity: 1;
+      z-index: 2;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+
+    .pdfjs-text-layer span,
+    .pdfjs-text-layer br {
+      color: transparent;
+      position: absolute;
+      white-space: pre;
+      cursor: text;
+      transform-origin: 0% 0%;
+    }
+
+    .pdfjs-text-layer ::selection {
+      background: rgba(59, 130, 246, 0.32);
+      color: transparent;
     }
 
     .pdfjs-page-placeholder {
@@ -406,28 +452,70 @@
       flex-direction: column;
       gap: 6px;
       z-index: 2600;
-      width: 170px;
+      width: 210px;
     }
 
     .stamp-option {
       padding: 6px 10px;
-      border-radius: 4px;
+      border-radius: 2px;
       font-size: 11.5px;
       font-weight: 700;
       cursor: pointer;
       text-align: center;
       transition: filter 0.15s ease;
-      border: 2px dashed;
+      border: 2px solid;
     }
 
     .stamp-option:hover {
       filter: brightness(0.92);
     }
 
-    .stamp-approvato { border-color: #059669; color: #059669; background: #ecfdf5; }
-    .stamp-bozza { border-color: #d97706; color: #d97706; background: #fffbeb; }
-    .stamp-pagato { border-color: #2563eb; color: #2563eb; background: #eff6ff; }
-    .stamp-riservato { border-color: #b30b00; color: #b30b00; background: #fef2f2; }
+    .stamp-popover-divider {
+      height: 1px;
+      background: #e2e8f0;
+      margin: 2px 0;
+    }
+
+    .stamp-date-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: #334155;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .stamp-date-row input[type="checkbox"] {
+      accent-color: var(--pdf-red);
+      cursor: pointer;
+    }
+
+    .stamp-date-input {
+      width: 100%;
+      height: 24px;
+      padding: 2px 6px;
+      font-size: 11px;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      color: #0f172a;
+      background: #ffffff;
+      outline: none;
+    }
+
+    .stamp-date-input:focus {
+      border-color: var(--pdf-red);
+    }
+
+    .stamp-date-input:disabled {
+      background: #f1f5f9;
+      color: #94a3b8;
+    }
+
+    .stamp-approvato, .stamp-green { border-color: #059669; color: #059669; background-color: #ecfdf5; }
+    .stamp-bozza,     .stamp-amber { border-color: #d97706; color: #d97706; background-color: #fffbeb; }
+    .stamp-pagato,    .stamp-blue  { border-color: #2563eb; color: #2563eb; background-color: #eff6ff; }
+    .stamp-riservato, .stamp-red   { border-color: #b30b00; color: #b30b00; background-color: #fef2f2; }
 
     /* ==========================================================================
        3. DESK E VIEWER A4 CENTRATO CON SUPPORTO PAN
@@ -447,31 +535,30 @@
       -webkit-user-select: none;
     }
 
-    /* CURSORE PAN: GRAB E GRABBING */
-    body.mode-pan,
-    body.mode-pan .pdf-desk,
-    body.mode-pan .pdf-page-container {
+    /* CURSORE PAN: GRAB E GRABBING (solo in modalità editing) */
+    body:not(.pdf-view-mode).mode-pan .pdf-desk,
+    body:not(.pdf-view-mode).mode-pan .pdf-page-container {
       cursor: grab !important;
     }
 
-    body.mode-pan.panning,
-    body.mode-pan.panning .pdf-desk,
-    body.mode-pan.panning .pdf-page-container,
-    body.mode-pan.panning * {
+    body:not(.pdf-view-mode).mode-pan.panning,
+    body:not(.pdf-view-mode).mode-pan.panning .pdf-desk,
+    body:not(.pdf-view-mode).mode-pan.panning .pdf-page-container,
+    body:not(.pdf-view-mode).mode-pan.panning * {
       cursor: grabbing !important;
       user-select: none !important;
     }
 
     /* In modalità Pan, disabilita eventi sui layer testuali per favorire lo scorrimento immediato */
-    body.mode-pan .pdf-interactive-layer {
+    body:not(.pdf-view-mode).mode-pan .pdf-interactive-layer {
       pointer-events: none !important;
     }
 
-    body.mode-pan .text-line-overlay {
+    body:not(.pdf-view-mode).mode-pan .text-line-overlay {
       pointer-events: none !important;
     }
 
-    body.mode-pan .acro-field {
+    body:not(.pdf-view-mode).mode-pan .acro-field {
       pointer-events: none !important;
     }
 
@@ -517,6 +604,7 @@
       box-sizing: border-box;
       outline: none;
       font-family: inherit;
+      z-index: 10;
     }
 
     .acro-field-text {
@@ -569,6 +657,7 @@
       pointer-events: auto;
       box-sizing: border-box;
       border-radius: 2px;
+      z-index: 15;
     }
 
     .existing-annot-highlight {
@@ -744,31 +833,55 @@
     .visual-redaction {
       position: absolute;
       background-color: #000000;
-      color: #ffffff;
-      font-size: 8px;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 1px;
+      border-radius: 0;
       pointer-events: auto;
-      letter-spacing: 0.5px;
+      z-index: 35;
     }
 
     .visual-stamp {
       position: absolute;
-      border: 2.5px solid;
-      background: rgba(255, 255, 255, 0.92);
-      border-radius: 4px;
-      text-align: center;
-      font-weight: 900;
-      padding: 4px;
+      box-sizing: border-box;
+      border: 2.2px solid;
+      border-radius: 0;
+      padding: 0;
       pointer-events: auto;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+      user-select: none;
+      font-family: Helvetica, Arial, sans-serif;
+      z-index: 40;
+    }
+
+    .visual-stamp.existing-annot-stamp {
+      pointer-events: none;
+      z-index: 40;
+    }
+
+    .visual-stamp-inner {
+      position: absolute;
+      inset: 2px;
+      border: 0.8px solid currentColor;
       display: flex;
       flex-direction: column;
+      align-items: center;
       justify-content: center;
-      user-select: none;
+      gap: 2.5px;
+      line-height: 1;
+      overflow: hidden;
+      padding: 0 3px;
+      text-align: center;
+    }
+
+    .visual-stamp-title {
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1;
+      white-space: nowrap;
+    }
+
+    .visual-stamp-subtext {
+      font-size: 8.5px;
+      font-weight: 400;
+      line-height: 1;
+      white-space: nowrap;
     }
 
     /* Footer di stato rapido */
@@ -838,7 +951,9 @@
       .stamp-popover,
       .loading-overlay,
       .sticky-note-popup,
-      #agy-cite-chat-btn {
+      #agy-cite-chat-btn,
+      #pdf-context-menu,
+      #pdfToast {
         display: none !important;
       }
 
@@ -898,9 +1013,131 @@
         border-color: transparent !important;
       }
     }
+    /* Menu contestuale click destro PDF (Sola Lettura + Modifica Studio) */
+    #pdf-context-menu {
+      position: fixed;
+      z-index: 2200;
+      display: none;
+      min-width: 228px;
+      max-width: 280px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.28), 0 2px 8px rgba(15, 23, 42, 0.12);
+      padding: 5px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+      color: #1e293b;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #pdf-context-menu.open {
+      display: block;
+    }
+
+    #pdf-context-menu .ctx-item {
+      width: 100%;
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: #1e293b;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 9px;
+      border-radius: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 0.1s ease;
+    }
+
+    #pdf-context-menu .ctx-item:hover:not(.disabled) {
+      background-color: #fee2e2;
+      color: #991b1b;
+    }
+
+    #pdf-context-menu .ctx-item.disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    #pdf-context-menu .ctx-item.ctx-ai {
+      color: #1d4ed8;
+      font-weight: 600;
+    }
+
+    #pdf-context-menu .ctx-item.ctx-ai:hover:not(.disabled) {
+      background-color: #dbeafe;
+      color: #1e40af;
+    }
+
+    #pdf-context-menu .ctx-item-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #pdf-context-menu .ctx-shortcut {
+      font-size: 10.5px;
+      color: #64748b;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #pdf-context-menu .ctx-divider {
+      height: 1px;
+      background-color: #e2e8f0;
+      margin: 4px 3px;
+    }
+
+    /* Toast discreto PDF */
+    #pdfToast {
+      position: fixed;
+      bottom: 28px;
+      right: 16px;
+      z-index: 2550;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-left: 4px solid #10b981;
+      border-radius: 8px;
+      padding: 8px 13px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.35);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    #pdfToast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    #pdfToast.info {
+      border-left-color: #3b82f6;
+    }
+
+    #pdfToast.error {
+      border-left-color: #ef4444;
+    }
   </style>
 </head>
-<body class="mode-pan">
+<body class="mode-text_edit">
 
   <!-- ========================================================================
        1. TITLEBAR (30px)
@@ -914,6 +1151,15 @@
     </div>
 
     <div class="titlebar-right">
+      <button type="button" id="btnOpenNative" class="btn-top-icon" title="Apri con programma predefinito">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      </button>
+      <button type="button" id="btnRevealFolder" class="btn-top-icon" title="Apri cartella contenitrice in Esplora Risorse">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button type="button" id="btnDownloadTop" class="btn-top-icon" title="Scarica copia nella cartella Download">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      </button>
       <button type="button" id="btnEnterEditMode" class="btn-top-icon btn-edit-mode" title="Attiva PDF Studio per modificare testo, moduli, timbri e oscuramenti">✏️ Modifica PDF</button>
       <button type="button" id="btnExitEditMode" class="btn-top-icon" style="display:none;" title="Torna alla visualizzazione rapida in sola lettura">👁️ Solo Lettura</button>
       <button type="button" id="btnHome" class="btn-top-icon nav-hide-embed" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
@@ -928,11 +1174,11 @@
   <nav class="pdf-ribbon">
     <!-- Gruppo 1: Strumenti Operativi Compatti -->
     <div class="ribbon-group">
-      <button id="toolPan" class="ribbon-btn active" title="🖐️ Navigazione e Scorrimento Pan">🖐️ Pan</button>
-      <button id="toolTextEdit" class="ribbon-btn" title="✏️ Clicca sul testo per modificarlo in-place">✏️ Testo</button>
+      <button id="toolPan" class="ribbon-btn" title="🖐️ Navigazione e Scorrimento Pan">🖐️ Pan</button>
+      <button id="toolTextEdit" class="ribbon-btn active" title="✏️ Clicca sul testo per modificarlo in-place">✏️ Testo</button>
       <button id="toolFormFill" class="ribbon-btn" title="📝 Compila campi AcroForm interattivi">📝 Moduli</button>
       <button id="toolHighlight" class="ribbon-btn" title="🖍️ Evidenzia testo o porzioni di documento">🖍️ Evidenzia</button>
-      <button id="toolRedact" class="ribbon-btn" title="⬛ Oscura permanentemente dati sensibili (GDPR)">⬛ GDPR</button>
+      <button id="toolRedact" class="ribbon-btn" title="⬛ Oscura permanentemente un'area o riga di testo">⬛ Oscura</button>
       <button id="toolStamp" class="ribbon-btn" title="🏷️ Apponi timbro ufficiale (APPROVATO, BOZZA...)">🏷️ Timbro ▾</button>
       <button id="toolRotate" class="ribbon-btn" title="🔄 Ruota pagina corrente di 90°">🔄 Ruota</button>
     </div>
@@ -941,8 +1187,8 @@
 
     <!-- Gruppo 1b: Cronologia (Annulla / Ripristina) -->
     <div class="ribbon-group">
-      <button id="btnUndo" class="ribbon-btn" title="Annulla ultima modifica (Ctrl+Z)" disabled>↶ Annulla</button>
-      <button id="btnRedo" class="ribbon-btn" title="Ripristina modifica annullata (Ctrl+Y)" disabled>↷ Ripristina</button>
+      <button id="btnUndo" class="ribbon-btn" title="Annulla ultima modifica (Ctrl+Z)" aria-label="Annulla (Ctrl+Z)" style="min-width: 26px; padding: 0 6px; font-size: 13px; font-weight: 600;" disabled><span aria-hidden="true">↶</span></button>
+      <button id="btnRedo" class="ribbon-btn" title="Ripristina modifica annullata (Ctrl+Y)" aria-label="Ripristina (Ctrl+Y)" style="min-width: 26px; padding: 0 6px; font-size: 13px; font-weight: 600;" disabled><span aria-hidden="true">↷</span></button>
     </div>
 
     <div class="ribbon-sep"></div>
@@ -983,6 +1229,12 @@
     <div class="stamp-option stamp-bozza" data-stamp="BOZZA" data-color="amber">BOZZA</div>
     <div class="stamp-option stamp-pagato" data-stamp="PAGATO" data-color="blue">PAGATO</div>
     <div class="stamp-option stamp-riservato" data-stamp="RISERVATO" data-color="red">RISERVATO</div>
+    <div class="stamp-popover-divider"></div>
+    <label class="stamp-date-row" title="Aggiungi una data o nota personalizzata sotto il timbro">
+      <input type="checkbox" id="stampIncludeDate">
+      <span>Includi data / nota</span>
+    </label>
+    <input type="text" id="stampSubtextInput" class="stamp-date-input" placeholder="es. 27/12/2026" disabled>
   </div>
 
   <!-- ========================================================================
@@ -990,6 +1242,11 @@
        ======================================================================== -->
   <div id="nativePdfContainer" class="native-pdf-container">
     <div class="pdfjs-toolbar">
+      <span class="agy-tb-unit" data-tb-weight="2">
+        <button type="button" id="pdfjsToolPan" class="ribbon-btn active" title="Modalità Manina: trascina per scorrere">🖐️ Pan</button>
+        <button type="button" id="pdfjsToolSelect" class="ribbon-btn" title="Seleziona e copia testo dal PDF">🔤 Seleziona</button>
+      </span>
+      <div class="ribbon-sep"></div>
       <span class="agy-tb-unit" data-tb-weight="3">
         <button type="button" id="pdfjsPrevPage" class="ribbon-btn" title="Pagina Precedente">◀</button>
         <span id="pdfjsPageIndicator" class="page-indicator">1 / 1</span>
@@ -1016,7 +1273,7 @@
        4. STATUS BAR INFERIORE
        ======================================================================== -->
   <footer class="pdf-statusbar">
-    <span id="statusInfo">Pronto. Modalità: Pan (Trascina per scorrere)</span>
+    <span id="statusInfo">Pronto. Modalità: Testo (Clicca sul testo per modificarlo)</span>
     <span id="statusStats">0 modifiche in sospeso</span>
   </footer>
 
@@ -1033,6 +1290,89 @@
       <button id="stickyNoteClose" class="sticky-note-popup-close" title="Chiudi">✕</button>
     </div>
     <div id="stickyNoteBody"></div>
+  </div>
+
+  <!-- Menu Contestuale Tasto Destro PDF (Sola Lettura + Modifica Studio) -->
+  <div id="pdf-context-menu" role="menu" aria-label="Azioni PDF" onmousedown="event.preventDefault(); event.stopPropagation();">
+    <button type="button" class="ctx-item ctx-ai" id="ctx-pdf-ask-chat" tabindex="-1" role="menuitem">
+      <span class="ctx-item-left">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
+        </svg>
+        <span id="ctx-pdf-ask-chat-label">Chiedi in chat</span>
+      </span>
+    </button>
+
+    <div class="ctx-divider"></div>
+
+    <button type="button" class="ctx-item" id="ctx-pdf-copy" role="menuitem">
+      <span class="ctx-item-left">Copia</span><span class="ctx-shortcut">Ctrl+C</span>
+    </button>
+    <button type="button" class="ctx-item" id="ctx-pdf-copy-page" role="menuitem">
+      <span class="ctx-item-left" id="ctx-pdf-copy-page-label">Copia testo pagina</span>
+    </button>
+
+    <div id="ctx-pdf-group-view">
+      <div class="ctx-divider"></div>
+      <button type="button" class="ctx-item" id="ctx-pdf-enter-edit" role="menuitem">
+        <span class="ctx-item-left">✏️ Passa a Modifica PDF</span>
+      </button>
+      <button type="button" class="ctx-item" id="ctx-pdf-fit-width" role="menuitem">
+        <span class="ctx-item-left">🔍 Adatta alla larghezza</span>
+      </button>
+      <button type="button" class="ctx-item" id="ctx-pdf-zoom-reset" role="menuitem">
+        <span class="ctx-item-left">🔎 Zoom 100%</span>
+      </button>
+      <div class="ctx-divider"></div>
+      <button type="button" class="ctx-item" id="ctx-pdf-download" role="menuitem">
+        <span class="ctx-item-left">⬇️ Scarica PDF</span>
+      </button>
+      <button type="button" class="ctx-item" id="ctx-pdf-print" role="menuitem">
+        <span class="ctx-item-left">🖨️ Stampa PDF</span>
+      </button>
+    </div>
+
+    <div id="ctx-pdf-group-edit-line" hidden>
+      <div class="ctx-divider"></div>
+      <button type="button" class="ctx-item" id="ctx-pdf-edit-line" role="menuitem">
+        <span class="ctx-item-left">✏️ Modifica questo testo</span>
+      </button>
+      <button type="button" class="ctx-item" id="ctx-pdf-highlight-line" role="menuitem">
+        <span class="ctx-item-left">🖍️ Evidenzia riga</span>
+      </button>
+      <button type="button" class="ctx-item" id="ctx-pdf-redact-line" role="menuitem">
+        <span class="ctx-item-left">⬛ Oscura riga</span>
+      </button>
+    </div>
+
+    <div id="ctx-pdf-group-edit" hidden>
+      <div class="ctx-divider"></div>
+      <button type="button" class="ctx-item" id="ctx-pdf-stamp-here" role="menuitem">
+        <span class="ctx-item-left" id="ctx-pdf-stamp-label">🏷️ Apponi timbro qui</span>
+      </button>
+      <button type="button" class="ctx-item" id="ctx-pdf-rotate-page" role="menuitem">
+        <span class="ctx-item-left">🔄 Ruota pagina (+90°)</span>
+      </button>
+      <div class="ctx-divider"></div>
+      <button type="button" class="ctx-item" id="ctx-pdf-undo" role="menuitem">
+        <span class="ctx-item-left">↶ Annulla</span><span class="ctx-shortcut">Ctrl+Z</span>
+      </button>
+      <button type="button" class="ctx-item" id="ctx-pdf-redo" role="menuitem">
+        <span class="ctx-item-left">↷ Ripristina</span><span class="ctx-shortcut">Ctrl+Y</span>
+      </button>
+      <button type="button" class="ctx-item" id="ctx-pdf-save" role="menuitem">
+        <span class="ctx-item-left">💾 Salva PDF</span><span class="ctx-shortcut">Ctrl+S</span>
+      </button>
+      <button type="button" class="ctx-item" id="ctx-pdf-exit-edit" role="menuitem">
+        <span class="ctx-item-left">👁️ Torna a Solo Lettura</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Toast discreto PDF -->
+  <div id="pdfToast" role="status" aria-live="polite">
+    <span id="pdfToastIcon">✓</span>
+    <span id="pdfToastMsg"></span>
   </div>
 
   <!-- ========================================================================
@@ -1096,13 +1436,21 @@
       const modeParam = (urlParams.get('mode') || '').toLowerCase();
       const pageParam = parseInt(urlParams.get('page') || '0', 10) || 0;
       const urlFileParam = urlParams.get('file') || urlParams.get('pdf');
+      const STAMP_THEME = {
+        green: { border: '#059669', fill: '#ecfdf5' },
+        amber: { border: '#d97706', fill: '#fffbeb' },
+        blue:  { border: '#2563eb', fill: '#eff6ff' },
+        red:   { border: '#b30b00', fill: '#fef2f2' }
+      };
+
       // --- STATO APPLICATIVO ---
       const state = {
         currentFile: urlFileParam || window.INITIAL_PDF_FILENAME || 'Contratto_Consulenza_2026.pdf',
         pdfData: window.INITIAL_PDF_DATA || null,
         viewMode: (window.INITIAL_PDF_DATA || modeParam === 'edit') ? 'edit' : 'view',
         zoom: 1.0,
-        activeTool: 'pan',
+        activeTool: 'text_edit',
+        pdfjsTool: 'pan',
         currentPage: 0,
         isUnsaved: false,
         pendingMutations: {
@@ -1115,7 +1463,7 @@
         },
         undoStack: [],
         redoStack: [],
-        selectedStamp: { text: 'APPROVATO', color: 'green' }
+        selectedStamp: { text: 'APPROVATO', color: 'green', includeSubtext: false, subtext: '' }
       };
 
       // --- ELEMENTI DOM ---
@@ -1131,6 +1479,10 @@
       const pdfjsViewerDesk = document.getElementById('pdfjsViewerDesk');
       const pdfjsPageIndicator = document.getElementById('pdfjsPageIndicator');
       const pdfjsZoomDisplay = document.getElementById('pdfjsZoomDisplay');
+      const pdfjsToolPan = document.getElementById('pdfjsToolPan');
+      const pdfjsToolSelect = document.getElementById('pdfjsToolSelect');
+      const stampIncludeDate = document.getElementById('stampIncludeDate');
+      const stampSubtextInput = document.getElementById('stampSubtextInput');
       const btnEnterEditMode = document.getElementById('btnEnterEditMode');
       const btnExitEditMode = document.getElementById('btnExitEditMode');
       const btnUndo = document.getElementById('btnUndo');
@@ -1157,7 +1509,45 @@
         updateUndoRedoButtons();
       }
 
-      // --- GESTIONE PAN FLUIDO (MANO 🖐️) ---
+      // --- GESTIONE PAN FLUIDO IN SOLA LETTURA (MANINA PDF.JS) ---
+      let isPdfjsPanning = false;
+      let pdfjsStartX = 0;
+      let pdfjsStartY = 0;
+      let pdfjsScrollLeftStart = 0;
+      let pdfjsScrollTopStart = 0;
+
+      function setPdfjsTool(toolName) {
+        const nextTool = toolName === 'select' ? 'select' : 'pan';
+        state.pdfjsTool = nextTool;
+        document.body.classList.toggle('pdfjs-mode-pan', nextTool === 'pan');
+        if (pdfjsToolPan) pdfjsToolPan.classList.toggle('active', nextTool === 'pan');
+        if (pdfjsToolSelect) pdfjsToolSelect.classList.toggle('active', nextTool === 'select');
+        if (state.viewMode === 'view' && statusInfo) {
+          statusInfo.textContent = nextTool === 'pan'
+            ? 'Sola lettura — Modalità Manina: trascina per scorrere.'
+            : 'Sola lettura — Modalità Selezione: evidenzia e copia il testo.';
+        }
+      }
+
+      pdfjsToolPan?.addEventListener('click', () => setPdfjsTool('pan'));
+      pdfjsToolSelect?.addEventListener('click', () => setPdfjsTool('select'));
+
+      pdfjsViewerDesk?.addEventListener('mousedown', (e) => {
+        if (state.viewMode !== 'view' || state.pdfjsTool !== 'pan') return;
+        if (e.button !== 0) return;
+        if (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(e.target.tagName)) return;
+
+        e.preventDefault();
+        isPdfjsPanning = true;
+        pdfjsStartX = e.clientX;
+        pdfjsStartY = e.clientY;
+        pdfjsScrollLeftStart = pdfjsViewerDesk.scrollLeft;
+        pdfjsScrollTopStart = pdfjsViewerDesk.scrollTop;
+        document.body.classList.add('pdfjs-panning');
+        pdfjsViewerDesk.classList.add('pdfjs-panning');
+      });
+
+      // --- GESTIONE PAN FLUIDO IN EDITING (MANO 🖐️) ---
       let isPanning = false;
       let startX = 0;
       let startY = 0;
@@ -1180,6 +1570,14 @@
       });
 
       window.addEventListener('mousemove', (e) => {
+        if (isPdfjsPanning && pdfjsViewerDesk) {
+          e.preventDefault();
+          const dx = e.clientX - pdfjsStartX;
+          const dy = e.clientY - pdfjsStartY;
+          pdfjsViewerDesk.scrollLeft = pdfjsScrollLeftStart - dx;
+          pdfjsViewerDesk.scrollTop = pdfjsScrollTopStart - dy;
+          return;
+        }
         if (!isPanning) return;
         e.preventDefault();
         const dx = e.clientX - startX;
@@ -1188,21 +1586,21 @@
         pdfDesk.scrollTop = scrollTopStart - dy;
       });
 
-      window.addEventListener('mouseup', () => {
+      function stopAllPanning() {
+        if (isPdfjsPanning) {
+          isPdfjsPanning = false;
+          document.body.classList.remove('pdfjs-panning');
+          pdfjsViewerDesk?.classList.remove('pdfjs-panning');
+        }
         if (isPanning) {
           isPanning = false;
           document.body.classList.remove('panning');
           pdfDesk.classList.remove('panning');
         }
-      });
+      }
 
-      window.addEventListener('blur', () => {
-        if (isPanning) {
-          isPanning = false;
-          document.body.classList.remove('panning');
-          pdfDesk.classList.remove('panning');
-        }
-      });
+      window.addEventListener('mouseup', stopAllPanning);
+      window.addEventListener('blur', stopAllPanning);
 
       // --- CONTROLLO STRUMENTI ---
       const tools = {
@@ -1222,17 +1620,24 @@
         }
 
         state.activeTool = toolName;
-        document.body.className = `mode-${toolName}`;
+        Array.from(document.body.classList).forEach(cls => {
+          if (cls.startsWith('mode-')) document.body.classList.remove(cls);
+        });
+        document.body.classList.add(`mode-${toolName}`);
 
         Object.keys(tools).forEach(k => {
           if (tools[k]) tools[k].classList.toggle('active', k === toolName);
         });
 
-        if (toolName === 'pan') {
-          statusInfo.textContent = 'Modalità attiva: PAN (Trascina con il mouse per scorrere)';
-        } else {
-          statusInfo.textContent = `Modalità attiva: ${toolName.replace('_', ' ').toUpperCase()}`;
-        }
+        const statusMessages = {
+          pan: 'Modalità attiva: PAN (Trascina con il mouse per scorrere)',
+          text_edit: 'Modalità attiva: TESTO (Clicca sul testo per modificarlo)',
+          form_fill: 'Modalità attiva: MODULI (Compila i campi del documento)',
+          highlight: 'Modalità attiva: EVIDENZIA (Clicca su una riga per evidenziarla)',
+          redact: 'Modalità attiva: OSCURA (Clicca su una riga per oscurarla)',
+          stamp: `Timbro selezionato: ${state.selectedStamp.text}. Clicca sulla pagina per apporlo.`
+        };
+        statusInfo.textContent = statusMessages[toolName] || `Modalità attiva: ${toolName.replace('_', ' ').toUpperCase()}`;
 
         if (toolName !== 'stamp') stampPopover.style.display = 'none';
       }
@@ -1257,16 +1662,45 @@
         }
       });
 
+      // Data / sottotesto opzionale per i timbri (deselezionato di default)
+      if (stampSubtextInput) {
+        stampSubtextInput.value = new Date().toLocaleDateString('it-IT');
+        stampSubtextInput.disabled = true;
+      }
+
+      stampIncludeDate?.addEventListener('change', () => {
+        const enabled = Boolean(stampIncludeDate.checked);
+        state.selectedStamp.includeSubtext = enabled;
+        if (stampSubtextInput) {
+          stampSubtextInput.disabled = !enabled;
+          if (enabled) {
+            if (!stampSubtextInput.value.trim()) {
+              stampSubtextInput.value = new Date().toLocaleDateString('it-IT');
+            }
+            stampSubtextInput.focus();
+            stampSubtextInput.select();
+          }
+          state.selectedStamp.subtext = enabled ? stampSubtextInput.value : '';
+        }
+      });
+
+      stampSubtextInput?.addEventListener('input', () => {
+        state.selectedStamp.subtext = stampIncludeDate?.checked ? stampSubtextInput.value : '';
+      });
+
       // Selezione timbro da popover
       stampPopover.querySelectorAll('.stamp-option').forEach(opt => {
         opt.addEventListener('click', () => {
+          const includeSub = Boolean(stampIncludeDate?.checked);
+          const subVal = includeSub && stampSubtextInput ? stampSubtextInput.value : '';
           state.selectedStamp = {
             text: opt.dataset.stamp,
-            color: opt.dataset.color
+            color: opt.dataset.color,
+            includeSubtext: includeSub,
+            subtext: subVal
           };
           stampPopover.style.display = 'none';
           setTool('stamp');
-          statusInfo.textContent = `Timbro selezionato: ${state.selectedStamp.text}. Clicca sulla pagina per apporlo.`;
         });
       });
 
@@ -1439,6 +1873,25 @@
               } else if (aType === 'freetext') {
                 annDiv.className = 'existing-annot existing-annot-freetext';
                 annDiv.title = aContent || 'Testo libero';
+              } else if (aType === 'stamp') {
+                if (annot.title === 'backoffice_stamp' && aContent) {
+                  try {
+                    const meta = JSON.parse(aContent);
+                    if (meta && meta.text) {
+                      const stampEl = buildVisualStampElement({
+                        ...meta,
+                        rect: ar
+                      }, w, h);
+                      stampEl.classList.add('existing-annot-stamp');
+                      overlay.appendChild(stampEl);
+                      return;
+                    }
+                  } catch (_) {}
+                }
+                annDiv.className = 'existing-annot';
+                annDiv.style.zIndex = '40';
+                annDiv.style.pointerEvents = 'none';
+                if (aContent) annDiv.title = aContent;
               } else {
                 annDiv.className = 'existing-annot';
                 if (aContent) annDiv.title = aContent;
@@ -1614,6 +2067,41 @@
         syncUIFromPendingMutations();
       }
 
+      // Helper costruzione elemento timbro WYSIWYG (1:1 con universal_pdf_engine.py apply_stamp)
+      function buildVisualStampElement(st, pageW, pageH) {
+        const theme = STAMP_THEME[st.color] || STAMP_THEME.red;
+        const stampElem = document.createElement('div');
+        stampElem.className = `visual-stamp stamp-${st.color}`;
+        stampElem.style.left = `${(st.rect[0] / pageW) * 100}%`;
+        stampElem.style.top = `${(st.rect[1] / pageH) * 100}%`;
+        stampElem.style.width = `${((st.rect[2] - st.rect[0]) / pageW) * 100}%`;
+        stampElem.style.height = `${((st.rect[3] - st.rect[1]) / pageH) * 100}%`;
+        stampElem.style.borderColor = theme.border;
+        stampElem.style.color = theme.border;
+        stampElem.style.backgroundColor = st.fill || theme.fill;
+
+        const inner = document.createElement('div');
+        inner.className = 'visual-stamp-inner';
+
+        const titleEl = document.createElement('div');
+        titleEl.className = 'visual-stamp-title';
+        titleEl.style.fontSize = `${st.fontsize || 13}px`;
+        titleEl.textContent = String(st.text || '').toUpperCase().trim();
+        inner.appendChild(titleEl);
+
+        const subStr = st.subtext ? String(st.subtext).trim() : '';
+        if (subStr) {
+          const subEl = document.createElement('div');
+          subEl.className = 'visual-stamp-subtext';
+          subEl.style.fontSize = `${st.subtext_fontsize || 8.5}px`;
+          subEl.textContent = subStr;
+          inner.appendChild(subEl);
+        }
+
+        stampElem.appendChild(inner);
+        return stampElem;
+      }
+
       // --- SINCRONIZZAZIONE UI DA STATO MUTAZIONI (UNDO / REDO) ---
       function syncUIFromPendingMutations() {
         // 1. Rimuovi tutti gli overlay dinamici
@@ -1666,7 +2154,7 @@
           overlay.appendChild(hl);
         });
 
-        // 5. Ri-applica redazioni GDPR (redactions)
+        // 5. Ri-applica oscuramenti (redactions) — barra nera piena WYSIWYG senza testo
         state.pendingMutations.redactions.forEach(red => {
           if (!red.rect) return;
           const container = document.getElementById(`pageContainer_${red.page}`);
@@ -1680,11 +2168,11 @@
           rd.style.top = `${(red.rect[1] / h) * 100}%`;
           rd.style.width = `${((red.rect[2] - red.rect[0]) / w) * 100}%`;
           rd.style.height = `${((red.rect[3] - red.rect[1]) / h) * 100}%`;
-          rd.textContent = 'GDPR REDACTED';
+          rd.title = 'Area oscurata (verrà rimossa definitivamente al salvataggio)';
           overlay.appendChild(rd);
         });
 
-        // 6. Ri-applica timbri (stamps)
+        // 6. Ri-applica timbri (stamps) — WYSIWYG 1:1 con PDF
         state.pendingMutations.stamps.forEach(st => {
           if (!st.rect) return;
           const container = document.getElementById(`pageContainer_${st.page}`);
@@ -1692,14 +2180,7 @@
           if (!container || !overlay) return;
           const w = parseFloat(container.dataset.width) || 595;
           const h = parseFloat(container.dataset.height) || 842;
-          const stampElem = document.createElement('div');
-          stampElem.className = `visual-stamp stamp-${st.color}`;
-          stampElem.style.left = `${(st.rect[0] / w) * 100}%`;
-          stampElem.style.top = `${(st.rect[1] / h) * 100}%`;
-          stampElem.style.width = `${((st.rect[2] - st.rect[0]) / w) * 100}%`;
-          stampElem.style.height = `${((st.rect[3] - st.rect[1]) / h) * 100}%`;
-          stampElem.innerHTML = `<div>${st.text}</div><div style="font-size: 8px; font-weight: 500;">${st.subtext || ''}</div>`;
-          overlay.appendChild(stampElem);
+          overlay.appendChild(buildVisualStampElement(st, w, h));
         });
 
         // 7. Sincronizza campi AcroForm
@@ -1870,14 +2351,14 @@
 
         } else if (state.activeTool === 'redact') {
           pushUndoSnapshot(state.pendingMutations);
-          // Aggiunge redazione nera permanente GDPR
+          // Aggiunge barra nera permanente (WYSIWYG senza testo sovrapposto)
           const rd = document.createElement('div');
           rd.className = 'visual-redaction';
           rd.style.left = lineElem.style.left;
           rd.style.top = lineElem.style.top;
           rd.style.width = lineElem.style.width;
           rd.style.height = lineElem.style.height;
-          rd.textContent = 'GDPR REDACTED';
+          rd.title = 'Area oscurata (verrà rimossa definitivamente al salvataggio)';
           lineElem.parentElement.appendChild(rd);
 
           state.pendingMutations.redactions.push({
@@ -1886,42 +2367,41 @@
             fill: [0.0, 0.0, 0.0]
           });
           markUnsaved();
-          statusInfo.textContent = 'Area oscurata per conformità GDPR.';
+          statusInfo.textContent = 'Area oscurata aggiunta.';
         }
       }
 
-      // Apposizione Timbro
+      // Apposizione Timbro (WYSIWYG 1:1 con universal_pdf_engine.py)
       function placeStampAt(pageIdx, x, y, pageW, pageH) {
         pushUndoSnapshot(state.pendingMutations);
+        const subtext = (state.selectedStamp.includeSubtext && state.selectedStamp.subtext)
+          ? state.selectedStamp.subtext.trim()
+          : '';
         const stampW = 140;
-        const stampH = 50;
+        const stampH = subtext ? 50 : 40;
         const left = Math.max(10, Math.min(pageW - stampW - 10, x - (stampW / 2)));
         const top = Math.max(10, Math.min(pageH - stampH - 10, y - (stampH / 2)));
+        const theme = STAMP_THEME[state.selectedStamp.color] || STAMP_THEME.red;
 
-        const stampElem = document.createElement('div');
-        stampElem.className = `visual-stamp stamp-${state.selectedStamp.color}`;
-        stampElem.style.left = `${(left / pageW) * 100}%`;
-        stampElem.style.top = `${(top / pageH) * 100}%`;
-        stampElem.style.width = `${(stampW / pageW) * 100}%`;
-        stampElem.style.height = `${(stampH / pageH) * 100}%`;
-        
-        const nowStr = new Date().toLocaleDateString('it-IT');
-        stampElem.innerHTML = `<div>${state.selectedStamp.text}</div><div style="font-size: 8px; font-weight: 500;">${nowStr}</div>`;
-
-        const overlay = document.getElementById(`overlay_${pageIdx}`);
-        if (overlay) overlay.appendChild(stampElem);
-
-        state.pendingMutations.stamps.push({
+        const stampData = {
           page: pageIdx,
           text: state.selectedStamp.text,
           rect: [left, top, left + stampW, top + stampH],
           color: state.selectedStamp.color,
-          subtext: nowStr
-        });
+          fill: theme.fill,
+          fontsize: 13,
+          subtext_fontsize: 8.5,
+          subtext: subtext
+        };
+
+        const overlay = document.getElementById(`overlay_${pageIdx}`);
+        if (overlay) overlay.appendChild(buildVisualStampElement(stampData, pageW, pageH));
+
+        state.pendingMutations.stamps.push(stampData);
 
         markUnsaved();
+        setTool('text_edit');
         statusInfo.textContent = `Timbro ${state.selectedStamp.text} applicato alla pagina ${pageIdx + 1}.`;
-        setTool('pan');
       }
 
       // Rotazione Pagina Corrente
@@ -2097,9 +2577,11 @@
       let pdfjsCurrentPage = 1;
       let pdfjsRenderGen = 0;
       let pdfjsObserver = null;
+      const pdfjsPageTextCache = new Map();
 
       function destroyPdfjsSession() {
         pdfjsRenderGen += 1;
+        pdfjsPageTextCache.clear();
         if (pdfjsObserver) {
           try { pdfjsObserver.disconnect(); } catch (_) {}
           pdfjsObserver = null;
@@ -2129,6 +2611,32 @@
           if (gen !== pdfjsRenderGen) return;
           wrap.innerHTML = '';
           wrap.appendChild(canvas);
+
+          // TextLayer selezionabile sopra il canvas (per copia & click destro "Chiedi in chat")
+          try {
+            const textContent = await page.getTextContent();
+            if (gen !== pdfjsRenderGen) return;
+            const extracted = (textContent && Array.isArray(textContent.items))
+              ? textContent.items.map(it => (it && it.str) ? it.str + (it.hasEOL ? '\n' : ' ') : '').join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+              : '';
+            pdfjsPageTextCache.set(pageNum, extracted);
+            if (window.pdfjsLib && typeof window.pdfjsLib.renderTextLayer === 'function') {
+              const textLayerDiv = document.createElement('div');
+              textLayerDiv.className = 'pdfjs-text-layer';
+              textLayerDiv.style.setProperty('--scale-factor', String(viewport.scale));
+              wrap.appendChild(textLayerDiv);
+              const task = window.pdfjsLib.renderTextLayer({
+                textContentSource: textContent,
+                container: textLayerDiv,
+                viewport,
+                textDivs: []
+              });
+              if (task && task.promise) await task.promise;
+            }
+          } catch (_) {
+            // Un eventuale errore sul text layer non deve mai bloccare la resa del canvas
+          }
+
           wrap.dataset.rendered = '1';
         } catch (err) {
           if (gen === pdfjsRenderGen) {
@@ -2304,6 +2812,19 @@
       }
       document.getElementById('pdfjsDownload')?.addEventListener('click', (e) => handlePdfDownload(e.currentTarget));
       document.getElementById('btnStudioDownload')?.addEventListener('click', (e) => handlePdfDownload(e.currentTarget));
+      document.getElementById('btnDownloadTop')?.addEventListener('click', (e) => handlePdfDownload(e.currentTarget));
+      document.getElementById('btnOpenNative')?.addEventListener('click', (e) => {
+        if (!state.currentFile) return;
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.openNativeFile === 'function') {
+          window.AntigravitySidecarNav.openNativeFile(state.currentFile, { button: e.currentTarget });
+        }
+      });
+      document.getElementById('btnRevealFolder')?.addEventListener('click', (e) => {
+        if (!state.currentFile) return;
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.revealFileInExplorer === 'function') {
+          window.AntigravitySidecarNav.revealFileInExplorer(state.currentFile, { button: e.currentTarget });
+        }
+      });
       document.getElementById('pdfjsPrint')?.addEventListener('click', async () => {
         const isEmbeddedHost = window.self !== window.top || /\/gateway\/v\d+\/sidecars\//i.test(window.location.pathname);
         if (isEmbeddedHost && state.currentFile) {
@@ -2331,6 +2852,7 @@
         state.currentFile = filename;
         syncDocSelector(filename);
         document.body.classList.add('pdf-view-mode');
+        setPdfjsTool(state.pdfjsTool || 'pan');
         requestAnimationFrame(() => {
           window.__pdfStudioAdaptiveToolbar?.relayout();
           window.__pdfJsAdaptiveToolbar?.relayout();
@@ -2338,9 +2860,6 @@
         if (saveStatus) {
           saveStatus.textContent = '👁️ Sola Lettura';
           saveStatus.className = 'save-status-badge saved';
-        }
-        if (statusInfo) {
-          statusInfo.textContent = 'Visualizzazione rapida PDF.js — Clicca "✏️ Modifica PDF" per modificare il documento.';
         }
         if (statusStats) {
           statusStats.textContent = 'Sola lettura';
@@ -2405,7 +2924,9 @@
         state.viewMode = 'edit';
         state.currentFile = filename;
         syncDocSelector(filename);
+        stopAllPanning();
         document.body.classList.remove('pdf-view-mode');
+        setTool('text_edit');
         requestAnimationFrame(() => {
           window.__pdfStudioAdaptiveToolbar?.relayout();
           window.__pdfJsAdaptiveToolbar?.relayout();
@@ -2440,6 +2961,326 @@
       }
 
       const loadPdf = enterEditMode;
+
+      // --- TOAST DISCRETO & MENU CONTESTUALE CLICK DESTRO PDF ---
+      let pdfToastTimer = null;
+      let pdfCtxState = null;
+
+      function showPdfToast(message, icon = '✓', type = 'success', durationMs = 2400) {
+        const toast = document.getElementById('pdfToast');
+        const iconEl = document.getElementById('pdfToastIcon');
+        const msgEl = document.getElementById('pdfToastMsg');
+        if (!toast || !msgEl) return;
+        if (pdfToastTimer) {
+          clearTimeout(pdfToastTimer);
+          pdfToastTimer = null;
+        }
+        toast.className = type && type !== 'success' ? type : '';
+        if (iconEl) iconEl.textContent = icon;
+        msgEl.textContent = message;
+        toast.classList.add('show');
+        if (durationMs > 0) {
+          pdfToastTimer = setTimeout(() => {
+            toast.classList.remove('show');
+            pdfToastTimer = null;
+          }, durationMs);
+        }
+      }
+
+      function hidePdfContextMenu() {
+        const menu = document.getElementById('pdf-context-menu');
+        if (menu) menu.classList.remove('open');
+      }
+
+      async function getPdfPageText(pageNum) {
+        if (state.viewMode === 'view') {
+          if (pdfjsPageTextCache.has(pageNum)) return pdfjsPageTextCache.get(pageNum);
+          if (pdfjsDoc && pageNum >= 1 && pageNum <= pdfjsDoc.numPages) {
+            try {
+              const page = await pdfjsDoc.getPage(pageNum);
+              const tc = await page.getTextContent();
+              const txt = (tc && Array.isArray(tc.items))
+                ? tc.items.map(it => (it && it.str) ? it.str + (it.hasEOL ? '\n' : ' ') : '').join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+                : '';
+              pdfjsPageTextCache.set(pageNum, txt);
+              return txt;
+            } catch (_) {}
+          }
+          return '';
+        }
+        const pageData = state.pdfData && state.pdfData.pages ? state.pdfData.pages[pageNum - 1] : null;
+        if (pageData && Array.isArray(pageData.text_lines)) {
+          return pageData.text_lines.map(l => String(l.text || '')).filter(Boolean).join('\n').trim();
+        }
+        return '';
+      }
+
+      function openPdfContextMenu(e) {
+        const target = e.target;
+        if (target && target.closest && target.closest('input, textarea, select, .inline-text-editor')) {
+          return;
+        }
+        const isView = state.viewMode === 'view';
+        const menu = document.getElementById('pdf-context-menu');
+        if (!menu) return;
+
+        let pageNum = isView ? pdfjsCurrentPage : (state.currentPage + 1);
+        let pageIdx = Math.max(0, pageNum - 1);
+        let clickX = 0;
+        let clickY = 0;
+        let pageW = 595;
+        let pageH = 842;
+        let clickedLineEl = null;
+        let clickedLineObj = null;
+
+        if (isView) {
+          const wrap = target && target.closest ? target.closest('.pdfjs-page-wrap') : null;
+          if (!wrap) return;
+          pageNum = parseInt(wrap.dataset.pageNum || String(pdfjsCurrentPage || 1), 10) || 1;
+          pageIdx = Math.max(0, pageNum - 1);
+        } else {
+          const container = target && target.closest ? target.closest('.pdf-page-container') : null;
+          if (!container) return;
+          pageIdx = parseInt(container.dataset.pageIndex || '0', 10) || 0;
+          pageNum = pageIdx + 1;
+          pageW = parseFloat(container.dataset.width) || 595;
+          pageH = parseFloat(container.dataset.height) || 842;
+          const rect = container.getBoundingClientRect();
+          clickX = (e.clientX - rect.left) / state.zoom;
+          clickY = (e.clientY - rect.top) / state.zoom;
+          clickedLineEl = target && target.closest ? target.closest('.text-line-overlay') : null;
+          if (!clickedLineEl) {
+            const overlays = container.querySelectorAll('.text-line-overlay');
+            for (const ov of overlays) {
+              const ovR = ov.getBoundingClientRect();
+              if (e.clientX >= ovR.left && e.clientX <= ovR.right && e.clientY >= ovR.top && e.clientY <= ovR.bottom) {
+                clickedLineEl = ov;
+                break;
+              }
+            }
+          }
+          if (clickedLineEl && state.pdfData && state.pdfData.pages && state.pdfData.pages[pageIdx]) {
+            const lid = clickedLineEl.dataset.lineId;
+            const lines = state.pdfData.pages[pageIdx].text_lines || [];
+            clickedLineObj = lines.find(l => String(l.id) === String(lid)) || null;
+          }
+        }
+
+        e.preventDefault();
+        const sel = window.getSelection();
+        const selectedText = sel ? String(sel.toString() || '').trim() : '';
+
+        pdfCtxState = {
+          mode: state.viewMode,
+          pageNum,
+          pageIdx,
+          clickX,
+          clickY,
+          pageW,
+          pageH,
+          selectedText,
+          clickedLineEl,
+          clickedLineObj
+        };
+
+        const askLabel = document.getElementById('ctx-pdf-ask-chat-label');
+        if (askLabel) {
+          if (selectedText) askLabel.textContent = 'Chiedi in chat';
+          else if (clickedLineObj) askLabel.textContent = 'Chiedi in chat (questa riga)';
+          else askLabel.textContent = `Chiedi in chat (pagina ${pageNum})`;
+        }
+
+        const copyPageLabel = document.getElementById('ctx-pdf-copy-page-label');
+        if (copyPageLabel) copyPageLabel.textContent = `Copia testo pagina ${pageNum}`;
+
+        const canCopy = Boolean(selectedText || (clickedLineObj && clickedLineObj.text));
+        document.getElementById('ctx-pdf-copy')?.classList.toggle('disabled', !canCopy);
+
+        const grpView = document.getElementById('ctx-pdf-group-view');
+        const grpEdit = document.getElementById('ctx-pdf-group-edit');
+        const grpEditLine = document.getElementById('ctx-pdf-group-edit-line');
+        if (grpView) grpView.hidden = !isView;
+        if (grpEdit) grpEdit.hidden = isView;
+        if (grpEditLine) grpEditLine.hidden = isView || !clickedLineObj;
+
+        if (!isView) {
+          const stampLbl = document.getElementById('ctx-pdf-stamp-label');
+          if (stampLbl) stampLbl.textContent = `🏷️ Apponi timbro «${state.selectedStamp.text}»`;
+          document.getElementById('ctx-pdf-undo')?.classList.toggle('disabled', state.undoStack.length === 0);
+          document.getElementById('ctx-pdf-redo')?.classList.toggle('disabled', state.redoStack.length === 0);
+        }
+
+        menu.classList.add('open');
+        const mw = menu.offsetWidth || 236;
+        const mh = menu.offsetHeight || 280;
+        const left = Math.max(8, Math.min(window.innerWidth - mw - 8, e.clientX));
+        const top = Math.max(8, Math.min(window.innerHeight - mh - 8, e.clientY));
+        menu.style.left = `${Math.round(left)}px`;
+        menu.style.top = `${Math.round(top)}px`;
+      }
+
+      function applyPdfLineQuickAction(toolName) {
+        if (!pdfCtxState || !pdfCtxState.clickedLineObj || !pdfCtxState.clickedLineEl) return;
+        const { pageIdx, clickedLineObj, clickedLineEl } = pdfCtxState;
+        const prevTool = state.activeTool;
+        if (toolName === 'text_edit') {
+          setTool('text_edit');
+          handleLineClick(pageIdx, clickedLineObj, clickedLineObj.bbox, clickedLineEl);
+          return;
+        }
+        state.activeTool = toolName;
+        try {
+          handleLineClick(pageIdx, clickedLineObj, clickedLineObj.bbox, clickedLineEl);
+        } finally {
+          state.activeTool = prevTool;
+        }
+      }
+
+      async function ctxPdfAskChat() {
+        const ctx = pdfCtxState;
+        hidePdfContextMenu();
+        if (!ctx) return;
+        const totalPages = state.viewMode === 'view'
+          ? (pdfjsDoc ? pdfjsDoc.numPages : ctx.pageNum)
+          : (state.pdfData && state.pdfData.pages ? state.pdfData.pages.length : ctx.pageNum);
+
+        let quote = '';
+        if (ctx.selectedText) {
+          quote = ctx.selectedText;
+        } else if (ctx.clickedLineObj && ctx.clickedLineObj.text) {
+          quote = ctx.clickedLineObj.text;
+        } else {
+          const pageTxt = await getPdfPageText(ctx.pageNum);
+          quote = pageTxt || `[Riferimento a pagina ${ctx.pageNum} di ${totalPages}]`;
+        }
+        const trimmedQuote = String(quote).trim();
+        const preview = trimmedQuote.length > 600 ? (trimmedQuote.slice(0, 597).trimEnd() + '…') : trimmedQuote;
+        const baseName = String(state.currentFile || '').replace(/\\/g, '/').split('/').pop() || state.currentFile;
+        const quotedBody = preview.split('\n').map(l => `> ${l}`).join('\n');
+        const formatted = `In "${baseName}" (pagina ${ctx.pageNum}):\n${quotedBody}\n\n---\n`;
+
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.injectTextToChat === 'function') {
+          await window.AntigravitySidecarNav.injectTextToChat({
+            quote: trimmedQuote,
+            formatted,
+            file: state.currentFile,
+            selection: {
+              page: ctx.pageNum,
+              heading: `Pagina ${ctx.pageNum}`,
+              text: trimmedQuote.slice(0, 1000)
+            }
+          });
+        }
+      }
+
+      document.getElementById('pdfjsViewerDesk')?.addEventListener('contextmenu', openPdfContextMenu);
+      pdfDesk?.addEventListener('contextmenu', openPdfContextMenu);
+      document.getElementById('pdfjsViewerDesk')?.addEventListener('scroll', hidePdfContextMenu);
+      pdfDesk?.addEventListener('scroll', hidePdfContextMenu);
+      window.addEventListener('resize', hidePdfContextMenu);
+      window.addEventListener('blur', hidePdfContextMenu);
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') hidePdfContextMenu();
+      });
+      document.addEventListener('click', (e) => {
+        const menu = document.getElementById('pdf-context-menu');
+        if (menu && menu.classList.contains('open') && !menu.contains(e.target)) {
+          hidePdfContextMenu();
+        }
+      });
+
+      // Binding voci Menu Contestuale PDF
+      document.getElementById('ctx-pdf-ask-chat')?.addEventListener('click', ctxPdfAskChat);
+      document.getElementById('ctx-pdf-copy')?.addEventListener('click', async () => {
+        const ctx = pdfCtxState;
+        hidePdfContextMenu();
+        if (!ctx) return;
+        const text = ctx.selectedText || (ctx.clickedLineObj && ctx.clickedLineObj.text) || '';
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          showPdfToast('Copiato negli appunti', '✓', 'info', 1600);
+        } catch (_) {
+          showPdfToast('Premi Ctrl+C per copiare', 'ℹ️', 'info', 2000);
+        }
+      });
+      document.getElementById('ctx-pdf-copy-page')?.addEventListener('click', async () => {
+        const ctx = pdfCtxState;
+        hidePdfContextMenu();
+        if (!ctx) return;
+        const text = await getPdfPageText(ctx.pageNum);
+        if (!text) {
+          showPdfToast(`Nessun testo selezionabile a pagina ${ctx.pageNum}`, 'ℹ️', 'info', 2200);
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(text);
+          showPdfToast(`Testo pagina ${ctx.pageNum} copiato`, '✓', 'info', 1800);
+        } catch (_) {
+          showPdfToast('Impossibile accedere agli appunti', 'ℹ️', 'info', 2000);
+        }
+      });
+      document.getElementById('ctx-pdf-enter-edit')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        enterEditMode(state.currentFile);
+      });
+      document.getElementById('ctx-pdf-fit-width')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        fitPdfjsWidth();
+      });
+      document.getElementById('ctx-pdf-zoom-reset')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        rebuildPdfjsPages(1.0, pdfjsCurrentPage);
+      });
+      document.getElementById('ctx-pdf-download')?.addEventListener('click', (e) => {
+        hidePdfContextMenu();
+        handlePdfDownload(e.currentTarget);
+      });
+      document.getElementById('ctx-pdf-print')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        document.getElementById('pdfjsPrint')?.click();
+      });
+      document.getElementById('ctx-pdf-edit-line')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        applyPdfLineQuickAction('text_edit');
+      });
+      document.getElementById('ctx-pdf-highlight-line')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        applyPdfLineQuickAction('highlight');
+      });
+      document.getElementById('ctx-pdf-redact-line')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        applyPdfLineQuickAction('redact');
+      });
+      document.getElementById('ctx-pdf-stamp-here')?.addEventListener('click', () => {
+        const ctx = pdfCtxState;
+        hidePdfContextMenu();
+        if (!ctx) return;
+        placeStampAt(ctx.pageIdx, ctx.clickX, ctx.clickY, ctx.pageW, ctx.pageH);
+      });
+      document.getElementById('ctx-pdf-rotate-page')?.addEventListener('click', () => {
+        const ctx = pdfCtxState;
+        hidePdfContextMenu();
+        if (!ctx) return;
+        state.currentPage = ctx.pageIdx;
+        rotateCurrentPage();
+      });
+      document.getElementById('ctx-pdf-undo')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        undo();
+      });
+      document.getElementById('ctx-pdf-redo')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        redo();
+      });
+      document.getElementById('ctx-pdf-save')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        saveDocument();
+      });
+      document.getElementById('ctx-pdf-exit-edit')?.addEventListener('click', () => {
+        hidePdfContextMenu();
+        btnExitEditMode?.click();
+      });
 
       // Popola selettore documenti
       async function populateDocList() {
@@ -2526,6 +3367,7 @@
       populateDocList();
       if (state.pdfData) {
         document.body.classList.remove('pdf-view-mode');
+        setTool('text_edit');
         renderDocument();
       } else if (modeParam === 'edit') {
         enterEditMode(state.currentFile);

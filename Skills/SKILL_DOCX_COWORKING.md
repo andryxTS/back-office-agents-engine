@@ -68,7 +68,7 @@ python tools/docx_edit.py --file "D:/Documenti/contratto.docx" --op replace_text
    ```markdown
    👉 **[Visualizza ed Edita <nome.docx> in Word A4](sidecar://backoffice-suite/docx_preview/?file=<path_urlencoded>)**
    ```
-   Per file nuovi/consegnati abbina **`bo_file_card`** (`{ "path": "<percorso_assoluto_locale>" }`). Ricorda brevemente `Ctrl+S` per salvare e `Ctrl+Z` per annullare.
+   **Non** chiamare `bo_file_card` per modifiche su documenti già aperti in anteprima Word A4 (usala solo per nuovi file consegnati non aperti in anteprima o su richiesta esplicita). Ricorda brevemente `Ctrl+S` per salvare e `Ctrl+Z` per annullare.
 
 ---
 
@@ -80,6 +80,6 @@ python tools/docx_edit.py --file "D:/Documenti/contratto.docx" --op replace_text
 | **Excel / CSV (locale)** | Fogli di calcolo `.xlsx`/`.csv`, `excel_editor.html`, `openpyxl` | [`SKILL_EXCEL_SHEETS_COWORKING.md`](./SKILL_EXCEL_SHEETS_COWORKING.md) |
 | **Google Sheets (Cloud)** | Fogli Cloud (`gsheet`, CLI `/gsheets`, `FORMULA`, Detached OAuth) | [`SKILL_GSHEETS_COWORKING.md`](./SKILL_GSHEETS_COWORKING.md) |
 | **PDF Studio, Generazione & Vision** | Creare PDF (`pdf_generator.py` / `pymupdf.Story`), editare PDF, `pdf_vision_prep.py` | [`documenti/01_PDF_STUDIO_E_GENERAZIONE.md`](./documenti/01_PDF_STUDIO_E_GENERAZIONE.md) |
-| **Template Word & Excel** | Compilazione `{{TAG}}` / `{{#RIGHE}}` con `tools/template_filler.py` | [`documenti/02_TEMPLATE_FILLER.md`](./documenti/02_TEMPLATE_FILLER.md) |
+| **Template Word & Excel** | Compilazione (`{{TAG}}` / `{{item.*}}`) e creazione modelli da file finiti (reverse templating + proposta proattiva) con `tools/template_filler.py` | [`documenti/02_TEMPLATE_FILLER.md`](./documenti/02_TEMPLATE_FILLER.md) |
 | **OOXML Avanzato** | Deep XML cloning, `<w:hyperlink>`/`.rels`, `w:del`, `universal_docx_engine.py` | [`documenti/03_OOXML_AVANZATO.md`](./documenti/03_OOXML_AVANZATO.md) |
 | **Moduli Suite & Architettura `:3016`** | FatturaPA, SEPA, SQLite, EML/ICS/VCF, HTML, Split-View, SSE, watchdog | [`documenti/04_SUITE_MODULI_E_ARCHITETTURA.md`](./documenti/04_SUITE_MODULI_E_ARCHITETTURA.md) |

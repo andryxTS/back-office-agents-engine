@@ -252,10 +252,157 @@ class TestUniversalPdfEngine(unittest.TestCase):
         self.assertIn("toolRedact", content)
         self.assertIn("toolStamp", content)
         self.assertIn("toolRotate", content)
+        self.assertIn("pdfjsToolPan", content)
+        self.assertIn("pdfjsToolSelect", content)
+        self.assertIn("stampIncludeDate", content)
+        self.assertIn("stampSubtextInput", content)
+        self.assertIn("⬛ Oscura", content)
+        self.assertIn("activeTool: 'text_edit'", content)
+        self.assertIn("existing-annot-stamp", content)
+        self.assertIn("z-index: 40", content)
+        self.assertNotIn("GDPR REDACTED", content)
+        self.assertNotIn("⬛ GDPR", content)
         self.assertIn("pdfDesk", content)
         self.assertIn("/*__PDF_INLINE_DATA__*/", content)
         self.assertIn("api/events", content)
         self.assertIn("EventSource", content)
+
+    def test_06_stamp_wysiwyg_and_optional_subtext(self):
+        """Verifica resa timbro bold, sottotesto opzionale e dimensioni proporzionate."""
+        import time
+        shutil.copy2(self.test_pdf, self.scratch_pdf)
+        today = time.strftime("%d/%m/%Y")
+
+        payload = {
+            "stamps": [
+                {
+                    "page": 0,
+                    "text": "APPROVATO",
+                    "color": "green",
+                    "rect": [40.0, 40.0, 180.0, 80.0],
+                    "subtext": ""
+                },
+                {
+                    "page": 0,
+                    "text": "BOZZA",
+                    "color": "amber",
+                    "rect": [200.0, 40.0, 340.0, 90.0],
+                    "subtext": "01/02/2025"
+                }
+            ]
+        }
+
+        res = mutate_pdf(self.scratch_pdf, payload)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["mutations"]["stamps"], 2)
+
+        doc = fitz.open(self.scratch_pdf)
+        page = doc[0]
+        full_text = page.get_text()
+        self.assertIn("APPROVATO", full_text)
+        self.assertIn("BOZZA", full_text)
+        self.assertIn("01/02/2025", full_text)
+        # Nessuna data automatica iniettata per il timbro senza subtext
+        self.assertNotIn(today, full_text)
+
+        spans = []
+        for blk in page.get_text("dict").get("blocks", []):
+            for line in blk.get("lines", []):
+                for sp in line.get("spans", []):
+                    t = sp.get("text", "").strip()
+                    if t:
+                        spans.append((t, sp.get("font", ""), float(sp.get("size", 0.0)), sp.get("bbox", [])))
+        doc.close()
+
+        approvato_span = next((s for s in spans if s[0] == "APPROVATO"), None)
+        bozza_span = next((s for s in spans if s[0] == "BOZZA"), None)
+        date_span = next((s for s in spans if s[0] == "01/02/2025"), None)
+
+        self.assertIsNotNone(approvato_span)
+        self.assertIsNotNone(bozza_span)
+        self.assertIsNotNone(date_span)
+
+        # Titoli in Bold ~13pt
+        self.assertTrue("bold" in approvato_span[1].lower() or "hebo" in approvato_span[1].lower())
+        self.assertAlmostEqual(approvato_span[2], 13.0, delta=0.5)
+        self.assertTrue("bold" in bozza_span[1].lower() or "hebo" in bozza_span[1].lower())
+        self.assertAlmostEqual(bozza_span[2], 13.0, delta=0.5)
+
+        # Sottotesto/data in Regular ~8.5pt, più piccolo del titolo
+        self.assertAlmostEqual(date_span[2], 8.5, delta=0.5)
+        self.assertLess(date_span[2], bozza_span[2])
+
+        # Verifica contenimento nei rispettivi rect
+        ax0, ay0, ax1, ay1 = approvato_span[3]
+        self.assertGreaterEqual(ax0, 40.0)
+        self.assertGreaterEqual(ay0, 40.0)
+        self.assertLessEqual(ax1, 180.0)
+        self.assertLessEqual(ay1, 80.0)
+
+        bx0, by0, bx1, by1 = bozza_span[3]
+        self.assertGreaterEqual(bx0, 200.0)
+        self.assertGreaterEqual(by0, 40.0)
+        self.assertLessEqual(bx1, 340.0)
+        self.assertLessEqual(by1, 90.0)
+
+        dx0, dy0, dx1, dy1 = date_span[3]
+        self.assertGreaterEqual(dx0, 200.0)
+        self.assertGreaterEqual(dy0, 40.0)
+        self.assertLessEqual(dx1, 340.0)
+        self.assertLessEqual(dy1, 90.0)
+
+    def test_07_stamp_above_acroform_widgets(self):
+        """Verifica che il timbro salvato resti sopra eventuali campi AcroForm."""
+        import re
+        shutil.copy2(self.test_pdf, self.scratch_pdf)
+
+        payload = {
+            "stamps": [
+                {
+                    "page": 1,
+                    "text": "APPROVATO",
+                    "color": "green",
+                    "rect": [180.0, 195.0, 320.0, 235.0],
+                    "subtext": ""
+                }
+            ]
+        }
+        res = mutate_pdf(self.scratch_pdf, payload)
+        self.assertEqual(res["status"], "ok")
+
+        doc = fitz.open(self.scratch_pdf)
+        p2 = doc[1]
+
+        # 1. Verifica esistenza widget timbro read-only __bo_stamp_* DOPO Ragione_Sociale in /Annots
+        widget_rag = next((w for w in p2.widgets() if w.field_name == "Ragione_Sociale"), None)
+        stamp_widget = next((w for w in p2.widgets() if (w.field_name or "").startswith("__bo_stamp_")), None)
+        self.assertIsNotNone(widget_rag)
+        self.assertIsNotNone(stamp_widget)
+
+        annots_raw = doc.xref_get_key(p2.xref, "Annots")[1]
+        xrefs_order = [int(m) for m in re.findall(r"(\d+)\s+\d+\s+R", annots_raw)]
+        self.assertIn(widget_rag.xref, xrefs_order)
+        self.assertIn(stamp_widget.xref, xrefs_order)
+        self.assertGreater(xrefs_order.index(stamp_widget.xref), xrefs_order.index(widget_rag.xref))
+
+        # 2. Verifica pixel PROPRIO dentro la banda verticale del campo Ragione_Sociale (y=200..222)
+        pix = p2.get_pixmap(dpi=150, annots=True)
+        scale = 150.0 / 72.0
+        pr, pg, pb = pix.pixel(int(190 * scale), int(211 * scale))[:3]
+        doc.close()
+        self.assertAlmostEqual(pr, 236, delta=6, msg=f"Atteso sfondo timbro verde #ecfdf5 sopra input, trovato {(pr, pg, pb)}")
+        self.assertAlmostEqual(pg, 253, delta=6, msg=f"Atteso sfondo timbro verde #ecfdf5 sopra input, trovato {(pr, pg, pb)}")
+        self.assertAlmostEqual(pb, 245, delta=6, msg=f"Atteso sfondo timbro verde #ecfdf5 sopra input, trovato {(pr, pg, pb)}")
+
+        # 3. Verifica che inspect_pdf classifichi il widget timbro come Stamp annotation (non form_field)
+        inspected = inspect_pdf(self.scratch_pdf, include_images=False)
+        p2_data = inspected["pages"][1]
+        form_names = [f["field_name"] for f in p2_data["form_fields"]]
+        self.assertFalse(any(n.startswith("__bo_stamp_") for n in form_names))
+        stamp_annots = [a for a in p2_data["annotations"] if a["type"] == "Stamp" and a["title"] == "backoffice_stamp"]
+        self.assertEqual(len(stamp_annots), 1)
+        meta = json.loads(stamp_annots[0]["content"])
+        self.assertEqual(meta["text"], "APPROVATO")
 
 
 if __name__ == "__main__":

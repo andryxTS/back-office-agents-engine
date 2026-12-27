@@ -50,6 +50,10 @@ def _load_state(state_path: Optional[Path]) -> Dict[str, Any]:
         "last_user_dirty": False,
         "last_sel_text": "",
         "last_mirror_sel_range": "",
+        "last_cursor_key": "",
+        "last_sheet_key": "",
+        "last_media_step_index": -1,
+        "seen_uploads": [],
         "skip_service_chat": None,
     }
     if not state_path or not state_path.is_file():
@@ -137,12 +141,164 @@ def _extract_delta_state(target: Dict[str, Any]) -> Tuple[bool, str, str, Dict[s
     is_cloud = bool(target.get("isCloud") or view in ("gdoc", "gsheet"))
     client_dirty = bool(target.get("clientDirty")) if "clientDirty" in target else bool(target.get("isDirty"))
     draft_updated_by = str(target.get("draftUpdatedBy") or "").strip().lower()
-    user_dirty = view == "docx" and not is_cloud and client_dirty and draft_updated_by != "agent"
+    user_dirty = view in ("docx", "excel") and not is_cloud and client_dirty and draft_updated_by != "agent"
     ed = target.get("editorState") if isinstance(target.get("editorState"), dict) else {}
     sel = ed.get("selection") if isinstance(ed.get("selection"), dict) else {}
     sel_text = str(sel.get("text") or "").strip()
     sel_norm = sel_text[:120]
     return user_dirty, sel_text, sel_norm, sel
+
+
+def _extract_cursor_state(target: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]:
+    ed = target.get("editorState") if isinstance(target.get("editorState"), dict) else {}
+    cur = ed.get("cursor") if isinstance(ed.get("cursor"), dict) else {}
+    if not cur or cur.get("hasCursor") is not True:
+        return False, "", {}
+    has_payload = any(
+        bool(str(cur.get(k) or "").strip())
+        for k in ("blockText", "beforeCaret", "afterCaret", "wordAtCaret", "heading")
+    )
+    if not has_payload:
+        return False, "", {}
+    mirror = target.get("mirror") if isinstance(target.get("mirror"), dict) else {}
+    cr = mirror.get("cursorRange") if isinstance(mirror.get("cursorRange"), dict) else {}
+    tc = cur.get("tableCell") if isinstance(cur.get("tableCell"), dict) else {}
+    tc_key = f"{tc.get('tableIndex')},{tc.get('row')},{tc.get('col')}" if tc else ""
+    key = "|".join([
+        str(cur.get("blockIndex")),
+        str(cur.get("offsetInBlock")),
+        str(cur.get("beforeCaret") or "")[-40:],
+        str(cur.get("afterCaret") or "")[:40],
+        str(cur.get("wordAtCaret") or ""),
+        tc_key,
+        str(cr.get("line") or ""),
+    ])
+    return True, key, cur
+
+
+def _format_cursor_summary(cur: Dict[str, Any]) -> str:
+    meta_parts = []
+    if cur.get("heading"):
+        meta_parts.append(f"sezione={cur.get('heading')}")
+    if cur.get("page"):
+        meta_parts.append(f"pag={cur.get('page')}")
+    if cur.get("inTable") and isinstance(cur.get("tableCell"), dict):
+        tc = cur["tableCell"]
+        t_num = int(tc.get("tableIndex") or 0) + 1
+        r_num = int(tc.get("row") or 0) + 1
+        c_num = int(tc.get("col") or 0) + 1
+        meta_parts.append(f"tabella #{t_num} riga {r_num} col {c_num}")
+    word = str(cur.get("wordAtCaret") or "").strip()
+    if word:
+        meta_parts.append(f"parola={word!r}")
+    fmt = cur.get("format") if isinstance(cur.get("format"), dict) else None
+    if fmt is not None:
+        flags = []
+        if fmt.get("bold"):
+            flags.append("grassetto")
+        if fmt.get("italic"):
+            flags.append("corsivo")
+        if fmt.get("underline"):
+            flags.append("sottolineato")
+        if fmt.get("strike"):
+            flags.append("barrato")
+        if fmt.get("inLink"):
+            flags.append("link")
+        meta_parts.append(f"stile=[{', '.join(flags) if flags else 'normale'}]")
+    meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
+
+    before = " ".join(str(cur.get("beforeCaret") or "").split())[-60:]
+    after = " ".join(str(cur.get("afterCaret") or "").split())[:60]
+    if before or after:
+        prefix = "..." if len(str(cur.get("beforeCaret") or "")) > 60 else ""
+        suffix = "..." if len(str(cur.get("afterCaret") or "")) > 60 else ""
+        ctx = f"{prefix}{before}|{after}{suffix}"
+    else:
+        ctx = " ".join(str(cur.get("blockText") or "").split())[:120]
+    return f"Cursore utente posizionato{meta}: {ctx!r}"
+
+
+def _extract_spreadsheet_state(target: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]:
+    ed = target.get("editorState") if isinstance(target.get("editorState"), dict) else {}
+    sp = ed.get("spreadsheet") if isinstance(ed.get("spreadsheet"), dict) else {}
+    if not sp:
+        return False, "", {}
+    coord = str(sp.get("activeCoord") or "").strip()
+    range_ref = str(sp.get("rangeRef") or "").strip()
+    if not coord and not range_ref:
+        return False, "", {}
+    fmt = sp.get("format") if isinstance(sp.get("format"), dict) else {}
+    fmt_key = f"{int(bool(fmt.get('bold')))}{int(bool(fmt.get('italic')))}{int(bool(fmt.get('underline')))}"
+    key = "|".join([
+        str(sp.get("sheetName") or ""),
+        coord,
+        range_ref,
+        str(sp.get("value") or "")[:80],
+        str(sp.get("formula") or "")[:80],
+        fmt_key,
+    ])
+    return True, key, sp
+
+
+def _format_spreadsheet_lines(sp: Dict[str, Any]) -> list:
+    out = []
+    sheet_name = str(sp.get("sheetName") or "").strip()
+    sheet_count = int(sp.get("sheetCount") or 0)
+    sheet_names = sp.get("sheetNames") if isinstance(sp.get("sheetNames"), list) else []
+    if sheet_name:
+        extra = ""
+        if sheet_count > 1 and sheet_names:
+            listed = ", ".join(str(n) for n in sheet_names[:10] if str(n).strip())
+            if listed:
+                extra = f" (fogli: {listed})"
+        out.append(f"Foglio attivo: {sheet_name!r}{extra}")
+
+    coord = str(sp.get("activeCoord") or "").strip()
+    range_ref = str(sp.get("rangeRef") or coord).strip()
+    is_multi = bool(sp.get("isMultiCell"))
+    if is_multi and range_ref:
+        r_rows = int(sp.get("rangeRows") or 1)
+        r_cols = int(sp.get("rangeCols") or 1)
+        out.append(f"Intervallo selezionato: {range_ref} ({r_rows}x{r_cols}, cella attiva={coord})")
+
+    if coord:
+        meta_parts = []
+        col_h = str(sp.get("colHeader") or "").strip()
+        row_h = str(sp.get("rowHeader") or "").strip()
+        if col_h:
+            meta_parts.append(f"colonna={col_h!r}")
+        if row_h:
+            meta_parts.append(f"riga={row_h!r}")
+        meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
+
+        details = []
+        val = str(sp.get("value") if sp.get("value") is not None else "")
+        details.append(f"valore={val!r}" if val != "" else "vuota")
+        formula = str(sp.get("formula") or "").strip()
+        if formula:
+            details.append(f"formula={formula!r}")
+        num_fmt = str(sp.get("numFormat") or "").strip()
+        if num_fmt:
+            details.append(f"formato={num_fmt!r}")
+        fmt = sp.get("format") if isinstance(sp.get("format"), dict) else None
+        if fmt is not None:
+            flags = []
+            if fmt.get("bold"):
+                flags.append("grassetto")
+            if fmt.get("italic"):
+                flags.append("corsivo")
+            if fmt.get("underline"):
+                flags.append("sottolineato")
+            details.append(f"stile=[{', '.join(flags) if flags else 'normale'}]")
+        out.append(f"Cella attiva {coord}{meta}: " + ", ".join(details))
+
+    preview = sp.get("selectedPreview") if isinstance(sp.get("selectedPreview"), list) else []
+    if is_multi and preview:
+        out.append("Anteprima intervallo:")
+        for row in preview[:12]:
+            if isinstance(row, list):
+                out.append("  " + " | ".join(str(c) for c in row[:8]))
+    return out
 
 
 def _format_mirror_lines(target: Dict[str, Any]) -> list:
@@ -178,10 +334,16 @@ def _format_mirror_lines(target: Dict[str, Any]) -> list:
             out.append("Indice sezioni (righe): " + " | ".join(parts))
 
     sel_range = mirror.get("selectionRange")
+    cur_range = mirror.get("cursorRange")
     vp_range = mirror.get("viewportRange")
     if isinstance(sel_range, dict) and sel_range.get("startLine") and sel_range.get("endLine"):
         out.append(f"Selezione attiva nel mirror: L{sel_range['startLine']}-L{sel_range['endLine']}")
         snippet = sel_range.get("snippet")
+        if isinstance(snippet, str) and snippet.strip():
+            out.append("```html\n" + snippet + "\n```")
+    elif isinstance(cur_range, dict) and cur_range.get("line"):
+        out.append(f"Riga del cursore nel mirror: L{cur_range['line']}")
+        snippet = cur_range.get("snippet")
         if isinstance(snippet, str) and snippet.strip():
             out.append("```html\n" + snippet + "\n```")
     elif isinstance(vp_range, dict) and vp_range.get("startLine") and vp_range.get("endLine"):
@@ -209,18 +371,32 @@ def _mirror_sel_key(target: Dict[str, Any]) -> str:
     return f"{sr['startLine']}-{sr['endLine']}:{snip}"
 
 
-def _build_delta_message(target: Dict[str, Any], became_user_dirty: bool, new_selection: bool, new_mirror_sel: bool = False) -> str:
+def _build_delta_message(
+    target: Dict[str, Any],
+    became_user_dirty: bool,
+    new_selection: bool,
+    new_mirror_sel: bool = False,
+    new_cursor: bool = False,
+    new_spreadsheet: bool = False,
+) -> str:
     view = str(target.get("view") or "documento").strip().lower()
     lines = [f"[BACKOFFICE_PREVIEW_UPDATE | view={view}]"]
     if became_user_dirty:
-        lines.append(
-            "Modifiche manuali non salvate nell'editor sul documento aperto: "
-            "per MODIFICHE standard usa direttamente `python tools/docx_edit.py --live ...` "
-            "(gestisce automaticamente flush bozza + optimistic refresh + sync OOXML); "
-            "per leggere il testo modificato non salvato o per ristrutturazioni OOXML complesse esegui "
-            "`python tools/active_context.py --json --flush-draft` e usa `working_path` "
-            "(alias `draft_ensure.workingPath`)."
-        )
+        if view == "excel":
+            lines.append(
+                "Modifiche manuali non salvate in Excel Grid sul documento aperto: "
+                "esegui prima `python tools/active_context.py --json --flush-draft` e applica "
+                "le modifiche `openpyxl` ESCLUSIVAMENTE su `working_path` (bozza `.draft.xlsx`, MAI sul file originale su disco)."
+            )
+        else:
+            lines.append(
+                "Modifiche manuali non salvate nell'editor sul documento aperto: "
+                "per MODIFICHE standard usa direttamente `python tools/docx_edit.py --live ...` "
+                "(gestisce automaticamente flush bozza + optimistic refresh + sync OOXML); "
+                "per leggere il testo modificato non salvato o per ristrutturazioni OOXML complesse esegui "
+                "`python tools/active_context.py --json --flush-draft` e usa `working_path` "
+                "(alias `draft_ensure.workingPath`)."
+            )
     if new_selection:
         _, sel_text, _, sel = _extract_delta_state(target)
         snippet = sel_text if len(sel_text) <= 240 else (sel_text[:237] + "...")
@@ -241,6 +417,23 @@ def _build_delta_message(target: Dict[str, Any], became_user_dirty: bool, new_se
             snip = sr.get("snippet")
             if isinstance(snip, str) and snip.strip():
                 lines.append("```html\n" + snip + "\n```")
+    if new_cursor and not new_selection:
+        has_cursor, _, cur = _extract_cursor_state(target)
+        if has_cursor:
+            lines.append(_format_cursor_summary(cur))
+            mirror = target.get("mirror") if isinstance(target.get("mirror"), dict) else {}
+            cr = mirror.get("cursorRange") if isinstance(mirror.get("cursorRange"), dict) else {}
+            if mirror.get("mirrorPath") and cr.get("line"):
+                lines.append(
+                    f"Mirror HTML `{mirror['mirrorPath']}` — riga del cursore: L{cr['line']}"
+                )
+                snip = cr.get("snippet")
+                if isinstance(snip, str) and snip.strip():
+                    lines.append("```html\n" + snip + "\n```")
+    if new_spreadsheet:
+        has_sp, _, sp = _extract_spreadsheet_state(target)
+        if has_sp:
+            lines.extend(_format_spreadsheet_lines(sp))
     return "\n".join(lines)
 
 
@@ -327,11 +520,36 @@ def _build_system_message(target: Dict[str, Any], source: str) -> str:
                     "usa in 1 solo comando `python tools/docx_edit.py --live ...` (optimistic refresh istantaneo); "
                     "usa `python tools/active_context.py --json --flush-draft` solo per ristrutturazioni OOXML complesse."
                 )
+    elif view == "excel" and not is_cloud:
+        client_dirty = bool(target.get("clientDirty")) if "clientDirty" in target else bool(target.get("isDirty"))
+        draft_updated_by = str(target.get("draftUpdatedBy") or "").strip().lower()
+        draft_pending = bool(target.get("draftPendingSync"))
+        user_dirty = client_dirty and draft_updated_by != "agent"
+        if user_dirty or draft_pending:
+            wp_note = f" (workingPath={working_path})" if working_path else ""
+            lines.append(
+                f"Stato bozza: modifiche manuali non salvate in Excel Grid (clientDirty={client_dirty}, hasDraft={has_draft}){wp_note}."
+            )
+            lines.append(
+                "Prima di leggere o modificare questo foglio, esegui `python tools/active_context.py --json --flush-draft` "
+                "per ottenere il `working_path` aggiornato, poi applica le modifiche `openpyxl` ESCLUSIVAMENTE su `working_path` "
+                "(MAI sul file originale su disco: il salvataggio della bozza aggiorna l'anteprima in diretta con Ctrl+Z/Ctrl+S)."
+            )
+        elif working_path and working_path.lower() != primary_path.lower():
+            lines.append(f"Bozza attiva (workingPath): `{working_path}`")
+            lines.append(
+                f"Questo file è APERTO nella Finestra di anteprima: leggi e modifica ESCLUSIVAMENTE `{working_path}` con `openpyxl` "
+                "(MAI sovrascrivere il file originale su disco!). Salvando la bozza l'anteprima si aggiorna in diretta "
+                "e l'utente potrà confermare con `Ctrl+S` o annullare con `Ctrl+Z`."
+            )
 
     ed = target.get("editorState") if isinstance(target.get("editorState"), dict) else {}
     sel = ed.get("selection") if isinstance(ed.get("selection"), dict) else {}
     sel_text = str(sel.get("text") or "").strip()
-    if sel_text:
+    has_sp, _, sp = _extract_spreadsheet_state(target)
+    if has_sp:
+        lines.extend(_format_spreadsheet_lines(sp))
+    elif sel_text:
         snippet = sel_text if len(sel_text) <= 240 else (sel_text[:237] + "...")
         meta_parts = []
         if sel.get("heading"):
@@ -341,9 +559,13 @@ def _build_system_message(target: Dict[str, Any], source: str) -> str:
         meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
         lines.append(f"Selezione utente attiva{meta}: {snippet!r}")
     else:
-        vp = ed.get("viewport") if isinstance(ed.get("viewport"), dict) else {}
-        if vp.get("currentPage"):
-            lines.append(f"Posizione corrente: pagina {vp.get('currentPage')}")
+        has_cursor, _, cur = _extract_cursor_state(target)
+        if has_cursor:
+            lines.append(_format_cursor_summary(cur))
+        else:
+            vp = ed.get("viewport") if isinstance(ed.get("viewport"), dict) else {}
+            if vp.get("currentPage"):
+                lines.append(f"Posizione corrente: pagina {vp.get('currentPage')}")
 
     quoted = target.get("lastQuotedSelection") if isinstance(target.get("lastQuotedSelection"), dict) else {}
     q_text = str(quoted.get("text") or "").strip()
@@ -381,35 +603,49 @@ def main() -> None:
         _emit({})
         return
 
-    base_url = os.environ.get("BACKOFFICE_SIDECAR_URL", DEFAULT_SIDECAR_URL).strip() or DEFAULT_SIDECAR_URL
-    data = _fetch_active_context(base_url, timeout_sec=HTTP_TIMEOUT_SEC)
-
     artifact_dir = str(payload.get("artifactDirectoryPath") or "")
     transcript_path = str(payload.get("transcriptPath") or "")
     conv_id = str(payload.get("conversationId") or "")
     state_path = _resolve_state_path(artifact_dir, transcript_path)
     state = _load_state(state_path)
 
-    if not data:
-        if state.get("last_doc_key") is not None or state.get("last_user_dirty") or state.get("last_sel_text"):
-            state["last_doc_key"] = None
-            state["last_user_dirty"] = False
-            state["last_sel_text"] = ""
-            _save_state(state_path, state)
-        _emit({})
-        return
-
-    target, source = _select_preview_target(data)
-    if not target:
-        if state.get("last_doc_key") is not None or state.get("last_user_dirty") or state.get("last_sel_text"):
-            state["last_doc_key"] = None
-            state["last_user_dirty"] = False
-            state["last_sel_text"] = ""
-            _save_state(state_path, state)
-        _emit({})
-        return
-
     if state.get("skip_service_chat") is True:
+        _emit({})
+        return
+
+    base_url = os.environ.get("BACKOFFICE_SIDECAR_URL", DEFAULT_SIDECAR_URL).strip() or DEFAULT_SIDECAR_URL
+    data = _fetch_active_context(base_url, timeout_sec=HTTP_TIMEOUT_SEC)
+    sidecar_online = data is not None
+
+    state_dirty = False
+    new_uploads: list = []
+    extract_fn = resolve_fn = format_fn = None
+    try:
+        from tools.resolve_uploaded_attachment import (
+            extract_latest_turn_uploads as extract_fn,
+            format_uploaded_attachments_block as format_fn,
+            resolve_uploaded_files as resolve_fn,
+        )
+        new_uploads, upload_state_patch = extract_fn(transcript_path, artifact_dir, state)
+        for k, v in upload_state_patch.items():
+            if state.get(k) != v:
+                state[k] = v
+                state_dirty = True
+    except Exception:
+        new_uploads = []
+
+    target, source = _select_preview_target(data) if data else (None, "")
+
+    if not new_uploads and not target:
+        if state.get("last_doc_key") is not None or state.get("last_user_dirty") or state.get("last_sel_text") or state.get("last_cursor_key") or state.get("last_sheet_key"):
+            state["last_doc_key"] = None
+            state["last_user_dirty"] = False
+            state["last_sel_text"] = ""
+            state["last_cursor_key"] = ""
+            state["last_sheet_key"] = ""
+            state_dirty = True
+        if state_dirty:
+            _save_state(state_path, state)
         _emit({})
         return
 
@@ -420,43 +656,97 @@ def main() -> None:
             _emit({})
             return
         state["skip_service_chat"] = False
+        state_dirty = True
 
-    doc_key = _build_doc_key(target)
-    user_dirty, sel_text, sel_norm, _ = _extract_delta_state(target)
-    mirror_sel_key = _mirror_sel_key(target)
+    upload_msg = ""
+    if new_uploads and resolve_fn and format_fn:
+        try:
+            resolved_items = resolve_fn(
+                new_uploads,
+                base_url=base_url,
+                sidecar_online=sidecar_online,
+                budget_sec=0.45,
+            )
+            upload_msg = format_fn(
+                resolved_items,
+                has_recent_preview=(source == "recent"),
+            )
+        except Exception:
+            upload_msg = ""
 
-    if doc_key != state.get("last_doc_key"):
-        state["last_doc_key"] = doc_key
-        state["last_user_dirty"] = user_dirty
-        state["last_sel_text"] = sel_norm
-        state["last_mirror_sel_range"] = mirror_sel_key
+    preview_msg = ""
+    if not target:
+        if state.get("last_doc_key") is not None or state.get("last_user_dirty") or state.get("last_sel_text") or state.get("last_cursor_key") or state.get("last_sheet_key"):
+            state["last_doc_key"] = None
+            state["last_user_dirty"] = False
+            state["last_sel_text"] = ""
+            state["last_cursor_key"] = ""
+            state["last_sheet_key"] = ""
+            state_dirty = True
+    else:
+        doc_key = _build_doc_key(target)
+        user_dirty, sel_text, sel_norm, _ = _extract_delta_state(target)
+        mirror_sel_key = _mirror_sel_key(target)
+        _, cursor_key, _ = _extract_cursor_state(target)
+        _, sheet_key, _ = _extract_spreadsheet_state(target)
+        effective_cursor_key = "" if sel_norm else cursor_key
+
+        if doc_key != state.get("last_doc_key"):
+            state["last_doc_key"] = doc_key
+            state["last_user_dirty"] = user_dirty
+            state["last_sel_text"] = sel_norm
+            state["last_mirror_sel_range"] = mirror_sel_key
+            state["last_cursor_key"] = effective_cursor_key
+            state["last_sheet_key"] = sheet_key
+            state_dirty = True
+            preview_msg = _build_system_message(target, source)
+        else:
+            prev_user_dirty = bool(state.get("last_user_dirty"))
+            prev_sel = str(state.get("last_sel_text") or "")
+            prev_mirror_sel = str(state.get("last_mirror_sel_range") or "")
+            prev_cursor_key = str(state.get("last_cursor_key") or "")
+            prev_sheet_key = str(state.get("last_sheet_key") or "")
+            last_user_input = str(payload.get("lastUserInput") or "")
+            sel_in_prompt = bool(sel_text and sel_text in last_user_input)
+            became_user_dirty = user_dirty and not prev_user_dirty
+            new_selection = bool(sel_norm and sel_norm != prev_sel and not sel_in_prompt)
+            new_mirror_sel = bool(mirror_sel_key and mirror_sel_key != prev_mirror_sel and sel_norm != prev_sel)
+            new_cursor = bool(effective_cursor_key and effective_cursor_key != prev_cursor_key and not sel_norm)
+            new_spreadsheet = bool(sheet_key and sheet_key != prev_sheet_key)
+
+            if (
+                user_dirty != prev_user_dirty
+                or sel_norm != prev_sel
+                or mirror_sel_key != prev_mirror_sel
+                or effective_cursor_key != prev_cursor_key
+                or sheet_key != prev_sheet_key
+            ):
+                state["last_user_dirty"] = user_dirty
+                state["last_sel_text"] = sel_norm
+                state["last_mirror_sel_range"] = mirror_sel_key
+                state["last_cursor_key"] = effective_cursor_key
+                state["last_sheet_key"] = sheet_key
+                state_dirty = True
+
+            if became_user_dirty or new_selection or new_mirror_sel or new_cursor or new_spreadsheet:
+                preview_msg = _build_delta_message(
+                    target,
+                    became_user_dirty,
+                    new_selection,
+                    new_mirror_sel=new_mirror_sel,
+                    new_cursor=new_cursor,
+                    new_spreadsheet=new_spreadsheet,
+                )
+
+    if state_dirty:
         _save_state(state_path, state)
 
-        msg = _build_system_message(target, source)
-        _emit({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]})
-        return
-
-    prev_user_dirty = bool(state.get("last_user_dirty"))
-    prev_sel = str(state.get("last_sel_text") or "")
-    prev_mirror_sel = str(state.get("last_mirror_sel_range") or "")
-    last_user_input = str(payload.get("lastUserInput") or "")
-    sel_in_prompt = bool(sel_text and sel_text in last_user_input)
-    became_user_dirty = user_dirty and not prev_user_dirty
-    new_selection = bool(sel_norm and sel_norm != prev_sel and not sel_in_prompt)
-    new_mirror_sel = bool(mirror_sel_key and mirror_sel_key != prev_mirror_sel and sel_norm != prev_sel)
-
-    if user_dirty != prev_user_dirty or sel_norm != prev_sel or mirror_sel_key != prev_mirror_sel:
-        state["last_user_dirty"] = user_dirty
-        state["last_sel_text"] = sel_norm
-        state["last_mirror_sel_range"] = mirror_sel_key
-        _save_state(state_path, state)
-
-    if not became_user_dirty and not new_selection and not new_mirror_sel:
+    parts = [p for p in (upload_msg, preview_msg) if p]
+    if not parts:
         _emit({})
         return
 
-    msg = _build_delta_message(target, became_user_dirty, new_selection, new_mirror_sel=new_mirror_sel)
-    _emit({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]})
+    _emit({"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(parts)}}]})
 
 
 if __name__ == "__main__":

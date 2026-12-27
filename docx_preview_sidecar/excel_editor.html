@@ -111,9 +111,9 @@
       font-weight: 600;
       height: 22px;
       cursor: pointer;
-      flex: 0 1 280px;
-      min-width: 100px;
-      max-width: 340px;
+      flex: 0 1 220px;
+      min-width: 72px;
+      max-width: 320px;
       text-overflow: ellipsis;
       overflow: hidden;
       white-space: nowrap;
@@ -147,38 +147,57 @@
       padding: 1px 8px;
       border-radius: 10px;
       background-color: var(--badge-saved);
+      border: 1px solid rgba(255, 255, 255, 0.26);
       color: #e2f4e9;
       white-space: nowrap;
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      height: 18px;
-      line-height: 18px;
+      height: 19px;
+      line-height: 17px;
+      flex-shrink: 0 !important;
       transition: all 0.2s ease;
+    }
+
+    .save-status-badge.pristine {
+      background-color: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: #e2f4e9;
+      font-weight: 500;
     }
 
     .save-status-badge.unsaved {
       background-color: #fef08a;
+      border: 1px solid #f59e0b;
       color: #854d0e;
-      font-weight: 600;
+      font-weight: 700;
     }
 
     .save-status-badge.saving {
       background-color: #bfdbfe;
+      border: 1px solid #60a5fa;
       color: #1e40af;
       font-weight: 600;
     }
 
+    .save-status-badge.saved {
+      background-color: #dcfce7;
+      border: 1px solid #4ade80;
+      color: #166534;
+      font-weight: 700;
+    }
+
     .save-status-badge.error {
       background-color: #fecaca;
+      border: 1px solid #f87171;
       color: #991b1b;
-      font-weight: 600;
+      font-weight: 700;
     }
 
     .titlebar-right {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       flex-shrink: 0;
     }
 
@@ -186,7 +205,7 @@
       background: rgba(255, 255, 255, 0.16);
       border: 1px solid rgba(255, 255, 255, 0.25);
       color: #ffffff;
-      padding: 2px 8px;
+      padding: 2px 7px;
       border-radius: 4px;
       font-size: 11px;
       font-weight: 600;
@@ -208,13 +227,61 @@
     .btn-top.btn-save {
       background: #ffffff;
       color: var(--excel-green-dark);
-      border: none;
+      border: 1px solid transparent;
       font-weight: 700;
       box-shadow: 0 1px 3px rgba(0,0,0,0.2);
     }
 
     .btn-top.btn-save:hover {
       background: #e2f4e9;
+    }
+
+    .btn-top.btn-save.is-clean {
+      background: rgba(255, 255, 255, 0.18);
+      color: #e2f4e9;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      font-weight: 600;
+      box-shadow: none;
+    }
+
+    .btn-top.btn-save.is-clean:hover {
+      background: rgba(255, 255, 255, 0.28);
+      color: #ffffff;
+    }
+
+    .btn-top.btn-save.is-dirty {
+      background: #fef08a;
+      color: #713f12;
+      border: 1px solid #f59e0b;
+      font-weight: 700;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+    }
+
+    .btn-top.btn-save.is-dirty:hover {
+      background: #fde047;
+    }
+
+    .btn-top.btn-save.just-saved {
+      background: #dcfce7;
+      color: #166534;
+      border: 1px solid #4ade80;
+      font-weight: 700;
+      box-shadow: none;
+    }
+
+    @media (max-width: 960px) {
+      .excel-titlebar .btn-label {
+        display: none;
+      }
+      .excel-titlebar .app-name {
+        display: none;
+      }
+      .excel-titlebar .btn-top {
+        padding: 2px 5px;
+      }
+      .doc-select-title {
+        min-width: 56px;
+      }
     }
 
     /* ==========================================================================
@@ -639,7 +706,9 @@
       .excel-bottombar,
       .excel-table thead,
       .row-header,
-      .col-resizer {
+      .col-resizer,
+      #excel-context-menu,
+      #excelToast {
         display: none !important;
       }
       .excel-viewport {
@@ -652,6 +721,9 @@
         outline: none !important;
       }
       .excel-cell.active-cell::after {
+        display: none !important;
+      }
+      .excel-selection-overlay {
         display: none !important;
       }
       .excel-table.print-no-gridlines .excel-cell {
@@ -683,6 +755,55 @@
     /* Celle dentro il range di selezione */
     .excel-cell.in-range {
       background-color: var(--excel-green-selection) !important;
+    }
+
+    /* Overlay rettangolare unificato per la selezione multicella in blur */
+    .excel-selection-overlay {
+      display: none;
+      position: absolute;
+      pointer-events: none;
+      box-sizing: border-box;
+      border: 2px solid var(--excel-green);
+      background-color: rgba(16, 124, 65, 0.08);
+      z-index: 11;
+    }
+
+    @keyframes excel-active-blur-pulse {
+      0%, 100% {
+        box-shadow: 0 0 0 2px rgba(16, 124, 65, 0.28);
+      }
+      50% {
+        box-shadow: 0 0 0 4px rgba(16, 124, 65, 0.12);
+      }
+    }
+
+    @keyframes excel-range-blur-pulse {
+      0%, 100% {
+        box-shadow: 0 0 0 2px rgba(16, 124, 65, 0.30);
+        background-color: rgba(16, 124, 65, 0.04);
+      }
+      50% {
+        box-shadow: 0 0 0 5px rgba(16, 124, 65, 0.14);
+        background-color: rgba(16, 124, 65, 0.16);
+      }
+    }
+
+    body.window-blurred .excel-cell.active-cell {
+      animation: excel-active-blur-pulse 1.8s ease-in-out infinite;
+    }
+
+    body.window-blurred .excel-cell.active-cell.in-range {
+      animation: none;
+      outline: 1px solid rgba(16, 124, 65, 0.35) !important;
+    }
+
+    body.window-blurred .excel-cell.active-cell.in-range::after {
+      opacity: 0.35;
+    }
+
+    body.window-blurred .excel-selection-overlay.has-range {
+      display: block;
+      animation: excel-range-blur-pulse 1.8s ease-in-out infinite;
     }
 
     /* Cella in modalità editing */
@@ -897,6 +1018,209 @@
       color: var(--text-main);
     }
 
+    .status-mode-pill {
+      font-weight: 600;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .status-mode-pill.pristine {
+      color: #64748b;
+    }
+
+    .status-mode-pill.unsaved {
+      color: #b45309;
+      font-weight: 700;
+    }
+
+    .status-mode-pill.saving {
+      color: #1d4ed8;
+      font-weight: 600;
+    }
+
+    .status-mode-pill.saved {
+      color: #15803d;
+      font-weight: 700;
+    }
+
+    .status-mode-pill.error {
+      color: #b91c1c;
+      font-weight: 700;
+    }
+
+    /* Toast discreto salvataggio / azioni Excel */
+    #excelToast {
+      position: fixed;
+      bottom: 38px;
+      right: 16px;
+      z-index: 2550;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-left: 4px solid #10b981;
+      border-radius: 8px;
+      padding: 8px 13px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.3);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    #excelToast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    #excelToast.error {
+      border-left-color: #ef4444;
+    }
+
+    #excelToast.info {
+      border-left-color: #3b82f6;
+    }
+
+    /* Menu contestuale click destro stile Word/Excel */
+    #excel-context-menu {
+      position: fixed;
+      z-index: 2200;
+      display: none;
+      min-width: 228px;
+      max-width: 280px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.24), 0 2px 8px rgba(15, 23, 42, 0.1);
+      padding: 5px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+      color: #1e293b;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #excel-context-menu.open {
+      display: block;
+    }
+
+    .ctx-item {
+      width: 100%;
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: #1e293b;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 9px;
+      border-radius: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 0.1s ease;
+    }
+
+    .ctx-item:hover:not(.disabled) {
+      background-color: #e2efda;
+      color: #0a542b;
+    }
+
+    .ctx-item.disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .ctx-item.ctx-ai {
+      color: #1d4ed8;
+      font-weight: 600;
+    }
+
+    .ctx-item.ctx-ai:hover:not(.disabled) {
+      background-color: #dbeafe;
+      color: #1e40af;
+    }
+
+    .ctx-item.ctx-danger:hover:not(.disabled) {
+      background-color: #fee2e2;
+      color: #b91c1c;
+    }
+
+    .ctx-item-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ctx-shortcut {
+      font-size: 10.5px;
+      color: #64748b;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ctx-divider {
+      height: 1px;
+      background-color: #e2e8f0;
+      margin: 4px 3px;
+    }
+
+    .ctx-mini-bar {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px 4px;
+    }
+
+    .ctx-mini-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #334155;
+      min-width: 28px;
+      height: 26px;
+      padding: 0 5px;
+      border-radius: 4px;
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 0.1s ease, border-color 0.1s ease;
+    }
+
+    .ctx-mini-btn:hover {
+      background-color: #f1f5f9;
+      border-color: #cbd5e1;
+    }
+
+    .ctx-mini-btn.active {
+      background-color: var(--excel-green-light);
+      color: var(--excel-green-dark);
+      border-color: #86efac;
+    }
+
+    .ctx-mini-sep {
+      width: 1px;
+      height: 18px;
+      background-color: #e2e8f0;
+      margin: 0 3px;
+      flex-shrink: 0;
+    }
+
     /* ==========================================================================
        6. CLOUD GOOGLE SHEETS BADGE, TOAST & CONFLICT MODAL
        ========================================================================== */
@@ -1075,7 +1399,7 @@
       <div class="excel-logo">X</div>
       <span class="app-name">Excel</span>
 
-      <button type="button" id="btnHome" class="btn-top nav-hide-embed" title="Torna alla Home Suite (Launcher)">🏠 Home</button>
+      <button type="button" id="btnHome" class="btn-top nav-hide-embed" title="Torna alla Home Suite (Launcher)">🏠<span class="btn-label"> Home</span></button>
 
       <!-- Badge & Titolo Cloud Google Sheets (nascosti in modalità locale) -->
       <span id="cloudModeBadge" class="cloud-mode-badge" style="display:none;">☁️ Google Sheets</span>
@@ -1087,26 +1411,32 @@
       </select>
 
       <!-- Badge di salvataggio unificato -->
-      <span id="saveStatus" class="save-status-badge">● Salvato</span>
+      <span id="saveStatus" class="save-status-badge pristine">● Originale</span>
     </div>
 
     <div class="titlebar-right">
-      <button type="button" id="btnBrowseNative" class="btn-top nav-hide-embed" title="Apri file Excel/CSV dal PC (con salvataggio in-place)">
-        📂 Sfoglia PC
+      <button type="button" id="btnOpenNative" class="btn-top" title="Apri con programma predefinito (Excel)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        <span class="btn-label">Apri</span>
+      </button>
+      <button type="button" id="btnRevealFolder" class="btn-top" title="Apri cartella contenitrice in Esplora Risorse">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span class="btn-label">Cartella</span>
+      </button>
+      <button type="button" id="btnDownload" class="btn-top" title="Scarica copia nella cartella Download">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span class="btn-label">Scarica</span>
       </button>
       <button type="button" id="btnSplitView" class="btn-top nav-hide-embed" title="Apri affiancato in Split-View">
-        ⇄ Split-View
+        ⇄<span class="btn-label"> Split-View</span>
       </button>
       <button id="btnReload" class="btn-top" title="Ricarica da disco">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
-        Ricarica
+        <span class="btn-label">Ricarica</span>
       </button>
-      <button type="button" id="btnDownload" class="btn-top" title="Scarica copia nella cartella Download">
-        ⬇️ Scarica
-      </button>
-      <button id="btnSave" class="btn-top btn-save" title="Salva modifiche (Ctrl+S)">
+      <button id="btnSave" class="btn-top btn-save is-clean" title="Nessuna modifica da salvare (Ctrl+S)">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-        Salva (Ctrl+S)
+        <span id="btnSaveLabel">Salva</span>
       </button>
     </div>
   </header>
@@ -1115,8 +1445,8 @@
   <nav class="excel-toolbar">
     <!-- Gruppo Annulla / Ripristina -->
     <div class="toolbar-group">
-      <button id="btnUndo" class="tool-btn" title="Annulla (Ctrl+Z)" disabled>↶ Annulla</button>
-      <button id="btnRedo" class="tool-btn" title="Ripristina (Ctrl+Y)" disabled>↷ Ripristina</button>
+      <button id="btnUndo" class="tool-btn" title="Annulla (Ctrl+Z)" aria-label="Annulla (Ctrl+Z)" style="width: 24px; padding: 0; font-size: 13px; font-weight: 600;" disabled><span aria-hidden="true">↶</span></button>
+      <button id="btnRedo" class="tool-btn" title="Ripristina (Ctrl+Y)" aria-label="Ripristina (Ctrl+Y)" style="width: 24px; padding: 0; font-size: 13px; font-weight: 600;" disabled><span aria-hidden="true">↷</span></button>
     </div>
 
     <div class="toolbar-divider"></div>
@@ -1225,6 +1555,7 @@
     <table id="excelTable" class="excel-table">
       <!-- Generato dinamicamente in JS -->
     </table>
+    <div id="excelSelectionOverlay" class="excel-selection-overlay" aria-hidden="true"></div>
   </main>
 
   <!-- 5. BOTTOM BAR (TABS E STATUSBAR - 30px) -->
@@ -1235,18 +1566,109 @@
     </div>
 
     <div class="excel-statusbar">
-      <span id="statusMode">PRONTO</span>
+      <span id="statusMode" class="status-mode-pill pristine">Originale • nessuna modifica</span>
       <span id="statusCount" style="display:none;">Conteggio: <b class="status-stat" id="statCount">0</b></span>
       <span id="statusAverage" style="display:none;">Media: <b class="status-stat" id="statAverage">0</b></span>
       <span id="statusSum" style="display:none;">Somma: <b class="status-stat" id="statSum">0</b></span>
     </div>
   </footer>
 
+  <!-- Menu Contestuale Tasto Destro Excel -->
+  <div id="excel-context-menu" role="menu" aria-label="Azioni foglio di calcolo" onmousedown="event.preventDefault(); event.stopPropagation();">
+    <button type="button" class="ctx-item ctx-ai" id="ctx-excel-ask-chat" tabindex="-1" role="menuitem">
+      <span class="ctx-item-left">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
+        </svg>
+        <span id="ctx-excel-ask-chat-label">Chiedi in chat</span>
+      </span>
+    </button>
+
+    <div class="ctx-divider"></div>
+
+    <button type="button" class="ctx-item" id="ctx-excel-edit" role="menuitem">
+      <span class="ctx-item-left">Modifica cella</span><span class="ctx-shortcut">F2</span>
+    </button>
+    <button type="button" class="ctx-item" id="ctx-excel-cut" role="menuitem">
+      <span class="ctx-item-left">Taglia</span><span class="ctx-shortcut">Ctrl+X</span>
+    </button>
+    <button type="button" class="ctx-item" id="ctx-excel-copy" role="menuitem">
+      <span class="ctx-item-left">Copia</span><span class="ctx-shortcut">Ctrl+C</span>
+    </button>
+    <button type="button" class="ctx-item" id="ctx-excel-copy-formula" role="menuitem" hidden>
+      <span class="ctx-item-left">Copia formula</span>
+    </button>
+    <button type="button" class="ctx-item" id="ctx-excel-paste" role="menuitem">
+      <span class="ctx-item-left">Incolla</span><span class="ctx-shortcut">Ctrl+V</span>
+    </button>
+    <button type="button" class="ctx-item" id="ctx-excel-clear" role="menuitem">
+      <span class="ctx-item-left">Cancella contenuto</span><span class="ctx-shortcut">Canc</span>
+    </button>
+
+    <div class="ctx-divider"></div>
+
+    <div class="ctx-mini-bar" role="group" aria-label="Formattazione rapida">
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-bold" title="Grassetto (Ctrl+B)"><b>B</b></button>
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-italic" title="Corsivo (Ctrl+I)"><i>I</i></button>
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-underline" title="Sottolineato (Ctrl+U)"><u>U</u></button>
+      <div class="ctx-mini-sep"></div>
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-align-left" title="Allinea a sinistra">⫷</button>
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-align-center" title="Centra">≡</button>
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-align-right" title="Allinea a destra">⫸</button>
+    </div>
+
+    <div class="ctx-mini-bar" role="group" aria-label="Formato numero e data">
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-fmt-currency" title="Formato Valuta (€)">€</button>
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-fmt-percent" title="Formato Percentuale (%)">%</button>
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-fmt-number" title="Formato Numero (#,##0.00)">#</button>
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-fmt-date" title="Formato Data (GG/MM/AAAA)">📅</button>
+      <div class="ctx-mini-sep"></div>
+      <button type="button" class="ctx-mini-btn" id="ctx-excel-fmt-clear" title="Rimuovi formattazione">Tx</button>
+    </div>
+
+    <div class="ctx-divider"></div>
+
+    <button type="button" class="ctx-item" id="ctx-excel-add-row" role="menuitem">
+      <span class="ctx-item-left">Inserisci riga sotto</span>
+    </button>
+    <button type="button" class="ctx-item" id="ctx-excel-add-col" role="menuitem">
+      <span class="ctx-item-left">Inserisci colonna a destra</span>
+    </button>
+    <button type="button" class="ctx-item ctx-danger" id="ctx-excel-del-row" role="menuitem">
+      <span class="ctx-item-left" id="ctx-excel-del-row-label">Elimina riga</span>
+    </button>
+    <button type="button" class="ctx-item ctx-danger" id="ctx-excel-del-col" role="menuitem">
+      <span class="ctx-item-left" id="ctx-excel-del-col-label">Elimina colonna</span>
+    </button>
+
+    <div class="ctx-divider"></div>
+
+    <button type="button" class="ctx-item" id="ctx-excel-undo" role="menuitem">
+      <span class="ctx-item-left">Annulla</span><span class="ctx-shortcut">Ctrl+Z</span>
+    </button>
+    <button type="button" class="ctx-item" id="ctx-excel-redo" role="menuitem">
+      <span class="ctx-item-left">Ripristina</span><span class="ctx-shortcut">Ctrl+Y</span>
+    </button>
+  </div>
+
+  <!-- Toast discreto salvataggio / azioni -->
+  <div id="excelToast" role="status" aria-live="polite">
+    <span id="excelToastIcon">✓</span>
+    <span id="excelToastMsg"></span>
+  </div>
+
   <!-- Toast aggiornamento Cloud Google Sheets -->
   <div id="gsheetUpdateToast" class="gsheet-toast" role="status" aria-live="polite">
     <span>☁️ Nuova versione su Google Sheets:</span>
     <button type="button" id="btnToastReloadGsheet" class="gsheet-toast-btn">Aggiorna ora</button>
     <button type="button" id="btnToastCloseGsheet" class="gsheet-toast-close" title="Chiudi">×</button>
+  </div>
+
+  <!-- Toast aggiornamento file locale su disco (in caso di conflitto reale) -->
+  <div id="localDiskUpdateToast" class="gsheet-toast" role="status" aria-live="polite">
+    <span id="localDiskUpdateToastMsg">Il file su disco è stato modificato esternamente.</span>
+    <button type="button" id="btnToastReloadLocal" class="gsheet-toast-btn">Ricarica da disco</button>
+    <button type="button" id="btnToastIgnoreLocal" class="gsheet-toast-close" title="Ignora">Ignora</button>
   </div>
 
   <!-- Modal Conflitto 409 CONFLICT_DETECTED -->
@@ -1279,10 +1701,20 @@
       currentRevisionId: "",
       gsheetModifiedTime: "",
       sheets: [],
+      diskBaseline: null,
       activeSheetIndex: 0,
       activeCell: { col: 1, row: 1, coord: "A1" },
       selectionRange: null, // { startCol, startRow, endCol, endRow }
       isDirty: false,
+      docSaveState: 'pristine', // 'pristine' | 'dirty' | 'saving' | 'saved' | 'error'
+      hasDraft: false,
+      fromDraft: false,
+      draftRevision: 0,
+      draftHistory: null,
+      draftPendingSync: false,
+      cleanUndoDepth: 0,
+      structuralDirty: false,
+      lastSavedAt: null,
       isEditing: false,
       activeEditorClose: null,
       isSelecting: false,
@@ -1530,33 +1962,164 @@
       return !isNaN(num) && num < 0;
     }
 
+    function isDateNumFormat(numFmt) {
+      if (!numFmt || String(numFmt).trim().toLowerCase() === 'general') return false;
+      const cleaned = String(numFmt)
+        .replace(/\[[^\]]*\]/g, '')
+        .replace(/"[^"]*"/g, '');
+      if (/[€$£#%]/.test(cleaned)) return false;
+      return /[dmyga]/i.test(cleaned);
+    }
+
+    function _pad2(n) {
+      return String(n).padStart(2, '0');
+    }
+
+    function _isValidCalendarDate(y, mo, d, hh = 0, mm = 0, ss = 0) {
+      if (y < 1900 || y > 2199 || mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+      if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return false;
+      const dt = new Date(Date.UTC(y, mo - 1, d, hh, mm, ss));
+      return (
+        dt.getUTCFullYear() === y &&
+        dt.getUTCMonth() === (mo - 1) &&
+        dt.getUTCDate() === d
+      );
+    }
+
+    function parseCellToDateParts(cell) {
+      if (!cell || cell.v === undefined || cell.v === null || cell.v === "") return null;
+      const val = cell.v;
+      const numFmt = cell.num_format || "";
+
+      if (cell.t === 'd' || (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)?$/.test(val.trim()))) {
+        const m = String(val).trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+        if (m) {
+          const y = parseInt(m[1], 10);
+          const mo = parseInt(m[2], 10);
+          const d = parseInt(m[3], 10);
+          const hh = m[4] ? parseInt(m[4], 10) : 0;
+          const mm = m[5] ? parseInt(m[5], 10) : 0;
+          const ss = m[6] ? parseInt(m[6], 10) : 0;
+          if (_isValidCalendarDate(y, mo, d, hh, mm, ss)) {
+            return { year: y, month: mo, day: d, hours: hh, minutes: mm, seconds: ss, hasTime: (hh !== 0 || mm !== 0 || ss !== 0) };
+          }
+        }
+      }
+
+      if ((typeof val === 'number' || (typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim()))) && isDateNumFormat(numFmt)) {
+        const num = parseFloat(val);
+        if (!isNaN(num) && num >= 1 && num < 100000) {
+          const wholeDays = Math.floor(num);
+          const frac = num - wholeDays;
+          const totalSec = Math.round(frac * 86400);
+          const dt = new Date(Date.UTC(1899, 11, 30) + wholeDays * 86400000 + totalSec * 1000);
+          if (!isNaN(dt.getTime())) {
+            const hh = dt.getUTCHours();
+            const mm = dt.getUTCMinutes();
+            const ss = dt.getUTCSeconds();
+            return {
+              year: dt.getUTCFullYear(),
+              month: dt.getUTCMonth() + 1,
+              day: dt.getUTCDate(),
+              hours: hh,
+              minutes: mm,
+              seconds: ss,
+              hasTime: (hh !== 0 || mm !== 0 || ss !== 0)
+            };
+          }
+        }
+      }
+      return null;
+    }
+
+    function formatDateForEdit(cell) {
+      const p = parseCellToDateParts(cell);
+      if (!p) return "";
+      const nfUp = String((cell && cell.num_format) || "").toUpperCase();
+      const dateStr = nfUp.includes('YYYY-MM-DD')
+        ? `${p.year}-${_pad2(p.month)}-${_pad2(p.day)}`
+        : `${_pad2(p.day)}/${_pad2(p.month)}/${p.year}`;
+      if (p.hasTime) {
+        return `${dateStr} ${_pad2(p.hours)}:${_pad2(p.minutes)}`;
+      }
+      return dateStr;
+    }
+
+    function getEditableCellValue(cell) {
+      if (!cell) return "";
+      if (cell.f !== undefined && cell.f !== null && cell.f !== "") return String(cell.f);
+      if (parseCellToDateParts(cell)) return formatDateForEdit(cell);
+      return getRawCellValue(cell);
+    }
+
+    function parseHumanDateInput(rawStr, existingCell) {
+      const s = String(rawStr || "").trim();
+      if (!s || s.startsWith('=')) return null;
+      const wasDate = Boolean(existingCell && (existingCell.t === 'd' || isDateNumFormat(existingCell.num_format)));
+
+      // 1. ISO date / ISO midnight / ISO datetime
+      const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?$/);
+      if (mIso) {
+        const y = parseInt(mIso[1], 10);
+        const mo = parseInt(mIso[2], 10);
+        const d = parseInt(mIso[3], 10);
+        const hh = mIso[4] ? parseInt(mIso[4], 10) : 0;
+        const mm = mIso[5] ? parseInt(mIso[5], 10) : 0;
+        const ss = mIso[6] ? parseInt(mIso[6], 10) : 0;
+        if (_isValidCalendarDate(y, mo, d, hh, mm, ss)) {
+          const hasTime = (hh !== 0 || mm !== 0 || ss !== 0);
+          return {
+            iso: hasTime
+              ? `${y}-${_pad2(mo)}-${_pad2(d)} ${_pad2(hh)}:${_pad2(mm)}:${_pad2(ss)}`
+              : `${y}-${_pad2(mo)}-${_pad2(d)}`,
+            defaultFormat: hasTime ? 'DD/MM/YYYY HH:MM' : 'DD/MM/YYYY'
+          };
+        }
+        return null;
+      }
+
+      // 2. Formato italiano/europeo GG/MM/AAAA (sempre) oppure GG-MM-AAAA / GG.MM.AAAA (se cella data)
+      const mIt = s.match(/^(\d{1,2})([/\-.])(\d{1,2})\2(\d{2}|\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+      if (mIt) {
+        const sep = mIt[2];
+        if (sep !== '/' && !wasDate) return null;
+        const d = parseInt(mIt[1], 10);
+        const mo = parseInt(mIt[3], 10);
+        let y = parseInt(mIt[4], 10);
+        if (y < 100) y = (y < 70) ? (2000 + y) : (1900 + y);
+        const hh = mIt[5] ? parseInt(mIt[5], 10) : 0;
+        const mm = mIt[6] ? parseInt(mIt[6], 10) : 0;
+        const ss = mIt[7] ? parseInt(mIt[7], 10) : 0;
+        if (_isValidCalendarDate(y, mo, d, hh, mm, ss)) {
+          const hasTime = (hh !== 0 || mm !== 0 || ss !== 0);
+          return {
+            iso: hasTime
+              ? `${y}-${_pad2(mo)}-${_pad2(d)} ${_pad2(hh)}:${_pad2(mm)}:${_pad2(ss)}`
+              : `${y}-${_pad2(mo)}-${_pad2(d)}`,
+            defaultFormat: hasTime ? 'DD/MM/YYYY HH:MM' : 'DD/MM/YYYY'
+          };
+        }
+      }
+      return null;
+    }
+
     // Formattatore visivo numeri / valuta / date
     function formatCellDisplay(cell) {
       if (!cell || cell.v === undefined || cell.v === null || cell.v === "") return "";
       const val = cell.v;
       const numFmt = cell.num_format || "";
 
-      // Gestione Date (ISO string o seriale Excel con formato data)
-      if (cell.t === 'd' || (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}(T.*)?$/.test(val))) {
-        const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})/);
-        if (m) {
-          if (numFmt.toUpperCase().includes('YYYY-MM-DD')) return `${m[1]}-${m[2]}-${m[3]}`;
-          return `${m[3]}/${m[2]}/${m[1]}`;
-        }
+      // Gestione Date (ISO string, legacy T00:00:00 o seriale Excel con formato data)
+      const dp = parseCellToDateParts(cell);
+      if (dp) {
+        const datePart = numFmt.toUpperCase().includes('YYYY-MM-DD')
+          ? `${dp.year}-${_pad2(dp.month)}-${_pad2(dp.day)}`
+          : `${_pad2(dp.day)}/${_pad2(dp.month)}/${dp.year}`;
+        return dp.hasTime ? `${datePart} ${_pad2(dp.hours)}:${_pad2(dp.minutes)}` : datePart;
       }
 
       if (typeof val === 'number' || (typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val))) {
         const num = parseFloat(val);
-        if (/[dmy]/i.test(numFmt) && !numFmt.includes('€') && !numFmt.includes('#') && !numFmt.includes('0%')) {
-          // Seriale data Excel (giorni dal 1899-12-30)
-          const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(num) * 86400000);
-          if (!isNaN(dt.getTime())) {
-            const dd = String(dt.getUTCDate()).padStart(2, '0');
-            const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
-            const yyyy = dt.getUTCFullYear();
-            return `${dd}/${mm}/${yyyy}`;
-          }
-        }
         if (numFmt.includes('€')) {
           const absFmt = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' }).format(Math.abs(num));
           return (num < 0 ? '-€ ' : '€ ') + absFmt;
@@ -1666,10 +2229,18 @@
 
           const displayTxt = cell ? formatCellDisplay(cell) : "";
           const isActive = (state.activeCell.col === c && state.activeCell.row === r);
+          const selR = state.selectionRange;
+          const isMultiSel = Boolean(selR && (selR.startCol !== selR.endCol || selR.startRow !== selR.endRow));
+          const inSelRange = isMultiSel &&
+            c >= Math.min(selR.startCol, selR.endCol) &&
+            c <= Math.max(selR.startCol, selR.endCol) &&
+            r >= Math.min(selR.startRow, selR.endRow) &&
+            r <= Math.max(selR.startRow, selR.endRow);
 
           let styleAttr = `height:${rowH}px;`;
           let classAttr = 'excel-cell';
           if (isActive) classAttr += ' active-cell';
+          if (inSelRange) classAttr += ' in-range';
           if (cell && cell.wrap_text) classAttr += ' wrap-text';
 
           let spanAttr = '';
@@ -1724,6 +2295,7 @@
       syncActiveCellUI();
       attachGridEventListeners();
       updateSelectionStats();
+      syncSpreadsheetEditorState();
     }
 
     function escapeHtml(str) {
@@ -1757,6 +2329,7 @@
             state.activeSheetIndex = idx;
             renderSheetTabs();
             renderGrid();
+            syncSpreadsheetEditorState({ userAction: true, immediate: true });
             if (state.findTerm) {
               applyFindQuery(state.findTerm, { autoSwitchSheet: false, skipInputSync: true });
             }
@@ -1769,7 +2342,7 @@
           const newName = prompt("Rinomina foglio:", currentName);
           if (newName && newName.trim() && newName.trim() !== currentName) {
             state.sheets[idx].name = newName.trim();
-            markDirty();
+            markDirty({ structural: true });
             renderSheetTabs();
           }
         });
@@ -1804,6 +2377,7 @@
 
       syncActiveCellUI();
       updateSelectionStats();
+      syncSpreadsheetEditorState({ userAction: true, immediate: true });
     }
 
     function syncActiveCellUI() {
@@ -1819,14 +2393,8 @@
       }
 
       const cell = sheet.cells[state.activeCell.coord];
-      // Se c'è una formula la mostra, altrimenti mostra il valore
-      if (cell.f) {
-        formulaInput.value = cell.f;
-      } else if (cell.v !== undefined && cell.v !== null) {
-        formulaInput.value = cell.v;
-      } else {
-        formulaInput.value = "";
-      }
+      // Mostra la formula, la data in formato umano (GG/MM/AAAA) o il valore grezzo
+      formulaInput.value = getEditableCellValue(cell);
 
       // Aggiorna stato pulsanti toolbar (Bold, Italic, Allineamento)
       document.getElementById('btnBold').classList.toggle('active', !!cell.bold);
@@ -1863,26 +2431,33 @@
     function updateUndoRedoButtons() {
       const btnUndo = document.getElementById('btnUndo');
       const btnRedo = document.getElementById('btnRedo');
-      if (btnUndo) btnUndo.disabled = state.undoStack.length === 0;
-      if (btnRedo) btnRedo.disabled = state.redoStack.length === 0;
+      const canDraftUndo = !state.isCloudGsheet && Boolean(state.draftHistory && state.draftHistory.canUndo);
+      const canDraftRedo = !state.isCloudGsheet && Boolean(state.draftHistory && state.draftHistory.canRedo);
+      if (btnUndo) btnUndo.disabled = !(state.undoStack.length > 0 || canDraftUndo);
+      if (btnRedo) btnRedo.disabled = !(state.redoStack.length > 0 || canDraftRedo);
     }
 
-    function pushHistoryEntry(sheetIdx, row, col, coord, oldCell, newCell) {
+    function pushBatchHistoryEntry(sheetIdx, changes, focusCol, focusRow) {
+      if (!Array.isArray(changes) || changes.length === 0) return;
       state.undoStack.push({
         sheetIdx,
-        row,
-        col,
-        coord,
-        oldRawValue: getRawCellValue(oldCell),
-        newRawValue: getRawCellValue(newCell),
-        oldStyle: getCellStyleSnapshot(oldCell),
-        newStyle: getCellStyleSnapshot(newCell),
-        oldCell: cloneCell(oldCell),
-        newCell: cloneCell(newCell)
+        row: focusRow || changes[0].row,
+        col: focusCol || changes[0].col,
+        changes: changes.map(ch => ({
+          coord: ch.coord,
+          row: ch.row,
+          col: ch.col,
+          oldCell: cloneCell(ch.oldCell),
+          newCell: cloneCell(ch.newCell)
+        }))
       });
       if (state.undoStack.length > 100) state.undoStack.shift();
       state.redoStack = [];
       updateUndoRedoButtons();
+    }
+
+    function pushHistoryEntry(sheetIdx, row, col, coord, oldCell, newCell) {
+      pushBatchHistoryEntry(sheetIdx, [{ coord, row, col, oldCell, newCell }], col, row);
     }
 
     function applyHistoryState(entry, isUndo) {
@@ -1890,11 +2465,17 @@
       if (!sheet) return;
       if (!sheet.cells) sheet.cells = {};
 
-      const snapshot = isUndo ? entry.oldCell : entry.newCell;
-      if (snapshot === null) {
-        delete sheet.cells[entry.coord];
-      } else {
-        sheet.cells[entry.coord] = cloneCell(snapshot);
+      const changes = Array.isArray(entry.changes)
+        ? entry.changes
+        : [{ coord: entry.coord, row: entry.row, col: entry.col, oldCell: entry.oldCell, newCell: entry.newCell }];
+
+      for (const ch of changes) {
+        const snapshot = isUndo ? ch.oldCell : ch.newCell;
+        if (snapshot === null) {
+          delete sheet.cells[ch.coord];
+        } else {
+          sheet.cells[ch.coord] = cloneCell(snapshot);
+        }
       }
 
       if (state.activeSheetIndex !== entry.sheetIdx) {
@@ -1903,30 +2484,235 @@
       }
 
       recalculateSheet(sheet);
-      markDirty();
+      if (!state.structuralDirty && state.undoStack.length === state.cleanUndoDepth && !state.fromDraft) {
+        state.isDirty = false;
+        state.draftPendingSync = false;
+        state.docSaveState = state.lastSavedAt ? 'saved' : 'pristine';
+        updateSaveStateUI();
+      } else {
+        markDirty();
+      }
       renderGrid();
       setActiveCell(entry.col, entry.row);
       updateUndoRedoButtons();
     }
 
-    function undo() {
-      if (state.isEditing && state.activeEditorClose) {
-        state.activeEditorClose(true);
-      }
-      if (state.undoStack.length === 0) return;
-      const entry = state.undoStack.pop();
-      state.redoStack.push(entry);
-      applyHistoryState(entry, true);
+    let xlsxDraftSyncTimer = null;
+    let xlsxDraftSyncInFlight = false;
+    let xlsxDraftSyncPendingReqIds = [];
+    let xlsxDraftSyncNeedsRerun = false;
+
+    function _getExcelClientId() {
+      return (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || window.__AGY_CLIENT_ID || '';
     }
 
-    function redo() {
+    function _commitActiveEditorsForSync() {
       if (state.isEditing && state.activeEditorClose) {
         state.activeEditorClose(true);
       }
-      if (state.redoStack.length === 0) return;
-      const entry = state.redoStack.pop();
-      state.undoStack.push(entry);
-      applyHistoryState(entry, false);
+      if (formulaBarSession) {
+        const fb = document.getElementById('formulaBar');
+        if (fb && fb.value !== formulaBarSession.initialVal) {
+          commitCellValue(fb.value, formulaBarSession.coord);
+        }
+        formulaBarSession = null;
+      }
+    }
+
+    function scheduleXlsxDraftSync(delayMs = 700) {
+      if (state.isCloudGsheet) return;
+      if (xlsxDraftSyncTimer) clearTimeout(xlsxDraftSyncTimer);
+      xlsxDraftSyncTimer = setTimeout(() => {
+        xlsxDraftSyncTimer = null;
+        syncXlsxDraftToServer();
+      }, delayMs);
+    }
+
+    async function syncXlsxDraftToServer(opts = {}) {
+      if (state.isCloudGsheet) return false;
+      if (opts && opts.reqId) {
+        xlsxDraftSyncPendingReqIds.push(opts.reqId);
+      }
+      if (opts && opts.immediate) {
+        if (xlsxDraftSyncTimer) {
+          clearTimeout(xlsxDraftSyncTimer);
+          xlsxDraftSyncTimer = null;
+        }
+        _commitActiveEditorsForSync();
+      }
+      const targetFile = state.filepath || state.filename;
+      if (!targetFile || !Array.isArray(state.sheets) || state.sheets.length === 0) {
+        xlsxDraftSyncPendingReqIds = [];
+        return false;
+      }
+
+      if (xlsxDraftSyncInFlight) {
+        xlsxDraftSyncNeedsRerun = true;
+        return false;
+      }
+
+      const reqId = xlsxDraftSyncPendingReqIds.shift() || null;
+      const myClientId = _getExcelClientId();
+
+      // Se non ci sono modifiche pendenti e serve solo rispondere a un flush
+      if (!state.isDirty && !state.draftPendingSync && reqId) {
+        try {
+          await fetch(getApiUrl('api/xlsx-draft/sync'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file: targetFile, noop: true, clientId: myClientId, reqId })
+          });
+        } catch (_) {}
+        if (xlsxDraftSyncPendingReqIds.length > 0) {
+          return syncXlsxDraftToServer();
+        }
+        return true;
+      }
+
+      const totalCells = state.sheets.reduce((acc, s) => acc + Object.keys((s && s.cells) || {}).length, 0);
+      if (totalCells === 0) {
+        return false;
+      }
+
+      xlsxDraftSyncInFlight = true;
+      const payload = {
+        file: targetFile,
+        sheets: state.sheets,
+        clientId: myClientId
+      };
+      if (reqId) payload.reqId = reqId;
+      if (state.csvDelimiter) payload.csv_delimiter = state.csvDelimiter;
+      if (state.csvEncoding) payload.csv_encoding = state.csvEncoding;
+
+      try {
+        const res = await fetch(getApiUrl('api/xlsx-draft/sync'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.success) {
+            state.draftPendingSync = false;
+            state.hasDraft = true;
+            state.draftRevision = Number(data.revision || 0);
+            state.draftHistory = data.history || null;
+            state.fromDraft = Boolean(data.history && !data.history.atDiskState);
+            updateSaveStateUI();
+            updateUndoRedoButtons();
+          }
+        }
+      } catch (err) {
+        console.warn('[XLSX DRAFT] Errore sync bozza:', err);
+      } finally {
+        xlsxDraftSyncInFlight = false;
+        if (xlsxDraftSyncNeedsRerun || xlsxDraftSyncPendingReqIds.length > 0) {
+          xlsxDraftSyncNeedsRerun = false;
+          setTimeout(() => { syncXlsxDraftToServer(); }, 40);
+        }
+      }
+      return true;
+    }
+
+    async function undo() {
+      if (state.isEditing && state.activeEditorClose) {
+        state.activeEditorClose(true);
+      }
+      if (state.undoStack.length > 0) {
+        const entry = state.undoStack.pop();
+        state.redoStack.push(entry);
+        applyHistoryState(entry, true);
+        return;
+      }
+      if (!state.isCloudGsheet && state.draftHistory && state.draftHistory.canUndo) {
+        if (xlsxDraftSyncTimer) {
+          clearTimeout(xlsxDraftSyncTimer);
+          xlsxDraftSyncTimer = null;
+        }
+        const targetFile = state.filepath || state.filename;
+        try {
+          const res = await fetch(getApiUrl('api/xlsx-draft/undo'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file: targetFile, clientId: _getExcelClientId() })
+          });
+          if (res.ok) {
+            const payload = await res.json();
+            if (payload && payload.success && !payload.noop && payload.data) {
+              await loadWorkbookData(payload.data, targetFile, { preserveView: true });
+              showExcelToast(
+                payload.undoneBy === 'agent' ? 'Annullata modifica agente' : 'Modifica annullata',
+                '↶',
+                'info',
+                2200
+              );
+            }
+          }
+        } catch (err) {
+          console.warn('[XLSX DRAFT] Errore undo bozza:', err);
+        }
+      }
+    }
+
+    async function redo() {
+      if (state.isEditing && state.activeEditorClose) {
+        state.activeEditorClose(true);
+      }
+      if (state.redoStack.length > 0) {
+        const entry = state.redoStack.pop();
+        state.undoStack.push(entry);
+        applyHistoryState(entry, false);
+        return;
+      }
+      if (!state.isCloudGsheet && state.draftHistory && state.draftHistory.canRedo) {
+        if (xlsxDraftSyncTimer) {
+          clearTimeout(xlsxDraftSyncTimer);
+          xlsxDraftSyncTimer = null;
+        }
+        const targetFile = state.filepath || state.filename;
+        try {
+          const res = await fetch(getApiUrl('api/xlsx-draft/redo'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file: targetFile, clientId: _getExcelClientId() })
+          });
+          if (res.ok) {
+            const payload = await res.json();
+            if (payload && payload.success && !payload.noop && payload.data) {
+              await loadWorkbookData(payload.data, targetFile, { preserveView: true });
+              showExcelToast('Modifica ripristinata', '↷', 'info', 2200);
+            }
+          }
+        } catch (err) {
+          console.warn('[XLSX DRAFT] Errore redo bozza:', err);
+        }
+      }
+    }
+
+    function applyRawValueToCell(cell, rawStr, sheet, oldCell) {
+      const nextRaw = rawStr !== undefined && rawStr !== null ? String(rawStr) : "";
+      const trimmed = nextRaw.trim();
+      if (trimmed.startsWith('=')) {
+        cell.f = trimmed;
+        cell.v = evaluateFormula(trimmed, sheet);
+        cell.t = 's';
+        return;
+      }
+      delete cell.f;
+      const parsedDate = parseHumanDateInput(trimmed, oldCell || cell);
+      if (parsedDate) {
+        cell.v = parsedDate.iso;
+        cell.t = 'd';
+        if (!cell.num_format) {
+          cell.num_format = parsedDate.defaultFormat;
+        }
+      } else if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+        cell.v = parseFloat(trimmed);
+        cell.t = 'n';
+      } else {
+        cell.v = nextRaw;
+        cell.t = 's';
+      }
     }
 
     function commitCellValue(newVal, targetCoord) {
@@ -1937,11 +2723,11 @@
       const coord = targetCoord || state.activeCell.coord;
       const { col, row } = splitCoord(coord);
       const oldCell = cloneCell(sheet.cells[coord]);
-      const oldRaw = getRawCellValue(oldCell);
+      const oldEditable = getEditableCellValue(oldCell);
       const nextRaw = newVal !== undefined && newVal !== null ? String(newVal) : "";
 
       // Nessuna modifica reale: non alterare la cella e non sporcare history/dirty
-      if (nextRaw === oldRaw) {
+      if (nextRaw === oldEditable) {
         return false;
       }
 
@@ -1951,22 +2737,7 @@
         sheet.cells[coord] = cell;
       }
 
-      const trimmed = nextRaw.trim();
-      if (trimmed.startsWith('=')) {
-        cell.f = trimmed;
-        cell.v = evaluateFormula(trimmed, sheet);
-        cell.t = 's';
-      } else {
-        delete cell.f;
-        // Tipo numerico o stringa
-        if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
-          cell.v = parseFloat(trimmed);
-          cell.t = 'n';
-        } else {
-          cell.v = nextRaw;
-          cell.t = 's';
-        }
-      }
+      applyRawValueToCell(cell, nextRaw, sheet, oldCell);
 
       pushHistoryEntry(state.activeSheetIndex, row, col, coord, oldCell, cell);
       markDirty();
@@ -1987,41 +2758,228 @@
       }
 
       updateSelectionStats();
+      syncSpreadsheetEditorState({ userAction: true });
       return true;
     }
 
-    function markDirty() {
-      state.isDirty = true;
-      const badge = document.getElementById('saveStatus');
-      badge.textContent = "Modifiche non salvate";
-      badge.className = "save-status-badge unsaved";
+    let excelToastTimer = null;
+    let btnSaveFlashTimer = null;
+
+    function showExcelToast(message, icon = "✓", type = "success", durationMs = 2800) {
+      const toast = document.getElementById('excelToast');
+      const iconEl = document.getElementById('excelToastIcon');
+      const msgEl = document.getElementById('excelToastMsg');
+      if (!toast || !msgEl) return;
+      if (excelToastTimer) {
+        clearTimeout(excelToastTimer);
+        excelToastTimer = null;
+      }
+      toast.className = type && type !== 'success' ? type : '';
+      if (iconEl) iconEl.textContent = icon;
+      msgEl.textContent = message;
+      toast.classList.add('show');
+      if (durationMs > 0) {
+        excelToastTimer = setTimeout(() => {
+          toast.classList.remove('show');
+          excelToastTimer = null;
+        }, durationMs);
+      }
     }
 
-    function markSaved() {
-      state.isDirty = false;
+    function _formatTimeHHMM(dt) {
+      const d = dt instanceof Date ? dt : new Date();
+      return `${_pad2(d.getHours())}:${_pad2(d.getMinutes())}`;
+    }
+
+    function updateSaveStateUI(opts = {}) {
       const badge = document.getElementById('saveStatus');
-      badge.textContent = "● Salvato";
-      badge.className = "save-status-badge";
+      const btnSave = document.getElementById('btnSave');
+      const btnSaveLabel = document.getElementById('btnSaveLabel');
+      const statusMode = document.getElementById('statusMode');
+      const s = state.docSaveState || (state.isDirty ? 'dirty' : 'pristine');
+
+      if (badge) {
+        if (s === 'pristine') {
+          badge.textContent = "● Originale";
+          badge.title = "File intatto — nessuna modifica rispetto all'originale su disco.";
+          badge.className = "save-status-badge pristine";
+        } else if (s === 'dirty') {
+          badge.textContent = "● Modificato";
+          badge.title = "Ci sono modifiche non ancora salvate (premi Ctrl+S o clicca Salva*).";
+          badge.className = "save-status-badge unsaved";
+        } else if (s === 'saving') {
+          badge.textContent = "◌ Salvataggio...";
+          badge.title = "Salvataggio in corso...";
+          badge.className = "save-status-badge saving";
+        } else if (s === 'saved') {
+          const hhmm = state.lastSavedAt ? _formatTimeHHMM(state.lastSavedAt) : _formatTimeHHMM(new Date());
+          badge.textContent = `✓ Salvato ${hhmm}`;
+          badge.title = `Tutte le modifiche sono state salvate su disco alle ${hhmm}.`;
+          badge.className = "save-status-badge saved";
+        } else if (s === 'error') {
+          badge.textContent = opts.errorMsg || "⚠ Errore";
+          badge.title = opts.errorMsg || "Errore durante il salvataggio.";
+          badge.className = "save-status-badge error";
+        }
+      }
+
+      if (btnSave) {
+        btnSave.classList.remove('is-clean', 'is-dirty', 'just-saved');
+        if (s === 'dirty') {
+          btnSave.classList.add('is-dirty');
+          btnSave.title = "Salva modifiche non salvate (Ctrl+S)";
+          if (btnSaveLabel) btnSaveLabel.textContent = "Salva*";
+        } else if (s === 'saved' && opts.flash) {
+          btnSave.classList.add('just-saved');
+          btnSave.title = "Modifiche salvate su disco (Ctrl+S)";
+          if (btnSaveLabel) btnSaveLabel.textContent = "Salva";
+          if (btnSaveFlashTimer) clearTimeout(btnSaveFlashTimer);
+          btnSaveFlashTimer = setTimeout(() => {
+            btnSaveFlashTimer = null;
+            if (state.docSaveState !== 'dirty') {
+              btnSave.classList.remove('just-saved');
+              btnSave.classList.add('is-clean');
+            }
+          }, 1600);
+        } else {
+          btnSave.classList.add('is-clean');
+          btnSave.title = s === 'pristine'
+            ? "Nessuna modifica da salvare (Ctrl+S)"
+            : "Tutte le modifiche sono già salvate (Ctrl+S)";
+          if (btnSaveLabel) btnSaveLabel.textContent = "Salva";
+        }
+      }
+
+      if (statusMode) {
+        statusMode.className = "status-mode-pill";
+        if (s === 'pristine') {
+          statusMode.textContent = "Originale • nessuna modifica";
+          statusMode.classList.add('pristine');
+        } else if (s === 'dirty') {
+          statusMode.textContent = state.fromDraft ? "● Bozza non salvata (Ctrl+S per salvare)" : "● Modificato (non salvato)";
+          statusMode.classList.add('unsaved');
+        } else if (s === 'saving') {
+          statusMode.textContent = "Salvataggio in corso...";
+          statusMode.classList.add('saving');
+        } else if (s === 'saved') {
+          const hhmm = state.lastSavedAt ? _formatTimeHHMM(state.lastSavedAt) : _formatTimeHHMM(new Date());
+          statusMode.textContent = `✓ Salvato alle ${hhmm}`;
+          statusMode.classList.add('saved');
+        } else if (s === 'error') {
+          statusMode.textContent = opts.errorMsg || "⚠ Errore salvataggio";
+          statusMode.classList.add('error');
+        }
+      }
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.setEditorState === 'function') {
+        window.AntigravitySidecarNav.setEditorState(undefined, {
+          isDirty: Boolean(state.isDirty),
+          hasDraft: Boolean(state.hasDraft),
+          draftPendingSync: Boolean(state.draftPendingSync)
+        });
+      }
+    }
+
+    function markPristine() {
+      state.isDirty = false;
+      state.docSaveState = 'pristine';
+      state.cleanUndoDepth = 0;
+      state.structuralDirty = false;
+      state.lastSavedAt = null;
+      updateSaveStateUI();
+    }
+
+    function markDirty(opts = {}) {
+      state.isDirty = true;
+      state.docSaveState = 'dirty';
+      if (opts && opts.structural) {
+        state.structuralDirty = true;
+      }
+      if (!state.isCloudGsheet) {
+        state.draftPendingSync = true;
+        scheduleXlsxDraftSync();
+      }
+      updateSaveStateUI();
+    }
+
+    function markSaved(opts = {}) {
+      state.isDirty = false;
+      state.docSaveState = 'saved';
+      state.cleanUndoDepth = state.undoStack.length;
+      state.structuralDirty = false;
+      state.lastSavedAt = new Date();
+      state.diskBaseline = cloneSheetsSnapshot(state.sheets);
+      updateSaveStateUI({ flash: !(opts && opts.silent) });
+      if (!(opts && opts.silent)) {
+        const hhmm = _formatTimeHHMM(state.lastSavedAt);
+        const targetName = String(state.isCloudGsheet ? (state.gsheetTitle || 'Google Sheets') : (state.filepath || state.filename || '')).split(/[\\/]/).pop();
+        showExcelToast(`Salvato su disco (${hhmm})${targetName ? ' • ' + targetName : ''}`, '✓', 'success', 2800);
+      }
     }
 
     function markSaving() {
-      const badge = document.getElementById('saveStatus');
-      badge.textContent = "Salvataggio in corso...";
-      badge.className = "save-status-badge saving";
+      state.docSaveState = 'saving';
+      updateSaveStateUI();
     }
 
     function markError(msg) {
-      const badge = document.getElementById('saveStatus');
-      badge.textContent = msg || "Errore salvataggio";
-      badge.className = "save-status-badge error";
+      state.docSaveState = 'error';
+      updateSaveStateUI({ errorMsg: msg || "Errore salvataggio" });
     }
 
     /* ==========================================================================
        STATISTICHE SELEZIONE AUTOMATICHE (BARRA DI STATO)
        ========================================================================== */
+    function updateSelectionOverlay() {
+      const overlay = document.getElementById('excelSelectionOverlay');
+      const vp = document.getElementById('excelViewport');
+      if (!overlay || !vp) return;
+
+      const sel = state.selectionRange;
+      const isMulti = Boolean(sel && (sel.startCol !== sel.endCol || sel.startRow !== sel.endRow));
+      if (!isMulti) {
+        overlay.classList.remove('has-range');
+        return;
+      }
+
+      const cells = vp.querySelectorAll('.excel-cell.in-range');
+      if (!cells.length) {
+        overlay.classList.remove('has-range');
+        return;
+      }
+
+      let minLeft = Infinity;
+      let minTop = Infinity;
+      let maxRight = -Infinity;
+      let maxBottom = -Infinity;
+
+      cells.forEach(el => {
+        const r = el.getBoundingClientRect();
+        if (r.left < minLeft) minLeft = r.left;
+        if (r.top < minTop) minTop = r.top;
+        if (r.right > maxRight) maxRight = r.right;
+        if (r.bottom > maxBottom) maxBottom = r.bottom;
+      });
+
+      const vpRect = vp.getBoundingClientRect();
+      const left = (minLeft - vpRect.left) + vp.scrollLeft - vp.clientLeft;
+      const top = (minTop - vpRect.top) + vp.scrollTop - vp.clientTop;
+      const width = maxRight - minLeft;
+      const height = maxBottom - minTop;
+
+      overlay.style.left = `${Math.round(left)}px`;
+      overlay.style.top = `${Math.round(top)}px`;
+      overlay.style.width = `${Math.round(width)}px`;
+      overlay.style.height = `${Math.round(height)}px`;
+      overlay.classList.add('has-range');
+    }
+
     function updateSelectionStats() {
       const sheet = getActiveSheet();
-      if (!sheet || !sheet.cells) return;
+      if (!sheet || !sheet.cells) {
+        updateSelectionOverlay();
+        return;
+      }
 
       const sel = state.selectionRange || {
         startCol: state.activeCell.col,
@@ -2075,6 +3033,183 @@
         document.getElementById('statusSum').style.display = 'none';
         document.getElementById('statusAverage').style.display = 'none';
       }
+
+      updateSelectionOverlay();
+    }
+
+    const EXCEL_CURSOR_TTL_MS = 15 * 60 * 1000;
+
+    function _excelStorageKey() {
+      const id = state.isCloudGsheet
+        ? `gsheet::${String(state.gsheetId || state.filepath || '').trim().toLowerCase()}`
+        : String(state.filepath || state.filename || '').replace(/\\/g, '/').trim().toLowerCase();
+      return id ? `bo_excel_cursor::${id}` : '';
+    }
+
+    function saveExcelCursorState() {
+      try {
+        const key = _excelStorageKey();
+        if (!key || !Array.isArray(state.sheets) || state.sheets.length === 0) return;
+        const sheet = getActiveSheet();
+        const payload = {
+          file: state.isCloudGsheet ? state.gsheetId : (state.filepath || state.filename || ''),
+          sheetIndex: state.activeSheetIndex,
+          sheetName: sheet ? String(sheet.name || '') : '',
+          activeCell: { ...state.activeCell },
+          selectionRange: state.selectionRange ? { ...state.selectionRange } : null,
+          ts: Date.now()
+        };
+        localStorage.setItem(key, JSON.stringify(payload));
+      } catch (_) {}
+    }
+
+    function loadExcelCursorState() {
+      try {
+        const key = _excelStorageKey();
+        if (!key) return null;
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.activeCell || (Date.now() - (parsed.ts || 0)) > EXCEL_CURSOR_TTL_MS) {
+          return null;
+        }
+        return parsed;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function findExcelColHeader(sheet, col, row) {
+      if (!sheet || !sheet.cells || row <= 1) return '';
+      const maxProbe = Math.min(row - 1, 6);
+      // Prefer bold text header in rows 1..maxProbe
+      for (let r = maxProbe; r >= 1; r--) {
+        const cell = sheet.cells[makeCoord(col, r)];
+        if (cell && cell.bold && cell.v !== undefined && cell.v !== null && String(cell.v).trim() && isNaN(Number(cell.v))) {
+          return String(cell.v).replace(/\s+/g, ' ').trim().slice(0, 120);
+        }
+      }
+      // Fallback: nearest non-numeric text cell above
+      for (let r = 1; r <= maxProbe; r++) {
+        const cell = sheet.cells[makeCoord(col, r)];
+        if (cell && cell.v !== undefined && cell.v !== null && String(cell.v).trim() && isNaN(Number(cell.v))) {
+          return String(cell.v).replace(/\s+/g, ' ').trim().slice(0, 120);
+        }
+      }
+      return '';
+    }
+
+    function findExcelRowHeader(sheet, col, row) {
+      if (!sheet || !sheet.cells || col <= 1) return '';
+      const maxC = Math.min(col - 1, 2);
+      for (let c = 1; c <= maxC; c++) {
+        const cell = sheet.cells[makeCoord(c, row)];
+        if (cell && cell.v !== undefined && cell.v !== null && String(cell.v).trim()) {
+          return String(cell.v).replace(/\s+/g, ' ').trim().slice(0, 120);
+        }
+      }
+      return '';
+    }
+
+    function buildSpreadsheetEditorState() {
+      const sheet = getActiveSheet();
+      if (!sheet) return null;
+      const ac = state.activeCell || { col: 1, row: 1, coord: 'A1' };
+      const activeCoord = ac.coord || makeCoord(ac.col || 1, ac.row || 1);
+      const sel = state.selectionRange || {
+        startCol: ac.col || 1,
+        startRow: ac.row || 1,
+        endCol: ac.col || 1,
+        endRow: ac.row || 1
+      };
+      const minCol = Math.min(sel.startCol, sel.endCol);
+      const maxCol = Math.max(sel.startCol, sel.endCol);
+      const minRow = Math.min(sel.startRow, sel.endRow);
+      const maxRow = Math.max(sel.startRow, sel.endRow);
+      const rangeRows = maxRow - minRow + 1;
+      const rangeCols = maxCol - minCol + 1;
+      const isMultiCell = (rangeRows > 1 || rangeCols > 1);
+      const rangeRef = isMultiCell
+        ? `${makeCoord(minCol, minRow)}:${makeCoord(maxCol, maxRow)}`
+        : activeCoord;
+
+      const cell = (sheet.cells && sheet.cells[activeCoord]) ? sheet.cells[activeCoord] : null;
+      let valStr = '';
+      if (cell) {
+        try {
+          const disp = formatCellDisplay(cell);
+          valStr = disp !== undefined && disp !== null ? String(disp) : String(cell.v ?? '');
+        } catch (_) {
+          valStr = String(cell.v ?? '');
+        }
+      }
+      valStr = valStr.slice(0, 300);
+
+      let selectedPreview = [];
+      if (isMultiCell && sheet.cells) {
+        const previewRows = Math.min(maxRow, minRow + 11);
+        const previewCols = Math.min(maxCol, minCol + 7);
+        for (let r = minRow; r <= previewRows; r++) {
+          const rowVals = [];
+          for (let c = minCol; c <= previewCols; c++) {
+            const cObj = sheet.cells[makeCoord(c, r)];
+            let txt = '';
+            if (cObj) {
+              try {
+                const d = formatCellDisplay(cObj);
+                txt = d !== undefined && d !== null ? String(d) : String(cObj.v ?? '');
+              } catch (_) {
+                txt = String(cObj.v ?? '');
+              }
+            }
+            rowVals.push(txt.replace(/\s+/g, ' ').trim().slice(0, 80));
+          }
+          selectedPreview.push(rowVals);
+        }
+      }
+
+      return {
+        spreadsheet: {
+          sheetName: String(sheet.name || '').slice(0, 120),
+          sheetIndex: Number(state.activeSheetIndex) || 0,
+          sheetCount: Array.isArray(state.sheets) ? state.sheets.length : 0,
+          sheetNames: Array.isArray(state.sheets) ? state.sheets.slice(0, 20).map(s => String((s && s.name) || '').slice(0, 80)) : [],
+          activeCoord: String(activeCoord).slice(0, 24),
+          activeCol: Number(ac.col) || 1,
+          activeRow: Number(ac.row) || 1,
+          value: valStr,
+          formula: cell && cell.f ? String(cell.f).slice(0, 300) : '',
+          numFormat: cell && cell.num_format ? String(cell.num_format).slice(0, 80) : '',
+          format: {
+            bold: Boolean(cell && cell.bold),
+            italic: Boolean(cell && cell.italic),
+            underline: Boolean(cell && cell.underline),
+            align: String((cell && cell.align) || '').slice(0, 24),
+            color: String((cell && cell.color) || '').slice(0, 32),
+            bg: String((cell && cell.bg) || '').slice(0, 32)
+          },
+          rowHeader: findExcelRowHeader(sheet, Number(ac.col) || 1, Number(ac.row) || 1),
+          colHeader: findExcelColHeader(sheet, Number(ac.col) || 1, Number(ac.row) || 1),
+          rangeRef: String(rangeRef).slice(0, 48),
+          isMultiCell,
+          rangeRows,
+          rangeCols,
+          selectedPreview
+        }
+      };
+    }
+
+    function syncSpreadsheetEditorState(opts = {}) {
+      saveExcelCursorState();
+      const payload = buildSpreadsheetEditorState();
+      if (!payload) return;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.setEditorState === 'function') {
+        window.AntigravitySidecarNav.setEditorState(payload, {
+          isDirty: Boolean(state.isDirty),
+          immediate: Boolean(opts.immediate),
+          userAction: Boolean(opts.userAction)
+        });
+      }
     }
 
     /* ==========================================================================
@@ -2086,7 +3221,9 @@
       // Click e selezione celle
       table.querySelectorAll('.excel-cell').forEach(cellEl => {
         cellEl.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
           if (e.target.tagName === 'INPUT' || e.target.classList.contains('cell-editor-input')) return;
+          hideExcelContextMenu();
           // Commit eventuale editor inline prima di cambiare activeCell (previene race condition blur -> cella sbagliata)
           if (state.isEditing && state.activeEditorClose) {
             state.activeEditorClose(true);
@@ -2117,11 +3254,12 @@
             const maxCol = Math.max(state.selectionRange.startCol, col);
             const minRow = Math.min(state.selectionRange.startRow, row);
             const maxRow = Math.max(state.selectionRange.startRow, row);
+            const isMulti = (minCol !== maxCol || minRow !== maxRow);
 
             document.querySelectorAll('.excel-cell').forEach(el => {
               const c = parseInt(el.getAttribute('data-col'), 10);
               const r = parseInt(el.getAttribute('data-row'), 10);
-              if (c >= minCol && c <= maxCol && r >= minRow && r <= maxRow) {
+              if (isMulti && c >= minCol && c <= maxCol && r >= minRow && r <= maxRow) {
                 el.classList.add('in-range');
               } else {
                 el.classList.remove('in-range');
@@ -2172,12 +3310,15 @@
             });
 
             // Salva nel foglio
-            const sheet = getActiveSheet();
-            if (sheet) {
-              if (!sheet.col_widths) sheet.col_widths = {};
-              sheet.col_widths[colIndexToLetter(colIdx)] = Math.round(newWidth / 8.5);
-              markDirty();
+            if (Math.abs(newWidth - startWidth) >= 2) {
+              const sheet = getActiveSheet();
+              if (sheet) {
+                if (!sheet.col_widths) sheet.col_widths = {};
+                sheet.col_widths[colIndexToLetter(colIdx)] = Math.round(newWidth / 8.5);
+                markDirty({ structural: true });
+              }
             }
+            updateSelectionOverlay();
           }
 
           function onMouseUp() {
@@ -2222,7 +3363,8 @@
 
           if (!sheet.col_widths) sheet.col_widths = {};
           sheet.col_widths[colIndexToLetter(colIdx)] = Math.round(optimalWidth / 8.5);
-          markDirty();
+          markDirty({ structural: true });
+          updateSelectionOverlay();
         });
       });
     }
@@ -2240,7 +3382,7 @@
 
       const sheet = getActiveSheet();
       const cell = sheet && sheet.cells ? sheet.cells[editCoord] : null;
-      const initialVal = getRawCellValue(cell);
+      const initialVal = getEditableCellValue(cell);
 
       cellEl.classList.add('editing');
       cellEl.innerHTML = `<input type="text" class="cell-editor-input" value="${escapeHtml(initialVal)}">`;
@@ -2315,6 +3457,11 @@
         return;
       }
 
+      // Scorciatoia Escape chiude menu contestuale
+      if (e.key === 'Escape') {
+        hideExcelContextMenu();
+      }
+
       // Scorciatoia Undo Ctrl+Z
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -2336,10 +3483,37 @@
         return;
       }
 
-      // Scorciatoia Bold Ctrl+B
+      // Scorciatoia Copia/Taglia/Incolla su celle/range
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        copySelectionToClipboard();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+        e.preventDefault();
+        cutSelectionToClipboard();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        pasteClipboardAtActiveCell();
+        return;
+      }
+
+      // Scorciatoia Bold / Italic / Underline
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         toggleCellStyle('bold');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        toggleCellStyle('italic');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'u') {
+        e.preventDefault();
+        toggleCellStyle('underline');
         return;
       }
 
@@ -2358,7 +3532,7 @@
         setActiveCell(state.activeCell.col + 1, state.activeCell.row);
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        commitCellValue("");
+        clearSelectionValues();
         syncActiveCellUI();
       } else if (e.key === 'F2') {
         e.preventDefault();
@@ -2376,68 +3550,325 @@
     });
 
     /* ==========================================================================
-       AZIONI TOOLBAR
+       AZIONI TOOLBAR, RANGE, CLIPBOARD & MENU CONTESTUALE
        ========================================================================== */
+    function getNormalizedSelectionBounds() {
+      const ac = state.activeCell || { col: 1, row: 1, coord: 'A1' };
+      const sel = state.selectionRange || {
+        startCol: ac.col,
+        startRow: ac.row,
+        endCol: ac.col,
+        endRow: ac.row
+      };
+      return {
+        minCol: Math.min(sel.startCol, sel.endCol),
+        maxCol: Math.max(sel.startCol, sel.endCol),
+        minRow: Math.min(sel.startRow, sel.endRow),
+        maxRow: Math.max(sel.startRow, sel.endRow)
+      };
+    }
+
+    function applyCellMutationToSelection(mutatorFn) {
+      const sheet = getActiveSheet();
+      if (!sheet) return false;
+      if (!sheet.cells) sheet.cells = {};
+      const { minCol, maxCol, minRow, maxRow } = getNormalizedSelectionBounds();
+      const changes = [];
+      for (let r = minRow; r <= maxRow; r++) {
+        for (let c = minCol; c <= maxCol; c++) {
+          const coord = makeCoord(c, r);
+          const oldCell = cloneCell(sheet.cells[coord]);
+          const working = oldCell ? cloneCell(oldCell) : { v: "", t: "s", bold: false, italic: false, align: "left" };
+          const changed = mutatorFn(working, oldCell, coord, c, r);
+          if (changed) {
+            sheet.cells[coord] = working;
+            changes.push({ coord, row: r, col: c, oldCell, newCell: cloneCell(working) });
+          }
+        }
+      }
+      if (changes.length === 0) return false;
+      pushBatchHistoryEntry(state.activeSheetIndex, changes, state.activeCell.col, state.activeCell.row);
+      markDirty();
+      renderGrid();
+      return true;
+    }
+
     function toggleCellStyle(prop) {
       const sheet = getActiveSheet();
       if (!sheet) return;
-      if (!sheet.cells) sheet.cells = {};
-      const coord = state.activeCell.coord;
-      const oldCell = cloneCell(sheet.cells[coord]);
-      if (!sheet.cells[coord]) sheet.cells[coord] = { v: "", t: "s" };
-
-      const current = !!sheet.cells[coord][prop];
-      sheet.cells[coord][prop] = !current;
-      pushHistoryEntry(state.activeSheetIndex, state.activeCell.row, state.activeCell.col, coord, oldCell, sheet.cells[coord]);
-      markDirty();
-      renderGrid();
+      const activeCellObj = sheet.cells ? sheet.cells[state.activeCell.coord] : null;
+      const nextVal = !(activeCellObj && activeCellObj[prop]);
+      applyCellMutationToSelection((cell) => {
+        if (Boolean(cell[prop]) === nextVal) return false;
+        cell[prop] = nextVal;
+        return true;
+      });
     }
 
     function setCellAlign(align) {
-      const sheet = getActiveSheet();
-      if (!sheet) return;
-      if (!sheet.cells) sheet.cells = {};
-      const coord = state.activeCell.coord;
-      const oldCell = cloneCell(sheet.cells[coord]);
-      if (!sheet.cells[coord]) sheet.cells[coord] = { v: "", t: "s" };
-      if (sheet.cells[coord].align === align) return;
-
-      sheet.cells[coord].align = align;
-      pushHistoryEntry(state.activeSheetIndex, state.activeCell.row, state.activeCell.col, coord, oldCell, sheet.cells[coord]);
-      markDirty();
-      renderGrid();
+      applyCellMutationToSelection((cell) => {
+        if (cell.align === align) return false;
+        cell.align = align;
+        return true;
+      });
     }
 
     function setCellColor(prop, hexVal) {
-      const sheet = getActiveSheet();
-      if (!sheet) return;
-      if (!sheet.cells) sheet.cells = {};
-      const coord = state.activeCell.coord;
-      const oldCell = cloneCell(sheet.cells[coord]);
-      if (!sheet.cells[coord]) sheet.cells[coord] = { v: "", t: "s" };
-
       const normalized = hexVal.replace('#', '').toUpperCase();
-      if (sheet.cells[coord][prop] === normalized) return;
-
-      sheet.cells[coord][prop] = normalized;
-      pushHistoryEntry(state.activeSheetIndex, state.activeCell.row, state.activeCell.col, coord, oldCell, sheet.cells[coord]);
-      markDirty();
-      renderGrid();
+      applyCellMutationToSelection((cell) => {
+        if (cell[prop] === normalized) return false;
+        cell[prop] = normalized;
+        return true;
+      });
     }
 
     function setCellNumFormat(fmt) {
-      const sheet = getActiveSheet();
-      if (!sheet) return;
-      if (!sheet.cells) sheet.cells = {};
-      const coord = state.activeCell.coord;
-      const oldCell = cloneCell(sheet.cells[coord]);
-      if (!sheet.cells[coord]) sheet.cells[coord] = { v: "", t: "s" };
-      if (sheet.cells[coord].num_format === fmt) return;
+      applyCellMutationToSelection((cell) => {
+        if (cell.num_format === fmt) return false;
+        cell.num_format = fmt;
+        return true;
+      });
+    }
 
-      sheet.cells[coord].num_format = fmt;
-      pushHistoryEntry(state.activeSheetIndex, state.activeCell.row, state.activeCell.col, coord, oldCell, sheet.cells[coord]);
+    function clearCellFormatOnSelection() {
+      applyCellMutationToSelection((cell) => {
+        const hasAny = cell.bold || cell.italic || cell.underline || cell.strike ||
+          cell.color || cell.bg || cell.num_format || (cell.align && cell.align !== 'left');
+        if (!hasAny) return false;
+        cell.bold = false;
+        cell.italic = false;
+        cell.underline = false;
+        delete cell.strike;
+        delete cell.color;
+        delete cell.bg;
+        delete cell.num_format;
+        cell.align = cell.t === 'n' ? 'right' : 'left';
+        return true;
+      });
+    }
+
+    function clearSelectionValues() {
+      const sheet = getActiveSheet();
+      if (!sheet || !sheet.cells) return;
+      const { minCol, maxCol, minRow, maxRow } = getNormalizedSelectionBounds();
+      if (minCol === maxCol && minRow === maxRow) {
+        commitCellValue("", state.activeCell.coord);
+        return;
+      }
+      const changes = [];
+      for (let r = minRow; r <= maxRow; r++) {
+        for (let c = minCol; c <= maxCol; c++) {
+          const coord = makeCoord(c, r);
+          const oldCell = cloneCell(sheet.cells[coord]);
+          if (!oldCell) continue;
+          if ((oldCell.v === "" || oldCell.v === undefined || oldCell.v === null) && !oldCell.f) continue;
+          const working = cloneCell(oldCell);
+          delete working.f;
+          working.v = "";
+          working.t = "s";
+          sheet.cells[coord] = working;
+          changes.push({ coord, row: r, col: c, oldCell, newCell: cloneCell(working) });
+        }
+      }
+      if (changes.length === 0) return;
+      pushBatchHistoryEntry(state.activeSheetIndex, changes, state.activeCell.col, state.activeCell.row);
+      recalculateSheet(sheet);
       markDirty();
       renderGrid();
+      syncSpreadsheetEditorState({ userAction: true });
+    }
+
+    async function copySelectionToClipboard(opts = {}) {
+      const sheet = getActiveSheet();
+      if (!sheet) return;
+      const { minCol, maxCol, minRow, maxRow } = getNormalizedSelectionBounds();
+      let text = "";
+      if (opts.formulaOnly) {
+        const cell = sheet.cells ? sheet.cells[state.activeCell.coord] : null;
+        text = cell && cell.f ? String(cell.f) : "";
+      } else if (minCol === maxCol && minRow === maxRow) {
+        const cell = sheet.cells ? sheet.cells[state.activeCell.coord] : null;
+        text = cell ? (opts.formatted ? formatCellDisplay(cell) : getEditableCellValue(cell)) : "";
+      } else {
+        const lines = [];
+        for (let r = minRow; r <= maxRow; r++) {
+          const cols = [];
+          for (let c = minCol; c <= maxCol; c++) {
+            const cell = sheet.cells ? sheet.cells[makeCoord(c, r)] : null;
+            cols.push(cell ? getEditableCellValue(cell) : "");
+          }
+          lines.push(cols.join('\t'));
+        }
+        text = lines.join('\n');
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        if (!opts.silent) {
+          showExcelToast(opts.formulaOnly ? 'Formula copiata negli appunti' : 'Copiato negli appunti', '✓', 'info', 1600);
+        }
+      } catch (_) {
+        if (!opts.silent) {
+          showExcelToast('Premi Ctrl+C per copiare', 'ℹ️', 'info', 2000);
+        }
+      }
+    }
+
+    async function cutSelectionToClipboard() {
+      await copySelectionToClipboard({ silent: true });
+      clearSelectionValues();
+      showExcelToast('Tagliato negli appunti', '✓', 'info', 1600);
+    }
+
+    async function pasteClipboardAtActiveCell() {
+      const sheet = getActiveSheet();
+      if (!sheet) return;
+      let clipText = "";
+      try {
+        clipText = await navigator.clipboard.readText();
+      } catch (_) {
+        showExcelToast('Premi Ctrl+V per incollare', 'ℹ️', 'info', 2200);
+        return;
+      }
+      if (typeof clipText !== 'string' || clipText.length === 0) return;
+
+      const rows = clipText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+      if (rows.length > 1 && rows[rows.length - 1] === '') rows.pop();
+      const matrix = rows.map(r => r.split('\t'));
+      if (matrix.length === 1 && matrix[0].length === 1) {
+        commitCellValue(matrix[0][0], state.activeCell.coord);
+        syncActiveCellUI();
+        return;
+      }
+
+      if (!sheet.cells) sheet.cells = {};
+      const startCol = state.activeCell.col;
+      const startRow = state.activeCell.row;
+      const changes = [];
+      for (let rOff = 0; rOff < matrix.length; rOff++) {
+        for (let cOff = 0; cOff < matrix[rOff].length; cOff++) {
+          const r = startRow + rOff;
+          const c = startCol + cOff;
+          const coord = makeCoord(c, r);
+          const oldCell = cloneCell(sheet.cells[coord]);
+          const working = oldCell ? cloneCell(oldCell) : { v: "", t: "s", bold: false, italic: false, align: "left" };
+          const nextRaw = matrix[rOff][cOff];
+          if (nextRaw === getEditableCellValue(oldCell)) continue;
+          applyRawValueToCell(working, nextRaw, sheet, oldCell);
+          sheet.cells[coord] = working;
+          if (r > (sheet.max_row || 1)) sheet.max_row = r;
+          if (c > (sheet.max_col || 1)) sheet.max_col = c;
+          changes.push({ coord, row: r, col: c, oldCell, newCell: cloneCell(working) });
+        }
+      }
+      if (changes.length === 0) return;
+      pushBatchHistoryEntry(state.activeSheetIndex, changes, startCol, startRow);
+      recalculateSheet(sheet);
+      markDirty();
+      renderGrid();
+      syncSpreadsheetEditorState({ userAction: true });
+    }
+
+    function hideExcelContextMenu() {
+      const menu = document.getElementById('excel-context-menu');
+      if (menu) menu.classList.remove('open');
+    }
+
+    function openExcelContextMenu(e) {
+      if (e.target && e.target.closest && e.target.closest('.cell-editor-input')) return;
+      const cellEl = e.target && e.target.closest ? e.target.closest('.excel-cell') : null;
+      const rowHdr = !cellEl && e.target && e.target.closest ? e.target.closest('.row-header') : null;
+      const colHdr = !cellEl && !rowHdr && e.target && e.target.closest ? e.target.closest('.col-header') : null;
+      if (!cellEl && !rowHdr && !colHdr) return;
+
+      e.preventDefault();
+      if (state.isEditing && state.activeEditorClose) {
+        state.activeEditorClose(true);
+      }
+
+      if (cellEl) {
+        const col = parseInt(cellEl.getAttribute('data-col'), 10);
+        const row = parseInt(cellEl.getAttribute('data-row'), 10);
+        const bounds = getNormalizedSelectionBounds();
+        const insideSelection = col >= bounds.minCol && col <= bounds.maxCol && row >= bounds.minRow && row <= bounds.maxRow;
+        if (!insideSelection) {
+          setActiveCell(col, row);
+        }
+      } else if (rowHdr) {
+        const row = parseInt(rowHdr.getAttribute('data-row'), 10);
+        setActiveCell(state.activeCell.col || 1, row);
+      } else if (colHdr) {
+        const col = parseInt(colHdr.getAttribute('data-col'), 10);
+        setActiveCell(col, state.activeCell.row || 1);
+      }
+
+      const menu = document.getElementById('excel-context-menu');
+      if (!menu) return;
+
+      const sheet = getActiveSheet();
+      const bounds = getNormalizedSelectionBounds();
+      const isMulti = (bounds.minCol !== bounds.maxCol || bounds.minRow !== bounds.maxRow);
+      const rangeRef = isMulti
+        ? `${makeCoord(bounds.minCol, bounds.minRow)}:${makeCoord(bounds.maxCol, bounds.maxRow)}`
+        : state.activeCell.coord;
+      const activeObj = sheet && sheet.cells ? sheet.cells[state.activeCell.coord] : null;
+
+      const askLabel = document.getElementById('ctx-excel-ask-chat-label');
+      if (askLabel) {
+        askLabel.textContent = isMulti ? `Chiedi in chat (${rangeRef})` : `Chiedi in chat (cella ${rangeRef})`;
+      }
+
+      const copyFormulaBtn = document.getElementById('ctx-excel-copy-formula');
+      if (copyFormulaBtn) copyFormulaBtn.hidden = !(activeObj && activeObj.f);
+
+      const delRowLabel = document.getElementById('ctx-excel-del-row-label');
+      if (delRowLabel) delRowLabel.textContent = `Elimina riga ${state.activeCell.row}`;
+      const delColLabel = document.getElementById('ctx-excel-del-col-label');
+      if (delColLabel) delColLabel.textContent = `Elimina colonna ${colIndexToLetter(state.activeCell.col)}`;
+
+      document.getElementById('ctx-excel-bold')?.classList.toggle('active', Boolean(activeObj && activeObj.bold));
+      document.getElementById('ctx-excel-italic')?.classList.toggle('active', Boolean(activeObj && activeObj.italic));
+      document.getElementById('ctx-excel-underline')?.classList.toggle('active', Boolean(activeObj && activeObj.underline));
+      document.getElementById('ctx-excel-align-left')?.classList.toggle('active', Boolean(activeObj && activeObj.align === 'left'));
+      document.getElementById('ctx-excel-align-center')?.classList.toggle('active', Boolean(activeObj && activeObj.align === 'center'));
+      document.getElementById('ctx-excel-align-right')?.classList.toggle('active', Boolean(activeObj && activeObj.align === 'right'));
+
+      document.getElementById('ctx-excel-undo')?.classList.toggle('disabled', state.undoStack.length === 0);
+      document.getElementById('ctx-excel-redo')?.classList.toggle('disabled', state.redoStack.length === 0);
+
+      menu.classList.add('open');
+      const mw = menu.offsetWidth || 236;
+      const mh = menu.offsetHeight || 340;
+      const left = Math.max(8, Math.min(window.innerWidth - mw - 8, e.clientX));
+      const top = Math.max(8, Math.min(window.innerHeight - mh - 8, e.clientY));
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+    }
+
+    async function ctxExcelAskChat() {
+      hideExcelContextMenu();
+      const ssState = buildSpreadsheetEditorState()?.spreadsheet;
+      if (!ssState) return;
+      const fileLabel = state.isCloudGsheet ? (state.gsheetTitle || state.gsheetId) : (state.filepath || state.filename);
+      const baseName = String(fileLabel || '').replace(/\\/g, '/').split('/').pop() || fileLabel;
+      let quote = '';
+      let formatted = '';
+
+      if (ssState.isMultiCell) {
+        quote = `${ssState.sheetName}!${ssState.rangeRef}`;
+        formatted = `In "${baseName}" (foglio «${ssState.sheetName}», intervallo ${ssState.rangeRef}): `;
+      } else {
+        quote = `${ssState.sheetName}!${ssState.activeCoord}`;
+        formatted = `In "${baseName}" (foglio «${ssState.sheetName}», cella ${ssState.activeCoord}): `;
+      }
+
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.injectTextToChat === 'function') {
+        await window.AntigravitySidecarNav.injectTextToChat({
+          quote,
+          formatted,
+          file: fileLabel,
+          selection: ssState
+        });
+      }
     }
 
     // Aggiungi / Rimuovi Righe e Colonne
@@ -2445,7 +3876,7 @@
       const sheet = getActiveSheet();
       if (!sheet) return;
       sheet.max_row = (sheet.max_row || 1) + 1;
-      markDirty();
+      markDirty({ structural: true });
       renderGrid();
     }
 
@@ -2453,7 +3884,7 @@
       const sheet = getActiveSheet();
       if (!sheet) return;
       sheet.max_col = (sheet.max_col || 1) + 1;
-      markDirty();
+      markDirty({ structural: true });
       renderGrid();
     }
 
@@ -2466,7 +3897,7 @@
       for (let c = 1; c <= (sheet.max_col || 26); c++) {
         delete sheet.cells[makeCoord(c, targetRow)];
       }
-      markDirty();
+      markDirty({ structural: true });
       renderGrid();
     }
 
@@ -2478,7 +3909,7 @@
       for (let r = 1; r <= (sheet.max_row || 50); r++) {
         delete sheet.cells[makeCoord(targetCol, r)];
       }
-      markDirty();
+      markDirty({ structural: true });
       renderGrid();
     }
 
@@ -2495,7 +3926,7 @@
       };
       state.sheets.push(newSheet);
       state.activeSheetIndex = state.sheets.length - 1;
-      markDirty();
+      markDirty({ structural: true });
       renderSheetTabs();
       renderGrid();
     }
@@ -2726,36 +4157,181 @@
       }
     }
 
-    async function loadWorkbookData(data, explicitPath) {
+    function cloneSheetsSnapshot(sheets) {
+      try {
+        return JSON.parse(JSON.stringify(Array.isArray(sheets) ? sheets : []));
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function canonicalizeCellForCompare(cell) {
+      if (!cell || typeof cell !== 'object') return null;
+      const keys = Object.keys(cell).sort();
+      const out = {};
+      for (const k of keys) {
+        const val = cell[k];
+        if (val === undefined) continue;
+        out[k] = val;
+      }
+      return out;
+    }
+
+    function cellsEqual(a, b) {
+      if (!a && !b) return true;
+      if (!a || !b) return false;
+      try {
+        return JSON.stringify(canonicalizeCellForCompare(a)) === JSON.stringify(canonicalizeCellForCompare(b));
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function sheetsEqualByCells(sheetsA, sheetsB) {
+      if (!Array.isArray(sheetsA) || !Array.isArray(sheetsB) || sheetsA.length !== sheetsB.length) return false;
+      for (let i = 0; i < sheetsA.length; i++) {
+        const sa = sheetsA[i] || {};
+        const sb = sheetsB[i] || {};
+        if (String(sa.name || '') !== String(sb.name || '')) return false;
+        const ca = sa.cells || {};
+        const cb = sb.cells || {};
+        const allCoords = new Set([...Object.keys(ca), ...Object.keys(cb)]);
+        for (const coord of allCoords) {
+          if (!cellsEqual(ca[coord], cb[coord])) return false;
+        }
+      }
+      return true;
+    }
+
+    function showLocalDiskUpdateToast(msg) {
+      const toast = document.getElementById('localDiskUpdateToast');
+      const msgEl = document.getElementById('localDiskUpdateToastMsg');
+      if (msgEl && msg) msgEl.textContent = msg;
+      if (toast) toast.classList.add('open');
+    }
+
+    function hideLocalDiskUpdateToast() {
+      const toast = document.getElementById('localDiskUpdateToast');
+      if (toast) toast.classList.remove('open');
+    }
+
+    async function loadWorkbookData(data, explicitPath, opts = {}) {
       if (typeof data === 'string') {
         try { data = JSON.parse(data); } catch(e) {}
       }
 
       if (data && data.sheets && data.sheets.length > 0) {
+        const preserveView = Boolean(opts && opts.preserveView);
+        const viewportEl = document.getElementById('excelViewport');
+        const prevScrollTop = preserveView && viewportEl ? viewportEl.scrollTop : 0;
+        const prevScrollLeft = preserveView && viewportEl ? viewportEl.scrollLeft : 0;
+        const prevSheetName = preserveView && state.sheets[state.activeSheetIndex]
+          ? state.sheets[state.activeSheetIndex].name
+          : '';
+        const prevActiveCell = preserveView && state.activeCell ? { ...state.activeCell } : null;
+        const prevSelectionRange = preserveView && state.selectionRange ? { ...state.selectionRange } : null;
+
         const preserved = explicitPath || state.filepath || state.filename || data.filepath || data.filename;
         if (preserved) {
           state.filepath = preserved;
           state.filename = preserved;
         }
         state.sheets = data.sheets;
+        state.diskBaseline = cloneSheetsSnapshot(data.sheets);
         state.csvDelimiter = data.csv_delimiter || null;
         state.csvEncoding = data.csv_encoding || null;
 
         const urlParams = new URLSearchParams(window.location.search);
         const sheetParam = urlParams.get('sheet');
         const findParam = urlParams.get('find');
-        state.activeSheetIndex = sheetParam ? resolveSheetIndex(sheetParam, state.sheets) : 0;
 
-        state.isDirty = false;
+        if (preserveView) {
+          let idx = prevSheetName ? state.sheets.findIndex(s => s && s.name === prevSheetName) : -1;
+          if (idx < 0) {
+            idx = Math.min(Math.max(0, state.activeSheetIndex), state.sheets.length - 1);
+          }
+          state.activeSheetIndex = idx;
+          const activeSheet = state.sheets[idx];
+          const maxC = Math.max(1, Number((activeSheet && activeSheet.max_col) || 1));
+          const maxR = Math.max(1, Number((activeSheet && activeSheet.max_row) || 1));
+          if (prevActiveCell) {
+            const col = Math.min(maxC, Math.max(1, Number(prevActiveCell.col) || 1));
+            const row = Math.min(maxR, Math.max(1, Number(prevActiveCell.row) || 1));
+            state.activeCell = { col, row, coord: makeCoord(col, row) };
+            if (prevSelectionRange) {
+              state.selectionRange = {
+                startCol: Math.min(maxC, Math.max(1, Number(prevSelectionRange.startCol) || col)),
+                startRow: Math.min(maxR, Math.max(1, Number(prevSelectionRange.startRow) || row)),
+                endCol: Math.min(maxC, Math.max(1, Number(prevSelectionRange.endCol) || col)),
+                endRow: Math.min(maxR, Math.max(1, Number(prevSelectionRange.endRow) || row))
+              };
+            } else {
+              state.selectionRange = { startCol: col, startRow: row, endCol: col, endRow: row };
+            }
+          }
+        } else {
+          state.activeSheetIndex = sheetParam ? resolveSheetIndex(sheetParam, state.sheets) : 0;
+
+          if (!sheetParam && !(findParam && findParam.trim())) {
+            const saved = loadExcelCursorState();
+            if (saved) {
+              let idx = -1;
+              if (saved.sheetName) {
+                idx = state.sheets.findIndex(s => s && s.name === saved.sheetName);
+              }
+              if (idx < 0 && typeof saved.sheetIndex === 'number' && saved.sheetIndex >= 0 && saved.sheetIndex < state.sheets.length) {
+                idx = saved.sheetIndex;
+              }
+              if (idx >= 0) {
+                state.activeSheetIndex = idx;
+                const col = Math.max(1, Number(saved.activeCell.col) || 1);
+                const row = Math.max(1, Number(saved.activeCell.row) || 1);
+                state.activeCell = { col, row, coord: saved.activeCell.coord || makeCoord(col, row) };
+                if (saved.selectionRange && typeof saved.selectionRange === 'object') {
+                  state.selectionRange = {
+                    startCol: Math.max(1, Number(saved.selectionRange.startCol) || col),
+                    startRow: Math.max(1, Number(saved.selectionRange.startRow) || row),
+                    endCol: Math.max(1, Number(saved.selectionRange.endCol) || col),
+                    endRow: Math.max(1, Number(saved.selectionRange.endRow) || row)
+                  };
+                } else {
+                  state.selectionRange = { startCol: col, startRow: row, endCol: col, endRow: row };
+                }
+              }
+            }
+          }
+        }
+
+        state.hasDraft = Boolean(data.hasDraft);
+        state.fromDraft = Boolean(data.fromDraft);
+        state.draftRevision = Number(data.draftRevision || 0);
+        state.draftHistory = data.draftHistory || null;
+        state.draftPendingSync = false;
         state.isEditing = false;
         state.activeEditorClose = null;
         state.undoStack = [];
         state.redoStack = [];
 
+        hideLocalDiskUpdateToast();
         renderSheetTabs();
         renderGrid();
-        markSaved();
+        if (preserveView && viewportEl) {
+          viewportEl.scrollTop = prevScrollTop;
+          viewportEl.scrollLeft = prevScrollLeft;
+        }
+        syncActiveCellUI();
+        if (!state.isCloudGsheet && state.fromDraft) {
+          state.isDirty = true;
+          state.docSaveState = 'dirty';
+          state.cleanUndoDepth = 0;
+          state.structuralDirty = false;
+          updateSaveStateUI();
+        } else {
+          state.isDirty = false;
+          markPristine();
+        }
         updateUndoRedoButtons();
+        syncSpreadsheetEditorState({ immediate: false, userAction: false });
 
         if (findParam && findParam.trim()) {
           applyFindQuery(findParam.trim(), { autoSwitchSheet: !sheetParam });
@@ -3157,22 +4733,150 @@
       }
     }
 
-    async function fetchFile(filename) {
+    async function fetchFile(filename, opts = {}) {
       const targetPath = filename || state.filepath || state.filename;
       if (targetPath) {
         state.filepath = targetPath;
         state.filename = targetPath;
       }
-      markSaving();
+      if (!(opts && opts.silent)) {
+        markSaving();
+      }
       try {
-        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}`));
+        const sourceParam = (opts && opts.forceDisk) ? '&source=disk' : '';
+        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}${sourceParam}&_t=${Date.now()}`), {
+          cache: 'no-store'
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        loadWorkbookData(data, targetPath);
+        await loadWorkbookData(data, targetPath, { preserveView: Boolean(opts && opts.preserveView) });
+        return true;
       } catch (err) {
         console.warn("Impossibile caricare da API, utilizzo fallback:", err);
-        markError("Offline");
+        if (!(opts && opts.silent)) {
+          markError("Offline");
+        }
+        return false;
       }
+    }
+
+    async function handleExternalDiskUpdate(targetPath) {
+      if (!targetPath || state.isCloudGsheet) return;
+      if (!state.isDirty) {
+        const ok = await fetchFile(targetPath, { preserveView: true, silent: true });
+        if (ok) {
+          showExcelToast('Aggiornato da disco', '↻', 'info', 2200);
+        }
+        return;
+      }
+
+      // Tentativo di 3-way merge cella-per-cella quando ci sono modifiche locali non salvate
+      let diskData = null;
+      try {
+        const sourceParam = (opts && opts.forceDisk) ? '&source=disk' : '';
+        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}${sourceParam}&_t=${Date.now()}`), {
+          cache: 'no-store'
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        diskData = await res.json();
+      } catch (err) {
+        console.warn("[EXCEL SSE] Errore lettura versione su disco:", err);
+        showLocalDiskUpdateToast('Il file su disco è stato modificato esternamente.');
+        return;
+      }
+
+      const diskSheets = diskData && Array.isArray(diskData.sheets) ? diskData.sheets : null;
+      const baseSheets = Array.isArray(state.diskBaseline) ? state.diskBaseline : null;
+      const canMerge = Boolean(
+        !state.structuralDirty &&
+        diskSheets &&
+        baseSheets &&
+        baseSheets.length === state.sheets.length &&
+        diskSheets.length === state.sheets.length &&
+        baseSheets.every((s, idx) =>
+          s && state.sheets[idx] && diskSheets[idx] &&
+          String(s.name || '') === String(state.sheets[idx].name || '') &&
+          String(s.name || '') === String(diskSheets[idx].name || '')
+        )
+      );
+
+      if (!canMerge) {
+        showLocalDiskUpdateToast('Il file su disco è stato modificato esternamente.');
+        return;
+      }
+
+      const mergedSheets = cloneSheetsSnapshot(state.sheets);
+      const conflicts = [];
+      let changedFromDiskCount = 0;
+
+      for (let i = 0; i < mergedSheets.length; i++) {
+        const baseCells = (baseSheets[i] && baseSheets[i].cells) || {};
+        const localCells = (state.sheets[i] && state.sheets[i].cells) || {};
+        const diskCells = (diskSheets[i] && diskSheets[i].cells) || {};
+        const mergedCells = {};
+        const allCoords = new Set([
+          ...Object.keys(baseCells),
+          ...Object.keys(localCells),
+          ...Object.keys(diskCells)
+        ]);
+
+        for (const coord of allCoords) {
+          const b = baseCells[coord] || null;
+          const l = localCells[coord] || null;
+          const d = diskCells[coord] || null;
+          if (cellsEqual(l, b)) {
+            if (d) mergedCells[coord] = cloneCell(d);
+            if (!cellsEqual(d, b)) changedFromDiskCount++;
+          } else if (cellsEqual(d, b)) {
+            if (l) mergedCells[coord] = cloneCell(l);
+          } else if (cellsEqual(l, d)) {
+            if (d) mergedCells[coord] = cloneCell(d);
+          } else {
+            conflicts.push(`${mergedSheets[i].name}!${coord}`);
+          }
+        }
+
+        mergedSheets[i].cells = mergedCells;
+        mergedSheets[i].max_row = Math.max(Number(mergedSheets[i].max_row) || 1, Number(diskSheets[i].max_row) || 1);
+        mergedSheets[i].max_col = Math.max(Number(mergedSheets[i].max_col) || 1, Number(diskSheets[i].max_col) || 1);
+      }
+
+      if (conflicts.length > 0) {
+        showLocalDiskUpdateToast(`Conflitto su ${conflicts.length} cell${conflicts.length === 1 ? 'a' : 'e'} (${conflicts.slice(0, 3).join(', ')})`);
+        return;
+      }
+
+      const viewportEl = document.getElementById('excelViewport');
+      const prevScrollTop = viewportEl ? viewportEl.scrollTop : 0;
+      const prevScrollLeft = viewportEl ? viewportEl.scrollLeft : 0;
+
+      state.sheets = mergedSheets;
+      state.diskBaseline = cloneSheetsSnapshot(diskSheets);
+      for (const sh of state.sheets) {
+        recalculateSheet(sh);
+      }
+
+      hideLocalDiskUpdateToast();
+      renderSheetTabs();
+      renderGrid();
+      if (viewportEl) {
+        viewportEl.scrollTop = prevScrollTop;
+        viewportEl.scrollLeft = prevScrollLeft;
+      }
+      syncActiveCellUI();
+      if (sheetsEqualByCells(state.sheets, diskSheets)) {
+        markPristine();
+        showExcelToast('Aggiornato da disco', '↻', 'info', 2200);
+      } else {
+        updateSaveStateUI();
+        showExcelToast(
+          changedFromDiskCount > 0 ? 'Aggiornato da disco (modifiche locali preservate)' : 'Allineato con il file su disco',
+          '↻',
+          'info',
+          3000
+        );
+      }
+      syncSpreadsheetEditorState({ immediate: true, userAction: false });
     }
 
     async function saveWorkbookToServer() {
@@ -3206,9 +4910,11 @@
       markSaving();
 
       const targetFile = state.filepath || state.filename;
+      const myClientId = (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || window.__AGY_CLIENT_ID || '';
       const payload = {
         file: targetFile,
-        sheets: state.sheets
+        sheets: state.sheets,
+        clientId: myClientId
       };
       if (state.csvDelimiter) payload.csv_delimiter = state.csvDelimiter;
       if (state.csvEncoding) payload.csv_encoding = state.csvEncoding;
@@ -3227,7 +4933,17 @@
 
         const resData = await res.json();
         if (resData.success) {
+          if (xlsxDraftSyncTimer) {
+            clearTimeout(xlsxDraftSyncTimer);
+            xlsxDraftSyncTimer = null;
+          }
+          state.fromDraft = false;
+          state.draftPendingSync = false;
+          state.hasDraft = true;
+          state.draftHistory = resData.history || null;
+          state.draftRevision = (resData.history && Number(resData.history.revision)) || 0;
           markSaved();
+          updateUndoRedoButtons();
         } else {
           throw new Error(resData.error || "Errore sconosciuto");
         }
@@ -3293,43 +5009,6 @@
       select.innerHTML = `<optgroup label="Fogli Excel / CSV"><option value="${escapeHtml(targetName)}" selected>${escapeHtml(targetName)}</option></optgroup>`;
     }
 
-    async function browseNativeExcelFile() {
-      if (state.isDirty && !confirm("Ci sono modifiche non salvate. Vuoi abbandonarle?")) {
-        return;
-      }
-      try {
-        const res = await fetch(getApiUrl('api/browse-native'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filter: 'excel', extensions: ['.xlsx', '.csv'] })
-        });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const data = await res.json();
-        if (data.cancelled) return;
-        const picked = data.path || data.filePath || data.file;
-        if (!picked) return;
-
-        if (isSpreadsheetFile(picked)) {
-          state.filepath = picked;
-          state.filename = picked;
-          window.history.replaceState({}, '', getPageUrl('?file=' + encodeURIComponent(picked)));
-          await loadWorkspaceDocsList();
-          await fetchFile(picked);
-        } else {
-          if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.openFile === 'function') {
-            window.AntigravitySidecarNav.openFile(picked);
-          } else {
-            window.location.href = getPageUrl('?file=' + encodeURIComponent(picked));
-          }
-        }
-      } catch (err) {
-        console.warn("Browse native non riuscito:", err);
-        alert("Impossibile aprire il selettore file di sistema: " + err.message);
-      }
-    }
-
     // Connessione Live Hot-Reload SSE (condivisa con shared_nav.js)
     function handleCloudChangedPayload(payload) {
       if (!state.isCloudGsheet || !payload || typeof payload !== 'object') return;
@@ -3349,36 +5028,93 @@
       }
     }
 
+    function handleFileChangedPayload(data) {
+      if (state.isCloudGsheet || !data || !data.file || !isSpreadsheetFile(data.file)) return;
+      const activeTarget = state.filepath || state.filename;
+      if (!activeTarget) return;
+      const myClientId = (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || window.__AGY_CLIENT_ID || '';
+      if (data.originClientId && myClientId && data.originClientId === myClientId) {
+        return;
+      }
+      const matched = isSameDocFile(data.file, activeTarget) || (data.fullPath && isSameDocFile(data.fullPath, activeTarget));
+      if (!matched) return;
+      console.log("[EXCEL SSE] File modificato su disco. Aggiornamento live...");
+      handleExternalDiskUpdate(activeTarget);
+    }
+
+    function handleXlsxDraftChangedPayload(data) {
+      if (state.isCloudGsheet || !data || !data.file) return;
+      const activeTarget = state.filepath || state.filename;
+      if (!activeTarget) return;
+      const myClientId = _getExcelClientId();
+      if (data.originClientId && myClientId && data.originClientId === myClientId) {
+        return;
+      }
+      const matched = isSameDocFile(data.file, activeTarget) || (data.fullPath && isSameDocFile(data.fullPath, activeTarget));
+      if (!matched) return;
+      if (xlsxDraftSyncTimer) {
+        clearTimeout(xlsxDraftSyncTimer);
+        xlsxDraftSyncTimer = null;
+      }
+      fetchFile(activeTarget, { preserveView: true, silent: true }).then((ok) => {
+        if (ok && !data.fromHistory) {
+          showExcelToast('Aggiornato in bozza — Ctrl+S per salvare, Ctrl+Z per annullare', '✦', 'info', 3400);
+        }
+      });
+    }
+
+    function handleFlushXlsxDraftRequest(data) {
+      if (state.isCloudGsheet || !data || !data.reqId) return;
+      const activeTarget = state.filepath || state.filename;
+      if (!activeTarget) return;
+      const matched = isSameDocFile(data.file, activeTarget) || (data.fullPath && isSameDocFile(data.fullPath, activeTarget));
+      if (!matched) return;
+      syncXlsxDraftToServer({ reqId: data.reqId, immediate: true });
+    }
+
+    function handleXlsxDraftDiscardedPayload(data) {
+      if (state.isCloudGsheet || !data || !data.file) return;
+      const activeTarget = state.filepath || state.filename;
+      if (!activeTarget) return;
+      const myClientId = _getExcelClientId();
+      if (data.originClientId && myClientId && data.originClientId === myClientId) {
+        return;
+      }
+      const matched = isSameDocFile(data.file, activeTarget) || (data.fullPath && isSameDocFile(data.fullPath, activeTarget));
+      if (!matched) return;
+      fetchFile(activeTarget, { preserveView: true, forceDisk: true });
+    }
+
     function initSSE() {
       try {
-        const es = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
-          ? window.AntigravitySidecarNav.getSse()
-          : new EventSource(getApiUrl('api/events'));
-        if (!es) return;
-
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.onSse === 'function') {
+          window.AntigravitySidecarNav.onSse('file_changed', handleFileChangedPayload);
+          window.AntigravitySidecarNav.onSse('cloud_changed', handleCloudChangedPayload);
+          window.AntigravitySidecarNav.onSse('xlsx_draft_changed', handleXlsxDraftChangedPayload);
+          window.AntigravitySidecarNav.onSse('flush_xlsx_draft_request', handleFlushXlsxDraftRequest);
+          window.AntigravitySidecarNav.onSse('xlsx_draft_discarded', handleXlsxDraftDiscardedPayload);
+          return;
+        }
+        const es = new EventSource(getApiUrl('api/events'));
         es.addEventListener('message', (e) => {
           try {
             const data = JSON.parse(e.data);
             if (data.event === 'cloud_changed') {
               handleCloudChangedPayload(data);
-              return;
-            }
-            if (!state.isCloudGsheet) {
-              const activeTarget = state.filepath || state.filename;
-              if (data.event === 'file_changed' && data.file && isSpreadsheetFile(data.file)) {
-                if ((data.file === activeTarget || isSameDocFile(data.file, activeTarget)) && !state.isDirty) {
-                  console.log("[EXCEL SSE] File modificato su disco. Hot-reload...");
-                  fetchFile(activeTarget);
-                }
-              }
+            } else if (data.event === 'file_changed') {
+              handleFileChangedPayload(data);
+            } else if (data.event === 'xlsx_draft_changed') {
+              handleXlsxDraftChangedPayload(data);
+            } else if (data.event === 'flush_xlsx_draft_request') {
+              handleFlushXlsxDraftRequest(data);
+            } else if (data.event === 'xlsx_draft_discarded') {
+              handleXlsxDraftDiscardedPayload(data);
             }
           } catch (_) {}
         });
-
         es.addEventListener('cloud_changed', (e) => {
           try {
-            const payload = JSON.parse(e.data);
-            handleCloudChangedPayload(payload);
+            handleCloudChangedPayload(JSON.parse(e.data));
           } catch (_) {}
         });
       } catch (_) {}
@@ -3390,7 +5126,131 @@
     document.addEventListener('DOMContentLoaded', () => {
       // Mouseup globale per selezione range (registrato una sola volta)
       window.addEventListener('mouseup', () => {
-        state.isSelecting = false;
+        if (state.isSelecting) {
+          state.isSelecting = false;
+          syncSpreadsheetEditorState({ immediate: true, userAction: true });
+        }
+      });
+
+      window.addEventListener('blur', () => {
+        document.body.classList.add('window-blurred');
+        updateSelectionOverlay();
+        hideExcelContextMenu();
+        syncSpreadsheetEditorState({ immediate: true, userAction: false });
+      });
+
+      window.addEventListener('focus', () => {
+        document.body.classList.remove('window-blurred');
+      });
+
+      window.addEventListener('resize', () => {
+        hideExcelContextMenu();
+        updateSelectionOverlay();
+      });
+      document.getElementById('excelViewport')?.addEventListener('scroll', hideExcelContextMenu);
+      document.getElementById('excelTable')?.addEventListener('contextmenu', openExcelContextMenu);
+      document.addEventListener('click', (e) => {
+        const menu = document.getElementById('excel-context-menu');
+        if (menu && menu.classList.contains('open') && !menu.contains(e.target)) {
+          hideExcelContextMenu();
+        }
+      });
+
+      // Binding voci Menu Contestuale Excel
+      document.getElementById('ctx-excel-ask-chat')?.addEventListener('click', ctxExcelAskChat);
+      document.getElementById('ctx-excel-edit')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        const el = document.querySelector(`.excel-cell[data-coord="${state.activeCell.coord}"]`);
+        if (el) startInCellEdit(el);
+      });
+      document.getElementById('ctx-excel-cut')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        cutSelectionToClipboard();
+      });
+      document.getElementById('ctx-excel-copy')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        copySelectionToClipboard();
+      });
+      document.getElementById('ctx-excel-copy-formula')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        copySelectionToClipboard({ formulaOnly: true });
+      });
+      document.getElementById('ctx-excel-paste')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        pasteClipboardAtActiveCell();
+      });
+      document.getElementById('ctx-excel-clear')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        clearSelectionValues();
+        syncActiveCellUI();
+      });
+      document.getElementById('ctx-excel-bold')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        toggleCellStyle('bold');
+      });
+      document.getElementById('ctx-excel-italic')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        toggleCellStyle('italic');
+      });
+      document.getElementById('ctx-excel-underline')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        toggleCellStyle('underline');
+      });
+      document.getElementById('ctx-excel-align-left')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        setCellAlign('left');
+      });
+      document.getElementById('ctx-excel-align-center')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        setCellAlign('center');
+      });
+      document.getElementById('ctx-excel-align-right')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        setCellAlign('right');
+      });
+      document.getElementById('ctx-excel-fmt-currency')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        setCellNumFormat('€ #,##0.00');
+      });
+      document.getElementById('ctx-excel-fmt-percent')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        setCellNumFormat('0.0%');
+      });
+      document.getElementById('ctx-excel-fmt-number')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        setCellNumFormat('#,##0.00');
+      });
+      document.getElementById('ctx-excel-fmt-date')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        setCellNumFormat('DD/MM/YYYY');
+      });
+      document.getElementById('ctx-excel-fmt-clear')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        clearCellFormatOnSelection();
+      });
+      document.getElementById('ctx-excel-add-row')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        insertRow();
+      });
+      document.getElementById('ctx-excel-add-col')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        insertCol();
+      });
+      document.getElementById('ctx-excel-del-row')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        deleteCurrentRow();
+      });
+      document.getElementById('ctx-excel-del-col')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        deleteCurrentCol();
+      });
+      document.getElementById('ctx-excel-undo')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        undo();
+      });
+      document.getElementById('ctx-excel-redo')?.addEventListener('click', () => {
+        hideExcelContextMenu();
+        redo();
       });
 
       // Undo / Redo bindings
@@ -3518,16 +5378,69 @@
         window.location.href = getPageUrl('split?left=' + encodeURIComponent(target));
       });
 
-      document.getElementById('btnBrowseNative')?.addEventListener('click', browseNativeExcelFile);
+      document.getElementById('btnOpenNative')?.addEventListener('click', (e) => {
+        if (state.isCloudGsheet) return;
+        const target = state.filepath || state.filename;
+        if (!target) return;
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.openNativeFile === 'function') {
+          window.AntigravitySidecarNav.openNativeFile(target, {
+            button: e.currentTarget,
+            message: state.isDirty ? 'Aperto in Excel (salva con Ctrl+S per includere le modifiche)' : 'Aperto con programma predefinito'
+          });
+        }
+      });
+
+      document.getElementById('btnRevealFolder')?.addEventListener('click', (e) => {
+        if (state.isCloudGsheet) return;
+        const target = state.filepath || state.filename;
+        if (!target) return;
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.revealFileInExplorer === 'function') {
+          window.AntigravitySidecarNav.revealFileInExplorer(target, { button: e.currentTarget });
+        }
+      });
 
       document.getElementById('btnSave').addEventListener('click', saveWorkbookToServer);
-      document.getElementById('btnReload').addEventListener('click', () => {
+      document.getElementById('btnReload').addEventListener('click', async () => {
         if (state.isCloudGsheet) {
           fetchGsheet(state.gsheetId);
         } else {
-          fetchFile(state.filepath || state.filename);
+          const target = state.filepath || state.filename;
+          if (state.isDirty || state.fromDraft) {
+            if (xlsxDraftSyncTimer) {
+              clearTimeout(xlsxDraftSyncTimer);
+              xlsxDraftSyncTimer = null;
+            }
+            try {
+              await fetch(getApiUrl('api/xlsx-draft/discard'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ file: target, clientId: _getExcelClientId() })
+              });
+            } catch (_) {}
+          }
+          fetchFile(target, { preserveView: true, forceDisk: true });
         }
       });
+
+      document.getElementById('btnToastReloadLocal')?.addEventListener('click', async () => {
+        hideLocalDiskUpdateToast();
+        const target = state.filepath || state.filename;
+        if (state.isDirty || state.fromDraft) {
+          if (xlsxDraftSyncTimer) {
+            clearTimeout(xlsxDraftSyncTimer);
+            xlsxDraftSyncTimer = null;
+          }
+          try {
+            await fetch(getApiUrl('api/xlsx-draft/discard'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ file: target, clientId: _getExcelClientId() })
+            });
+          } catch (_) {}
+        }
+        fetchFile(target, { preserveView: true, forceDisk: true });
+      });
+      document.getElementById('btnToastIgnoreLocal')?.addEventListener('click', hideLocalDiskUpdateToast);
 
       document.getElementById('btnDownload')?.addEventListener('click', (e) => {
         if (state.isCloudGsheet) return;
@@ -3619,7 +5532,8 @@
         const cloudBadge = document.getElementById('cloudModeBadge');
         const cloudTitle = document.getElementById('cloudDocTitle');
         const docSel = document.getElementById('docSelector');
-        const btnBrowse = document.getElementById('btnBrowseNative');
+        const btnOpenNative = document.getElementById('btnOpenNative');
+        const btnRevealFolder = document.getElementById('btnRevealFolder');
         const btnSplit = document.getElementById('btnSplitView');
         const btnDownload = document.getElementById('btnDownload');
         const btnReload = document.getElementById('btnReload');
@@ -3627,7 +5541,8 @@
         if (cloudBadge) cloudBadge.style.display = 'inline-flex';
         if (cloudTitle) cloudTitle.style.display = 'inline-block';
         if (docSel) docSel.style.display = 'none';
-        if (btnBrowse) btnBrowse.style.display = 'none';
+        if (btnOpenNative) btnOpenNative.style.display = 'none';
+        if (btnRevealFolder) btnRevealFolder.style.display = 'none';
         if (btnSplit) btnSplit.style.display = 'none';
         if (btnDownload) btnDownload.style.display = 'none';
         if (btnReload) btnReload.title = 'Ricarica da Google Sheets';

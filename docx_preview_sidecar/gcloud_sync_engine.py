@@ -25,6 +25,8 @@ import io
 import re
 import sys
 import json
+import time
+import random
 import argparse
 from typing import Optional, Dict, Any, List, Tuple
 
@@ -98,6 +100,36 @@ def _require_google_deps() -> None:
             f"Dipendenze Google Cloud non disponibili ({_IMPORT_ERROR}). "
             "Installare google-api-python-client, google-auth e beautifulsoup4."
         )
+
+
+def _is_quota_http_error(err: Exception) -> bool:
+    if not isinstance(err, HttpError):
+        return False
+    status_code = None
+    try:
+        raw_status = getattr(getattr(err, "resp", None), "status", None)
+        if raw_status is not None:
+            status_code = int(raw_status)
+    except (ValueError, TypeError):
+        status_code = None
+    text = str(err).lower()
+    if status_code == 429:
+        return True
+    if status_code == 403 and any(k in text for k in ("quota", "ratelimit", "userratelimit", "rate limit")):
+        return True
+    return any(k in text for k in ("quota exceeded", "rate limit exceeded", "userratelimitexceeded", "ratelimitexceeded"))
+
+
+def _execute_with_backoff(fn, max_retries: int = 3):
+    delays = [1.0, 2.5, 5.0]
+    for attempt in range(max_retries + 1):
+        try:
+            return fn()
+        except Exception as err:
+            if attempt >= max_retries or not _is_quota_http_error(err):
+                raise
+            delay = delays[min(attempt, len(delays) - 1)] + random.uniform(0, 0.3)
+            time.sleep(delay)
 
 
 def load_cloud_config() -> Dict[str, Any]:
@@ -393,19 +425,19 @@ def pull_gdoc(doc_id: str) -> Dict[str, Any]:
     drive = get_drive_service(prefer_for="docs")
     docs = get_docs_service()
 
-    meta = drive.files().get(
+    meta = _execute_with_backoff(lambda: drive.files().get(
         fileId=doc_id,
         fields="id, name, mimeType, modifiedTime, version, parents, webViewLink"
-    ).execute()
+    ).execute())
 
     rev_id = str(meta.get("version", ""))
     title = meta.get("name", "Documento Google Docs")
     doc_style: Dict[str, Any] = {}
     try:
-        doc_info = docs.documents().get(
+        doc_info = _execute_with_backoff(lambda: docs.documents().get(
             documentId=doc_id,
             fields="documentId,title,revisionId,documentStyle"
-        ).execute()
+        ).execute())
         title = doc_info.get("title") or title
         rev_id = doc_info.get("revisionId") or rev_id
         if isinstance(doc_info.get("documentStyle"), dict):
@@ -427,8 +459,12 @@ def pull_gdoc(doc_id: str) -> Dict[str, Any]:
                 pass
         return default_px
 
+    doc_format = doc_style.get("documentFormat") if isinstance(doc_style.get("documentFormat"), dict) else {}
+    document_mode = str(doc_format.get("documentMode") or "PAGES").upper()
+
     page_size_obj = doc_style.get("pageSize") if isinstance(doc_style.get("pageSize"), dict) else {}
     page_style = {
+        "documentMode": document_mode,
         "widthPx": _extract_dim_px(page_size_obj.get("width"), 794),
         "heightPx": _extract_dim_px(page_size_obj.get("height"), 1123),
         "marginTopPx": _extract_dim_px(doc_style.get("marginTop"), 72),
@@ -444,7 +480,7 @@ def pull_gdoc(doc_id: str) -> Dict[str, Any]:
         fallback_title=title,
     )
 
-    html_bytes = drive.files().export(fileId=doc_id, mimeType="text/html").execute()
+    html_bytes = _execute_with_backoff(lambda: drive.files().export(fileId=doc_id, mimeType="text/html").execute())
     raw_html = html_bytes.decode("utf-8", errors="replace")
 
     soup = BeautifulSoup(raw_html, "html.parser")
@@ -512,6 +548,7 @@ def pull_gdoc(doc_id: str) -> Dict[str, Any]:
         "revisionId": rev_id,
         "version": str(meta.get("version", "")),
         "modifiedTime": meta.get("modifiedTime", ""),
+        "documentMode": document_mode,
         "pageStyle": page_style,
         "html": combined_html,
         "bodyHtml": body_inner,
@@ -1392,10 +1429,10 @@ def check_metadata(file_id: str, file_type: Optional[str] = None, fast: bool = F
     except Exception:
         drive = get_drive_service(prefer_for="drive")
 
-    meta = drive.files().get(
+    meta = _execute_with_backoff(lambda: drive.files().get(
         fileId=file_id,
         fields="id,name,mimeType,modifiedTime,version,headRevisionId"
-    ).execute()
+    ).execute())
 
     mime = meta.get("mimeType", "")
     ftype = file_type or ("gsheet" if "spreadsheet" in mime else "gdoc")
@@ -1406,10 +1443,10 @@ def check_metadata(file_id: str, file_type: Optional[str] = None, fast: bool = F
     if not fast and ftype == "gdoc":
         try:
             docs = get_docs_service()
-            doc_info = docs.documents().get(
+            doc_info = _execute_with_backoff(lambda: docs.documents().get(
                 documentId=file_id,
                 fields="documentId,title,revisionId"
-            ).execute()
+            ).execute())
             rev_id = doc_info.get("revisionId") or rev_id
             title = doc_info.get("title") or title
         except Exception:
@@ -1542,12 +1579,25 @@ def main():
 
     except HttpError as he:
         err_msg = str(he)
+        status_code = None
+        try:
+            raw_status = getattr(getattr(he, "resp", None), "status", None)
+            if raw_status is not None:
+                status_code = int(raw_status)
+        except (ValueError, TypeError):
+            status_code = None
         try:
             err_json = json.loads(he.content.decode("utf-8"))
             err_msg = err_json.get("error", {}).get("message", str(he))
         except Exception:
             pass
-        print(json.dumps({"ok": False, "success": False, "error": f"Google API Error: {err_msg}"}, ensure_ascii=False))
+        print(json.dumps({
+            "ok": False,
+            "success": False,
+            "status": status_code,
+            "isQuotaError": _is_quota_http_error(he),
+            "error": f"Google API Error: {err_msg}",
+        }, ensure_ascii=False))
         sys.exit(1)
     except Exception as e:
         print(json.dumps({"ok": False, "success": False, "error": str(e)}, ensure_ascii=False))

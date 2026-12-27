@@ -44,16 +44,23 @@ except ImportError:
 # ========================================================================================
 
 COLOR_MAP = {
-    "red": (0.702, 0.043, 0.0),       # #b30b00 Acrobat Red
+    "red": (179 / 255.0, 11 / 255.0, 0 / 255.0),       # #b30b00 Acrobat Red
     "darkred": (0.50, 0.02, 0.0),
-    "green": (0.02, 0.58, 0.28),     # #059669
-    "blue": (0.10, 0.40, 0.85),      # #1a66d9
-    "yellow": (1.0, 0.88, 0.0),      # #ffe000
-    "amber": (0.85, 0.50, 0.05),     # #d97706
+    "green": (5 / 255.0, 150 / 255.0, 105 / 255.0),    # #059669
+    "blue": (37 / 255.0, 99 / 255.0, 235 / 255.0),     # #2563eb
+    "yellow": (1.0, 0.88, 0.0),                        # #ffe000
+    "amber": (217 / 255.0, 119 / 255.0, 6 / 255.0),    # #d97706
     "black": (0.0, 0.0, 0.0),
     "white": (1.0, 1.0, 1.0),
     "gray": (0.5, 0.5, 0.5),
     "lightgray": (0.9, 0.9, 0.9),
+}
+
+STAMP_FILL_MAP = {
+    "green": (236 / 255.0, 253 / 255.0, 245 / 255.0),  # #ecfdf5
+    "amber": (255 / 255.0, 251 / 255.0, 235 / 255.0),  # #fffbeb
+    "blue": (239 / 255.0, 246 / 255.0, 255 / 255.0),   # #eff6ff
+    "red": (254 / 255.0, 242 / 255.0, 242 / 255.0),    # #fef2f2
 }
 
 def parse_color(color_val: Any, default: Tuple[float, float, float] = (0.0, 0.0, 0.0)) -> Tuple[float, float, float]:
@@ -151,9 +158,33 @@ def inspect_pdf(pdf_path: str, dpi: int = 216, include_images: bool = True, incl
             "annotations": [],
         }
 
-        # 1. Estrazione Campi AcroForms
+        # 1. Estrazione Campi AcroForms (separando i timbri foreground __bo_stamp_*)
         for widget in page.widgets():
             w_rect = widget.rect
+            w_name = widget.field_name or ""
+            if w_name.startswith("__bo_stamp_"):
+                c_type, c_val = doc.xref_get_key(widget.xref, "Contents")
+                content_str = c_val if c_type == "string" else ""
+                stamp_color_hex = "#b30b00"
+                if content_str:
+                    try:
+                        parsed_meta = json.loads(content_str)
+                        if isinstance(parsed_meta, dict) and parsed_meta.get("color"):
+                            stamp_color_hex = color_to_hex(parsed_meta["color"])
+                    except Exception:
+                        pass
+                page_data["annotations"].append({
+                    "id": w_name,
+                    "type": "Stamp",
+                    "rect": [round(w_rect.x0, 2), round(w_rect.y0, 2), round(w_rect.x1, 2), round(w_rect.y1, 2)],
+                    "color": stamp_color_hex,
+                    "content": content_str,
+                    "title": "backoffice_stamp",
+                    "colors": {},
+                    "info": {"title": "backoffice_stamp", "content": content_str},
+                })
+                continue
+
             w_type_str = widget.field_type_string or "Text"
             val = widget.field_value
             # Normalizzazione tipo
@@ -341,47 +372,188 @@ def render_page_base64(pdf_path: str, page_number: int = 1, dpi: int = 216) -> D
 # MODALITÀ MUTATE & SAVE (CON BLOCCO SALVAVITA ANTI-CORRUZIONE)
 # ========================================================================================
 
+def _pdf_escape_winansi(text: str) -> bytes:
+    """Codifica una stringa per literal string PDF (WinAnsiEncoding/cp1252) con escape di \\, ( e )."""
+    try:
+        raw = str(text).encode("cp1252", errors="replace")
+    except Exception:
+        raw = str(text).encode("latin-1", errors="replace")
+    return raw.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+
+
+def _attach_stamp_foreground_annot(
+    page: Any,
+    r: Any,
+    border_color: Tuple[float, float, float],
+    fill_color: Tuple[float, float, float],
+    text: str,
+    subtext: str,
+    title_fs: float,
+    sub_fs: float,
+    tx1: float,
+    ty1: float,
+    tx2: float,
+    ty2: float,
+    stamp_meta: Dict[str, Any],
+) -> None:
+    """
+    Aggiunge il timbro come widget button read-only (/Subtype /Widget, /FT /Btn)
+    in coda a /Annots con Form XObject /AP /N vettoriale identico al content stream.
+    In PDFium, MuPDF, PDF.js e Acrobat tutti i widget vengono disegnati nello stesso
+    layer superiore in ordine di /Annots, quindi questo timbro copre sempre eventuali
+    campi input AcroForm sottostanti senza alterare l'editabilità degli altri campi.
+    """
+    doc = getattr(page, "parent", None)
+    if doc is None:
+        return
+
+    existing_w = list(page.widgets())
+    btn = fitz.Widget()
+    btn.field_type = fitz.PDF_WIDGET_TYPE_BUTTON
+    btn.field_name = f"__bo_stamp_{int(time.time() * 1000)}_{len(existing_w)}"
+    btn.field_flags = fitz.PDF_FIELD_IS_READ_ONLY | fitz.PDF_BTN_FIELD_IS_PUSHBUTTON
+    btn.rect = r
+    btn.border_color = border_color
+    btn.fill_color = fill_color
+    btn.border_width = 2.2
+    added = page.add_widget(btn)
+    btn_xref = added.xref if getattr(added, "xref", 0) else list(page.widgets())[-1].xref
+
+    hebo_xref = doc.get_new_xref()
+    doc.update_object(
+        hebo_xref,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+    )
+    helv_xref = doc.get_new_xref()
+    doc.update_object(
+        helv_xref,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    )
+
+    w = float(r.width)
+    h = float(r.height)
+    br, bg, bb = border_color
+    fr, fg, fb = fill_color
+
+    lines = [
+        b"q",
+        f"{fr:.4f} {fg:.4f} {fb:.4f} rg".encode("ascii"),
+        f"{br:.4f} {bg:.4f} {bb:.4f} RG".encode("ascii"),
+        b"2.2 w",
+        f"1.1 1.1 {max(1.0, w - 2.2):.2f} {max(1.0, h - 2.2):.2f} re B".encode("ascii"),
+        b"0.8 w",
+        f"3.2 3.2 {max(1.0, w - 6.4):.2f} {max(1.0, h - 6.4):.2f} re S".encode("ascii"),
+        f"{br:.4f} {bg:.4f} {bb:.4f} rg".encode("ascii"),
+        b"BT",
+        f"/HeBo {title_fs:.2f} Tf".encode("ascii"),
+        f"{tx1 - r.x0:.2f} {r.y1 - ty1:.2f} Td".encode("ascii"),
+        b"(" + _pdf_escape_winansi(text) + b") Tj",
+        b"ET",
+    ]
+    if subtext:
+        lines.extend([
+            b"BT",
+            f"/Helv {sub_fs:.2f} Tf".encode("ascii"),
+            f"{tx2 - r.x0:.2f} {r.y1 - ty2:.2f} Td".encode("ascii"),
+            b"(" + _pdf_escape_winansi(subtext) + b") Tj",
+            b"ET",
+        ])
+    lines.append(b"Q")
+    stream_bytes = b"\n".join(lines)
+
+    ap_xref = doc.get_new_xref()
+    ap_dict = (
+        f"<< /Type /XObject /Subtype /Form /BBox [0 0 {w:.2f} {h:.2f}] "
+        f"/Matrix [1 0 0 1 0 0] "
+        f"/Resources << /Font << /HeBo {hebo_xref} 0 R /Helv {helv_xref} 0 R >> >> >>"
+    )
+    doc.update_object(ap_xref, ap_dict)
+    doc.update_stream(ap_xref, stream_bytes)
+
+    doc.xref_set_key(btn_xref, "AP", f"<< /N {ap_xref} 0 R >>")
+    doc.xref_set_key(btn_xref, "F", "4")
+    meta_escaped = _pdf_escape_winansi(json.dumps(stamp_meta, ensure_ascii=False)).decode("latin-1")
+    doc.xref_set_key(btn_xref, "Contents", f"({meta_escaped})")
+
+
 def apply_stamp(page: Any, stamp: Dict[str, Any]):
-    """Disegna un timbro stilizzato ufficiale su una pagina PDF."""
+    """Disegna un timbro stilizzato ufficiale su una pagina PDF (allineato 1:1 con l'anteprima Studio)."""
     text = str(stamp.get("text", "APPROVATO")).upper().strip()
     color_val = stamp.get("color", "red")
+    color_key = str(color_val).strip().lower() if isinstance(color_val, str) else ""
     border_color = parse_color(color_val, default=COLOR_MAP["red"])
-    fill_color = parse_color(stamp.get("fill"), default=(1.0, 0.95, 0.95))
-    
+    default_fill = STAMP_FILL_MAP.get(color_key, (1.0, 0.95, 0.95))
+    fill_color = parse_color(stamp.get("fill"), default=default_fill)
+
+    # Sottotesto / data opzionale (mai aggiunta automaticamente se vuota o assente)
+    raw_sub = stamp.get("subtext")
+    subtext = "" if raw_sub is None else str(raw_sub).strip()
+
     # Coordinate personalizzate o calcolo automatico top-right
     if "rect" in stamp and stamp["rect"]:
         r_coords = stamp["rect"]
         r = fitz.Rect(r_coords[0], r_coords[1], r_coords[2], r_coords[3])
     else:
-        # Default: in alto a destra
         page_w = page.rect.width
-        r = fitz.Rect(page_w - 185, 45, page_w - 45, 100)
+        default_h = 50 if subtext else 40
+        r = fitz.Rect(page_w - 185, 45, page_w - 45, 45 + default_h)
 
-    # Disegna doppio bordo classico da timbro
+    # Disegna doppio bordo classico da timbro (WYSIWYG con CSS frontend)
     shape = page.new_shape()
     shape.draw_rect(r)
-    shape.finish(color=border_color, fill=fill_color, width=2.4)
-    
-    inner_r = fitz.Rect(r.x0 + 3.5, r.y0 + 3.5, r.x1 - 3.5, r.y1 - 3.5)
+    shape.finish(color=border_color, fill=fill_color, width=2.2)
+
+    inner_r = fitz.Rect(r.x0 + 3.2, r.y0 + 3.2, r.x1 - 3.2, r.y1 - 3.2)
     shape.draw_rect(inner_r)
     shape.finish(color=border_color, width=0.8)
     shape.commit()
 
-    # Data o sottotesto opzionale
-    subtext = stamp.get("subtext")
-    if subtext is None:
-        subtext = time.strftime("%d/%m/%Y")
+    # Centramento orizzontale e verticale preciso con Helvetica Bold (titolo) e Regular (sottotesto)
+    title_fs = float(stamp.get("fontsize", 13.0))
+    sub_fs = float(stamp.get("subtext_fontsize", 8.5))
+    max_w = max(10.0, inner_r.width - 6.0)
 
-    content = f"{text}\n{subtext}" if subtext else text
-    fontsize = float(stamp.get("fontsize", 13.0))
+    title_w = fitz.get_text_length(text, fontname="hebo", fontsize=title_fs)
+    if title_w > max_w:
+        title_fs = max(7.0, title_fs * (max_w / title_w))
+        title_w = fitz.get_text_length(text, fontname="hebo", fontsize=title_fs)
 
-    page.insert_textbox(
-        inner_r,
-        content,
-        fontsize=fontsize,
-        fontname="helv",
-        color=border_color,
-        align=fitz.TEXT_ALIGN_CENTER
+    tx2 = 0.0
+    ty2 = 0.0
+    if subtext:
+        sub_w = fitz.get_text_length(subtext, fontname="helv", fontsize=sub_fs)
+        if sub_w > max_w:
+            sub_fs = max(5.5, sub_fs * (max_w / sub_w))
+            sub_w = fitz.get_text_length(subtext, fontname="helv", fontsize=sub_fs)
+        gap = 3.5
+        title_cap = title_fs * 0.72
+        sub_cap = sub_fs * 0.72
+        block_h = title_cap + gap + sub_cap
+        block_top = (inner_r.y0 + inner_r.y1 - block_h) / 2.0
+        ty1 = block_top + title_cap
+        ty2 = ty1 + gap + sub_cap
+        tx1 = inner_r.x0 + (inner_r.width - title_w) / 2.0
+        tx2 = inner_r.x0 + (inner_r.width - sub_w) / 2.0
+        page.insert_text(fitz.Point(tx1, ty1), text, fontsize=title_fs, fontname="hebo", color=border_color)
+        page.insert_text(fitz.Point(tx2, ty2), subtext, fontsize=sub_fs, fontname="helv", color=border_color)
+    else:
+        tx1 = inner_r.x0 + (inner_r.width - title_w) / 2.0
+        ty1 = (inner_r.y0 + inner_r.y1) / 2.0 + (title_fs * 0.36)
+        page.insert_text(fitz.Point(tx1, ty1), text, fontsize=title_fs, fontname="hebo", color=border_color)
+
+    # Aggiunge anche annotazione Stamp in coda a /Annots per restare sopra i campi AcroForm
+    stamp_meta = {
+        "text": text,
+        "subtext": subtext,
+        "color": color_key or "red",
+        "fill": color_to_hex(fill_color),
+        "fontsize": round(title_fs, 2),
+        "subtext_fontsize": round(sub_fs, 2),
+    }
+    _attach_stamp_foreground_annot(
+        page, r, border_color, fill_color,
+        text, subtext, title_fs, sub_fs,
+        tx1, ty1, tx2, ty2, stamp_meta,
     )
 
 def mutate_pdf(pdf_path: str, payload_data: Union[str, Dict[str, Any]], output_path: Optional[str] = None) -> Dict[str, Any]:
@@ -471,6 +643,8 @@ def mutate_pdf(pdf_path: str, payload_data: Union[str, Dict[str, Any]], output_p
             for page in doc:
                 for widget in page.widgets():
                     w_name = widget.field_name
+                    if (w_name or "").startswith("__bo_stamp_"):
+                        continue
                     if w_name in fields_map:
                         val = fields_map[w_name]
                         if widget.field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX:
@@ -632,6 +806,11 @@ def mutate_pdf(pdf_path: str, payload_data: Union[str, Dict[str, Any]], output_p
     except Exception as exc:
         # RIPRISTINO IMMEDIATO IN CASO DI ERRORE
         sys.stderr.write(f"ERRORE CRITICO DURANTE MUTATE: {exc}\n")
+        try:
+            if not doc.is_closed:
+                doc.close()
+        except Exception:
+            pass
         temp_tmp = locals().get("temp_save_path")
         if temp_tmp and os.path.exists(temp_tmp):
             try:

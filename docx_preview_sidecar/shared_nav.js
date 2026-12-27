@@ -796,9 +796,22 @@
     global.addEventListener('blur', function () {
       currentContext.focused = false;
       if (!isHiddenOrCollapsed()) {
-        sendPresence('update');
+        sendPresence('update', { focused: false });
       }
     });
+
+    if (typeof global.document !== 'undefined' && typeof global.document.addEventListener === 'function') {
+      var lastInteractSentAt = 0;
+      var notifyUserInteraction = function () {
+        if (isHiddenOrCollapsed()) return;
+        var nowMs = Date.now();
+        if (nowMs - lastInteractSentAt < 800) return;
+        lastInteractSentAt = nowMs;
+        sendPresence('interact', { userAction: true, lastUserEventAt: nowMs });
+      };
+      global.document.addEventListener('pointerdown', notifyUserInteraction, { passive: true, capture: true });
+      global.document.addEventListener('keydown', notifyUserInteraction, { passive: true, capture: true });
+    }
   }
 
   // ResizeObserver per rilevare immediatamente iframe nascosti 0x0 / display:none in Antigravity
@@ -1259,10 +1272,12 @@
         editorState: currentEditorState,
         isDirty: Boolean(currentDirtyState.isDirty),
         hasDraft: Boolean(currentDirtyState.hasDraft),
-        draftPendingSync: Boolean(currentDirtyState.draftPendingSync)
+        draftPendingSync: Boolean(currentDirtyState.draftPendingSync),
+        userAction: Boolean(opts && opts.userAction)
       });
       return;
     }
+    var pendingUserAction = Boolean(opts && opts.userAction);
     if (editorStateTimer) {
       global.clearTimeout(editorStateTimer);
     }
@@ -1273,7 +1288,8 @@
           editorState: currentEditorState,
           isDirty: Boolean(currentDirtyState.isDirty),
           hasDraft: Boolean(currentDirtyState.hasDraft),
-          draftPendingSync: Boolean(currentDirtyState.draftPendingSync)
+          draftPendingSync: Boolean(currentDirtyState.draftPendingSync),
+          userAction: pendingUserAction
         });
       }
     }, 220);
@@ -2093,6 +2109,108 @@
       });
   }
 
+  function openNativeFile(filePath, options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var cleanPath = String(filePath || '').trim();
+    var btn = opts.button || null;
+    var origBtnDisabled = btn ? Boolean(btn.disabled) : false;
+
+    if (!cleanPath) {
+      showInjectToast('Nessun file attivo da aprire.', true);
+      return Promise.resolve({ ok: false, error: 'Nessun file selezionato.' });
+    }
+
+    if (btn) btn.disabled = true;
+    function releaseBtn() {
+      if (btn && btn.isConnected) btn.disabled = origBtnDisabled;
+    }
+
+    return global.fetch(getApiUrl('api/open-native?file=' + encodeURIComponent(cleanPath)), {
+      cache: 'no-store'
+    })
+      .then(function (resp) {
+        return resp.json().catch(function () { return {}; }).then(function (data) {
+          return { ok: resp.ok && data && data.ok !== false, data: data || {} };
+        });
+      })
+      .then(function (res) {
+        releaseBtn();
+        if (res.ok) {
+          showInjectToast(opts.message || 'Aperto con programma predefinito', false);
+          if (typeof opts.onSuccess === 'function') {
+            try { opts.onSuccess(res.data); } catch (_) {}
+          }
+          return res.data;
+        }
+        var errMsg = (res.data && res.data.error) ? res.data.error : 'Impossibile aprire il file con il programma predefinito.';
+        showInjectToast(errMsg, true);
+        if (typeof opts.onError === 'function') {
+          try { opts.onError(new Error(errMsg)); } catch (_) {}
+        }
+        return { ok: false, error: errMsg };
+      })
+      .catch(function (err) {
+        releaseBtn();
+        var errMsg = (err && err.message) ? err.message : 'Errore di rete durante apertura file.';
+        showInjectToast(errMsg, true);
+        if (typeof opts.onError === 'function') {
+          try { opts.onError(err); } catch (_) {}
+        }
+        return { ok: false, error: errMsg };
+      });
+  }
+
+  function revealFileInExplorer(filePath, options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var cleanPath = String(filePath || '').trim();
+    var btn = opts.button || null;
+    var origBtnDisabled = btn ? Boolean(btn.disabled) : false;
+
+    if (!cleanPath) {
+      showInjectToast('Nessun file attivo da mostrare.', true);
+      return Promise.resolve({ ok: false, error: 'Nessun file selezionato.' });
+    }
+
+    if (btn) btn.disabled = true;
+    function releaseBtn() {
+      if (btn && btn.isConnected) btn.disabled = origBtnDisabled;
+    }
+
+    return global.fetch(getApiUrl('api/reveal?file=' + encodeURIComponent(cleanPath) + '&json=1'), {
+      cache: 'no-store'
+    })
+      .then(function (resp) {
+        return resp.json().catch(function () { return {}; }).then(function (data) {
+          return { ok: resp.ok && data && data.ok !== false, data: data || {} };
+        });
+      })
+      .then(function (res) {
+        releaseBtn();
+        if (res.ok) {
+          showInjectToast(opts.message || 'Cartella aperta in Esplora Risorse', false);
+          if (typeof opts.onSuccess === 'function') {
+            try { opts.onSuccess(res.data); } catch (_) {}
+          }
+          return res.data;
+        }
+        var errMsg = (res.data && res.data.error) ? res.data.error : 'Impossibile aprire la cartella in Esplora Risorse.';
+        showInjectToast(errMsg, true);
+        if (typeof opts.onError === 'function') {
+          try { opts.onError(new Error(errMsg)); } catch (_) {}
+        }
+        return { ok: false, error: errMsg };
+      })
+      .catch(function (err) {
+        releaseBtn();
+        var errMsg = (err && err.message) ? err.message : 'Errore di rete durante apertura cartella.';
+        showInjectToast(errMsg, true);
+        if (typeof opts.onError === 'function') {
+          try { opts.onError(err); } catch (_) {}
+        }
+        return { ok: false, error: errMsg };
+      });
+  }
+
   // 9. ADAPTIVE OVERFLOW TOOLBAR (PRIORITY+ WITH 35% 2-ROW WRAP THRESHOLD)
   function ensureAdaptiveToolbarStyles() {
     if (typeof global.document === 'undefined') return;
@@ -2550,6 +2668,8 @@
     initZoom: initZoom,
     initAdaptiveToolbar: initAdaptiveToolbar,
     downloadFile: downloadFile,
+    openNativeFile: openNativeFile,
+    revealFileInExplorer: revealFileInExplorer,
     showDownloadToast: showDownloadToast,
     clientId: clientId,
     getContext: function () { return currentContext; },

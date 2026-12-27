@@ -324,7 +324,7 @@ EnsureSidecarPaneOpen(targetHwnd := 0, allowLaunch := true) {
                     continue
                 }
                 LogMsg("ERROR", "Timed out waiting for Aux Pane to open (hwnd=" hwnd ").")
-                DumpUiaTree(root, 80)
+                DumpUiaTree(root, 200)
                 return { ok: false, code: 3, status: "AUX_PANE_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
             }
         }
@@ -350,7 +350,7 @@ EnsureSidecarPaneOpen(targetHwnd := 0, allowLaunch := true) {
                 continue
             }
             LogMsg("ERROR", "Clicked tab 'Back-Office Document Suite' but pane did not become visible within 1500ms (hwnd=" hwnd ").")
-            DumpUiaTree(root, 80)
+            DumpUiaTree(root, 200)
             return { ok: false, code: 4, status: "TAB_CLICK_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
         }
 
@@ -362,7 +362,7 @@ EnsureSidecarPaneOpen(targetHwnd := 0, allowLaunch := true) {
                     LogMsg("WARN", "ActivateNewTabForExtensions failed (" ntRes.status ") on attempt " attempt "/" maxAttempts " (hwnd=" hwnd "); retrying.")
                     continue
                 }
-                DumpUiaTree(root, 80)
+                DumpUiaTree(root, 200)
                 return { ok: false, code: 4, status: ntRes.status, hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
             }
             snap.extBtn := ntRes.extEl
@@ -494,7 +494,7 @@ EnsureSidecarPaneOpen(targetHwnd := 0, allowLaunch := true) {
                 continue
             }
             LogMsg("ERROR", "Timed out waiting for MenuItem 'Back-Office Document Suite' (" maxMenuWaitMs "ms, hwnd=" hwnd ").")
-            DumpUiaTree(root, 80)
+            DumpUiaTree(root, 200)
             return { ok: false, code: 4, status: "MENU_ITEM_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
         }
 
@@ -513,7 +513,7 @@ EnsureSidecarPaneOpen(targetHwnd := 0, allowLaunch := true) {
             continue
         }
         LogMsg("ERROR", "Clicked MenuItem 'Back-Office Document Suite' but pane did not become visible within 1500ms (hwnd=" hwnd ").")
-        DumpUiaTree(root, 80)
+        DumpUiaTree(root, 200)
         return { ok: false, code: 5, status: "SIDECAR_SHOW_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
     }
     return { ok: false, code: 4, status: "MENU_ITEM_TIMEOUT", hwnd: hwnd, launched: wasLaunched, focusMs: focusMs, snapMs: snapMs, elapsedMs: Round(QpcElapsedMs(tStart), 1) }
@@ -949,23 +949,28 @@ EnsureUiaInitialized() {
     }
 
     if (!gSnapshotCond) {
-        c1 := CreateStringPropertyCondition(UIA_NamePropertyId, "Back-Office Document Suite")
-        c2 := CreateStringPropertyCondition(UIA_NamePropertyId, "Sidecar View")
-        c3 := CreateStringPropertyCondition(UIA_NamePropertyId, "Toggle Side Panel")
-        c4 := CreateStringPropertyCondition(UIA_NamePropertyId, "New tab")
-        c5 := CreateStringPropertyCondition(UIA_NamePropertyId, "Extensions")
-        c5b := CreateStringPropertyCondition(UIA_NamePropertyId, "Plugins")
-        c6 := CreateStringPropertyCondition(UIA_NamePropertyId, "Search for content to open")
-        c7 := CreateStringPropertyCondition(UIA_NamePropertyId, "Clear search")
-
-        gSidecarVisibleCond := CreateOrCondition(c1, c2)
-
-        o34 := CreateOrCondition(c3, c4)
-        o55b := CreateOrCondition(c5, c5b)
-        o56 := CreateOrCondition(o55b, c6)
-        o3456 := CreateOrCondition(o34, o56)
-        o34567 := CreateOrCondition(o3456, c7)
-        gSnapshotCond := CreateOrCondition(gSidecarVisibleCond, o34567)
+        gSidecarVisibleCond := CreateNameOrCondition([
+            "Back-Office Document Suite",
+            "Sidecar View",
+            "Vista sidecar"
+        ])
+        otherAnchorsCond := CreateNameOrCondition([
+            "Toggle Side Panel",
+            "Attiva/disattiva riquadro laterale",
+            "New Tab",
+            "Nuova scheda",
+            "Extensions",
+            "Estensioni",
+            "Plugins",
+            "Plugin",
+            "Search for content to open",
+            "Cerca contenuti da aprire",
+            "Search tabs, files and more",
+            "Cerca schede, file e altro",
+            "Clear search",
+            "Cancella ricerca"
+        ])
+        gSnapshotCond := CreateOrCondition(gSidecarVisibleCond, otherAnchorsCond)
     }
 
     if (!gMenuItemCond) {
@@ -988,20 +993,19 @@ EnsureUiaInitialized() {
 
     if (!gExtBtnCond) {
         ctBtn := CreateIntPropertyCondition(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId)
-        nmExt := CreateStringPropertyCondition(UIA_NamePropertyId, "Extensions")
-        nmPlug := CreateStringPropertyCondition(UIA_NamePropertyId, "Plugins")
-        gExtBtnCond := CreateAndCondition(CreateAndCondition(ctBtn, CreateOrCondition(nmExt, nmPlug)), gIsOnscreenCond)
+        nmExtAll := CreateNameOrCondition(["Extensions", "Estensioni", "Plugins", "Plugin"])
+        gExtBtnCond := CreateAndCondition(CreateAndCondition(ctBtn, nmExtAll), gIsOnscreenCond)
     }
 
     if (!gNewTabBtnCond) {
         ctBtn := CreateIntPropertyCondition(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId)
-        nmNewTab := CreateStringPropertyCondition(UIA_NamePropertyId, "New tab")
+        nmNewTab := CreateNameOrCondition(["New Tab", "Nuova scheda"])
         gNewTabBtnCond := CreateAndCondition(CreateAndCondition(ctBtn, nmNewTab), gIsOnscreenCond)
     }
 
     if (!gClearSearchBtnCond) {
         ctBtn := CreateIntPropertyCondition(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId)
-        nmClear := CreateStringPropertyCondition(UIA_NamePropertyId, "Clear search")
+        nmClear := CreateNameOrCondition(["Clear search", "Cancella ricerca"])
         gClearSearchBtnCond := CreateAndCondition(CreateAndCondition(ctBtn, nmClear), gIsOnscreenCond)
     }
 
@@ -1012,18 +1016,25 @@ EnsureUiaInitialized() {
     if (!gAuxOpenCond) {
         ctBtn := CreateIntPropertyCondition(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId)
         ctEdit := CreateIntPropertyCondition(UIA_ControlTypePropertyId, UIA_EditControlTypeId)
-        nmNewTab := CreateStringPropertyCondition(UIA_NamePropertyId, "New tab")
-        nmExt := CreateStringPropertyCondition(UIA_NamePropertyId, "Extensions")
-        nmSuite := CreateStringPropertyCondition(UIA_NamePropertyId, "Back-Office Document Suite")
-        nmClear := CreateStringPropertyCondition(UIA_NamePropertyId, "Clear search")
-        nmSearch := CreateStringPropertyCondition(UIA_NamePropertyId, "Search for content to open")
-
-        btnNames := CreateOrCondition(
-            CreateOrCondition(nmNewTab, nmExt),
-            CreateOrCondition(nmSuite, nmClear)
-        )
+        ; Do NOT include "Plugins"/"Plugin" here because IsAuxPaneOpenFast runs FindFirst
+        ; without IsRightSideAuxRect and would false-positive on the left sidebar.
+        btnNames := CreateNameOrCondition([
+            "New Tab",
+            "Nuova scheda",
+            "Extensions",
+            "Estensioni",
+            "Back-Office Document Suite",
+            "Clear search",
+            "Cancella ricerca"
+        ])
+        searchNames := CreateNameOrCondition([
+            "Search for content to open",
+            "Cerca contenuti da aprire",
+            "Search tabs, files and more",
+            "Cerca schede, file e altro"
+        ])
         btnCond := CreateAndCondition(ctBtn, btnNames)
-        editCond := CreateAndCondition(ctEdit, nmSearch)
+        editCond := CreateAndCondition(ctEdit, searchNames)
         auxControls := CreateAndCondition(CreateOrCondition(btnCond, editCond), gIsOnscreenCond)
         gAuxOpenCond := CreateOrCondition(gSidecarVisibleStrictCond, auxControls)
     }
@@ -1060,6 +1071,46 @@ FormatElementRect(el) {
     return rc.ok ? Format("{:.0f},{:.0f},{:.0f}x{:.0f}", rc.left, rc.top, rc.width, rc.height) : "none"
 }
 
+IsBackOfficeSuiteName(nm) {
+    return (StrLower(Trim(nm)) == "back-office document suite")
+}
+
+IsSidecarViewName(nm) {
+    n := StrLower(Trim(nm))
+    return (n == "back-office document suite" || n == "sidecar view" || n == "vista sidecar")
+}
+
+IsToggleSidePanelName(nm) {
+    n := StrLower(Trim(nm))
+    return (n == "toggle side panel" || n == "attiva/disattiva riquadro laterale")
+}
+
+IsNewTabName(nm) {
+    n := StrLower(Trim(nm))
+    return (n == "new tab" || n == "nuova scheda")
+}
+
+IsExtensionsName(nm) {
+    n := StrLower(Trim(nm))
+    return (n == "extensions" || n == "estensioni")
+}
+
+IsPluginsName(nm) {
+    n := StrLower(Trim(nm))
+    return (n == "plugins" || n == "plugin")
+}
+
+IsClearSearchName(nm) {
+    n := StrLower(Trim(nm))
+    return (n == "clear search" || n == "cancella ricerca")
+}
+
+IsSidePanelSearchName(nm) {
+    n := StrLower(Trim(nm))
+    return (n == "search for content to open" || n == "cerca contenuti da aprire"
+        || n == "search tabs, files and more" || n == "cerca schede, file e altro")
+}
+
 IsRightSideAuxRect(rc, hwnd := 0) {
     if (!rc.ok)
         return false
@@ -1071,8 +1122,8 @@ IsRightSideAuxRect(rc, hwnd := 0) {
     } catch {
         return true
     }
-    if (ww > 600)
-        return (rc.left >= wx + 320)
+    if (ww > 750)
+        return (rc.left >= wx + 315)
     return true
 }
 
@@ -1090,7 +1141,7 @@ FindAuxExtButton(root, hwnd := 0) {
         rc := GetBoundingRectangle(item)
         if (!rc.ok || rc.width <= 0 || rc.height <= 0)
             continue
-        if (nm == "Extensions" || (nm == "Plugins" && rc.width >= 140 && IsRightSideAuxRect(rc, hwnd))) {
+        if (IsExtensionsName(nm) || (IsPluginsName(nm) && rc.width >= 140 && IsRightSideAuxRect(rc, hwnd))) {
             if (!bestEl || rc.left > bestLeft) {
                 bestEl := item
                 bestLeft := rc.left
@@ -1132,29 +1183,29 @@ TakeUiSnapshot(root, hwnd := 0) {
             continue
 
         if ((ct = UIA_DocumentControlTypeId || ct = UIA_GroupControlTypeId || ct = UIA_PaneControlTypeId)
-            && (nm == "Back-Office Document Suite" || nm == "Sidecar View")
+            && IsSidecarViewName(nm)
             && rc.width > 20 && rc.height > 20) {
             snap.sidecarVisible := true
         } else if (ct = UIA_ButtonControlTypeId) {
-            if (nm == "Back-Office Document Suite" && !snap.tabBtn)
+            if (IsBackOfficeSuiteName(nm) && !snap.tabBtn)
                 snap.tabBtn := el
-            else if (nm == "Toggle Side Panel" && !snap.toggleBtn)
+            else if (IsToggleSidePanelName(nm) && !snap.toggleBtn)
                 snap.toggleBtn := el
-            else if (nm == "New tab" && !snap.newTabBtn)
+            else if (IsNewTabName(nm) && !snap.newTabBtn)
                 snap.newTabBtn := el
-            else if (nm == "Extensions" || (nm == "Plugins" && rc.width >= 140 && IsRightSideAuxRect(rc, hwnd))) {
+            else if (IsExtensionsName(nm) || (IsPluginsName(nm) && rc.width >= 140 && IsRightSideAuxRect(rc, hwnd))) {
                 if (!snap.extBtn || rc.left > bestExtLeft) {
                     snap.extBtn := el
                     bestExtLeft := rc.left
                 }
             }
-            else if (nm == "Clear search" && !snap.clearSearchBtn)
+            else if (IsClearSearchName(nm) && !snap.clearSearchBtn)
                 snap.clearSearchBtn := el
         } else if (ct = UIA_EditControlTypeId) {
-            if (nm == "Search for content to open" && !snap.searchEdit)
+            if (IsSidePanelSearchName(nm) && !snap.searchEdit)
                 snap.searchEdit := el
         } else if (ct = UIA_MenuItemControlTypeId) {
-            if (nm == "Back-Office Document Suite" && !snap.menuItem)
+            if (IsBackOfficeSuiteName(nm) && !snap.menuItem)
                 snap.menuItem := el
         }
     }
@@ -1238,7 +1289,7 @@ IsSidecarVisibleFast(root) {
         if (ct != UIA_DocumentControlTypeId && ct != UIA_GroupControlTypeId && ct != UIA_PaneControlTypeId)
             continue
         nm := GetElementName(item)
-        if (nm !== "Back-Office Document Suite" && nm !== "Sidecar View")
+        if (!IsSidecarViewName(nm))
             continue
         if (GetIsOffscreen(item))
             continue
@@ -1252,7 +1303,7 @@ IsSidecarVisibleFast(root) {
 IsValidMenuItemElement(el, exactName) {
     if (!el)
         return false
-    if (GetElementName(el) !== exactName)
+    if (GetElementName(el) != exactName)
         return false
     if (GetIsOffscreen(el))
         return false
@@ -1689,14 +1740,19 @@ CreateBoolPropertyCondition(propId, boolVal) {
     return (hr = 0 && condPtr) ? ComValue(13, condPtr) : 0
 }
 
-CreateStringPropertyCondition(propId, strVal) {
+CreateStringPropertyCondition(propId, strVal, ignoreCase := true) {
     global gUia
     bstr := DllCall("oleaut32\SysAllocString", "WStr", strVal, "Ptr")
     v := Buffer(24, 0)
     NumPut("UShort", 8, v, 0) ; VT_BSTR
     NumPut("Ptr", bstr, v, 8)
     condPtr := 0
-    hr := ComCall(23, gUia, "Int", propId, "Ptr", v.Ptr, "Ptr*", &condPtr)
+    ; IUIAutomation::CreatePropertyConditionEx is vtable slot 24 (PropertyConditionFlags_IgnoreCase = 1)
+    hr := ComCall(24, gUia, "Int", propId, "Ptr", v.Ptr, "Int", ignoreCase ? 1 : 0, "Ptr*", &condPtr)
+    if (hr != 0 || !condPtr) {
+        condPtr := 0
+        hr := ComCall(23, gUia, "Int", propId, "Ptr", v.Ptr, "Ptr*", &condPtr)
+    }
     DllCall("oleaut32\VariantClear", "Ptr", v.Ptr)
     return (hr = 0 && condPtr) ? ComValue(13, condPtr) : 0
 }
@@ -1718,6 +1774,27 @@ CreateOrCondition(cond1, cond2) {
     ; IUIAutomation::CreateOrCondition is vtable slot 28
     hr := ComCall(28, gUia, "Ptr", cond1.Ptr, "Ptr", cond2.Ptr, "Ptr*", &condPtr)
     return (hr = 0 && condPtr) ? ComValue(13, condPtr) : 0
+}
+
+CreateOrConditionList(conds) {
+    acc := 0
+    for c in conds {
+        if (!c)
+            continue
+        acc := acc ? CreateOrCondition(acc, c) : c
+    }
+    return acc
+}
+
+CreateNameOrCondition(names) {
+    global UIA_NamePropertyId
+    conds := []
+    for nm in names {
+        c := CreateStringPropertyCondition(UIA_NamePropertyId, nm)
+        if (c)
+            conds.Push(c)
+    }
+    return CreateOrConditionList(conds)
 }
 
 FindFirst(scopeEl, cond) {
@@ -1874,7 +1951,7 @@ QpcElapsedMs(qpcStart) {
     return freq ? ((cnt - qpcStart) * 1000.0 / freq) : 0.0
 }
 
-DumpUiaTree(root, maxNodes := 80) {
+DumpUiaTree(root, maxNodes := 200) {
     global gDumpTreeCond
     EnsureUiaInitialized()
     LogMsg("INFO", "--- UIA TREE DUMP (filtered ControlType + !Offscreen, max " maxNodes " lines) ---")

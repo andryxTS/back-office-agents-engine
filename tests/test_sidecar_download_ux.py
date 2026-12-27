@@ -30,11 +30,55 @@ class TestSidecarDownloadUx(unittest.TestCase):
     def test_shared_nav_exposes_download_helpers(self) -> None:
         txt = (SIDECAR_DIR / "shared_nav.js").read_text(encoding="utf-8")
         self.assertIn("downloadFile: downloadFile", txt)
+        self.assertIn("openNativeFile: openNativeFile", txt)
+        self.assertIn("revealFileInExplorer: revealFileInExplorer", txt)
         self.assertIn("showDownloadToast: showDownloadToast", txt)
         self.assertIn("api/open-native?file=", txt)
         self.assertIn("api/reveal?file=", txt)
         self.assertIn("Apri file", txt)
         self.assertIn("Apri cartella", txt)
+
+    def test_viewers_have_unified_os_actions_and_no_broken_folder_buttons(self) -> None:
+        excel_txt = (SIDECAR_DIR / "excel_editor.html").read_text(encoding="utf-8")
+        self.assertIn('id="btnOpenNative"', excel_txt)
+        self.assertIn('id="btnRevealFolder"', excel_txt)
+        self.assertIn('id="btnDownload"', excel_txt)
+        self.assertNotIn('id="btnBrowseNative"', excel_txt)
+        self.assertIn("AntigravitySidecarNav.openNativeFile", excel_txt)
+        self.assertIn("AntigravitySidecarNav.revealFileInExplorer", excel_txt)
+
+        word_txt = (SIDECAR_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="btn-open-native"', word_txt)
+        self.assertIn('id="btn-reveal-folder"', word_txt)
+        self.assertIn('id="btn-download"', word_txt)
+        self.assertNotIn('id="btn-open-local"', word_txt)
+        self.assertNotIn("triggerFileInput()", word_txt)
+        self.assertIn("AntigravitySidecarNav.openNativeFile", word_txt)
+        self.assertIn("AntigravitySidecarNav.revealFileInExplorer", word_txt)
+
+        pdf_txt = (SIDECAR_DIR / "pdf_editor.html").read_text(encoding="utf-8")
+        self.assertIn('id="btnOpenNative"', pdf_txt)
+        self.assertIn('id="btnRevealFolder"', pdf_txt)
+        self.assertIn('id="btnDownloadTop"', pdf_txt)
+        self.assertIn("AntigravitySidecarNav.openNativeFile", pdf_txt)
+        self.assertIn("AntigravitySidecarNav.revealFileInExplorer", pdf_txt)
+
+    def test_excel_live_reload_and_no_store_headers(self) -> None:
+        excel_txt = (SIDECAR_DIR / "excel_editor.html").read_text(encoding="utf-8")
+        self.assertIn("AntigravitySidecarNav.onSse('file_changed'", excel_txt)
+        self.assertIn("cache: 'no-store'", excel_txt)
+        self.assertIn("diskBaseline", excel_txt)
+        self.assertIn("handleExternalDiskUpdate", excel_txt)
+        self.assertIn("intervallo ${ssState.rangeRef}): ", excel_txt)
+        self.assertIn("cella ${ssState.activeCoord}): ", excel_txt)
+        self.assertNotIn("> ${quote}", excel_txt)
+
+        server_txt = (SIDECAR_DIR / "server.mjs").read_text(encoding="utf-8")
+        self.assertIn("'Cache-Control': 'no-store, no-cache, must-revalidate'", server_txt)
+        self.assertIn("originClientId", server_txt)
+
+        rule_txt = (REPO_ROOT / ".agents" / "rules" / "apertura-rapida-sidecar.md").read_text(encoding="utf-8")
+        self.assertIn("DIVIETO di `bo_file_card`", rule_txt)
 
     def test_all_viewers_wired_to_download_helper(self) -> None:
         for name in (

@@ -172,3 +172,12 @@ Per creare una resa professionale in stile spartito / chord sheet online:
 - **Colore Accordi**: Evidenziare gli accordi in **blu elettrico (`#1a73e8` / `rgb: 0.1, 0.45, 0.91`)** e in grassetto (`bold: true`).
 - **Notazione Italiana**: Mappare gli accordi anglosassoni nella notazione standard:
   `Em` $\rightarrow$ `Mim`, `D` $\rightarrow$ `Re`, `A` $\rightarrow$ `La`, `E` $\rightarrow$ `Mi`, `G` $\rightarrow$ `Sol`, `C` $\rightarrow$ `Do`, `F` $\rightarrow$ `Fa`, `B` $\rightarrow$ `Si`.
+
+### 5.5 Separazione `replace` vs `append` / `insert-table` in `mutate batch`
+- **Il Problema**: Quando si inserisce `replace` (`replaceAllText`) **nella stessa chiamata** `gdocs mutate batch` insieme a `append`, `heading` o `insert-table`, la CLI `gdocs` calcola staticamente gli indici di append **prima** che `replaceAllText` modifichi la lunghezza del testo. Se la sostituzione allunga il documento (es. +3 caratteri), l'indice di inserimento slitta indietro e **taglia l'ultima parola/paragrafo** (es. `possibi[TABELLA]le.`).
+- **La Regola Deterministica**:
+  1. Eseguire **sempre** `replace` in una chiamata separata (`mutate sed` o `mutate batch` dedicata).
+  2. Solo in una **seconda chiamata** distinta eseguire `heading` / `insert-table` in coda al documento.
+  3. Se l'ultimo paragrafo non è vuoto e non termina con un a capo separato, inserire esplicitamente un newline/paragrafo vuoto prima del nuovo heading o tabella così da non fonderlo con l'ultima riga esistente.
+  4. **Indentazione ereditata dalle tabelle**: Google Docs fissa `margin-left` sulla tabella **al momento di `insertTable`** ereditando `indentStart` dal paragrafo di inserimento (azzerare il paragrafo *dopo* non sposta una tabella già creata). Prima di chiamare `insertTable` dopo testo rientrato, azzerare esplicitamente `indentStart: 0` e `indentFirstLine: 0` (`namedStyleType: "NORMAL_TEXT"`) sul paragrafo target (e impostare `foregroundColor` nelle celle dati) per evitare sforamenti sul margine destro nell'export PDF.
+
