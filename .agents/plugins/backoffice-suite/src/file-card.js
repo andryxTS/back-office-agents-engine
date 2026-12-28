@@ -235,13 +235,11 @@ async function runAction(toolName, successMsg, overridePath = "") {
 
 function renderPreviewStage(f) {
   const kind = f.preview_kind || "other";
-  const badge = esc(f.ext_badge || (f.ext ? f.ext.slice(1).toUpperCase() : "FILE"));
 
   if (kind === "video" && f.media_url) {
     if (state.videoFailed) {
       return `
         <div class="fc-stage fc-stage-video">
-          <span class="fc-pill fc-pill-tl">${badge}</span>
           <div class="fc-video-fallback">
             <div class="fc-video-fallback-icon">${svgIcon("video")}</div>
             <div class="fc-video-fallback-text">Anteprima diretta non supportata per questo formato. Puoi aprirlo con il player di sistema.</div>
@@ -253,7 +251,6 @@ function renderPreviewStage(f) {
     const showOverlay = !state.videoStarted || state.videoEnded;
     return `
       <div class="fc-stage fc-stage-video" id="fcVideoStage">
-        <span class="fc-pill fc-pill-tl">${badge}</span>
         ${state.videoMetaLabel ? `<span class="fc-pill fc-pill-br" id="fcVideoMetaPill">${esc(state.videoMetaLabel)}</span>` : `<span class="fc-pill fc-pill-br" id="fcVideoMetaPill" style="display:none"></span>`}
         <video
           id="fcVideoEl"
@@ -280,7 +277,6 @@ function renderPreviewStage(f) {
   if (kind === "image" && f.media_url && !state.imageFailed) {
     return `
       <div class="fc-stage fc-stage-image ${state.imageExpanded ? "is-expanded" : ""}" id="fcImageStage" title="Clicca per ingrandire o ridurre">
-        <span class="fc-pill fc-pill-tl">${badge}</span>
         ${state.imageMetaLabel ? `<span class="fc-pill fc-pill-br" id="fcImgMetaPill">${esc(state.imageMetaLabel)}</span>` : `<span class="fc-pill fc-pill-br" id="fcImgMetaPill" style="display:none"></span>`}
         <img id="fcImgEl" class="fc-img-preview" src="${esc(f.media_url)}" alt="${esc(f.title || f.name || "Anteprima immagine")}" />
       </div>

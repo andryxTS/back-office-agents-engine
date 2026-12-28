@@ -12,17 +12,34 @@ description: Apri e leggi progetti di Video & Audio Studio (timeline frame-accur
 ## 2. Tool MCP Disponibili (`video-studio_video-studio`)
 - **`vs_open_studio({ path?, mode? })`**: apre Video & Audio Studio nel **pannello laterale (`aux_pane`)** a tutta altezza (o dalla sidebar `global`). Passa `path` se il file è già noto; omettilo per aprire il selettore file/progetti recenti. **Risoluzione inversa automatica**: se `path` punta a un video finale già esportato presente in `output_index.json`, apre automaticamente il **sorgente pulito originale** con tutti i marker/annotazioni (mai ri-editing sopra testi bruciati!).
 - **`vs_get_project({ path? })`**: legge il progetto EDL salvato (o il più recente se `path` è omesso) risolvendo automaticamente eventuali file finali al sorgente pulito e restituendo anche `manifest`, `recipePath` (`render_recipe.py`) e `lastSent`.
-- **`vs_save_project_artifacts({ source_path, recipe_code?, recipe_from_path?, manifest_patch?, edl?, edl_patch?, update_last_sent? })`**: salva atomicamente in `<PLUGIN_DATA>/projects/<hash>/` la ricetta Python `render_recipe.py` (con backup automatico `render_recipe.prev.py`), `project_manifest.json` (`previewPath`, `outputPaths`, `timeMap`, `alignmentValid`, `alignmentReason`, `previewHasCustomAudio`, `coverPaths`, `audioAssets`, `brandId`) e aggiorna l'indice inverso `output_index.json`. Per modificare 1+ marker/annotazioni senza riscrivere l'intero EDL, usa **sempre** `edl_patch` (es. `{ update_annotations: [{ id: "A20", textToInsert: "..." }] }` — aggiorna l'editor in tempo reale; **mai** editare `project.edl.json` a mano). **Regola di tempistica**: aggiorna l'EDL dopo modifiche chieste in chat solo se veloce e **sempre dopo** aver presentato l'anteprima all'utente.
+- **`vs_save_project_artifacts({ source_path, recipe_code?, recipe_from_path?, manifest_patch?, edl?, edl_patch?, update_last_sent? })`**: salva atomicamente in `<PLUGIN_DATA>/projects/<hash>/` la ricetta Python `render_recipe.py` (con backup automatico `render_recipe.prev.py`), `project_manifest.json` (`previewPath`, `outputPaths`, `latestOutputPath`, `replaceOutputs`, `timeMap`, `alignmentValid`, `alignmentReason`, `previewHasCustomAudio`, `coverPaths`, `audioAssets`, `brandId`) e aggiorna l'indice inverso `output_index.json`. Per modificare 1+ marker/annotazioni senza riscrivere l'intero EDL, usa **sempre** `edl_patch` (es. `{ update_annotations: [{ id: "A1", textToInsert: "...", x: 0.03, y: 0.04, agentNote: "..." }] }` — sincronizza automaticamente `shapes[0]` e aggiorna l'editor in tempo reale; **mai** editare `project.edl.json` a mano). **Regola anti-drift**: ogni volta che sposti/aggiorni una scritta o un'area in chat, aggiorna via `edl_patch` anche `x`/`y`/`w`/`h` e `agentNote`.
 
-## 2.1 Workflow "Bozza Modificabile in Timeline" (Pre-popolamento EDL)
+## 2.1 Workflow "Bozza Modificabile in Timeline" + Anteprima Speculativa Parallela
 Quando l'utente chiede una **bozza di elementi grafici, testi o tempi da rifinire** in Video & Audio Studio (e **non** ancora il video finale renderizzato):
-1. **NON renderizzare subito un `.mp4` finale**: lavora sul **video sorgente originale pulito**.
-2. **Pre-popola l'EDL (Unico Punto in Timeline — Zero Duplicati)** tramite **`vs_save_project_artifacts`** (salvato nel layout v2 `<PLUGIN_DATA>/projects/<hash>/project.edl.json`, con retrocompatibilità automatica in lettura sui vecchi `<hash>.edl.json`):
-   - **Obbligo Unico Punto (e `textbox` per le scritte)**: per ogni scritta o elemento grafico visivo crea **SOLO un'Annotazione (`A1..An`)** (per le scritte usa sempre `kind: "textbox"` / `shape: "textbox"` con `textToInsert` e `agentNote`, più `[startSec, endSec]`), **MAI** aggiungere anche un Marker duplicato per lo stesso elemento (altrimenti l'utente dovrebbe trascinare due pin).
-   - **Marker (`M1..Mn`)**: usali **solo** per eventi temporali puntuali senza area grafica sul fotogramma (es. `Fade-In` / `Fade-Out` audio, `Copertina HQ`).
-   - **Etichette naturali (Zero-Tech)**: scrivi sempre etichette in italiano chiaro (es. `Titolo: ...`, `Numero 1`, `Chiusura: ...`); **vietati** prefissi tecnici in inglese come `[CALLOUT]`, `[TITLE]`, `[LT]` nei testi visibili all'utente nell'editor.
-3. Chiama **`vs_open_studio({ path: <video_originale>, mode: "annotate" })`** così il pannello laterale si apre direttamente con tutti i marker (`M1..Mn`) e le annotazioni (`A1..An`) pronti da spostare con **Click & Drag** sulla timeline (annullabile con **`ESC`** mentre il tasto mouse è premuto).
-4. In chat guida l'utente in 2 righe chiare indicando sempre **dove guardare fisicamente**: *"Guarda nel **pannello laterale destro** (o clicca l'icona **Video & Audio Studio** nella barra a sinistra se il pannello è chiuso): trovi già caricati marker e aree grafiche sul video originale, pronti da trascinare con Click & Drag (`ESC` per annullare) prima di premere **Invia all'Agente**."*
+1. **Ispezione 1-Shot (Zero Probing Manuale)**: se devi ascoltare l'audio o leggere dimensioni/frame del video, esegui in 1 comando:
+   `python tools/video/video_inspect.py --video "<path>" --out-dir "<scratch>" --frames 3 --json`
+   (restituisce metadati + `inspect_audio.mp3` per `read_file` multimodale + `inspect_frame_01..03.jpg`).
+2. **NON renderizzare subito un `.mp4` finale HD**: lavora sul **video sorgente originale pulito**.
+3. **Pre-popola l'EDL (Unico Punto in Timeline — Zero Duplicati)** tramite **`vs_save_project_artifacts`** (salvato nel layout v2 `<PLUGIN_DATA>/projects/<hash>/project.edl.json`):
+   - **Schema JSON compatto `edl.annotations[]` (`textbox`)** (non serve ispezionare `src/app.js`):
+     ```json
+     {
+       "id": "A1", "kind": "textbox", "shape": "textbox",
+       "color": "#38bdf8", "strokeWidth": 3,
+       "timeSec": 0.0, "startSec": 0.0, "endSec": 37.18, "frame": 0,
+       "label": "Crediti brano in alto a sinistra",
+       "textToInsert": "Tratto da: Gio Evan - Ulay",
+       "agentNote": "Lockup editoriale in alto a sinistra.",
+       "x": 0.03, "y": 0.04, "w": 0.28, "h": 0.09,
+       "shapes": [{ "shape": "textbox", "color": "#38bdf8", "strokeWidth": 3, "x": 0.03, "y": 0.04, "w": 0.28, "h": 0.09 }]
+     }
+     ```
+   - **Obbligo Unico Punto**: per ogni scritta o elemento grafico visivo crea **SOLO un'Annotazione (`A1..An`)**, **MAI** aggiungere anche un Marker duplicato per lo stesso elemento.
+   - **Marker (`M1..Mn`)**: usali **solo** per eventi temporali puntuali senza area grafica (es. `Fade-In` / `Fade-Out` audio, `Copertina HQ`).
+   - **Etichette naturali (Zero-Tech)**: sempre italiano chiaro; **vietati** prefissi tecnici come `[CALLOUT]`, `[TITLE]`, `[LT]`.
+4. Chiama **`vs_open_studio({ path: <video_originale>, mode: "annotate" })`** così il pannello laterale si apre direttamente con tutti i marker (`M1..Mn`) e le annotazioni (`A1..An`) pronti da trascinare con **Click & Drag** (`ESC` per annullare).
+5. **Anteprima Speculativa Parallela (Non Bloccante)**: se la richiesta utente contiene già testi e posizioni sufficientemente chiari per una prima bozza visibile, lancia **in background (`WaitMsBeforeAsync: 500`, `IsDaemon: false`)** il rendering della prima anteprima veloce (`mode="preview"`, `480p @ 15fps`) usando i preset editoriali di `tools/video/reel_kit.py` (`render_editorial_credit`, `render_gradient_text_2x`, `MotionOverlay`) e **chiudi subito il turno**! Così l'utente riceve immediatamente la notifica coi pin pronti in timeline, e pochi secondi dopo (appena arriva la notifica del task background) registri `previewPath` in Studio attivando lo switch `[ Originale | Anteprima v1 ]`.
+6. In chat guida l'utente in 2 righe chiare indicando sempre **dove guardare fisicamente**: *"Guarda nel **pannello laterale destro** (o clicca l'icona **Video & Audio Studio** nella barra a sinistra se il pannello è chiuso): trovi già caricati marker e aree grafiche sul video originale, pronti da trascinare con Click & Drag (`ESC` per annullare) prima di premere **Invia all'Agente**."*
 
 ## 2.2 Diff Incrementale, Anteprima `[ Originale | Anteprima vN ]` & Bailout Sicuro
 - **Diff incrementale (v2+)**: dopo il 1° invio all'agente, Video & Audio Studio traccia le modifiche rispetto a `lastSent`, evidenzia i pin/card (`Modificato` / `Nuovo` / `Eliminati`), esporta solo i PNG degli elementi realmente variati (`0–N`) e invia un prompt compatto con `render_recipe.py`: applica **solo** il delta alla ricetta esistente senza riscriverla da zero.

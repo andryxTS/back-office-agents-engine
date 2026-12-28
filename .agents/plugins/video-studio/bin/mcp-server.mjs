@@ -453,6 +453,7 @@ function saveProjectManifest(filePath, patch = {}) {
     sourcePath: resolved,
     masterCleanPath: '',
     outputPaths: [],
+    latestOutputPath: '',
     previewPath: '',
     previewUpdatedAt: null,
     previewVersion: 0,
@@ -470,7 +471,19 @@ function saveProjectManifest(filePath, patch = {}) {
 
   const next = { ...existing, projectHash: hashPath(resolved), sourcePath: resolved };
   if (typeof patch.masterCleanPath === 'string') next.masterCleanPath = patch.masterCleanPath ? path.resolve(patch.masterCleanPath) : '';
-  if (Array.isArray(patch.outputPaths)) next.outputPaths = dedupePathList(existing.outputPaths, patch.outputPaths);
+  if (Array.isArray(patch.outputPaths)) {
+    next.outputPaths = patch.replaceOutputs === true
+      ? dedupePathList([], patch.outputPaths)
+      : dedupePathList(existing.outputPaths, patch.outputPaths);
+    if (next.outputPaths.length > 0) {
+      next.latestOutputPath = next.outputPaths[next.outputPaths.length - 1];
+    } else if (patch.replaceOutputs === true) {
+      next.latestOutputPath = '';
+    }
+  }
+  if (typeof patch.latestOutputPath === 'string') {
+    next.latestOutputPath = patch.latestOutputPath ? path.resolve(patch.latestOutputPath) : '';
+  }
   if (Array.isArray(patch.coverPaths)) next.coverPaths = dedupePathList(existing.coverPaths, patch.coverPaths);
   if (Array.isArray(patch.audioAssets)) next.audioAssets = dedupePathList(existing.audioAssets, patch.audioAssets);
   if (typeof patch.brandId === 'string') next.brandId = patch.brandId;
@@ -1017,7 +1030,7 @@ const TOOLS = [
         },
         manifest_patch: {
           type: 'object',
-          description: 'Campi da aggiornare in project_manifest.json (previewPath, outputPaths, timeMap, alignmentValid, alignmentReason, previewHasCustomAudio, coverPaths, audioAssets, brandId, masterCleanPath).',
+          description: 'Campi da aggiornare in project_manifest.json (previewPath, outputPaths, latestOutputPath, replaceOutputs, timeMap, alignmentValid, alignmentReason, previewHasCustomAudio, coverPaths, audioAssets, brandId, masterCleanPath).',
         },
         edl: {
           type: 'object',
@@ -1026,7 +1039,7 @@ const TOOLS = [
         edl_patch: {
           type: 'object',
           description:
-            'Patch incrementale veloce su project.edl.json (senza riscrivere tutto l EDL): { update_annotations?: [{ id, textToInsert?, agentNote?, label?, timeSec?, startSec?, endSec?, color? }], update_markers?: [{ id, text?, title?, category?, timeSec? }], notes?: string }. Aggiorna updatedAt e ricarica l editor in tempo reale.',
+            'Patch incrementale veloce su project.edl.json (senza riscrivere tutto l EDL): { update_annotations?: [{ id, textToInsert?, agentNote?, label?, timeSec?, startSec?, endSec?, color?, strokeWidth?, x?, y?, w?, h? }], update_markers?: [{ id, text?, title?, category?, timeSec? }], notes?: string }. Sincronizza automaticamente shapes[0], aggiorna updatedAt e ricarica l editor in tempo reale.',
         },
         update_last_sent: {
           type: 'boolean',
@@ -1392,6 +1405,12 @@ async function handleToolCall(name, rawArgs) {
               if (!ann) continue;
               const { id: _id, ...fields } = upd;
               Object.assign(ann, fields);
+              if (Array.isArray(ann.shapes) && ann.shapes.length > 0 && ann.shapes[0] && typeof ann.shapes[0] === 'object') {
+                const syncKeys = ['x', 'y', 'w', 'h', 'x1', 'y1', 'x2', 'y2', 'color', 'strokeWidth'];
+                for (const k of syncKeys) {
+                  if (k in fields) ann.shapes[0][k] = fields[k];
+                }
+              }
               const isTb = ann.kind === 'textbox' || ann.shape === 'textbox';
               if (isTb && ('textToInsert' in fields || 'agentNote' in fields) && !('label' in fields)) {
                 const t = String(ann.textToInsert || '').trim();

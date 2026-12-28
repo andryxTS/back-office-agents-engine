@@ -89,7 +89,6 @@ body {
   user-select: none;
 }
 
-.fc-pill-tl { top: 10px; left: 10px; }
 .fc-pill-br { bottom: 10px; right: 10px; font-variant-numeric: tabular-nums; }
 
 .fc-stage-video {

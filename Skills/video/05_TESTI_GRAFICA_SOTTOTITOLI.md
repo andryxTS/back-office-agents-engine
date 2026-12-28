@@ -21,6 +21,12 @@
    - Nei titoli editoriali usa virgolette tipografiche curve `“...”` e apostrofo tipografico `’` al posto di `"..."` e `'`.
 5. **NO flash lavati con `eq=brightness` alto**: **VIETATO** simulare un lampo/glow con `eq=brightness=+0.4` (ingrigisce i neri e dà effetto video bruciato amatoriale). Usa modulazione di `gamma`/esposizione (`eq=gamma=...`) con eventuale micro-boost di `brightness` (<= `0.10`) e tinta calda/saturazione controllata che preservano la profondità dei neri.
 6. **NO QA grafico su miniature o griglie coperte**: **VIETATO** valutare la qualità estetica di un titolo su una griglia ridotta `4-up` o con barre di etichetta sovrapposte sopra l'area grafica.
+7. **NO crediti piatti uniformi, testi filiformi o posizionamento in basso su player web**:
+   - **Gerarchia Lockup a 2 Livelli**: crediti/etichette con prefisso (*"Tratto da:"*, *"Cover di:"*, *"Regia:"*) vanno **sempre** impaginati in **2 livelli** (`rk.render_editorial_credit`: occhiello piccolo maiuscoletto tracciato sopra + soggetto principale più grande con contrasto Roman/Italic sotto), **mai** su una singola riga piatta tutta uguale.
+   - **Spessore Minimo Anti-Sparizione (Mobile / Non Full-Screen)**: **VIETATO** usare font `Regular`/`Light` sotto i `36px` (su `1920×1080`). Per occhielli/crediti piccoli usa sempre almeno **`Semibold`/`Medium`/`Bold`** e dimensione **`>= 26–28px`** su 1080p (aste `>= 2.5–3px`), così il testo non sparisce mai quando il video è ridotto in finestra o su smartphone (`25–30%`).
+   - **YouTube/Player Bottom-Bar Safe Rule**: crediti e titoli fissi persistenti vanno di default in **alto a sinistra o in alto a destra**, **mai** in basso dove YouTube e i player web sovrappongono la barra di scorrimento e i controlli.
+   - **Dimensioni Minime Leggibili**: su `1080p`, crediti/sottotitoli secondari **`>= 4.5–5%`** dell'altezza frame (`>= 48–52px` per nome/titolo), testi/versi principali **`>= 8–10%`** (`~96–112px`, con auto-fit `max_width`).
+8. **NO zoom/motion animati con `cv2.resize` a dimensioni intere**: **VIETATO** animare zoom lenti o galleggiamenti ridimensionando e incollando su coordinate intere (`int(round(...))`), perché provoca scatti di `1px` e tremolio sui corsivi. Usa **sempre** `rk.render_gradient_text_2x` + `rk.MotionOverlay` (**2× SSAA + `cv2.warpAffine` sub-pixel su BGRA premoltiplicato**).
 
 ---
 
@@ -177,17 +183,36 @@ Effetto speciale ad alto impatto ideale per **Instagram Reels** (punchline comic
   - **Disturbi Nastro Rovinato / Glitch Modulati**: intensità massima all'impatto del drop (`tail_t < 0.45s`), poi burst periodici (`(frame_idx % 19) < 3`) + base leggera: strappi orizzontali (`np.roll` su `4–12` fasce), split cromatico RGB (`±4..10px`) sui picchi e scanline sottili ogni `4px` (`* 0.88`).
   - **Rimappatura Overlay / CTA Finali**: trasla i timestamp degli overlay successivi a `M_drop` sulla nuova timeline rallentata (`t_out = M_drop + (t_src - M_drop) / SLOW_FACTOR`), assicurando `~2,5–2,7s` di lettura comoda prima della chiusura.
 
-### F. API Rapida Motore Reels (`tools/video/reel_kit.py`)
+### F. API Rapida Motore Reels & Inspection (`tools/video/reel_kit.py`, `tools/video/video_inspect.py`)
 Usa sempre queste firme esatte (senza indovinarle né lanciare `dir()`/`inspect`) per scrivere `render_recipe.py` al primo tentativo:
+```powershell
+# 0. Ispezione video 1-shot (metadati JSON + audio MP3 + N frame chiave JPG in scratch/)
+python tools/video/video_inspect.py --video "<video.mp4>" --out-dir "<scratch>" --frames 3 --contact-sheet --json
+```
 ```python
 import sys; sys.path.insert(0, "tools/video")
 import reel_kit as rk
 
-# 1. Layer grafici (design_size=(1080, 1920); scalati automaticamente in preview)
+# 1a. Preset editoriali broadcast-grade 2x SSAA (consigliati di default)
+# Palette pronte: "sunset", "aurora", "horizon", "champagne_warm", "gold_rose", "ocean_mist"
+credit = rk.render_editorial_credit(
+    kicker="Tratto da", primary="Gio Evan", secondary="Ulay",
+    x=64, y=46, kicker_size=26, primary_size=50, secondary_size=56,
+    secondary_palette="champagne_warm", canvas_size=(1920, 1080),
+)
+img_2x, cx, cy = rk.render_gradient_text_2x(
+    lines=["Scusa se ti vedo", "solo come un amore"],
+    center_x=960, center_y=385, palette="sunset",
+    base_font_size=112, max_width=1620, line_gap=16, stroke_w=3,
+)
+
+# 1b. Layer classici Reels comici/veloci
 img = rk.render_text_layer(lines=[("TESTO", r"C:\Windows\Fonts\Rubik-Bold.ttf", 72)], center_x=540, center_y=960, canvas_size=(1080, 1920), line_gaps=None, stroke_w=5)
 bub = rk.render_thought_bubble(text="Woh...", box_cx=780, box_cy=260, box_w=260, box_h=120, tail_target=(660, 420), font_size=34, canvas_size=(1080, 1920))
+
 overlays = [
-    rk.StaticOverlay(start=0.5, end=2.5, image=img),
+    rk.StaticOverlay(start=0.0, end=37.18, image=credit, anim="fade", fade_in=0.6, fade_out=0.7),
+    rk.MotionOverlay(start=0.8, end=4.2, image_2x=img_2x, center_x=cx, center_y=cy, fade_in=0.5, fade_out=0.5),
     rk.ClockOverlay(start=20.2, end=22.2, cx=895, cy=310, radius=62),
     rk.SweatDropOverlay(start=22.9, end=24.9, cx=835, y_start=300, y_end=360),
 ]
@@ -200,9 +225,9 @@ segs = [
 time_map, total_dur, align_ok, align_reason = rk.build_time_map(segs)
 audio_path, audio_cached = rk.prepare_mixed_audio_cached(src_video, cache_dir, total_dur, drop_mp3=drop_mp3, switch_sec=54.642)
 
-# 3. Render (preview ~9s, --range ~2.5s, standard = finale 1080x1920@60fps) + QA contact sheet + 3:4 headroom
-res = rk.render_video_stream(src_video, out_path, overlays, mode="preview", audio_path=audio_path, segments=segs, range_start=None, range_end=None, audio_cached=audio_cached)
+# 3. Render (preview 480p@15fps ~4-6s, --range ~2s, standard = finale) + QA contact sheet + 3:4 headroom
+res = rk.render_video_stream(src_video, out_path, overlays, mode="preview", audio_path=audio_path, segments=segs, range_start=None, range_end=None, design_size=(1920, 1080), audio_cached=audio_cached)
 sheets = rk.render_qa_contact_sheet([("00:01 Hook", frame_bgr), ...], out_dir=scratch_dir, prefix="qa_sheet")
-chk = rk.check_cover_headroom_3x4(cover_w=1080, cover_h=1920, title_bbox=(x0, y0, x1, y1))
+chk = rk.check_cover_headroom_3x4(image_size=(1080, 1920), text_boxes=[("Titolo", (x0, y0, x1, y1))])
 ```
 > Quando salvi con `vs_save_project_artifacts`, passa sempre `previewHasCustomAudio: true` in `manifest_patch` se l'anteprima usa audio remixato/drop (così Studio ricarica la waveform audio dell'anteprima).

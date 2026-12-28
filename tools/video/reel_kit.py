@@ -53,6 +53,327 @@ def ease_out_cubic(t: float) -> float:
     return 1.0 - (1.0 - t) ** 3
 
 
+def ease_in_quad(t: float) -> float:
+    t = max(0.0, min(1.0, float(t)))
+    return t * t
+
+
+# ---------------------------------------------------------------------------
+# Curated Editorial Gradient Palettes & 2x SSAA Typography Helpers
+# ---------------------------------------------------------------------------
+GRADIENT_PALETTES: Dict[str, List[Tuple[int, int, int]]] = {
+    "sunset": [(255, 228, 158), (255, 166, 158), (245, 143, 184)],
+    "aurora": [(166, 234, 255), (192, 168, 255), (255, 168, 214)],
+    "horizon": [(255, 224, 138), (255, 158, 181), (155, 233, 255)],
+    "champagne_warm": [(255, 236, 184), (249, 176, 156)],
+    "gold_rose": [(255, 222, 145), (244, 152, 166)],
+    "ocean_mist": [(158, 232, 255), (174, 198, 255)],
+}
+
+
+def _resolve_font_path(candidates: Sequence[str]) -> str:
+    for p in candidates:
+        if p and os.path.isfile(p):
+            return p
+    return candidates[-1]
+
+
+def _resolve_palette(
+    palette: Union[str, Sequence[Tuple[int, int, int]]],
+    default: str = "sunset",
+) -> List[Tuple[int, int, int]]:
+    if isinstance(palette, str):
+        return list(GRADIENT_PALETTES.get(palette, GRADIENT_PALETTES[default]))
+    stops = [tuple(int(v) for v in c[:3]) for c in palette]
+    return stops if stops else list(GRADIENT_PALETTES[default])
+
+
+def _make_gradient_rgb(
+    width: int, height: int, stops: Sequence[Tuple[int, int, int]]
+) -> np.ndarray:
+    """Create smooth diagonal-horizontal multi-stop RGB gradient array (H, W, 3) uint8."""
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+    xn = xx / max(1.0, float(width - 1))
+    yn = yy / max(1.0, float(height - 1))
+    t = np.clip(0.82 * xn + 0.18 * yn, 0.0, 1.0)
+
+    if len(stops) <= 1:
+        rgb = np.zeros((height, width, 3), dtype=np.float32)
+        rgb[:, :] = stops[0] if stops else (250, 246, 240)
+        return rgb.astype(np.uint8)
+
+    n_seg = len(stops) - 1
+    rgb = np.zeros((height, width, 3), dtype=np.float32)
+    for i in range(n_seg):
+        t0 = i / n_seg
+        t1 = (i + 1) / n_seg
+        mask = (t >= t0) & (t <= t1 if i == n_seg - 1 else t < t1)
+        u = np.clip((t - t0) / max(1e-6, t1 - t0), 0.0, 1.0)
+        c0 = np.array(stops[i], dtype=np.float32)
+        c1 = np.array(stops[i + 1], dtype=np.float32)
+        for ch in range(3):
+            rgb[:, :, ch] = np.where(mask, c0[ch] * (1.0 - u) + c1[ch] * u, rgb[:, :, ch])
+    return np.clip(rgb, 0, 255).astype(np.uint8)
+
+
+def _apply_gradient_to_mask(
+    mask_img: Image.Image,
+    stops: Sequence[Tuple[int, int, int]],
+    bbox: Optional[Tuple[int, int, int, int]] = None,
+) -> Image.Image:
+    """Fill an L-mode alpha mask with a multi-stop gradient across its bounding box."""
+    w, h = mask_img.size
+    if bbox is None:
+        bbox = mask_img.getbbox()
+    if not bbox:
+        return Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    x0, y0, x1, y1 = bbox
+    gw, gh = max(1, x1 - x0), max(1, y1 - y0)
+    grad_patch = _make_gradient_rgb(gw, gh, stops)
+    full_rgb = np.zeros((h, w, 3), dtype=np.uint8)
+    full_rgb[y0:y1, x0:x1] = grad_patch
+    out = Image.fromarray(full_rgb, mode="RGB").convert("RGBA")
+    out.putalpha(mask_img)
+    return out
+
+
+def _rgba_to_premultiplied_bgra(img: Image.Image) -> np.ndarray:
+    """Convert PIL RGBA image to float32 premultiplied BGRA (zero dark fringes on warp/blur)."""
+    arr = np.array(img, dtype=np.float32)
+    a = arr[:, :, 3:4] / 255.0
+    bgr = arr[:, :, [2, 1, 0]] * a
+    return np.concatenate([bgr, a], axis=2).astype(np.float32)
+
+
+def render_gradient_text_2x(
+    lines: Sequence[str],
+    center_x: float,
+    center_y: float,
+    palette: Union[str, Sequence[Tuple[int, int, int]]] = "sunset",
+    font_path: str = r"C:\Windows\Fonts\ACaslonPro-SemiboldItalic.otf",
+    base_font_size: int = 112,
+    max_width: int = 1620,
+    line_gap: int = 16,
+    stroke_w: int = 3,
+    outline_color: Tuple[int, int, int, int] = (26, 16, 32, 185),
+    glow_radius: int = 14,
+    glow_alpha: float = 0.38,
+    shadow_blur: int = 22,
+    shadow_alpha: int = 170,
+    supersample: int = 2,
+) -> Tuple[Image.Image, float, float]:
+    """Render tight local 2x-supersampled multicolor gradient text for jitter-free MotionOverlay.
+
+    Returns `(img_rgba_2x, float(center_x), float(center_y))`.
+    """
+    S = max(1, int(supersample))
+    stops = _resolve_palette(palette, default="sunset")
+    fp = _resolve_font_path([
+        font_path,
+        r"C:\Windows\Fonts\AGaramondPro-Italic.otf",
+        r"C:\Windows\Fonts\georgiai.ttf",
+    ])
+    tmp = ImageDraw.Draw(Image.new("L", (1, 1)))
+
+    font_size = int(base_font_size)
+    while font_size >= 56:
+        font = ImageFont.truetype(fp, font_size * S)
+        widths = [
+            tmp.textbbox((0, 0), ln, font=font, stroke_width=stroke_w * S)[2]
+            - tmp.textbbox((0, 0), ln, font=font, stroke_width=stroke_w * S)[0]
+            for ln in lines
+        ]
+        if max(widths, default=0) <= max_width * S:
+            break
+        font_size -= 4
+    font = ImageFont.truetype(fp, font_size * S)
+    gap_s = int(line_gap) * S
+    sw_s = int(stroke_w) * S
+
+    bboxes = [tmp.textbbox((0, 0), ln, font=font, stroke_width=sw_s) for ln in lines]
+    heights = [b[3] - b[1] for b in bboxes]
+    max_w = max((b[2] - b[0] for b in bboxes), default=1)
+    total_h = sum(heights) + gap_s * max(0, len(lines) - 1)
+
+    pad = 64 * S
+    cw = int(math.ceil(max_w + pad * 2))
+    ch = int(math.ceil(total_h + pad * 2))
+    local_cx = cw / 2.0
+    y_cur = (ch - total_h) / 2.0
+
+    sh_img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sh_img)
+    out_img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    od = ImageDraw.Draw(out_img)
+    fill_mask = Image.new("L", (cw, ch), 0)
+    fd = ImageDraw.Draw(fill_mask)
+
+    for ln, b, lh in zip(lines, bboxes, heights):
+        lw = b[2] - b[0]
+        x0 = local_cx - lw / 2.0 - b[0]
+        y0 = y_cur - b[1]
+        if shadow_alpha > 0:
+            sd.text(
+                (x0, y0 + 5 * S),
+                ln,
+                font=font,
+                fill=(14, 8, 18, shadow_alpha),
+                stroke_width=sw_s + S,
+                stroke_fill=(14, 8, 18, shadow_alpha),
+            )
+        if sw_s > 0:
+            od.text((x0, y0), ln, font=font, fill=outline_color, stroke_width=sw_s, stroke_fill=outline_color)
+        fd.text((x0, y0), ln, font=font, fill=255)
+        y_cur += lh + gap_s
+
+    grad_img = _apply_gradient_to_mask(fill_mask, stops)
+    canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    if shadow_alpha > 0:
+        if shadow_blur > 0:
+            sh_img = sh_img.filter(ImageFilter.GaussianBlur(radius=shadow_blur * S))
+        canvas.alpha_composite(sh_img)
+    if glow_alpha > 0 and glow_radius > 0:
+        glow = grad_img.filter(ImageFilter.GaussianBlur(radius=glow_radius * S))
+        glow_arr = np.array(glow, dtype=np.float32)
+        glow_arr[:, :, 3] *= float(glow_alpha)
+        canvas.alpha_composite(Image.fromarray(np.clip(glow_arr, 0, 255).astype(np.uint8), mode="RGBA"))
+    if sw_s > 0:
+        canvas.alpha_composite(out_img)
+    canvas.alpha_composite(grad_img)
+    return canvas, float(center_x), float(center_y)
+
+
+def render_editorial_credit(
+    kicker: str,
+    primary: str,
+    secondary: str = "",
+    *,
+    x: int = 64,
+    y: int = 46,
+    separator: str = " · ",
+    kicker_font: str = r"C:\Windows\Fonts\MyriadPro-Semibold.otf",
+    kicker_size: int = 26,
+    kicker_tracking: float = 4.5,
+    primary_font: str = r"C:\Windows\Fonts\ACaslonPro-Semibold.otf",
+    primary_size: int = 50,
+    secondary_font: str = r"C:\Windows\Fonts\ACaslonPro-SemiboldItalic.otf",
+    secondary_size: int = 56,
+    secondary_palette: Union[str, Sequence[Tuple[int, int, int]]] = "champagne_warm",
+    canvas_size: Tuple[int, int] = (1920, 1080),
+) -> Image.Image:
+    """Broadcast-grade 2-tier editorial credit lockup (2x supersampled, zero heavy outline).
+
+    Enforces minimum stroke weight on small kickers (`Semibold`/`Bold` >= 24px on 1080p)
+    so labels never disappear when videos are scaled down on mobile or non-fullscreen players.
+    """
+    S = 2
+    cw, ch = int(canvas_size[0]), int(canvas_size[1])
+    eff_k_size = max(24, int(kicker_size))
+    fp_k = _resolve_font_path([
+        kicker_font,
+        r"C:\Windows\Fonts\MyriadPro-Bold.otf",
+        r"C:\Windows\Fonts\Rubik-Bold.ttf",
+        r"C:\Windows\Fonts\bahnschrift.ttf",
+    ])
+    fp_p = _resolve_font_path([
+        primary_font,
+        r"C:\Windows\Fonts\ACaslonPro-Regular.otf",
+        r"C:\Windows\Fonts\georgiab.ttf",
+    ])
+    fp_s = _resolve_font_path([
+        secondary_font,
+        r"C:\Windows\Fonts\AGaramondPro-Italic.otf",
+        r"C:\Windows\Fonts\georgiai.ttf",
+    ])
+
+    f_kicker = ImageFont.truetype(fp_k, eff_k_size * S)
+    f_primary = ImageFont.truetype(fp_p, int(primary_size) * S)
+    f_secondary = ImageFont.truetype(fp_s, int(secondary_size) * S)
+
+    kicker_txt = str(kicker or "").strip().upper()
+    primary_txt = str(primary or "").strip()
+    secondary_txt = str(secondary or "").strip()
+    has_sec = bool(secondary_txt)
+    sep_txt = str(separator) if (primary_txt and has_sec) else ""
+    trk_k = float(kicker_tracking) * S
+
+    tmp = ImageDraw.Draw(Image.new("L", (1, 1)))
+    k_advs = [tmp.textlength(c, font=f_kicker) for c in kicker_txt]
+    k_w = sum(k_advs) + trk_k * max(0, len(kicker_txt) - 1)
+    p_w = tmp.textlength(primary_txt, font=f_primary) if primary_txt else 0.0
+    sep_w = tmp.textlength(sep_txt, font=f_primary) if sep_txt else 0.0
+    sec_w = tmp.textlength(secondary_txt, font=f_secondary) if has_sec else 0.0
+
+    pad = 40 * S
+    row2_w = p_w + sep_w + sec_w
+    lw = int(math.ceil(max(k_w, row2_w) + pad * 2 + 24 * S))
+    lh = int(math.ceil((eff_k_size + int(secondary_size if has_sec else primary_size) + 60) * S + pad * 2))
+
+    ox = float(pad)
+    k_bb = tmp.textbbox((0, 0), kicker_txt or "A", font=f_kicker)
+    ky = float(pad - k_bb[1])
+    k_visual_h = max(1, k_bb[3] - k_bb[1])
+    baseline_y = float(pad + k_visual_h + int(max(primary_size, secondary_size if has_sec else 0) * 1.05) * S)
+
+    local = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+
+    if kicker_txt:
+        k_sh = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+        ksd = ImageDraw.Draw(k_sh)
+        cx = ox
+        for c, adv in zip(kicker_txt, k_advs):
+            ksd.text((cx, ky + 2 * S), c, font=f_kicker, fill=(12, 8, 14, 155))
+            cx += adv + trk_k
+        local.alpha_composite(k_sh.filter(ImageFilter.GaussianBlur(radius=8 * S)))
+
+        k_fg = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+        kfd = ImageDraw.Draw(k_fg)
+        cx = ox
+        for c, adv in zip(kicker_txt, k_advs):
+            kfd.text((cx, ky), c, font=f_kicker, fill=(250, 238, 218, 228))
+            cx += adv + trk_k
+        local.alpha_composite(k_fg)
+
+    r2_sh = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    rsd = ImageDraw.Draw(r2_sh)
+    r2_fg = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    rfd = ImageDraw.Draw(r2_fg)
+
+    px = ox
+    if primary_txt:
+        rsd.text((px, baseline_y + 3 * S), primary_txt, font=f_primary, fill=(12, 8, 14, 170), anchor="ls")
+        rfd.text((px, baseline_y), primary_txt, font=f_primary, fill=(251, 246, 238, 248), anchor="ls")
+    sx_pos = px + p_w
+    if sep_txt:
+        rsd.text((sx_pos, baseline_y + 3 * S), sep_txt, font=f_primary, fill=(12, 8, 14, 170), anchor="ls")
+        rfd.text((sx_pos, baseline_y), sep_txt, font=f_primary, fill=(245, 206, 142, 228), anchor="ls")
+    tx_pos = sx_pos + sep_w
+
+    t_grad: Optional[Image.Image] = None
+    t_glow: Optional[Image.Image] = None
+    if has_sec:
+        rsd.text((tx_pos, baseline_y + 3 * S), secondary_txt, font=f_secondary, fill=(12, 8, 14, 170), anchor="ls")
+        t_mask = Image.new("L", (lw, lh), 0)
+        ImageDraw.Draw(t_mask).text((tx_pos, baseline_y), secondary_txt, font=f_secondary, fill=255, anchor="ls")
+        t_grad = _apply_gradient_to_mask(t_mask, _resolve_palette(secondary_palette, default="champagne_warm"))
+        tg = t_grad.filter(ImageFilter.GaussianBlur(radius=10 * S))
+        tg_arr = np.array(tg, dtype=np.float32)
+        tg_arr[:, :, 3] *= 0.34
+        t_glow = Image.fromarray(np.clip(tg_arr, 0, 255).astype(np.uint8), mode="RGBA")
+
+    local.alpha_composite(r2_sh.filter(ImageFilter.GaussianBlur(radius=14 * S)))
+    if t_glow is not None:
+        local.alpha_composite(t_glow)
+    local.alpha_composite(r2_fg)
+    if t_grad is not None:
+        local.alpha_composite(t_grad)
+
+    down = local.resize((max(1, lw // S), max(1, lh // S)), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    canvas.paste(down, (int(round(x - pad // S)), int(round(y - pad // S))), down)
+    return canvas
+
+
 def parse_range_spec(
     range_str: Optional[str] = None,
     start_str: Optional[str] = None,
@@ -340,6 +661,29 @@ class StaticOverlay:
 
 
 @dataclass
+class MotionOverlay:
+    """Sub-pixel jitter-free zoom/float/soft-focus overlay backed by 2x supersampled BGRA."""
+
+    start: float
+    end: float
+    image_2x: Image.Image
+    center_x: float
+    center_y: float
+    fade_in: float = 0.50
+    fade_out: float = 0.50
+    zoom_enter: float = 0.88
+    zoom_start: float = 1.00
+    zoom_end: float = 1.06
+    zoom_exit: float = 1.11
+    slide_in_px: float = 20.0
+    slide_out_px: float = -10.0
+    float_amp_px: float = 4.0
+    blur_in: float = 4.5
+    blur_out: float = 5.0
+    supersample: int = 2
+
+
+@dataclass
 class SweatDropOverlay:
     start: float
     end: float
@@ -408,7 +752,7 @@ class CompiledOverlaySet:
 
     def __init__(
         self,
-        overlays: Sequence[Union[StaticOverlay, SweatDropOverlay, ClockOverlay]],
+        overlays: Sequence[Union[StaticOverlay, MotionOverlay, SweatDropOverlay, ClockOverlay]],
         target_w: int,
         target_h: int,
         design_w: int = 1080,
@@ -419,10 +763,12 @@ class CompiledOverlaySet:
         self.target_h = int(target_h)
         self.sx = self.target_w / float(design_w)
         self.sy = self.target_h / float(design_h)
+        self.scale_avg = 0.5 * (self.sx + self.sy)
         self.fast_mode = fast_mode
         resample = Image.Resampling.BILINEAR if fast_mode else Image.Resampling.LANCZOS
 
         self.statics: List[Dict[str, Any]] = []
+        self.motions: List[Dict[str, Any]] = []
         self.sweats: List[Dict[str, Any]] = []
         self.clocks: List[Dict[str, Any]] = []
 
@@ -453,6 +799,52 @@ class CompiledOverlaySet:
                     "fade_out": float(ov.fade_out),
                     "slide_px": max(1, int(round(ov.slide_px * self.sy))),
                 })
+            elif isinstance(ov, MotionOverlay):
+                ss = max(1, int(ov.supersample))
+                sw = max(4, int(round(ov.image_2x.width * self.sx)))
+                sh = max(4, int(round(ov.image_2x.height * self.sy)))
+                scaled = ov.image_2x.resize((sw, sh), resample) if (sw, sh) != ov.image_2x.size else ov.image_2x
+                src_pm = _rgba_to_premultiplied_bgra(scaled)
+                max_z = max(float(ov.zoom_enter), float(ov.zoom_start), float(ov.zoom_end), float(ov.zoom_exit), 1.0)
+                max_slide = max(abs(float(ov.slide_in_px)), abs(float(ov.slide_out_px))) + abs(float(ov.float_amp_px))
+                max_blur = max(float(ov.blur_in), float(ov.blur_out))
+                cx_out = float(ov.center_x) * self.sx
+                cy_out = float(ov.center_y) * self.sy
+                inv_ss = 1.0 / float(ss)
+                max_half_w = int(math.ceil((sw * 0.5) * inv_ss * (max_z + 0.04) + (max_blur * 3.0 + 12.0) * self.sx))
+                max_half_h = int(math.ceil((sh * 0.5) * inv_ss * (max_z + 0.04) + (max_slide + max_blur * 3.0 + 12.0) * self.sy))
+                rx0 = max(0, int(math.floor(cx_out - max_half_w)))
+                ry0 = max(0, int(math.floor(cy_out - max_half_h)))
+                rx1 = min(self.target_w, int(math.ceil(cx_out + max_half_w)))
+                ry1 = min(self.target_h, int(math.ceil(cy_out + max_half_h)))
+                if rx1 > rx0 + 1 and ry1 > ry0 + 1:
+                    self.motions.append({
+                        "start": float(ov.start),
+                        "end": float(ov.end),
+                        "src_pm": src_pm,
+                        "sw": sw,
+                        "sh": sh,
+                        "inv_ss": inv_ss,
+                        "rx0": rx0,
+                        "ry0": ry0,
+                        "rx1": rx1,
+                        "ry1": ry1,
+                        "rw": rx1 - rx0,
+                        "rh": ry1 - ry0,
+                        "roi_cx": cx_out - rx0,
+                        "roi_cy": cy_out - ry0,
+                        "fade_in": float(ov.fade_in),
+                        "fade_out": float(ov.fade_out),
+                        "zoom_enter": float(ov.zoom_enter),
+                        "zoom_start": float(ov.zoom_start),
+                        "zoom_end": float(ov.zoom_end),
+                        "zoom_exit": float(ov.zoom_exit),
+                        "slide_in_px": float(ov.slide_in_px) * self.sy,
+                        "slide_out_px": float(ov.slide_out_px) * self.sy,
+                        "float_amp_px": float(ov.float_amp_px) * self.sy,
+                        "blur_in": float(ov.blur_in),
+                        "blur_out": float(ov.blur_out),
+                    })
             elif isinstance(ov, SweatDropOverlay):
                 sp = render_sweat_drop_sprite(ov.w_box, ov.h_box, supersample=2 if fast_mode else 4)
                 tw = max(2, int(round(sp.width * self.sx)))
@@ -501,6 +893,60 @@ class CompiledOverlaySet:
                 elif item["fade_out"] > 0 and dt_out < item["fade_out"]:
                     alpha = max(0.0, dt_out / item["fade_out"])
                 alpha_blend_crop(frame_bgr, item["crop_bgr"], item["crop_a"], item["bbox"], alpha_scale=alpha, dy=dy)
+
+        for m in self.motions:
+            st, en = m["start"], m["end"]
+            if st <= t <= en:
+                dur = max(0.05, en - st)
+                dt_in = t - st
+                dt_out = en - t
+                u_life = (t - st) / dur
+
+                zoom = m["zoom_start"] + (m["zoom_end"] - m["zoom_start"]) * u_life
+                dy = math.sin(u_life * math.pi * 2.0) * m["float_amp_px"]
+                blur_sigma = 0.0
+                alpha_scale = 1.0
+
+                if m["fade_in"] > 0 and dt_in < m["fade_in"]:
+                    p = ease_out_cubic(dt_in / m["fade_in"])
+                    zoom = m["zoom_enter"] + (m["zoom_start"] - m["zoom_enter"]) * p
+                    dy += m["slide_in_px"] * (1.0 - p)
+                    blur_sigma = m["blur_in"] * (1.0 - p) * self.scale_avg
+                    alpha_scale = p
+                elif m["fade_out"] > 0 and dt_out < m["fade_out"]:
+                    p = ease_in_quad(1.0 - dt_out / m["fade_out"])
+                    zoom = m["zoom_end"] + (m["zoom_exit"] - m["zoom_end"]) * p
+                    dy += m["slide_out_px"] * p
+                    blur_sigma = m["blur_out"] * p * self.scale_avg
+                    alpha_scale = 1.0 - p
+
+                if alpha_scale <= 0.004:
+                    continue
+
+                eff_s = m["inv_ss"] * zoom
+                mat = np.array(
+                    [
+                        [eff_s, 0.0, m["roi_cx"] - eff_s * (m["sw"] * 0.5)],
+                        [0.0, eff_s, (m["roi_cy"] + dy) - eff_s * (m["sh"] * 0.5)],
+                    ],
+                    dtype=np.float32,
+                )
+                warped = cv2.warpAffine(
+                    m["src_pm"],
+                    mat,
+                    (m["rw"], m["rh"]),
+                    flags=cv2.INTER_LINEAR,
+                    borderMode=cv2.BORDER_CONSTANT,
+                    borderValue=(0.0, 0.0, 0.0, 0.0),
+                )
+                if blur_sigma > 0.35:
+                    warped = cv2.GaussianBlur(warped, (0, 0), sigmaX=blur_sigma, sigmaY=blur_sigma)
+
+                dst = frame_bgr[m["ry0"] : m["ry1"], m["rx0"] : m["rx1"]].astype(np.float32)
+                a = warped[:, :, 3:4] * alpha_scale
+                frame_bgr[m["ry0"] : m["ry1"], m["rx0"] : m["rx1"]] = np.clip(
+                    warped[:, :, :3] * alpha_scale + dst * (1.0 - a), 0, 255
+                ).astype(np.uint8)
 
         for sw in self.sweats:
             st, en = sw["start"], sw["end"]
@@ -799,13 +1245,13 @@ def _read_ffmpeg_frames(
 def render_video_stream(
     src_video: str,
     out_path: str,
-    overlays: Sequence[Union[StaticOverlay, SweatDropOverlay, ClockOverlay]],
+    overlays: Sequence[Union[StaticOverlay, MotionOverlay, SweatDropOverlay, ClockOverlay]],
     *,
     mode: str = "preview",
     audio_path: Optional[str] = None,
     segments: Optional[Sequence[TimelineSegment]] = None,
     preview_short_side: int = 480,
-    preview_fps: float = 20.0,
+    preview_fps: float = 15.0,
     range_start: Optional[float] = None,
     range_end: Optional[float] = None,
     design_size: Optional[Tuple[int, int]] = None,
