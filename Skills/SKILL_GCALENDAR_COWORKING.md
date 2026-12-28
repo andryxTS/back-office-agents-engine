@@ -41,7 +41,7 @@ graph TD
 | Dimensione | Binario 1: Fast REST / Python (`calendar_tool.py` + Sidecar `:3055`) | Binario 2: CLI Ufficiale Google Antigravity (`gcalendar`) |
 | :--- | :--- | :--- |
 | **Punto di Forza** | Esecuzione in-process, latenza sub-secondo, zero overhead di spawn processi esterni. | Strumenti specialistici di analisi calendario, calcolo conflitti, free/busy e gestione presenze. |
-| **Casi d'Uso Tipici** | • Consultazione agenda di oggi (`GET /calendar/today`).<br/>• Creazione rapida impegni (`POST /calendar/events`).<br/>• Cancellazione rapida (`POST /calendar/events/delete`). | • Rilevamento conflitti (`gcalendar readonly conflicts`).<br/>• Finestre libere (`gcalendar readonly next-free`).<br/>• Analisi orari di lavoro (`gcalendar readonly working-hours`).<br/>• Risposta inviti (`gcalendar mutate rsvp`). |
+| **Casi d'Uso Tipici** | • Consultazione agenda di oggi (`GET /calendar/today`).<br/>• Creazione rapida impegni (`POST /calendar/events`).<br/>• Spostamento/aggiornamento rapido (`POST /calendar/events/update`).<br/>• Cancellazione rapida (`POST /calendar/events/delete`). | • Rilevamento conflitti (`gcalendar readonly conflicts`).<br/>• Finestre libere (`gcalendar readonly next-free`).<br/>• Analisi orari di lavoro (`gcalendar readonly working-hours`).<br/>• Risposta inviti (`gcalendar mutate rsvp`). |
 | **Invocazione Agente** | `Invoke-RestMethod -Uri "http://127.0.0.1:3055/calendar/today"` oppure `python calendar_tool.py today` | `gcalendar readonly today`<br/>`gcalendar readonly events --date <YYYY-MM-DD>` |
 
 ---
@@ -209,7 +209,15 @@ gcalendar readonly freebusy
 ### 4.2 Creazione, Modifica ed Eliminazione Eventi
 
 > [!IMPORTANT]
-> Non creare o cancellare eventi sul calendario dell'utente in totale autonomia: attendere sempre l'indicazione o la conferma esplicita dell'utente.
+> **Esecuzione Diretta in 1 Prompt (Default su comando esplicito pulito)**:
+> Su ordine diretto dell'utente (`crea`, `sposta`, `modifica`), dopo verifica preventiva che l'evento sia univoco e lo slot di destinazione libero (zero sovrapposizioni/conflitti) e con `sendUpdates="none"`, **eseguire subito** la modifica senza chiedere conferma e restituire il riepilogo *a modifica avvenuta*.
+>
+> **Quando fermarsi e chiedere conferma (obbligatoria)**:
+> 1. Conflitto/sovrapposizione oraria, giorno festivo o blocco giornata;
+> 2. Ambiguità su quale evento modificare o tra singola istanza e serie ricorrente;
+> 3. Cancellazione o scrittura massiva/bulk (es. `sync-gcal`);
+> 4. Notifiche email agli invitati (`sendUpdates != none`);
+> 5. Proposta proattiva non ordinata esplicitamente dall'utente.
 
 #### ➕ Creazione di un Evento
 - **Via Fast REST Sidecar**:
@@ -232,6 +240,28 @@ gcalendar readonly freebusy
 - **Via CLI Ufficiale**:
   ```powershell
   gcalendar mutate create --summary "Riunione di Coordinamento" --start 2026-11-04T16:00:00+01:00 --end 2026-11-04T17:00:00+01:00 --description "Punto settimanale" --send-updates none
+  ```
+
+#### ✏️ Spostamento / Modifica di un Evento
+- **Via Fast REST Sidecar**:
+  ```powershell
+  $body = @{
+      id = "<EVENT_ID>"
+      start = "2026-11-04T15:00:00+01:00"
+      end = "2026-11-04T15:45:00+01:00"
+      send_updates = "none"
+  } | ConvertTo-Json
+  Invoke-RestMethod -Uri "http://127.0.0.1:3055/calendar/events/update" -Method POST -Body $body -ContentType "application/json"
+  ```
+
+- **Via Python Tool**:
+  ```powershell
+  python calendar_tool.py update "<EVENT_ID>" --start "2026-11-04T15:00:00+01:00" --end "2026-11-04T15:45:00+01:00" --send-updates none
+  ```
+
+- **Via CLI Ufficiale**:
+  ```powershell
+  gcalendar mutate update "<EVENT_ID>" --start 2026-11-04T15:00:00+01:00 --end 2026-11-04T15:45:00+01:00 --send-updates none
   ```
 
 #### ❌ Eliminazione di un Evento
@@ -283,7 +313,7 @@ Quando l'utente richiede qualsiasi interazione con il calendario:
    `• 14:15 - 15:00: Riunione Cliente Rossi S.r.l.`  
    `• 15:05 - 15:50: Allineamento Commercialista`  
    `• 17:30 - 18:15: Call Fornitore Bianchi`
-3. **Verifica Sovrapposizioni**: Se l'utente chiede di fissare un impegno in un orario già parzialmente occupato, segnalare immediatamente il conflitto prima di procedere.
+3. **Verifica Preventiva & Azione Diretta**: verificare sempre sovrapposizioni e univocità dell'evento. Se l'ordine è esplicito, lo slot è libero e `sendUpdates="none"`, eseguire subito la creazione/spostamento e riepilogare l'esito; se invece c'è conflitto, ambiguità, cancellazione, scrittura massiva o inviti email a terzi, fermarsi e chiedere conferma.
 4. **Offset Temporale Obbligatorio**: Impostare sempre `+01:00` (inverno) o `+02:00` (estate).
 5. **Zero Spam Partecipanti**: Assicurarsi che `--send-updates none` sia sempre garantito salvo esplicita richiesta contraria.
 6. **Pipeline Cross-Module Atomica (`< 1,5s`) & Procedure Dedicate**: per flussi cross-modulo (es. agenda giornaliera ➔ lettura DB/Docs ➔ preparazione bozza email), concatenare gli endpoint REST di `:3055` (`GET :3055/calendar/today` ➔ DB/Docs ➔ `POST :3055/*/drafts`). Per agende con regole aziendali/orari fissi (es. `PROC-xxx`), attivare sempre la procedura dedicata invece di query manuali.

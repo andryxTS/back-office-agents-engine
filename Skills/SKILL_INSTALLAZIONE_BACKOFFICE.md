@@ -98,7 +98,7 @@ Monitora in sola lettura Google Calendar in background senza consumare token LLM
 
 ### D. Trasparenza Permessi (Tecnico R/W vs Operativo *Safe Drafts*) & Revoca
 - **Livello tecnico**: i token/sessioni hanno permessi di **lettura e scrittura** (indispensabili per salvare bozze, aggiornare documenti/fogli, gestire file e inviare su ordine).
-- **Livello operativo (*Safe Drafts*)**: di default email, PEC, WhatsApp e Telegram preparano solo **bozze** (nessun invio autonomo senza ordine esplicito o policy attivata dal cliente); Google Calendar chiede conferma prima di creare/modificare; i file locali modificati mantengono backup `.bak`.
+- **Livello operativo (*Safe Drafts*)**: di default email, PEC, WhatsApp e Telegram preparano solo **bozze** (nessun invio autonomo senza ordine esplicito o policy attivata dal cliente); Google Calendar esegue direttamente spostamenti e inserimenti espliciti senza conflitti né inviti esterni (chiedendo conferma su conflitti, ambiguità, cancellazioni, operazioni massive o inviti a terzi); i file locali modificati mantengono backup `.bak`.
 - **Proprietà e revoca**: il cliente resta **proprietario al 100%** di tutti gli account e può revocare qualsiasi accesso in qualunque momento (sessioni QR, App Password, OAuth, repo GitHub o Worker Cloudflare).
 
 ---

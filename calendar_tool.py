@@ -206,7 +206,7 @@ def get_today_events(target_date_str=None, calendar_id='primary'):
     }
 
 
-def create_event(summary, start_iso, end_iso, description="", location="", attendees=None, calendar_id='primary'):
+def create_event(summary, start_iso, end_iso, description="", location="", attendees=None, calendar_id='primary', send_updates='none'):
     """
     Crea un nuovo evento su Google Calendar.
     start_iso e end_iso devono essere stringhe ISO (es. '2026-11-04T15:00:00+01:00' o '2026-11-04').
@@ -228,7 +228,7 @@ def create_event(summary, start_iso, end_iso, description="", location="", atten
     if attendees:
         event_body['attendees'] = [{'email': email.strip()} for email in attendees if email.strip()]
 
-    created = service.events().insert(calendarId=calendar_id, body=event_body).execute()
+    created = service.events().insert(calendarId=calendar_id, sendUpdates=send_updates, body=event_body).execute()
     return {
         'id': created.get('id'),
         'summary': created.get('summary'),
@@ -238,10 +238,46 @@ def create_event(summary, start_iso, end_iso, description="", location="", atten
     }
 
 
-def delete_event(event_id, calendar_id='primary'):
+def update_event(event_id, summary=None, start_iso=None, end_iso=None, description=None, location=None, calendar_id='primary', send_updates='none'):
+    """
+    Aggiorna/sposta un evento esistente su Google Calendar tramite patch parziale.
+    """
+    patch_body = {}
+    if summary is not None:
+        patch_body['summary'] = summary
+    if start_iso is not None:
+        patch_body['start'] = {'dateTime': start_iso} if 'T' in start_iso else {'date': start_iso}
+    if end_iso is not None:
+        patch_body['end'] = {'dateTime': end_iso} if 'T' in end_iso else {'date': end_iso}
+    if description is not None:
+        patch_body['description'] = description
+    if location is not None:
+        patch_body['location'] = location
+
+    if not patch_body:
+        raise ValueError("Specificare almeno un campo da aggiornare (start, end, summary, description, location).")
+
+    service = get_calendar_service()
+    updated = service.events().patch(
+        calendarId=calendar_id,
+        eventId=event_id,
+        sendUpdates=send_updates,
+        body=patch_body
+    ).execute()
+    return {
+        'id': updated.get('id'),
+        'summary': updated.get('summary'),
+        'start': updated.get('start', {}).get('dateTime') or updated.get('start', {}).get('date'),
+        'end': updated.get('end', {}).get('dateTime') or updated.get('end', {}).get('date'),
+        'htmlLink': updated.get('htmlLink'),
+        'status': updated.get('status')
+    }
+
+
+def delete_event(event_id, calendar_id='primary', send_updates='none'):
     """Elimina un evento specificato."""
     service = get_calendar_service()
-    service.events().delete(calendarId=calendar_id, eventId=event_id).execute()
+    service.events().delete(calendarId=calendar_id, eventId=event_id, sendUpdates=send_updates).execute()
     return {'id': event_id, 'deleted': True}
 
 
@@ -312,10 +348,23 @@ def build_parser():
     p_create.add_argument("--desc", default="", help="Descrizione dell'evento")
     p_create.add_argument("--loc", default="", help="Luogo")
     p_create.add_argument("--attendees", nargs="*", default=[], help="Lista di email partecipanti")
+    p_create.add_argument("--send-updates", dest="send_updates", choices=("none", "all", "externalOnly"), default="none", help="Gestione notifiche email partecipanti (default: none)")
+
+    # Comando 'update'
+    p_update = subparsers.add_parser("update", help="Aggiorna o sposta un evento esistente")
+    p_update.add_argument("event_id", help="ID dell'evento da aggiornare")
+    p_update.add_argument("--summary", default=None, help="Nuovo titolo dell'evento")
+    p_update.add_argument("--start", default=None, help="Nuovo inizio ISO (es. 2026-11-04T15:00:00+01:00)")
+    p_update.add_argument("--end", default=None, help="Nuova fine ISO (es. 2026-11-04T16:00:00+01:00)")
+    p_update.add_argument("--desc", default=None, help="Nuova descrizione dell'evento")
+    p_update.add_argument("--loc", default=None, help="Nuovo luogo")
+    p_update.add_argument("--send-updates", dest="send_updates", choices=("none", "all", "externalOnly"), default="none", help="Gestione notifiche email partecipanti (default: none)")
+    p_update.add_argument("--json", action="store_true", help="Output formattato in JSON")
 
     # Comando 'delete'
     p_del = subparsers.add_parser("delete", help="Elimina un evento per ID")
     p_del.add_argument("event_id", help="ID dell'evento da eliminare")
+    p_del.add_argument("--send-updates", dest="send_updates", choices=("none", "all", "externalOnly"), default="none", help="Gestione notifiche email partecipanti (default: none)")
 
     # Comando 'status'
     subparsers.add_parser("status", help="Verifica lo stato del token Google Calendar")
@@ -388,13 +437,31 @@ def main(argv=None):
                 end_iso=args.end,
                 description=args.desc,
                 location=args.loc,
-                attendees=args.attendees
+                attendees=args.attendees,
+                send_updates=args.send_updates
             )
             print(f"✅ Evento creato con successo! ID: {res['id']}")
             print(f"🔗 Link: {res['htmlLink']}")
 
+        elif args.command == "update":
+            res = update_event(
+                event_id=args.event_id,
+                summary=args.summary,
+                start_iso=args.start,
+                end_iso=args.end,
+                description=args.desc,
+                location=args.loc,
+                send_updates=args.send_updates
+            )
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            else:
+                print(f"✅ Evento aggiornato con successo! ID: {res['id']}")
+                print(f"📅 {res['summary']} [{res['start']} - {res['end']}]")
+                print(f"🔗 Link: {res['htmlLink']}")
+
         elif args.command == "delete":
-            res = delete_event(args.event_id)
+            res = delete_event(args.event_id, send_updates=args.send_updates)
             print(f"🗑️ Evento eliminato con successo: {res['id']}")
 
     except Exception as e:

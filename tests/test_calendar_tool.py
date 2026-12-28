@@ -232,11 +232,30 @@ class TestCalendarToolCLI(unittest.TestCase):
         args_delete = parser.parse_args(["delete", "evt-123"])
         self.assertEqual(args_delete.command, "delete")
         self.assertEqual(args_delete.event_id, "evt-123")
+        self.assertEqual(args_delete.send_updates, "none")
+
+        args_update = parser.parse_args(
+            [
+                "update",
+                "evt-123",
+                "--start",
+                "2027-01-04T15:00:00+01:00",
+                "--end",
+                "2027-01-04T15:45:00+01:00",
+                "--json",
+            ]
+        )
+        self.assertEqual(args_update.command, "update")
+        self.assertEqual(args_update.event_id, "evt-123")
+        self.assertEqual(args_update.start, "2027-01-04T15:00:00+01:00")
+        self.assertEqual(args_update.end, "2027-01-04T15:45:00+01:00")
+        self.assertEqual(args_update.send_updates, "none")
+        self.assertTrue(args_update.json)
 
         args_status = parser.parse_args(["status"])
         self.assertEqual(args_status.command, "status")
 
-        for help_argv in (["--help"], ["list", "--help"], ["search", "--help"]):
+        for help_argv in (["--help"], ["list", "--help"], ["search", "--help"], ["update", "--help"]):
             with self.subTest(help_argv=help_argv):
                 out_buf = io.StringIO()
                 with contextlib.redirect_stdout(out_buf):
@@ -244,6 +263,172 @@ class TestCalendarToolCLI(unittest.TestCase):
                         parser.parse_args(help_argv)
                 self.assertEqual(ctx.exception.code, 0)
                 self.assertIn("usage:", out_buf.getvalue().lower())
+
+    def test_update_create_delete_send_updates_none_default(self) -> None:
+        fake_insert_exec = mock.Mock(
+            return_value={
+                "id": "evt-new",
+                "summary": "Nuova riunione",
+                "start": {"dateTime": "2027-01-04T15:00:00+01:00"},
+                "end": {"dateTime": "2027-01-04T15:45:00+01:00"},
+                "htmlLink": "https://calendar.google.com/event?eid=evt-new",
+            }
+        )
+        fake_insert = mock.Mock(return_value=mock.Mock(execute=fake_insert_exec))
+
+        fake_patch_exec = mock.Mock(
+            return_value={
+                "id": "evt-123",
+                "summary": "Lez Viola",
+                "start": {"dateTime": "2027-01-04T15:00:00+01:00"},
+                "end": {"dateTime": "2027-01-04T15:45:00+01:00"},
+                "htmlLink": "https://calendar.google.com/event?eid=evt-123",
+                "status": "confirmed",
+            }
+        )
+        fake_patch = mock.Mock(return_value=mock.Mock(execute=fake_patch_exec))
+
+        fake_delete = mock.Mock(return_value=mock.Mock(execute=mock.Mock(return_value={})))
+        fake_events = mock.Mock(insert=fake_insert, patch=fake_patch, delete=fake_delete)
+        fake_service = mock.Mock(events=mock.Mock(return_value=fake_events))
+
+        with mock.patch.object(calendar_tool, "get_calendar_service", return_value=fake_service):
+            created = calendar_tool.create_event(
+                summary="Nuova riunione",
+                start_iso="2027-01-04T15:00:00+01:00",
+                end_iso="2027-01-04T15:45:00+01:00",
+            )
+            self.assertEqual(created["id"], "evt-new")
+            fake_insert.assert_called_once_with(
+                calendarId="primary",
+                sendUpdates="none",
+                body={
+                    "summary": "Nuova riunione",
+                    "description": "",
+                    "location": "",
+                    "start": {"dateTime": "2027-01-04T15:00:00+01:00"},
+                    "end": {"dateTime": "2027-01-04T15:45:00+01:00"},
+                },
+            )
+
+            updated = calendar_tool.update_event(
+                event_id="evt-123",
+                start_iso="2027-01-04T15:00:00+01:00",
+                end_iso="2027-01-04T15:45:00+01:00",
+            )
+            self.assertEqual(updated["id"], "evt-123")
+            self.assertEqual(updated["status"], "confirmed")
+            fake_patch.assert_called_once_with(
+                calendarId="primary",
+                eventId="evt-123",
+                sendUpdates="none",
+                body={
+                    "start": {"dateTime": "2027-01-04T15:00:00+01:00"},
+                    "end": {"dateTime": "2027-01-04T15:45:00+01:00"},
+                },
+            )
+
+            # Verifica update parziale con data all-day e errore su body vuoto
+            with self.assertRaises(ValueError):
+                calendar_tool.update_event(event_id="evt-123")
+
+            deleted = calendar_tool.delete_event("evt-123")
+            self.assertTrue(deleted["deleted"])
+            fake_delete.assert_called_once_with(
+                calendarId="primary",
+                eventId="evt-123",
+                sendUpdates="none",
+            )
+
+    def test_main_update_json(self) -> None:
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                calendar_tool,
+                "update_event",
+                return_value={
+                    "id": "evt-123",
+                    "summary": "Lez Viola",
+                    "start": "2027-01-04T15:00:00+01:00",
+                    "end": "2027-01-04T15:45:00+01:00",
+                    "htmlLink": "https://calendar.google.com/event?eid=evt-123",
+                    "status": "confirmed",
+                },
+            ) as mock_update,
+            contextlib.redirect_stdout(out_buf),
+        ):
+            calendar_tool.main(
+                [
+                    "update",
+                    "evt-123",
+                    "--start",
+                    "2027-01-04T15:00:00+01:00",
+                    "--end",
+                    "2027-01-04T15:45:00+01:00",
+                    "--json",
+                ]
+            )
+        mock_update.assert_called_once_with(
+            event_id="evt-123",
+            summary=None,
+            start_iso="2027-01-04T15:00:00+01:00",
+            end_iso="2027-01-04T15:45:00+01:00",
+            description=None,
+            location=None,
+            send_updates="none",
+        )
+        self.assertIn('"evt-123"', out_buf.getvalue())
+
+    def test_docs_sidecar_calendar_update_endpoint(self) -> None:
+        if "docs_sidecar" in sys.modules:
+            docs_sidecar = sys.modules["docs_sidecar"]
+        else:
+            with (
+                mock.patch.dict(os.environ, {"BACKOFFICE_DEFAULT_GDOC_ID": ""}, clear=False),
+                mock.patch("google.oauth2.credentials.Credentials.from_authorized_user_file", side_effect=OSError("offline test")),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                import docs_sidecar  # noqa: E402
+
+        def _invoke_post(path: str, payload: dict) -> tuple[int, dict]:
+            captured: list[tuple[int, dict]] = []
+            handler = docs_sidecar.SidecarHandler.__new__(docs_sidecar.SidecarHandler)
+            handler.path = path
+            handler._read_json_body = lambda: payload  # type: ignore[method-assign]
+            handler._send_json = lambda status, data: captured.append((status, data))  # type: ignore[method-assign]
+            handler.do_POST()
+            self.assertEqual(len(captured), 1)
+            return captured[0]
+
+        status_missing, body_missing = _invoke_post("/calendar/events/update", {"start": "2027-01-04T15:00:00+01:00"})
+        self.assertEqual(status_missing, 400)
+        self.assertIn("id", body_missing["error"])
+
+        with mock.patch.object(
+            calendar_tool,
+            "update_event",
+            return_value={"id": "evt-123", "summary": "Lez Viola", "start": "2027-01-04T15:00:00+01:00", "end": "2027-01-04T15:45:00+01:00", "htmlLink": "", "status": "confirmed"},
+        ) as mock_update:
+            status_ok, body_ok = _invoke_post(
+                "/calendar/events/update",
+                {"id": "evt-123", "start": "2027-01-04T15:00:00+01:00", "end": "2027-01-04T15:45:00+01:00"},
+            )
+        self.assertEqual(status_ok, 200)
+        self.assertEqual(body_ok["id"], "evt-123")
+        mock_update.assert_called_once_with(
+            event_id="evt-123",
+            summary=None,
+            start_iso="2027-01-04T15:00:00+01:00",
+            end_iso="2027-01-04T15:45:00+01:00",
+            description=None,
+            location=None,
+            send_updates="none",
+        )
+
+        with mock.patch.object(calendar_tool, "update_event", side_effect=ValueError("nessun campo")):
+            status_val, body_val = _invoke_post("/calendar/events/update", {"id": "evt-123"})
+        self.assertEqual(status_val, 400)
+        self.assertIn("nessun campo", body_val["error"])
 
     def test_cli_subprocess_alias_returns_nonzero_and_hint(self) -> None:
         proc = subprocess.run(

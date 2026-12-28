@@ -682,9 +682,35 @@ class SidecarHandler(BaseHTTPRequestHandler):
                     end_iso=end_iso,
                     description=description,
                     location=location,
-                    attendees=attendees
+                    attendees=attendees,
+                    send_updates=body.get('send_updates', 'none')
                 )
                 self._send_json(200, res)
+            except Exception as e:
+                import calendar_tool
+                self._send_json(500, {"error": calendar_tool.format_error(e)})
+        elif path == "/calendar/events/update":
+            body = self._read_json_body()
+            if body is None:
+                return
+            try:
+                event_id = body.get('id') or body.get('event_id')
+                if not event_id:
+                    self._send_json(400, {"error": "Campo 'id' obbligatorio"})
+                    return
+                import calendar_tool
+                res = calendar_tool.update_event(
+                    event_id=event_id,
+                    summary=body.get('summary'),
+                    start_iso=body.get('start'),
+                    end_iso=body.get('end'),
+                    description=body.get('description'),
+                    location=body.get('location'),
+                    send_updates=body.get('send_updates', 'none')
+                )
+                self._send_json(200, res)
+            except ValueError as e:
+                self._send_json(400, {"error": str(e)})
             except Exception as e:
                 import calendar_tool
                 self._send_json(500, {"error": calendar_tool.format_error(e)})
@@ -698,7 +724,7 @@ class SidecarHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"error": "Campo 'id' obbligatorio"})
                     return
                 import calendar_tool
-                res = calendar_tool.delete_event(event_id)
+                res = calendar_tool.delete_event(event_id, send_updates=body.get('send_updates', 'none'))
                 self._send_json(200, res)
             except Exception as e:
                 import calendar_tool
