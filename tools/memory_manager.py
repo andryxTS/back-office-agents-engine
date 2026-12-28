@@ -347,6 +347,87 @@ def save_timeline(timeline: Dict[str, Any], user_root: Optional[Path | str] = No
     return path
 
 
+def resolve_timeline_episode(
+    user_root: Optional[Path | str],
+    conv_id: str = "",
+    date: str = "",
+    title: str = "",
+    status: str = "DONE",
+) -> Dict[str, Any]:
+    """Segna come risolta/archiviata (es. DONE) un'attività in `timeline.json` (daily flat/annidata o today)."""
+    u_root = _resolve_user_root(user_root)
+    timeline = load_timeline(u_root)
+    target_cid = str(conv_id or "").strip()
+    target_date = str(date or "").strip()[:10]
+    target_title = str(title or "").strip().lower()
+    new_status = str(status or "DONE").strip().upper() or "DONE"
+
+    def _matches(ep: Dict[str, Any], day_date: str) -> bool:
+        ep_cid = str(ep.get("conv_id") or "").strip()
+        if target_cid:
+            return ep_cid == target_cid
+        if not target_title:
+            return False
+        ep_date = str(ep.get("date") or day_date or "").strip()[:10]
+        if target_date and ep_date and ep_date != target_date:
+            return False
+        candidates = {
+            str(ep.get("title") or "").strip().lower(),
+            str(ep.get("topic") or "").strip().lower(),
+            derive_episode_title(ep).strip().lower(),
+        }
+        return target_title in candidates
+
+    for day in timeline.get("daily") or []:
+        if not isinstance(day, dict):
+            continue
+        day_date = str(day.get("date") or "").strip()[:10]
+        if isinstance(day.get("episodes"), list):
+            for ep in day["episodes"]:
+                if isinstance(ep, dict) and _matches(ep, day_date):
+                    ep["status"] = new_status
+                    ep["resolved_at"] = now_iso()
+                    save_timeline(timeline, user_root=u_root)
+                    return {
+                        "ok": True,
+                        "updated": True,
+                        "mode": "daily",
+                        "conv_id": str(ep.get("conv_id") or target_cid),
+                        "status": new_status,
+                    }
+        else:
+            if _matches(day, day_date):
+                day["status"] = new_status
+                day["resolved_at"] = now_iso()
+                save_timeline(timeline, user_root=u_root)
+                return {
+                    "ok": True,
+                    "updated": True,
+                    "mode": "daily",
+                    "conv_id": str(day.get("conv_id") or target_cid),
+                    "status": new_status,
+                }
+
+    if target_cid:
+        meta = timeline.setdefault("meta", {})
+        dismissed = list(meta.get("dismissed_today_convs") or [])
+        if target_cid not in dismissed:
+            dismissed.append(target_cid)
+        if len(dismissed) > 200:
+            dismissed = dismissed[-200:]
+        meta["dismissed_today_convs"] = dismissed
+        save_timeline(timeline, user_root=u_root)
+        return {
+            "ok": True,
+            "updated": True,
+            "mode": "today_dismissed",
+            "conv_id": target_cid,
+            "status": new_status,
+        }
+
+    return {"ok": False, "updated": False, "error": "not_found"}
+
+
 def append_episodes_archive(episodes: Sequence[Dict[str, Any]], user_root: Optional[Path | str] = None) -> Path:
     u_root = _resolve_user_root(user_root)
     path = workspace_paths.get_memory_episodes_archive_path(user_root=u_root)

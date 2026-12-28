@@ -12,6 +12,7 @@ Server HTTP locale per il Centro Back-Office (stile iOS minimalista):
 
 from __future__ import annotations
 
+import datetime
 import email
 import email.policy
 import html as _html_mod
@@ -37,6 +38,29 @@ import wakeup_adapter  # noqa: E402
 import win_notify  # noqa: E402
 
 logger = logging.getLogger("backoffice_watcher")
+
+MEMORY_STALE_OVERDUE_DAYS = 5
+
+
+def _classify_todo_due(
+    it: Dict[str, Any],
+    today_date: Optional[datetime.date] = None,
+) -> Tuple[str, int, bool, bool]:
+    """Classifica un promemoria rispetto alla data odierna: (due_display, days_overdue, is_overdue, is_stale_overdue)."""
+    today = today_date if today_date is not None else datetime.date.today()
+    due_raw = str(it.get("due") or it.get("due_date") or "").strip()
+    trig_raw = str(it.get("trigger_at") or "").strip()
+    due_display = due_raw or (trig_raw[:10] if len(trig_raw) >= 10 else "")
+    days_overdue = 0
+    if len(due_display) >= 10:
+        try:
+            ref_date = datetime.date.fromisoformat(due_display[:10])
+            days_overdue = (today - ref_date).days
+        except ValueError:
+            days_overdue = 0
+    is_overdue = days_overdue > 0
+    is_stale_overdue = days_overdue > MEMORY_STALE_OVERDUE_DAYS
+    return due_display, days_overdue, is_overdue, is_stale_overdue
 
 
 _HTML_PAGE = r"""<!DOCTYPE html>
@@ -1504,6 +1528,56 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     opacity: 0.82;
     border-style: dashed;
   }
+  .mem-card-muted {
+    opacity: 0.78;
+    background: var(--surface);
+  }
+  .mem-archive-panel {
+    margin-top: 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface-soft);
+    overflow: hidden;
+  }
+  .mem-archive-panel > summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 10px 14px;
+    font-size: 0.83rem;
+    font-weight: 600;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    user-select: none;
+  }
+  .mem-archive-panel > summary::-webkit-details-marker {
+    display: none;
+  }
+  .mem-archive-panel > summary:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+  .mem-archive-panel .toggle-label-open { display: none; }
+  .mem-archive-panel[open] .toggle-label-closed { display: none; }
+  .mem-archive-panel[open] .toggle-label-open { display: inline; }
+  .mem-archive-body {
+    padding: 0 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .mem-archive-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 2px 2px 4px;
+    font-size: 0.79rem;
+    color: var(--muted);
+  }
   .pill-info {
     background: rgba(0, 113, 227, 0.12);
     color: var(--accent);
@@ -1978,7 +2052,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   </div>
   <nav class="main-nav" aria-label="Sezioni principali">
     <button type="button" id="navTabRequests" class="main-nav-btn active" onclick="switchMainView('requests')">Richieste <span id="requestsNavBadge" class="mem-nav-badge" style="display:none;">0</span></button>
-    <button type="button" id="navTabScheduled" class="main-nav-btn" onclick="switchMainView('scheduled')">In programma <span id="scheduledNavBadge" class="mem-nav-badge" style="display:none;">0</span></button>
+    <button type="button" id="navTabScheduled" class="main-nav-btn" onclick="switchMainView('scheduled')">In programma</button>
     <button type="button" id="navTabMemory" class="main-nav-btn" onclick="switchMainView('memory')">Memoria &amp; Sospesi <span id="memoryNavBadge" class="mem-nav-badge" style="display:none;">0</span></button>
   </nav>
   <div class="top-actions">
@@ -2112,6 +2186,9 @@ let memorySearchQuery = '';
 let memoryResumePayloads = {};
 let memoryDigestBusy = false;
 let memoryDigestNotice = '';
+let memShowStaleOverdue = false;
+let memShowCompletedTodos = false;
+let memShowCompletedTimeline = false;
 let lastOpenSettingsSeq = null;
 let selectedId = urlEventId;
 let userSelectedManually = false;
@@ -2967,7 +3044,7 @@ async function ackEventSilent(evId, source) {
     document.querySelectorAll('.list-item.active.unread').forEach(el => el.classList.remove('unread'));
     const unreadTab = Array.from(document.querySelectorAll('.seg-tab')).find(el => (el.getAttribute('onclick') || '').includes('unread'));
     if (unreadTab && lastState) {
-      unreadTab.textContent = lastState.unread_count > 0 ? `Nuove (${lastState.unread_count})` : 'Nuove';
+      unreadTab.textContent = lastState.unread_count > 0 ? `Attive (${lastState.unread_count})` : 'Attive';
     }
     if (lastState && Array.isArray(lastState.events)) {
       const match = lastState.events.find(item => Number(item.id) === numId);
@@ -4449,21 +4526,50 @@ function buildRenderFingerprint(data, visible, activeEv, singleMode) {
   });
 }
 
+const STALE_EVENT_DAYS = 5;
+
+function isEventCompleted(ev) {
+  if (!ev) return false;
+  const payload = ev.payload || {};
+  if (payload.dismissed_at || payload.email_sent_at) return true;
+  if (isAutoOptimizerEvent(ev)) {
+    const decSt = String((payload.opt_decision && payload.opt_decision.status) || '').toLowerCase();
+    if (decSt === 'approved' || decSt === 'rejected') return true;
+  }
+  if (isMailingListDigestEvent(ev)) {
+    const mlSt = String((payload.ml_execution && payload.ml_execution.status) || '').toLowerCase();
+    if (mlSt === 'completed') return true;
+  }
+  return false;
+}
+
+function isEventStaleExpired(ev) {
+  if (!ev) return false;
+  if (humanStatus(ev).working) return false;
+  if (!isProactiveEvent(ev) && !isMailingListDigestEvent(ev)) return false;
+  const rawTs = String(ev.created_at || '').trim();
+  if (!rawTs) return false;
+  const parsed = Date.parse(rawTs);
+  if (!Number.isFinite(parsed)) return false;
+  return (Date.now() - parsed) > (STALE_EVENT_DAYS * 86400000);
+}
+
 function computeRenderViewState(data) {
   const allEventsRaw = (data && data.events) || [];
   const allEvents = allEventsRaw.filter(e => e.action !== 'discard' && e.action !== 'triage_queue' && e.action !== 'merged');
+  const activeEvents = allEvents.filter(e => {
+    if (isEventCompleted(e) || isEventStaleExpired(e)) return false;
+    return e.status === 'unread' || humanStatus(e).working || (selectedId && Number(e.id) === Number(selectedId));
+  });
   if (urlEventId && currentFilter === 'unread') {
-    const sel = allEvents.find(e => Number(e.id) === urlEventId);
-    if (sel && sel.status !== 'unread') currentFilter = 'all';
+    const selActive = activeEvents.some(e => Number(e.id) === urlEventId);
+    const selAll = allEvents.some(e => Number(e.id) === urlEventId);
+    if (!selActive && selAll) currentFilter = 'all';
   }
 
   let visible = currentFilter === 'unread'
-    ? allEvents.filter(e => e.status === 'unread' || (selectedId && Number(e.id) === Number(selectedId)))
+    ? activeEvents
     : allEvents;
-  if (!visible.length && currentFilter === 'unread' && allEvents.length && !forceListView) {
-    visible = allEvents;
-    currentFilter = 'all';
-  }
 
   let activeEv = null;
   if (visible.length) {
@@ -4532,11 +4638,11 @@ function render(data) {
     if (!visible.length) {
       root.innerHTML = `
         <div class="empty">
-          <h2>Nessuna pratica da visionare</h2>
-          <p style="margin:0 0 14px;">Appena arriva una nuova email, troverai qui richiesta e bozza pronta.</p>
+          <h2>Tutto in ordine</h2>
+          <p style="margin:0 0 14px;">Nessuna richiesta, avviso o promemoria attivo da gestire.</p>
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
             <button class="btn-primary" onclick="pollNow()">Controlla ora</button>
-            ${allEvents.length ? `<button class="btn-secondary" onclick="showAllPracticesList()">Mostra storico (${allEvents.length})</button>` : ''}
+            ${allEvents.length ? `<button class="btn-secondary" onclick="showAllPracticesList()">Mostra archivio (${allEvents.length})</button>` : ''}
           </div>
         </div>
       `;
@@ -4558,8 +4664,8 @@ function render(data) {
           <div class="list-head">
             <span class="list-head-title">Richieste (${visible.length})</span>
             <div class="seg-tabs">
-              <button class="seg-tab ${currentFilter === 'unread' ? 'active' : ''}" onclick="setFilter('unread')">Nuove${unreadCount > 0 ? ` (${unreadCount})` : ''}</button>
-              <button class="seg-tab ${currentFilter === 'all' ? 'active' : ''}" onclick="setFilter('all')">Tutte</button>
+              <button class="seg-tab ${currentFilter === 'unread' ? 'active' : ''}" onclick="setFilter('unread')">Attive${unreadCount > 0 ? ` (${unreadCount})` : ''}</button>
+              <button class="seg-tab ${currentFilter === 'all' ? 'active' : ''}" onclick="setFilter('all')">Archivio</button>
             </div>
           </div>
           ${visible.map(ev => {
@@ -5185,7 +5291,7 @@ async function togglePresenceHandoff(explicitPaused) {
 function updateMemoryNavBadge(summary) {
   const badge = document.getElementById('memoryNavBadge');
   if (!badge) return;
-  const total = Number((summary && summary.open_total) || 0);
+  const total = Number((summary && (summary.active_open_total !== undefined ? summary.active_open_total : summary.open_total)) || 0);
   if (total > 0) {
     badge.textContent = String(total);
     badge.style.display = 'inline-flex';
@@ -5199,13 +5305,7 @@ let scheduledState = null;
 function updateScheduledNavBadge(count) {
   const badge = document.getElementById('scheduledNavBadge');
   if (!badge) return;
-  const total = Number(count || 0);
-  if (total > 0) {
-    badge.textContent = String(total);
-    badge.style.display = 'inline-flex';
-  } else {
-    badge.style.display = 'none';
-  }
+  badge.style.display = 'none';
 }
 
 function syncMainViewVisibility() {
@@ -5431,6 +5531,7 @@ function isTypingInMemoryRoot() {
 
 function setMemoryTimelineTab(tab) {
   memoryTimelineTab = tab;
+  memShowCompletedTimeline = true;
   renderMemoryView();
 }
 
@@ -5544,6 +5645,8 @@ function renderMemoryView() {
   const st = memoryState;
   const openLoops = st.open_loops || [];
   const openTodos = st.open_todos || [];
+  const staleOverdue = st.stale_overdue_todos || [];
+  const completedTodos = st.completed_todos || [];
   const allOpen = [
     ...openLoops.map(it => ({ ...it, _isAutoLoop: true })),
     ...openTodos.map(it => ({ ...it, _isAutoLoop: false }))
@@ -5561,7 +5664,7 @@ function renderMemoryView() {
     : 'Primo riepilogo automatico in attesa delle prossime attività';
 
   const openHtml = !allOpen.length
-    ? '<div class="mem-empty">Nessuna pratica rimasta in sospeso al momento. Ottimo lavoro!</div>'
+    ? '<div class="mem-empty">Nessuna pratica attiva in sospeso al momento. Ottimo lavoro!</div>'
     : allOpen.map((it, idx) => {
         const rk = registerResumePayload(`todo_${idx}`, {
           title: it.title || 'Pratica in sospeso',
@@ -5616,10 +5719,84 @@ function renderMemoryView() {
         `;
       }).join('');
 
-  // Normalizza episodi recenti (oggi + daily flat o annidati) e raggruppali per giornata
+  const staleOverdueHtml = staleOverdue.length ? `
+    <details class="mem-archive-panel" ${memShowStaleOverdue ? 'open' : ''} ontoggle="memShowStaleOverdue = this.open">
+      <summary>
+        <span>Scaduti da oltre 5 giorni (${staleOverdue.length})</span>
+        <span class="toggle-label-closed">Mostra ▾</span>
+        <span class="toggle-label-open">Nascondi ▴</span>
+      </summary>
+      <div class="mem-archive-body">
+        <div class="mem-archive-head">
+          <span>Non sono conteggiati nel badge: puoi riprenderli oppure archiviarli tutti.</span>
+          <button type="button" class="btn-secondary btn-sm" onclick="archiveStaleMemoryTodos()">Archivia tutti</button>
+        </div>
+        ${staleOverdue.map((it, idx) => {
+          const rk = registerResumePayload(`stale_${idx}`, {
+            title: it.title || 'Pratica scaduta',
+            summary: [it.title, it.notes].filter(Boolean).join(' — '),
+            entity: it.entity || '',
+            files: it.files || [],
+            todo_id: it.id || ''
+          });
+          const mQKey = registerQuickCmdTarget(`mem:${rk}`, {
+            kind: 'memory',
+            view: 'memory',
+            memKey: rk,
+            placeholder: 'Es. Aggiorna questa scadenza o verifica lo stato...'
+          });
+          const daysLbl = Number(it.days_overdue || 0) > 0 ? `Scaduta da ${Number(it.days_overdue)} gg` : 'Scaduta';
+          return `
+            <div class="mem-card mem-card-muted">
+              <div class="mem-card-top">
+                <div class="mem-card-title">${esc(it.title || 'Pratica')}</div>
+                <span class="pill pill-danger" style="font-size:0.71rem;padding:2px 8px;">${esc(daysLbl)}</span>
+              </div>
+              ${it.notes ? `<div class="mem-card-body">${esc(it.notes)}</div>` : ''}
+              <div class="mem-actions">
+                <button type="button" class="btn-soft-accent btn-sm" onclick="resumeMemoryChat('${rk}')">${svgIcon('sparkles')}Riprendi in nuova chat</button>
+                ${renderQuickCmdButton(mQKey)}
+                <button type="button" class="btn-ghost btn-sm" onclick="todoMemoryAction('${esc(it.id || '')}', 'done')">${svgIcon('check')}Segna completata</button>
+              </div>
+              ${renderQuickCmdSlot(mQKey)}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </details>
+  ` : '';
+
+  const completedTodosHtml = completedTodos.length ? `
+    <details class="mem-archive-panel" ${memShowCompletedTodos ? 'open' : ''} ontoggle="memShowCompletedTodos = this.open">
+      <summary>
+        <span>Completati di recente (${completedTodos.length})</span>
+        <span class="toggle-label-closed">Mostra ▾</span>
+        <span class="toggle-label-open">Nascondi ▴</span>
+      </summary>
+      <div class="mem-archive-body">
+        ${completedTodos.map(it => {
+          const doneLbl = it.done_at ? formatItalianDateShort(it.done_at) : '';
+          return `
+            <div class="mem-card mem-card-muted">
+              <div class="mem-card-top">
+                <div class="mem-card-title" style="color:var(--muted);">${esc(it.title || 'Promemoria')}</div>
+                ${doneLbl ? `<span class="mem-chip">${esc(doneLbl)}</span>` : '<span class="pill badge-ok" style="font-size:0.71rem;padding:2px 8px;">Completato</span>'}
+              </div>
+              <div class="mem-actions">
+                <button type="button" class="btn-ghost btn-sm" onclick="todoMemoryAction('${esc(it.id || '')}', 'reopen')">Riapri</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </details>
+  ` : '';
+
+  // Normalizza episodi recenti (oggi + daily flat o annidati) e separa attivi vs completati
   const recentEpisodes = [];
   todayList.forEach(t => {
     recentEpisodes.push({
+      conv_id: t.conv_id || '',
       date: new Date().toISOString().slice(0, 10),
       isToday: true,
       title: t.title || t.topic || 'Attività di oggi',
@@ -5634,6 +5811,7 @@ function renderMemoryView() {
     if (Array.isArray(day.episodes) && day.episodes.length) {
       day.episodes.forEach(ep => {
         recentEpisodes.push({
+          conv_id: ep.conv_id || '',
           date: day.date || ep.date || '',
           isToday: false,
           title: ep.title || ep.topic || 'Attività completata',
@@ -5646,6 +5824,7 @@ function renderMemoryView() {
       });
     } else if (day.summary || day.title) {
       recentEpisodes.push({
+        conv_id: day.conv_id || '',
         date: day.date || '',
         isToday: false,
         title: day.title || day.topic || 'Attività Back-Office',
@@ -5657,16 +5836,57 @@ function renderMemoryView() {
       });
     }
   });
-  const recentCount = recentEpisodes.length;
+  const activeEpisodes = recentEpisodes.filter(ep => ['IN_PROGRESS', 'DRAFT', 'PENDING', 'BLOCKED'].includes(String(ep.status || '').toUpperCase()));
+  const completedEpisodes = recentEpisodes.filter(ep => !['IN_PROGRESS', 'DRAFT', 'PENDING', 'BLOCKED'].includes(String(ep.status || '').toUpperCase()));
+  const recentCount = completedEpisodes.length;
+  const archiveTotalCount = completedEpisodes.length + weeklyList.length + monthlyList.length;
+
+  const activeEpisodesHtml = activeEpisodes.map((ep, idx) => {
+    const rk = registerResumePayload(`act_${idx}`, {
+      conv_id: ep.conv_id || '',
+      date: ep.date || '',
+      title: ep.title,
+      summary: ep.summary,
+      entity: (ep.entities && ep.entities[0]) || '',
+      files: ep.files || []
+    });
+    const badge = episodeStatusBadge(ep.status);
+    const isInterrupted = String(ep.status || '').toUpperCase() === 'PENDING';
+    const chips = (ep.file_links || []).slice(0, 3).map(fl =>
+      `<a class="mem-file-link" href="${esc(fl.url)}" target="_blank" rel="noopener" title="Apri documento">${svgIcon('doc')}<span>${esc(fl.label)}</span>${svgIcon('external')}</a>`
+    ).join('');
+    const mQKey = registerQuickCmdTarget(`mem:${rk}`, {
+      kind: 'memory',
+      view: 'memory',
+      memKey: rk,
+      placeholder: 'Es. Prepara un breve aggiornamento o crea un promemoria per domani...'
+    });
+    return `
+      <div class="mem-card ${isInterrupted ? 'mem-card-interrupted' : ''}">
+        <div class="mem-card-top">
+          <div class="mem-card-title">${esc(ep.title)}</div>
+          <span class="pill ${badge.cls}" style="font-size:0.71rem;padding:2px 8px;">${esc(badge.text)}</span>
+        </div>
+        ${ep.summary ? `<div class="mem-card-body">${esc(ep.summary)}</div>` : ''}
+        ${chips ? `<div class="mem-meta-row">${chips}</div>` : ''}
+        <div class="mem-actions">
+          <button type="button" class="btn-soft-accent btn-sm" onclick="resumeMemoryChat('${rk}')">${svgIcon('sparkles')}Riprendi in nuova chat</button>
+          ${renderQuickCmdButton(mQKey)}
+          <button type="button" class="btn-ghost btn-sm" onclick="resolveMemoryEpisode('${rk}')">${svgIcon('check')}Risolvi e archivia</button>
+        </div>
+        ${renderQuickCmdSlot(mQKey)}
+      </div>
+    `;
+  }).join('');
 
   let timelineCardsHtml = '';
   if (memoryTimelineTab === 'recent') {
-    if (!recentEpisodes.length) {
-      timelineCardsHtml = '<div class="mem-empty">Nessun lavoro recente registrato negli ultimi 7 giorni. I riepiloghi appariranno qui automaticamente al termine delle tue attività.</div>';
+    if (!completedEpisodes.length) {
+      timelineCardsHtml = '<div class="mem-empty">Nessun lavoro completato negli ultimi 7 giorni.</div>';
     } else {
       const grouped = [];
       const byDate = {};
-      recentEpisodes.forEach(ep => {
+      completedEpisodes.forEach(ep => {
         const dk = ep.isToday ? 'TODAY' : (ep.date || 'ALTRO');
         if (!byDate[dk]) {
           byDate[dk] = { key: dk, label: ep.isToday ? 'Oggi' : formatItalianDayHeading(ep.date), items: [] };
@@ -5684,7 +5904,6 @@ function renderMemoryView() {
             files: ep.files || []
           });
           const badge = episodeStatusBadge(ep.status);
-          const isInterrupted = String(ep.status || '').toUpperCase() === 'PENDING';
           const chips = (ep.file_links || []).slice(0, 3).map(fl =>
             `<a class="mem-file-link" href="${esc(fl.url)}" target="_blank" rel="noopener" title="Apri documento">${svgIcon('doc')}<span>${esc(fl.label)}</span>${svgIcon('external')}</a>`
           ).join('');
@@ -5695,7 +5914,7 @@ function renderMemoryView() {
             placeholder: 'Es. Prepara un breve aggiornamento o crea un promemoria per domani...'
           });
           return `
-            <div class="mem-card ${isInterrupted ? 'mem-card-interrupted' : ''}">
+            <div class="mem-card mem-card-muted">
               <div class="mem-card-top">
                 <div class="mem-card-title">${esc(ep.title)}</div>
                 <span class="pill ${badge.cls}" style="font-size:0.71rem;padding:2px 8px;">${esc(badge.text)}</span>
@@ -5827,21 +6046,35 @@ function renderMemoryView() {
           </div>
         </div>
         <div class="mem-list">${openHtml}</div>
+        ${staleOverdueHtml}
+        ${completedTodosHtml}
       </section>
 
       <section class="mem-section">
         <div class="mem-sec-head">
           <div>
             <h3 class="mem-sec-title">Lavori recenti</h3>
-            <p class="mem-sec-sub">Cronologia ordinata dei lavori svolti dall’assistente.</p>
-          </div>
-          <div class="seg-tabs">
-            <button type="button" class="seg-tab ${memoryTimelineTab === 'recent' ? 'active' : ''}" onclick="setMemoryTimelineTab('recent')">Ultimi 7 giorni (${recentCount})</button>
-            <button type="button" class="seg-tab ${memoryTimelineTab === 'weekly' ? 'active' : ''} ${weeklyList.length ? '' : 'seg-tab-empty'}" onclick="setMemoryTimelineTab('weekly')">Settimane (${weeklyList.length})</button>
-            <button type="button" class="seg-tab ${memoryTimelineTab === 'monthly' ? 'active' : ''} ${monthlyList.length ? '' : 'seg-tab-empty'}" onclick="setMemoryTimelineTab('monthly')">Mesi (${monthlyList.length})</button>
+            <p class="mem-sec-sub">Attività in corso e archivio ordinato dei lavori completati.</p>
           </div>
         </div>
-        <div class="mem-list">${timelineCardsHtml}</div>
+        ${activeEpisodes.length ? `<div class="mem-list">${activeEpisodesHtml}</div>` : ''}
+        <details class="mem-archive-panel" ${memShowCompletedTimeline ? 'open' : ''} ontoggle="memShowCompletedTimeline = this.open">
+          <summary>
+            <span>Cronologia lavori completati (${archiveTotalCount})</span>
+            <span class="toggle-label-closed">Mostra ▾</span>
+            <span class="toggle-label-open">Nascondi ▴</span>
+          </summary>
+          <div class="mem-archive-body">
+            <div class="mem-archive-head">
+              <div class="seg-tabs">
+                <button type="button" class="seg-tab ${memoryTimelineTab === 'recent' ? 'active' : ''}" onclick="setMemoryTimelineTab('recent')">Ultimi 7 giorni (${recentCount})</button>
+                <button type="button" class="seg-tab ${memoryTimelineTab === 'weekly' ? 'active' : ''} ${weeklyList.length ? '' : 'seg-tab-empty'}" onclick="setMemoryTimelineTab('weekly')">Settimane (${weeklyList.length})</button>
+                <button type="button" class="seg-tab ${memoryTimelineTab === 'monthly' ? 'active' : ''} ${monthlyList.length ? '' : 'seg-tab-empty'}" onclick="setMemoryTimelineTab('monthly')">Mesi (${monthlyList.length})</button>
+              </div>
+            </div>
+            <div class="mem-list">${timelineCardsHtml}</div>
+          </div>
+        </details>
       </section>
 
       <section class="mem-section">
@@ -5929,6 +6162,41 @@ async function todoMemoryAction(itemId, action) {
       updateMemoryNavBadge((res.memory && res.memory.counts) || {});
     }
     showMsg(res.message || 'Aggiornato.');
+    renderMemoryView();
+  } else {
+    showMsg((res && (res.message || res.error)) || 'Operazione non riuscita.');
+  }
+}
+
+async function archiveStaleMemoryTodos() {
+  const res = await postJson('api/memory/todo-action', { action: 'archive_stale' });
+  if (res && res.ok) {
+    if (res.memory) {
+      memoryState = res.memory;
+      updateMemoryNavBadge((res.memory && res.memory.counts) || {});
+    }
+    showMsg(res.message || 'Elementi scaduti archiviati.');
+    renderMemoryView();
+  } else {
+    showMsg((res && (res.message || res.error)) || 'Operazione non riuscita.');
+  }
+}
+
+async function resolveMemoryEpisode(payloadKey) {
+  const payload = memoryResumePayloads[payloadKey];
+  if (!payload) return;
+  const res = await postJson('api/memory/episode-action', {
+    conv_id: payload.conv_id || '',
+    date: payload.date || '',
+    title: payload.title || '',
+    action: 'resolve'
+  });
+  if (res && res.ok) {
+    if (res.memory) {
+      memoryState = res.memory;
+      updateMemoryNavBadge((res.memory && res.memory.counts) || {});
+    }
+    showMsg(res.message || 'Attività segnata come risolta e archiviata.');
     renderMemoryView();
   } else {
     showMsg((res && (res.message || res.error)) || 'Operazione non riuscita.');
@@ -6498,10 +6766,13 @@ class NotificationsUIServer:
         }
 
     def _memory_summary_counts(self) -> Dict[str, int]:
-        """Conteggio ultra-rapido (<5ms, solo JSON) per il badge della topbar."""
+        """Conteggio ultra-rapido (<5ms, solo JSON) per il badge della topbar (solo attivi non scaduti)."""
         open_loops = 0
         open_todos = 0
+        overdue_recent = 0
+        stale_overdue = 0
         knowledge_count = 0
+        today_date = datetime.date.today()
         try:
             todo_path = self.user_root / "data" / "todo_backlog.json"
             if todo_path.is_file():
@@ -6512,7 +6783,12 @@ class NotificationsUIServer:
                         continue
                     if str(it.get("status") or "open").lower() != "open":
                         continue
-                    if str(it.get("origin") or "").lower() == "auto_chat_loop":
+                    _due_d, _days_ov, is_ov, is_stale_ov = _classify_todo_due(it, today_date=today_date)
+                    if is_stale_ov:
+                        stale_overdue += 1
+                    elif is_ov:
+                        overdue_recent += 1
+                    elif str(it.get("origin") or "").lower() == "auto_chat_loop":
                         open_loops += 1
                     else:
                         open_todos += 1
@@ -6528,10 +6804,17 @@ class NotificationsUIServer:
                         knowledge_count += 1
         except Exception:
             pass
+        active_open_total = open_loops + open_todos
+        overdue_total = overdue_recent + stale_overdue
         return {
             "open_loops": open_loops,
             "open_todos": open_todos,
-            "open_total": open_loops + open_todos,
+            "open_total": active_open_total,
+            "active_open_total": active_open_total,
+            "overdue_recent_count": overdue_recent,
+            "stale_overdue_count": stale_overdue,
+            "overdue_total": overdue_total,
+            "open_all_total": active_open_total + overdue_total,
             "knowledge_count": knowledge_count,
         }
 
@@ -6614,7 +6897,11 @@ class NotificationsUIServer:
             reverse=True,
         )
         daily: List[Dict[str, Any]] = []
-        distilled_conv_ids: set[str] = set()
+        distilled_conv_ids: set[str] = {
+            str(cid).strip()
+            for cid in ((timeline.get("meta") or {}).get("dismissed_today_convs") or [])
+            if str(cid).strip()
+        }
         for d in daily_raw:
             if isinstance(d.get("episodes"), list):
                 cleaned_eps = [_clean_ep(ep) for ep in d["episodes"] if isinstance(ep, dict)]
@@ -6718,19 +7005,18 @@ class NotificationsUIServer:
 
         open_loops: List[Dict[str, Any]] = []
         open_todos: List[Dict[str, Any]] = []
+        stale_overdue_todos: List[Dict[str, Any]] = []
+        completed_todos: List[Dict[str, Any]] = []
+        active_open_loops_count = 0
+        active_open_todos_count = 0
+        overdue_recent_count = 0
         today_date = _dt.date.today()
         try:
             provider = todo_manager.get_provider(user_root=self.user_root)
             for it in provider.list_items(status_filter="open"):
                 if not isinstance(it, dict):
                     continue
-                due_raw = str(it.get("due") or it.get("due_date") or "").strip()
-                is_overdue = False
-                if len(due_raw) >= 10:
-                    try:
-                        is_overdue = _dt.date.fromisoformat(due_raw[:10]) < today_date
-                    except ValueError:
-                        is_overdue = False
+                due_display, days_overdue, is_overdue, is_stale_overdue = _classify_todo_due(it, today_date=today_date)
                 clean_notes = re.sub(
                     r"(?:\s*[·•—–|-]\s*)?Totale\s*(?:€|EUR)?\s*0[.,]00\b",
                     "",
@@ -6741,8 +7027,10 @@ class NotificationsUIServer:
                     "id": it.get("id") or "",
                     "title": it.get("title") or "",
                     "notes": clean_notes,
-                    "due_date": due_raw,
+                    "due_date": due_display,
+                    "days_overdue": days_overdue,
                     "is_overdue": is_overdue,
+                    "is_stale_overdue": is_stale_overdue,
                     "priority": it.get("priority") or "media",
                     "origin": it.get("origin") or "user_explicit",
                     "sync_to_keep": bool(it.get("sync_to_keep", True)),
@@ -6758,10 +7046,33 @@ class NotificationsUIServer:
                     ],
                     "created_at": it.get("created_at") or "",
                 }
-                if row["origin"] == "auto_chat_loop":
-                    open_loops.append(row)
+                if is_stale_overdue:
+                    stale_overdue_todos.append(row)
                 else:
-                    open_todos.append(row)
+                    if is_overdue:
+                        overdue_recent_count += 1
+                    elif row["origin"] == "auto_chat_loop":
+                        active_open_loops_count += 1
+                    else:
+                        active_open_todos_count += 1
+                    if row["origin"] == "auto_chat_loop":
+                        open_loops.append(row)
+                    else:
+                        open_todos.append(row)
+            stale_overdue_todos.sort(key=lambda x: str(x.get("due_date") or ""), reverse=True)
+
+            done_raw = [it for it in provider.list_items(status_filter="done") if isinstance(it, dict)]
+            done_raw.sort(key=lambda x: str(x.get("done_at") or x.get("updated_at") or ""), reverse=True)
+            for it in done_raw[:25]:
+                completed_todos.append({
+                    "id": str(it.get("id") or ""),
+                    "title": str(it.get("title") or ""),
+                    "notes": str(it.get("notes") or ""),
+                    "due_date": str(it.get("due") or it.get("due_date") or ""),
+                    "done_at": str(it.get("done_at") or it.get("updated_at") or ""),
+                    "entity": str(it.get("entity") or ""),
+                    "origin": str(it.get("origin") or "user_explicit"),
+                })
         except Exception:
             pass
 
@@ -6802,6 +7113,8 @@ class NotificationsUIServer:
         except Exception:
             pass
 
+        active_open_total = active_open_loops_count + active_open_todos_count
+        stale_overdue_count = len(stale_overdue_todos)
         return {
             "ok": True,
             "last_digest_at": last_digest_at,
@@ -6811,13 +7124,21 @@ class NotificationsUIServer:
             "monthly": monthly,
             "open_loops": open_loops,
             "open_todos": open_todos,
+            "stale_overdue_todos": stale_overdue_todos,
+            "completed_todos": completed_todos,
             "knowledge": knowledge_sorted,
             "auto_procedures": auto_procs,
             "tracking_count": tracking_count,
             "counts": {
-                "open_loops": len(open_loops),
-                "open_todos": len(open_todos),
-                "open_total": len(open_loops) + len(open_todos),
+                "open_loops": active_open_loops_count,
+                "open_todos": active_open_todos_count,
+                "open_total": active_open_total,
+                "active_open_total": active_open_total,
+                "visible_open_total": len(open_loops) + len(open_todos),
+                "overdue_recent_count": overdue_recent_count,
+                "stale_overdue_count": stale_overdue_count,
+                "overdue_total": overdue_recent_count + stale_overdue_count,
+                "completed_count": len(completed_todos),
                 "knowledge_count": len(knowledge_sorted),
                 "daily": len(daily),
                 "today": len(today),
@@ -8046,11 +8367,54 @@ class NotificationsUIServer:
 
                         item_id = str(data.get("id") or "").strip()
                         action = str(data.get("action") or "").strip().lower()
-                        if not item_id or action not in ("done", "promote_keep"):
+                        if action not in ("done", "promote_keep", "reopen", "archive_stale"):
+                            self._send_json(400, {"ok": False, "error": "parametri_non_validi", "message": "Azione non valida."})
+                            return
+                        if action != "archive_stale" and not item_id:
                             self._send_json(400, {"ok": False, "error": "parametri_non_validi", "message": "Azione non valida."})
                             return
                         provider = todo_manager.get_provider(user_root=parent.user_root)
-                        if action == "done":
+                        extra_resp: Dict[str, Any] = {}
+                        if action == "archive_stale":
+                            archived_n = 0
+                            today_d = datetime.date.today()
+                            for it in list(provider.list_items(status_filter="open")):
+                                if not isinstance(it, dict):
+                                    continue
+                                _dd, _do, _ov, is_stale_ov = _classify_todo_due(it, today_date=today_d)
+                                if not is_stale_ov:
+                                    continue
+                                tid = str(it.get("id") or "").strip()
+                                if not tid:
+                                    continue
+                                try:
+                                    provider.mark_done(tid, async_sync=False)
+                                    archived_n += 1
+                                except Exception:
+                                    pass
+                            ok_flag = True
+                            extra_resp["archived_count"] = archived_n
+                            msg = (
+                                "Nessun elemento scaduto da archiviare."
+                                if archived_n == 0
+                                else (
+                                    "1 elemento scaduto archiviato."
+                                    if archived_n == 1
+                                    else f"{archived_n} elementi scaduti archiviati."
+                                )
+                            )
+                        elif action == "reopen":
+                            try:
+                                res_act = provider.update_item(
+                                    item_id,
+                                    {"status": "open", "execution_state": "none", "done_at": None},
+                                )
+                                ok_flag = bool(res_act.get("ok", True)) if isinstance(res_act, dict) else bool(res_act)
+                                msg = "Promemoria riaperto." if ok_flag else "Promemoria non trovato."
+                            except KeyError:
+                                ok_flag = False
+                                msg = "Promemoria non trovato."
+                        elif action == "done":
                             try:
                                 try:
                                     res_act = provider.mark_done(item_id, async_sync=True)
@@ -8079,6 +8443,39 @@ class NotificationsUIServer:
                                 "ok": ok_flag,
                                 "action": action,
                                 "message": msg,
+                                **extra_resp,
+                                "memory": parent._build_memory_state(),
+                            },
+                        )
+                        return
+                    if path == "/api/memory/episode-action":
+                        parent._ensure_tools_path()
+                        import memory_manager  # type: ignore
+
+                        action = str(data.get("action") or "resolve").strip().lower()
+                        if action not in ("resolve", "archive", "done"):
+                            self._send_json(400, {"ok": False, "error": "parametri_non_validi", "message": "Azione non valida."})
+                            return
+                        res_ep = memory_manager.resolve_timeline_episode(
+                            parent.user_root,
+                            conv_id=str(data.get("conv_id") or ""),
+                            date=str(data.get("date") or ""),
+                            title=str(data.get("title") or ""),
+                            status="DONE",
+                        )
+                        ok_flag = bool(res_ep.get("ok"))
+                        if ok_flag:
+                            try:
+                                memory_manager.rebuild_index(parent.user_root, use_vectors=False)
+                            except Exception:
+                                pass
+                        self._send_json(
+                            200,
+                            {
+                                "ok": ok_flag,
+                                "action": action,
+                                "mode": str(res_ep.get("mode") or ""),
+                                "message": "Attività segnata come risolta e archiviata." if ok_flag else "Attività non trovata.",
                                 "memory": parent._build_memory_state(),
                             },
                         )

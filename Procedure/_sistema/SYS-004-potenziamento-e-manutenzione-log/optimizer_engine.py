@@ -2217,10 +2217,21 @@ def notify_maintainer_blocked(
     if send_toast:
         try:
             import win_notify  # type: ignore
+            launch_url: Optional[str] = None
+            if event_id is not None:
+                try:
+                    ui_url_file = workspace_paths.get_runtime_dir(user_root=user_root) / "watcher_ui.url"
+                    if ui_url_file.is_file():
+                        ui_url = ui_url_file.read_text(encoding="utf-8", errors="replace").strip()
+                        if ui_url.startswith("http://"):
+                            launch_url = f"{ui_url.rstrip('/')}/?event={event_id}"
+                except Exception:
+                    launch_url = None
             toast_res = win_notify.send_windows_toast(
                 title=title.strip()[:120],
                 body=body.strip()[:220],
                 body2=details.strip()[:180] if details.strip() else None,
+                launch_url=launch_url,
             )
         except Exception as exc:
             toast_res = {"ok": False, "error": str(exc)}

@@ -22,6 +22,19 @@ def now_iso() -> str:
     return datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def get_default_state_db(user_root: Path) -> Path:
+    """Ritorna il percorso predefinito del database SQLite di stato del watcher."""
+    try:
+        import sys
+        tools_dir = str(Path(__file__).resolve().parent.parent)
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import workspace_paths  # type: ignore
+        return workspace_paths.get_runtime_dir(user_root=user_root) / "watcher_state.sqlite"
+    except Exception:
+        return Path(user_root).expanduser().resolve() / "runtime" / "watcher_state.sqlite"
+
+
 class WatcherStateStore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path).resolve()

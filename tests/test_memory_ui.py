@@ -97,6 +97,8 @@ class TestMemoryUI(unittest.TestCase):
         self.assertIn("Riprendi in nuova chat", html)
         self.assertIn("mem-file-link", html)
         self.assertIn("Preferenze, Scorciatoie &amp; Appunti ricordati", html)
+        self.assertIn('id="navTabScheduled"', html)
+        self.assertNotIn('id="scheduledNavBadge"', html)
         for forbidden in ("SQLite", "FTS5", "auto_chat_loop", "memory_manager.py", "timeline.json", "knowledge.json", "ONNX"):
             self.assertNotIn(forbidden, html, f"Termine tecnico vietato trovato nell'HTML: {forbidden}")
 
@@ -473,6 +475,114 @@ class TestMemoryUI(unittest.TestCase):
         self.assertTrue(r_go["ok"])
         self.assertTrue(r_go["started"])
         self.assertEqual(r_go["pending_count"], 2)
+
+    def test_memory_badge_excludes_overdue_and_partitions_stale_and_completed(self) -> None:
+        import datetime as _dt
+
+        today = _dt.date.today()
+        d_future = (today + _dt.timedelta(days=5)).isoformat()
+        d_recent_ov = (today - _dt.timedelta(days=2)).isoformat()
+        d_stale_ov = (today - _dt.timedelta(days=10)).isoformat()
+
+        provider = todo_manager.get_provider(user_root=self.user_root, provider_override="markdown_sync")
+        provider.add(title="Promemoria attivo futuro", due=d_future, origin="user_explicit")
+        provider.add(title="Promemoria scaduto recente", due=d_recent_ov, origin="user_explicit")
+        stale_res = provider.add(title="Promemoria scaduto vecchio", due=d_stale_ov, origin="user_explicit")
+        done_res = provider.add(title="Promemoria completato", due=d_future, origin="user_explicit")
+        provider.mark_done(done_res["item"]["id"])
+
+        st = _http_get_json(f"{self.base_url}/api/state")
+        ms = st["memory_summary"]
+        self.assertEqual(ms["active_open_total"], 1)
+        self.assertEqual(ms["open_total"], 1)
+        self.assertEqual(ms["overdue_recent_count"], 1)
+        self.assertEqual(ms["stale_overdue_count"], 1)
+
+        mem = _http_get_json(f"{self.base_url}/api/memory")
+        self.assertEqual(mem["counts"]["active_open_total"], 1)
+        self.assertEqual(mem["counts"]["open_total"], 1)
+        self.assertEqual(mem["counts"]["visible_open_total"], 2)
+        visible_titles = {x["title"] for x in mem["open_todos"]}
+        self.assertEqual(visible_titles, {"Promemoria attivo futuro", "Promemoria scaduto recente"})
+        recent_ov_row = next(x for x in mem["open_todos"] if x["title"] == "Promemoria scaduto recente")
+        self.assertTrue(recent_ov_row["is_overdue"])
+        self.assertFalse(recent_ov_row["is_stale_overdue"])
+
+        self.assertEqual(len(mem["stale_overdue_todos"]), 1)
+        self.assertEqual(mem["stale_overdue_todos"][0]["id"], stale_res["item"]["id"])
+        self.assertTrue(mem["stale_overdue_todos"][0]["is_stale_overdue"])
+
+        self.assertEqual(len(mem["completed_todos"]), 1)
+        self.assertEqual(mem["completed_todos"][0]["id"], done_res["item"]["id"])
+
+        # Riapertura del completato
+        r_reopen = _http_post_json(
+            f"{self.base_url}/api/memory/todo-action",
+            {"id": done_res["item"]["id"], "action": "reopen"},
+        )
+        self.assertTrue(r_reopen["ok"])
+        self.assertEqual(r_reopen["memory"]["counts"]["active_open_total"], 2)
+        self.assertEqual(len(r_reopen["memory"]["completed_todos"]), 0)
+
+        # Archiviazione bulk degli scaduti da oltre 5 giorni
+        r_arch = _http_post_json(
+            f"{self.base_url}/api/memory/todo-action",
+            {"action": "archive_stale"},
+        )
+        self.assertTrue(r_arch["ok"])
+        self.assertEqual(r_arch["archived_count"], 1)
+        self.assertEqual(len(r_arch["memory"]["stale_overdue_todos"]), 0)
+        self.assertEqual(len(r_arch["memory"]["completed_todos"]), 1)
+
+    def test_resolve_episode_endpoint_for_daily_and_today(self) -> None:
+        html = _http_get_text(f"{self.base_url}/")
+        self.assertIn("Risolvi e archivia", html)
+        self.assertIn("resolveMemoryEpisode", html)
+
+        # 1. Episodio PENDING in daily (flat) -> risolto in DONE su disco
+        memory_manager.save_timeline(
+            {
+                "schema_version": "1.0",
+                "meta": {"last_digest_at": "2026-12-28T10:00:00", "processed_convs": {}},
+                "daily": [
+                    {
+                        "conv_id": "c-pending-1",
+                        "date": "2026-12-24",
+                        "title": "Sostituzione Alfa Impianti (incompleta)",
+                        "status": "PENDING",
+                        "summary": "Rimasta senza risposta finale.",
+                    }
+                ],
+                "weekly": [],
+                "monthly": [],
+            },
+            user_root=self.user_root,
+        )
+        r_res = _http_post_json(
+            f"{self.base_url}/api/memory/episode-action",
+            {"conv_id": "c-pending-1", "date": "2026-12-24", "title": "Sostituzione Alfa Impianti (incompleta)", "action": "resolve"},
+        )
+        self.assertTrue(r_res["ok"])
+        self.assertEqual(r_res["mode"], "daily")
+        self.assertEqual(r_res["memory"]["daily"][0]["status"], "DONE")
+        tl_disk = memory_manager.load_timeline(self.user_root)
+        self.assertEqual(tl_disk["daily"][0]["status"], "DONE")
+
+        # 2. Attività live di oggi -> esclusa via dismissed_today_convs
+        fake_today = [
+            {"conv_id": "c-today-live", "title": "Verifica fatture oggi", "prompt": "Verifica fatture", "files": []},
+        ]
+        with mock.patch.object(memory_manager, "scan_today_activity", return_value=fake_today):
+            mem_before = _http_get_json(f"{self.base_url}/api/memory")
+            self.assertEqual(len(mem_before["today"]), 1)
+            r_td = _http_post_json(
+                f"{self.base_url}/api/memory/episode-action",
+                {"conv_id": "c-today-live", "title": "Verifica fatture oggi", "action": "resolve"},
+            )
+            self.assertTrue(r_td["ok"])
+            self.assertEqual(r_td["mode"], "today_dismissed")
+            mem_after = _http_get_json(f"{self.base_url}/api/memory")
+            self.assertEqual(len(mem_after["today"]), 0)
 
 
 if __name__ == "__main__":

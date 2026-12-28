@@ -1433,6 +1433,34 @@ class TestSys004V2OptimizerAndDropBox(unittest.TestCase):
         self.assertEqual(ab["proposals"][0]["recommended_action"], "SKIP_ALREADY_DECIDED")
         self.assertEqual(ab["proposals"][0]["maintainer_decision"]["status"], "rejected")
 
+    def test_notify_maintainer_blocked_and_decision_without_state_db(self) -> None:
+        """Regressione: state_store.get_default_state_db deve esistere quando state_db=None."""
+        import optimizer_engine as oe  # type: ignore
+
+        nb = oe.notify_maintainer_blocked(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            title="Ottimizzazione automatica rimandata (repo non pulito)",
+            body="Branch 'main', 2 file modificati.",
+            send_toast=False,
+            write_bacheca=False,
+        )
+        self.assertTrue(nb["ok"])
+        self.assertEqual(nb["event_error"], "")
+        self.assertIsNotNone(nb["event_id"])
+        default_db = self.user_dir / "runtime" / "watcher_state.sqlite"
+        self.assertTrue(default_db.is_file())
+
+        rd = oe.record_decision_result(
+            engine_root=self.engine_dir,
+            user_root=self.user_dir,
+            event_id=int(nb["event_id"]),
+            status="approved",
+            message="Approvata.",
+        )
+        self.assertTrue(rd["ok"])
+        self.assertEqual(rd["opt_decision"]["status"], "approved")
+
 
 if __name__ == "__main__":
     unittest.main()

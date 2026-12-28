@@ -47,6 +47,7 @@ for _p in (str(WATCHER_DIR), str(TOOLS_DIR), str(ENGINE_ROOT)):
         sys.path.insert(0, _p)
 
 import workspace_paths  # noqa: E402
+import state_store  # noqa: E402
 from state_store import WatcherStateStore  # noqa: E402
 from rule_engine import (  # noqa: E402
     add_or_update_user_rule,
@@ -294,7 +295,7 @@ def _apply_spam_block_to_event(
 
 
 def get_default_state_db(user_root: Path) -> Path:
-    return workspace_paths.get_runtime_dir(user_root=user_root) / "watcher_state.sqlite"
+    return state_store.get_default_state_db(user_root)
 
 
 def get_ui_url_path(user_root: Path) -> Path:
@@ -3100,17 +3101,39 @@ def run_auto_optimizer_batch(
             dirty_cnt = int(env_info.get("dirty_tracked_count") or 0)
             inbox_cnt = int(probe.get("inbox_pending_count") or 0)
             local_cnt = int(probe.get("actionable_local_count") or 0)
-            opt_mod.notify_maintainer_blocked(
+            nb_res = opt_mod.notify_maintainer_blocked(
                 engine_root=engine_root,
                 user_root=user_root,
                 title="Ottimizzazione automatica rimandata (repo non pulito)",
                 body=f"Branch '{branch}', {dirty_cnt} file modificati non committati. In attesa: {inbox_cnt} bundle inbox, {local_cnt} chat locali.",
                 details="Committa o pulisci il repo su main, poi scrivi 'Fai partire l'ottimizzazione' oppure attendi il prossimo ciclo.",
                 send_toast=True,
+                state_db=get_default_state_db(user_root),
             )
+            if logger:
+                logger.info(
+                    "Auto-optimizer rimandato (repo non pulito): branch=%s dirty=%d inbox=%d local=%d notified=True event_id=%s",
+                    branch,
+                    dirty_cnt,
+                    inbox_cnt,
+                    local_cnt,
+                    nb_res.get("event_id") if isinstance(nb_res, dict) else None,
+                )
+                if isinstance(nb_res, dict) and nb_res.get("event_error"):
+                    logger.warning("SYS-004 notify_maintainer_blocked event_error: %s", nb_res["event_error"])
+                if isinstance(nb_res, dict) and nb_res.get("bacheca_error"):
+                    logger.warning("SYS-004 notify_maintainer_blocked bacheca_error: %s", nb_res["bacheca_error"])
             opt_state["last_dirty_alert_at"] = opt_mod.now_iso()
             _save_auto_optimizer_state(user_root, opt_state)
             notified = True
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "maintainer_tree_dirty_or_wrong_branch",
+                "notified": notified,
+                "notify_result": nb_res,
+                "environment": env_info,
+            }
         return {
             "ok": True,
             "skipped": True,
