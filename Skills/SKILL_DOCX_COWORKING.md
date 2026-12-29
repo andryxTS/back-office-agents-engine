@@ -68,7 +68,7 @@ python tools/docx_edit.py --file "D:/Documenti/contratto.docx" --op replace_text
    ```markdown
    👉 **[Visualizza ed Edita <nome.docx> in Word A4](sidecar://backoffice-suite/docx_preview/?file=<path_urlencoded>)**
    ```
-   **Non** chiamare `bo_file_card` per modifiche su documenti già aperti in anteprima Word A4 (usala solo per nuovi file consegnati non aperti in anteprima o su richiesta esplicita). Ricorda brevemente `Ctrl+S` per salvare e `Ctrl+Z` per annullare.
+   Per ogni nuovo file `.docx` creato, esportato, salvato su disco o consegnato, chiama **sempre** anche `bo_file_card` (come ultimo tool call isolato prima della risposta) oltre al link `sidecar://`; puoi ometterla solo durante micro-edit iterativi sulla bozza live già aperta in anteprima Word A4. Ricorda brevemente `Ctrl+S` per salvare e `Ctrl+Z` per annullare.
 
 ---
 

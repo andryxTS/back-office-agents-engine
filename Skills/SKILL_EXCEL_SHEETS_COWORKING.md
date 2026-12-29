@@ -14,7 +14,7 @@ description: Guida operativa unificata per fogli di calcolo: Microsoft Excel/CSV
   ```markdown
   👉 **[Visualizza ed Edita <nome.xlsx> in Excel Grid](sidecar://backoffice-suite/docx_preview/?file=<path_urlencoded>)**
   ```
-  Per 2+ file usa `http://127.0.0.1:3016/?file=<path_urlencoded>` mettendo ogni link in elenco puntato (`- 👉`) o separato da una riga vuota (mai inline). **Non** chiamare `bo_file_card` quando il foglio è già aperto o consegnato tramite anteprima Excel Grid (usa `bo_file_card` solo per export/file esterni non aperti in anteprima o su richiesta esplicita).
+  Per 2+ file usa `http://127.0.0.1:3016/?file=<path_urlencoded>` mettendo ogni link in elenco puntato (`- 👉`) o separato da una riga vuota (mai inline). Per ogni file `.xlsx`/`.csv` creato, esportato, salvato su disco o consegnato, chiama **sempre** anche `bo_file_card` (come ultimo tool call isolato prima della risposta) oltre al link `sidecar://`; puoi ometterla solo durante micro-edit iterativi sulla bozza live già aperta in Excel Grid.
 - **Safe Drafts, Cronologia & Scarta Bozza (parità con Word)**:
   - Sia **Excel locale (`.xlsx`/`.csv`)** sia **Google Sheets Cloud (`gsheet`)** operano con bozza shadow isolata (`%TEMP%/backoffice_xlsx_drafts/` e `%TEMP%/backoffice_gsheet_drafts/`), **cronologia step-by-step persistente (`Ctrl+Z` / `Ctrl+Y`)** anche tra modifiche utente e agente, pulsante **`Scarta bozza`** (`#btnDiscardDraft`) e conferma definitiva solo con **`Ctrl+S`**.
 - **Funzionalità interfaccia Fluent UI (`#107c41`)**:
