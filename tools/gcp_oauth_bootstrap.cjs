@@ -118,18 +118,24 @@ function showChromeForUser(port, url = null) {
   spawnSync(resolvePythonExe(), args, { encoding: "utf-8", timeout: 15000, windowsHide: true });
 }
 
-function validateClientSecretFile(filePath) {
+function validateClientSecretFile(filePath, expectedRedirectUri = "") {
   try {
     if (!fs.existsSync(filePath)) return false;
     const raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
     const block = raw.web || raw.installed || raw;
-    return Boolean(
+    const hasCreds = Boolean(
       block &&
       typeof block.client_id === "string" &&
       block.client_id.trim().length > 10 &&
       typeof block.client_secret === "string" &&
       block.client_secret.trim().length > 6
     );
+    if (!hasCreds) return false;
+    if (expectedRedirectUri) {
+      if (!raw.web || !Array.isArray(raw.web.redirect_uris)) return false;
+      if (!raw.web.redirect_uris.includes(expectedRedirectUri)) return false;
+    }
+    return true;
   } catch (_) {
     return false;
   }
@@ -328,7 +334,7 @@ async function enableRequiredApis(page, projectId) {
           return { state: "clicked_enable" };
         }
         return { state: "waiting" };
-      });
+      }).catch(() => ({ state: "waiting" }));
       if (state.state === "enabled") {
         status = clickedEnable ? "enabled_now" : "already_enabled";
         break;
@@ -506,7 +512,61 @@ async function configureBrandingAndPublish(page, projectId, appName, supportEmai
     return changed;
   }, { em: email }).catch(() => false);
 
-  if (brandingChanged) {
+  // Step 1.5: Branding -> compila URL obbligatori (input bare tra File selezionati e domain), dominio ed email sviluppatore
+  const bareUrlIndices = await page.evaluate(() => {
+    const inputs = Array.from(document.querySelectorAll("input"));
+    const idxs = [];
+    for (let i = 0; i < inputs.length; i++) {
+      const el = inputs[i];
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const fcn = (el.getAttribute("formcontrolname") || "").trim();
+      const ph = (el.getAttribute("placeholder") || "").trim();
+      const aria = (el.getAttribute("aria-label") || "").trim();
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      if (!fcn && !ph && !aria && type !== "file" && type !== "checkbox" && type !== "radio") {
+        idxs.push(i);
+      }
+    }
+    return idxs;
+  }).catch(() => []);
+
+  let brandingFieldsFilled = false;
+  const requiredBrandingUrls = [
+    "https://antigravity.google",
+    "https://antigravity.google/privacy",
+    "https://antigravity.google/terms",
+  ];
+  for (let k = 0; k < Math.min(bareUrlIndices.length, requiredBrandingUrls.length); k++) {
+    const loc = page.locator("input").nth(bareUrlIndices[k]);
+    const cur = (await loc.inputValue().catch(() => "")).trim();
+    if (!cur) {
+      await loc.fill(requiredBrandingUrls[k]).catch(() => {});
+      brandingFieldsFilled = true;
+    }
+  }
+
+  if (email) {
+    const devInput = page.locator('input[aria-label="Campo di testo per le email"], input[aria-label="Email text field"]').first();
+    if (await devInput.count() > 0) {
+      const hasEmail = await devInput.evaluate((el, em) => {
+        let p = el.parentElement;
+        for (let i = 0; i < 4 && p; i++) {
+          if ((p.innerText || "").toLowerCase().includes(em.toLowerCase())) return true;
+          p = p.parentElement;
+        }
+        return false;
+      }, email).catch(() => false);
+      if (!hasEmail) {
+        await devInput.fill(email).catch(() => {});
+        await devInput.press("Enter").catch(() => {});
+        await page.waitForTimeout(400);
+        brandingFieldsFilled = true;
+      }
+    }
+  }
+
+  if (brandingChanged || brandingFieldsFilled) {
     await page.waitForTimeout(600);
     await page.evaluate(() => {
       const inputs = Array.from(document.querySelectorAll("input"));
@@ -541,19 +601,24 @@ async function configureBrandingAndPublish(page, projectId, appName, supportEmai
       if (txt.includes("in produzione") || txt.includes("in production")) {
         return { state: "in_production" };
       }
+      // Prima controlla se c'è già un modale di conferma aperto
+      for (const sel of ['mat-dialog-container button', '[role="dialog"] button', 'button']) {
+        const confBtn = Array.from(document.querySelectorAll(sel)).find(
+          (b) => /^(conferma|confirm)$/i.test((b.innerText || "").trim()) && !b.disabled
+        );
+        if (confBtn) {
+          confBtn.click();
+          return { state: "clicked_confirm" };
+        }
+      }
       const btns = Array.from(document.querySelectorAll("button"));
       const pubBtn = btns.find((b) => /pubblica app|publish app/i.test((b.innerText || "").trim()) && !b.disabled);
       if (pubBtn) {
         pubBtn.click();
         return { state: "clicked_publish" };
       }
-      const confBtn = btns.find((b) => /^(conferma|confirm)$/i.test((b.innerText || "").trim()) && !b.disabled);
-      if (confBtn) {
-        confBtn.click();
-        return { state: "clicked_confirm" };
-      }
       return { state: "waiting" };
-    });
+    }).catch(() => ({ state: "waiting" }));
     if (res.state === "in_production") {
       publishStatus = "in_production";
       break;
@@ -611,6 +676,22 @@ async function createOauthClientAndSaveSecret(page, projectId, opts) {
       await uriInput.fill(opts.redirectUri).catch(() => {});
     }
   }
+
+  // Chiudi eventuali banner cookie / prova gratuita che intercettano il click su "Crea"
+  await page.evaluate(() => {
+    const bar = document.getElementById("glue-cookie-notification-bar-1");
+    if (bar) {
+      const okBtn = Array.from(bar.querySelectorAll("button")).find((b) =>
+        /^(ok|accetta|accept|chiudi|close|ho capito|got it)$/i.test((b.innerText || "").trim())
+      ) || bar.querySelector("button");
+      if (okBtn) okBtn.click();
+    }
+    const dismissBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+      /^(ignora|dismiss)$/i.test((b.innerText || "").trim())
+    );
+    if (dismissBtn) dismissBtn.click();
+  }).catch(() => {});
+  await page.waitForTimeout(400);
 
   // Clicca Crea / Create
   const createBtn = page.getByRole("button", { name: /^(crea|create)$/i }).last();
@@ -714,8 +795,9 @@ async function runSingleOauthScript(page, scriptName) {
               finish({ script: scriptName, ok: true, saved: true, exitCode: 0, error: null });
             }, 3500);
           }
-        } else if (line.includes("AUTH_ERROR") || line.includes("TOKEN_EXCHANGE_ERROR")) {
+        } else if (line.includes("AUTH_ERROR") || line.includes("TOKEN_EXCHANGE_ERROR") || line.includes("SERVER_TIMEOUT_EXPIRED")) {
           lastErr = line.trim();
+          logErr(`[${scriptName}] ${lastErr}`);
         } else if (line.startsWith("AUTH_URL:") && !authHandled) {
           authHandled = true;
           const authUrl = line.slice("AUTH_URL:".length).trim();
@@ -734,7 +816,7 @@ async function runSingleOauthScript(page, scriptName) {
     child.on("close", (code) => {
       finish({
         script: scriptName,
-        ok: saved || code === 0,
+        ok: Boolean(saved),
         saved,
         exitCode: code,
         error: saved ? null : (lastErr || null),
@@ -751,25 +833,116 @@ async function completeGoogleConsent(page, authUrl) {
     if (cur.startsWith("http://localhost:8085/oauth/callback") || cur.startsWith("http://127.0.0.1:8085/oauth/callback")) {
       return;
     }
-    await page.evaluate(() => {
-      // Seleziona primo account Google se presente
-      const acct = document.querySelector("[data-identifier]");
-      if (acct) { acct.click(); return; }
-      // Spunta eventuali checkbox permessi (Select all)
-      const cbs = Array.from(document.querySelectorAll('input[type="checkbox"]:not(:checked)'));
-      for (const cb of cbs) {
-        try { cb.click(); } catch (_) {}
+    // 1. Se è aperto il modale "Non hai consentito alcun accesso", clicca "Torna indietro" e mai "Continua"
+    const dialogAction = await page.evaluate(() => {
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]'));
+      for (const d of dialogs) {
+        const txt = (d.innerText || "").toLowerCase();
+        if (txt.includes("non hai consentito") || txt.includes("senza consentire") || txt.includes("haven't granted") || txt.includes("without granting")) {
+          const backBtn = Array.from(d.querySelectorAll("button, a[role='button'], div[role='button']")).find((el) =>
+            /^(torna indietro|go back|indietro|back)$/i.test((el.innerText || "").trim())
+          );
+          if (backBtn) {
+            backBtn.click();
+            return "clicked_go_back";
+          }
+          return "dialog_open_no_back";
+        }
       }
-      // Gestione schermata "Google non ha verificato questa app"
-      const links = Array.from(document.querySelectorAll("a, button"));
-      const adv = links.find((el) => /^(avanzate|advanced)$/i.test((el.innerText || "").trim()));
-      if (adv) { adv.click(); return; }
-      const unsafe = links.find((el) => /(vai a|apri|go to).*\((non sicur[oa]|unsafe)\)/i.test((el.innerText || "").trim()));
-      if (unsafe) { unsafe.click(); return; }
-      const cont = links.find((el) => /^(continua|continue|consenti|allow)$/i.test((el.innerText || "").trim()) && !el.disabled);
-      if (cont) { cont.click(); }
-    }).catch(() => {});
-    await page.waitForTimeout(1800);
+      return "none";
+    }).catch(() => "none");
+
+    if (dialogAction !== "none") {
+      logErr(`Dialogo consenso vuoto intercettato (${dialogAction}), attendo chiusura...`);
+      await page.waitForTimeout(1200);
+      continue;
+    }
+
+    // 2. Schermata "Google non ha verificato questa app"
+    const unverifiedAction = await page.evaluate(() => {
+      const links = Array.from(document.querySelectorAll("a, button, div[role='button']"));
+      const unsafe = links.find((el) => {
+        if (el.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return false;
+        return /(vai a|apri|go to).*\((non sicur[oa]|unsafe)\)/i.test((el.innerText || "").trim());
+      });
+      if (unsafe) { unsafe.click(); return "clicked_unsafe"; }
+      const adv = links.find((el) => {
+        if (el.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return false;
+        return /^(avanzate|advanced)$/i.test((el.innerText || "").trim());
+      });
+      if (adv) { adv.click(); return "clicked_advanced"; }
+      return "none";
+    }).catch(() => "none");
+
+    if (unverifiedAction !== "none") {
+      await page.waitForTimeout(1500);
+      continue;
+    }
+
+    // 3. Account chooser: clicca [data-identifier] SOLO fuori dalla schermata /signin/oauth/v3/consent
+    const isConsentPage = cur.includes("/signin/oauth/v3/consent") || cur.includes("/signin/oauth/consent");
+    if (!isConsentPage) {
+      const acctClicked = await page.evaluate(() => {
+        const hasConsentControls = document.querySelectorAll('input[type="checkbox"], [role="checkbox"]').length > 0;
+        if (hasConsentControls) return false;
+        const acct = document.querySelector("[data-identifier]");
+        if (acct) { acct.click(); return true; }
+        return false;
+      }).catch(() => false);
+      if (acctClicked) {
+        await page.waitForTimeout(1800);
+        continue;
+      }
+    }
+
+    // 4. Checkbox granulari dei permessi: usa click reali Playwright e NON cliccare Continua nello stesso giro
+    const cbLocator = page.locator('input[type="checkbox"]:visible, [role="checkbox"]:visible');
+    const cbCount = await cbLocator.count().catch(() => 0);
+    if (cbCount > 0) {
+      let uncheckedIndices = [];
+      for (let i = 0; i < cbCount; i++) {
+        const el = cbLocator.nth(i);
+        const isChecked = await el.evaluate((node) => {
+          if (node.tagName === "INPUT") return node.checked === true;
+          return node.getAttribute("aria-checked") === "true";
+        }).catch(() => true);
+        if (!isChecked) uncheckedIndices.push(i);
+      }
+
+      if (uncheckedIndices.length > 0) {
+        // Prova prima a spuntare la prima checkbox ("Seleziona tutto" se presente), poi al giro successivo verifica le restanti
+        const firstUnchecked = cbLocator.nth(uncheckedIndices[0]);
+        await firstUnchecked.scrollIntoViewIfNeeded().catch(() => {});
+        await firstUnchecked.click({ force: true, timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(1200);
+        continue;
+      }
+    }
+
+    // 5. Solo quando 0 checkbox risultano non spuntate, clicca Continua / Consenti (mai dentro dialoghi di avviso)
+    const contClicked = await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll("button, a[role='button'], div[role='button']"));
+      const cont = btns.find((el) => {
+        if (el.disabled) return false;
+        if (el.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return false;
+        return /^(continua|continue|consenti|allow)$/i.test((el.innerText || "").trim());
+      });
+      if (cont) {
+        cont.scrollIntoView({ block: "center" });
+        cont.click();
+        return true;
+      }
+      return false;
+    }).catch(() => false);
+
+    if (contClicked) {
+      await page.waitForTimeout(2000);
+      continue;
+    }
+
+    await page.waitForTimeout(1200);
   }
 }
 
@@ -781,7 +954,7 @@ async function main() {
   }
 
   const cdpUp = await isCdpReachable(opts.port);
-  const csValid = validateClientSecretFile(opts.outPath);
+  const csValid = validateClientSecretFile(opts.outPath, opts.redirectUri);
 
   if (opts.checkOnly) {
     outputAndExit({
