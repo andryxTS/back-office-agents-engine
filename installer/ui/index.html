@@ -1191,6 +1191,7 @@
                   <li>Blocca DLL/EXE locali non firmati, incluso il <strong>Menu Contestuale Windows 11 di 1° livello</strong> (errore <code>0x800711C7</code>) e i binari locali di Computer Use.</li>
                   <li>Attiva la <strong>modalità limitata di PowerShell</strong> (<em>Constrained Language Mode</em>), causando l'avviso Windows <em>«alcune funzioni di PowerShell sono disattivate»</em>.</li>
                 </ul>
+                <p style="margin:6px 0;"><strong>Come disattivarlo (consigliato):</strong> clicca <strong>«Apri Controllo intelligente delle app»</strong> qui sotto, nella finestra di Sicurezza di Windows <strong>seleziona «Disattiva»</strong> (e conferma <strong>Sì</strong>), poi torna qui e clicca <strong>«Ricontrolla stato»</strong>.</p>
                 <em>Nota trasparente:</em> disattivarlo è un'impostazione manuale di Sicurezza di Windows (permanente fino a un eventuale ripristino di Windows). Se preferisci lasciarlo attivo, allo Step 4 verrà usato automaticamente il <strong>Fallback classico</strong> per il menu contestuale.
               </div>
               <div class="actions-bar" style="margin-top:10px;">
@@ -1207,7 +1208,7 @@
                 <span class="pill warn">In valutazione</span>
               </div>
               <div class="check-meta" style="line-height:1.5;color:#78350f;">
-                Su questo Windows 11 il <strong>Controllo intelligente delle app</strong> è in modalità valutazione: al momento non blocca, ma Windows potrebbe attivarlo automaticamente in futuro bloccando DLL/EXE locali e limitando PowerShell.
+                Su questo Windows 11 il <strong>Controllo intelligente delle app</strong> è in modalità valutazione: al momento non blocca, ma Windows potrebbe attivarlo automaticamente in futuro bloccando DLL/EXE locali e limitando PowerShell. Per evitarlo, clicca il pulsante qui sotto e <strong>seleziona «Disattiva»</strong> (conferma <strong>Sì</strong>).
               </div>
               <div class="actions-bar" style="margin-top:10px;">
                 <button class="btn btn-sec btn-sm" onclick="runStep('open-smart-app-control', {})">Apri Controllo intelligente delle app (Sicurezza di Windows)</button>
@@ -1375,7 +1376,7 @@
 
           let statusBannerHtml = '';
           if (sacBlocking) {
-            statusBannerHtml = `<div class="callout" style="background:#fef2f2;border-color:#fca5a5;color:#7f1d1d;"><strong>Smart App Control ATTIVO (blocco <code>0x800711C7</code>):</strong> anche con la Modalità Sviluppatore attiva, <strong>Smart App Control blocca il caricamento di <code>AntigravityShellImpl.dll</code></strong> e limita PowerShell, impedendo alle voci di comparire al 1° clic destro.<ol style="margin:6px 0 0 18px;padding:0;"><li>Clicca <strong>«Apri Controllo intelligente delle app»</strong> e impostalo su <strong>Disattivato</strong>, poi clicca <strong>«Ricontrolla stato»</strong> (e, se necessario, <strong>«Reinstalla / Ripara Menu Win11»</strong>).</li><li>Oppure clicca <strong>«Passa a Fallback senza Dev Mode»</strong> (menu classico <em>Mostra altre opzioni</em> + <em>Invia a</em>, che non usa DLL locali e funziona subito anche con Smart App Control attivo).</li></ol></div>`;
+            statusBannerHtml = `<div class="callout" style="background:#fef2f2;border-color:#fca5a5;color:#7f1d1d;"><strong>Smart App Control ATTIVO (blocco <code>0x800711C7</code>):</strong> anche con la Modalità Sviluppatore attiva, <strong>Smart App Control blocca il caricamento di <code>AntigravityShellImpl.dll</code></strong> e limita PowerShell, impedendo alle voci di comparire al 1° clic destro.<ol style="margin:6px 0 0 18px;padding:0;"><li>Clicca <strong>«Apri Controllo intelligente delle app»</strong> e nella finestra di Sicurezza di Windows <strong>seleziona «Disattiva»</strong> (conferma <strong>Sì</strong>), poi torna qui e clicca <strong>«Ricontrolla stato»</strong> (e, se necessario, <strong>«Reinstalla / Ripara Menu Win11»</strong>).</li><li>Oppure clicca <strong>«Passa a Fallback senza Dev Mode»</strong> (menu classico <em>Mostra altre opzioni</em> + <em>Invia a</em>, che non usa DLL locali e funziona subito anche con Smart App Control attivo).</li></ol></div>`;
           } else if (devModeOn && win11MenuOn) {
             statusBannerHtml = `<div class="callout" style="background:#f0fdf4;border-color:#bbf7d0;color:#14532d;"><strong>Tutto allineato (Win11 1° livello):</strong> la Modalità Sviluppatore è attiva e le voci <em>«Apri in Anteprima Antigravity»</em> e <em>«Allega in chat Antigravity»</em> sono registrate al 1° clic destro. <strong>Promemoria:</strong> lascia attiva la Modalità Sviluppatore anche dopo il setup, altrimenti Windows può disabilitare o impedire futuri aggiornamenti del menu.</div>`;
           } else if (devModeOn && !win11MenuOn) {

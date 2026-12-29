@@ -824,7 +824,7 @@ function Install-ContextMenuIntegration {
         if ($sacBlocking) {
             Add-JobLog -LogList $LiveLogs -Message "[AVVISO] Smart App Control (Controllo intelligente delle app) e' ATTIVO (VerifiedAndReputablePolicyState=1): Windows blocca la DLL del menu contestuale Win11 di 1° livello (0x800711C7) e attiva la modalita' limitata di PowerShell."
             if ($effMode -eq 'win11_enable_devmode') {
-                Add-JobLog -LogList $LiveLogs -Message 'Per usare il menu Win11 al 1° clic, disattiva prima "Controllo intelligente delle app" in Sicurezza di Windows (windowsdefender://smartapp), poi riprova. Nel frattempo configuro il fallback classico ("Mostra altre opzioni" + "Invia a") funzionante anche con Smart App Control attivo.'
+                Add-JobLog -LogList $LiveLogs -Message 'Per usare il menu Win11 al 1° clic, seleziona "Disattiva" in Controllo intelligente delle app (windowsdefender://smartapp), poi riprova. Nel frattempo configuro il fallback classico ("Mostra altre opzioni" + "Invia a") funzionante anche con Smart App Control attivo.'
                 $fbOk = & $installFallback
                 return @{ ok = $false; mode = 'fallback'; requested_mode = $effMode; sac_blocked = $true; fallback_ok = [bool]$fbOk }
             }
@@ -2202,7 +2202,7 @@ function Invoke-WizardStep {
                     if ($reqCtxMode -eq 'win11_enable_devmode') {
                         $ok = $false
                         $exitCode = 1
-                        Add-JobLog -LogList $logs -Message 'AVVISO: Smart App Control ha bloccato il menu Win11 di 1° livello (0x800711C7). Configurato il fallback classico ("Mostra altre opzioni" / "Invia a"). Disattiva "Controllo intelligente delle app" (windowsdefender://smartapp) per attivare il menu Win11 al 1° clic.'
+                        Add-JobLog -LogList $logs -Message 'AVVISO: Smart App Control ha bloccato il menu Win11 di 1° livello (0x800711C7). Configurato il fallback classico ("Mostra altre opzioni" / "Invia a"). Seleziona "Disattiva" in Controllo intelligente delle app (windowsdefender://smartapp) per attivare il menu Win11 al 1° clic.'
                     } else {
                         $ok = [bool]$rCtx.ok
                         if (-not $ok) { $exitCode = 1 }
@@ -2247,7 +2247,7 @@ function Invoke-WizardStep {
                 Add-JobLog -LogList $logs -Message '[DRY-RUN] Apertura simulata Sicurezza di Windows (windowsdefender://smartapp).'
             } else {
                 Start-Process 'windowsdefender://smartapp'
-                Add-JobLog -LogList $logs -Message 'Aperta Sicurezza di Windows -> Controllo intelligente delle app (windowsdefender://smartapp). Se desideri il menu contestuale Win11 di 1° livello ed evitare blocchi su DLL/EXE locali e PowerShell, imposta su "Disattivato", poi torna qui e clicca "Ricontrolla stato".'
+                Add-JobLog -LogList $logs -Message 'Aperta Sicurezza di Windows -> Controllo intelligente delle app (windowsdefender://smartapp). Se desideri il menu contestuale Win11 di 1° livello ed evitare blocchi su DLL/EXE locali e PowerShell, seleziona "Disattiva" (e conferma Si), poi torna qui e clicca "Ricontrolla stato".'
             }
         }
         'install-engine-autoupdate' {
