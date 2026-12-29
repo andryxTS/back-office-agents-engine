@@ -861,11 +861,11 @@ function Install-ContextMenuIntegration {
             $w11Args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w11Script)
             if ($hasPrebuilt) { $w11Args += '-SkipBuild' }
             Add-JobLog -LogList $LiveLogs -Message "> powershell $($w11Args -join ' ')"
-            $rW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments $w11Args -TimeoutSec 60 -LiveLogs $LiveLogs
+            $rW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments $w11Args -TimeoutSec 90 -LiveLogs $LiveLogs
             if (-not $rW11.ok -and $hasPrebuilt) {
                 Add-JobLog -LogList $LiveLogs -Message 'AVVISO: registrazione -SkipBuild non riuscita, riprovo con compilazione completa...'
                 $w11ArgsFull = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w11Script)
-                $rW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments $w11ArgsFull -TimeoutSec 60 -LiveLogs $LiveLogs
+                $rW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments $w11ArgsFull -TimeoutSec 90 -LiveLogs $LiveLogs
             }
             $win11Ok = ($rW11.ok -and (Test-Win11ContextMenuInstalled))
             if ($win11Ok) {
@@ -878,7 +878,7 @@ function Install-ContextMenuIntegration {
         }
 
         $fbOk = & $installFallback
-        return @{ ok = [bool]$fbOk; mode = 'fallback'; requested_mode = $effMode; dev_mode_failed = $devModeFailed }
+        return @{ ok = [bool]$fbOk; mode = 'fallback'; requested_mode = $effMode; dev_mode_failed = $devModeFailed; win11_failed = $true }
     } else {
         Add-JobLog -LogList $LiveLogs -Message '[INFO] Windows 10 rilevato: registrazione diretta Menu Contestuale (senza privilegi Admin ne Modalita Sviluppatore)...'
         $win10Ok = $false
@@ -2208,6 +2208,10 @@ function Invoke-WizardStep {
                         if (-not $ok) { $exitCode = 1 }
                         Add-JobLog -LogList $logs -Message 'OK: Smart App Control rilevato attivo -> configurato fallback classico ("Mostra altre opzioni" / "Invia a") compatibile senza blocchi.'
                     }
+                } elseif ($rCtx.win11_failed) {
+                    $ok = $false
+                    $exitCode = 1
+                    Add-JobLog -LogList $logs -Message 'AVVISO: registrazione Menu Contestuale Windows 11 non riuscita (controlla il log sopra). Configurato temporaneamente il fallback classico ("Mostra altre opzioni" / "Invia a").'
                 } else {
                     $ok = [bool]$rCtx.ok
                     if (-not $ok) { $exitCode = 1 }

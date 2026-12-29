@@ -98,7 +98,25 @@ function New-ContextMenuPngAsset {
     }
 }
 
+function Stop-AntigravityDllHost {
+    # Se un COM Surrogate (dllhost.exe) tiene bloccata la DLL, chiudi solo quel dllhost.exe (mai explorer.exe)
+    try {
+        foreach ($proc in @(Get-Process -Name dllhost -ErrorAction SilentlyContinue)) {
+            try {
+                $hasShim = @($proc.Modules | Where-Object { $_.ModuleName -like 'AntigravityShell*' }).Count -gt 0
+                if ($hasShim) {
+                    Write-Host "Rilascio COM Surrogate dllhost.exe (PID=$($proc.Id)) che blocca la DLL..." -ForegroundColor Yellow
+                    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+            }
+        }
+    } catch {
+    }
+}
+
 if ($Uninstall) {
+    Stop-AntigravityDllHost
     $removedAny = $false
     foreach ($pkgDef in $Packages) {
         $pName = $pkgDef.Name
@@ -112,7 +130,11 @@ if ($Uninstall) {
                 Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop
                 $removedAny = $true
             } catch {
-                throw "Impossibile rimuovere il pacchetto '$($pkg.PackageFullName)': $($_.Exception.Message)"
+                if ($_.Exception.Message -match '0x80073CF1') {
+                    Write-Host "AVVISO: pacchetto '$($pkg.PackageFullName)' gia' rimosso (0x80073CF1), proseguo..." -ForegroundColor Yellow
+                } else {
+                    throw "Impossibile rimuovere il pacchetto '$($pkg.PackageFullName)': $($_.Exception.Message)"
+                }
             }
         }
     }
@@ -156,6 +178,9 @@ foreach ($pkgDef in $Packages) {
     }
 }
 
+# Rilascia eventuali COM Surrogate dllhost.exe PRIMA di rimuovere i pacchetti (evita hang/timeout di Remove-AppxPackage)
+Stop-AntigravityDllHost
+
 # Pre-rimozione di eventuali pacchetti gia' registrati PRIMA della build (rilascia COM Surrogate / evita 0x80073D0B)
 foreach ($pkgDef in $Packages) {
     $pName = $pkgDef.Name
@@ -168,25 +193,16 @@ foreach ($pkgDef in $Packages) {
         try {
             Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop
         } catch {
-            throw "Impossibile rimuovere il pacchetto Appx esistente '$($pkg.PackageFullName)': $($_.Exception.Message)"
+            if ($_.Exception.Message -match '0x80073CF1') {
+                Write-Host "AVVISO: pacchetto '$($pkg.PackageFullName)' gia' rimosso (0x80073CF1), proseguo..." -ForegroundColor Yellow
+            } else {
+                throw "Impossibile rimuovere il pacchetto Appx esistente '$($pkg.PackageFullName)': $($_.Exception.Message)"
+            }
         }
     }
 }
 
-# Se un COM Surrogate (dllhost.exe) tiene bloccata la DLL, chiudi solo quel dllhost.exe (mai explorer.exe)
-try {
-    foreach ($proc in @(Get-Process -Name dllhost -ErrorAction SilentlyContinue)) {
-        try {
-            $hasShim = @($proc.Modules | Where-Object { $_.ModuleName -like 'AntigravityShell*' }).Count -gt 0
-            if ($hasShim) {
-                Write-Host "Rilascio COM Surrogate dllhost.exe (PID=$($proc.Id)) che blocca la DLL..." -ForegroundColor Yellow
-                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-            }
-        } catch {
-        }
-    }
-} catch {
-}
+Stop-AntigravityDllHost
 
 if (-not $SkipBuild) {
     $fxDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
