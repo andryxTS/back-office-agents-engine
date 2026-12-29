@@ -559,6 +559,109 @@ class TestSettingsBridge(unittest.TestCase):
         self.assertEqual(r_full["communication_style"]["status"], "removed")
         self.assertNotIn("BACKOFFICE-COMMUNICATION-STYLE", agents_path.read_text(encoding="utf-8"))
 
+    def test_second_pc_kit_visible_for_client_and_export(self) -> None:
+        from unittest import mock
+        # Prepare mock user credentials and oauth files in isolated temp dirs
+        cfg_dir = self.user_root / "config"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (self.user_root / ".backoffice-user.json").write_text(
+            '{"profile": "elisa"}\n', encoding="utf-8"
+        )
+        (cfg_dir / "secrets.key").write_text("dummy-secret-key-12345\n", encoding="utf-8")
+        (cfg_dir / "profilo_azienda.json").write_text(
+            '{"azienda": {"ragione_sociale": "Elisa Studio"}}\n', encoding="utf-8"
+        )
+        oauth_dir = self.user_root.parent / "fake_oauth"
+        oauth_dir.mkdir(parents=True, exist_ok=True)
+        (oauth_dir / "client_secret.json").write_text('{"web":{}}\n', encoding="utf-8")
+        (oauth_dir / "token.json").write_text('{"refresh_token":"rt"}\n', encoding="utf-8")
+
+        fake_home = self.user_root.parent / "fake_home"
+        ssh_dir = fake_home / ".ssh"
+        ssh_dir.mkdir(parents=True, exist_ok=True)
+        (ssh_dir / "backoffice_user_elisa_ed25519").write_text("PRIV\n", encoding="utf-8")
+        (ssh_dir / "backoffice_user_elisa_ed25519.pub").write_text("PUB\n", encoding="utf-8")
+
+        export_dest = self.user_root.parent / "usb_dest"
+        export_dest.mkdir(parents=True, exist_ok=True)
+
+        with (
+            mock.patch.object(sb, "_is_maintainer_environment", return_value=False),
+            mock.patch.object(sb, "_get_oauth_dir", return_value=oauth_dir),
+            mock.patch.object(sb.Path, "home", return_value=fake_home),
+            mock.patch.object(
+                sb,
+                "_read_git_origin_info",
+                return_value=("git@github-backoffice-elisa:elisa/back-office-utente-elisa.git", "elisa", "back-office-utente-elisa"),
+            ),
+        ):
+            # 1. Client sees second_pc_kit while installer_export stays hidden
+            loaded = sb.action_load_all(self._base_payload())
+            self.assertTrue(loaded["ok"])
+            self.assertFalse(loaded["is_maintainer"])
+            self.assertIsNone(loaded["installer_export"])
+            self.assertIsNotNone(loaded["second_pc_kit"])
+            inv = loaded["second_pc_kit"]["inventory"]
+            self.assertEqual(inv["slug"], "elisa")
+            self.assertEqual(inv["client_label"], "Elisa Studio")
+            self.assertTrue(inv["has_secrets_key"])
+            self.assertEqual(inv["oauth_count"], 2)
+            self.assertTrue(inv["has_ssh_key"])
+
+            # 2. Export creates BackOffice_Installer/second_pc_bundle with manifest and files
+            r_exp = sb.action_second_pc_kit(
+                self._base_payload(
+                    {
+                        "op": "export",
+                        "destination": str(export_dest),
+                        "sync_git_first": False,
+                        "include_ssh_key": True,
+                        "include_installer_core": False,
+                        "create_subfolder": True,
+                    }
+                )
+            )
+            self.assertTrue(r_exp["ok"], r_exp.get("error"))
+            bundle = export_dest / "BackOffice_Installer" / "second_pc_bundle"
+            self.assertTrue((bundle / "second_pc_manifest.json").is_file())
+            self.assertTrue((bundle / "secrets.key").is_file())
+            self.assertTrue((bundle / "oauth" / "client_secret.json").is_file())
+            self.assertTrue((bundle / "oauth" / "token.json").is_file())
+            self.assertTrue((bundle / "ssh" / "backoffice_user_elisa_ed25519").is_file())
+            self.assertTrue((bundle / "LEGGIMI_SECONDO_PC.txt").is_file())
+            # No fallback snapshot needed when remote + ssh + sync skipped OK
+            self.assertFalse((bundle / "user_repo_snapshot").exists())
+
+            # 3. Export without SSH creates fallback user_repo_snapshot excluding secrets.key
+            r_snap = sb.action_second_pc_kit(
+                self._base_payload(
+                    {
+                        "op": "export",
+                        "destination": str(export_dest),
+                        "sync_git_first": False,
+                        "include_ssh_key": False,
+                        "include_installer_core": False,
+                        "create_subfolder": True,
+                    }
+                )
+            )
+            self.assertTrue(r_snap["ok"], r_snap.get("error"))
+            self.assertTrue((bundle / "user_repo_snapshot" / "config" / "profilo_azienda.json").is_file())
+            self.assertFalse((bundle / "user_repo_snapshot" / "config" / "secrets.key").exists())
+
+            # 4. Anti-self-copy rejects exporting into user_root or ENGINE_ROOT
+            r_self_user = sb.action_second_pc_kit(
+                self._base_payload(
+                    {"op": "export", "destination": str(self.user_root), "create_subfolder": False}
+                )
+            )
+            self.assertFalse(r_self_user["ok"])
+
+            # 5. Via action_load_all dispatch
+            r_via = sb.action_load_all(self._base_payload({"_action": "second_pc_kit", "op": "status"}))
+            self.assertTrue(r_via["ok"])
+            self.assertIn("second_pc_kit", r_via)
+
 
 if __name__ == "__main__":
     unittest.main()

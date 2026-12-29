@@ -442,6 +442,23 @@
     </section>
 
     <section id="step2" class="step-panel" data-step="2">
+      <div id="secondPcKitBanner" class="card" style="display:none;margin-bottom:14px;background:#ecfdf5;border-color:#6ee7b7;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div class="check-title" style="color:#065f46;font-size:15px;">Kit di trasferimento 2° PC rilevato!</div>
+            <div id="secondPcKitMeta" class="check-meta" style="color:#047857;margin-top:4px;"></div>
+          </div>
+          <span class="pill ok">1-Clic automatico</span>
+        </div>
+        <div id="secondPcKitBadges" style="display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;"></div>
+        <div class="actions-bar" style="margin-top:8px;">
+          <button id="btnApplySecondPcKit" class="btn" style="background:#059669;" onclick="runApplySecondPcKit()">Installa &amp; Ripristina da Kit 2° PC (1-Clic)</button>
+          <button id="btnCleanupSecondPcKit" class="btn btn-sec" onclick="runCleanupSecondPcKit()">Elimina dati sensibili dalla chiavetta</button>
+        </div>
+        <div class="check-meta" style="margin-top:8px;color:#065f46;">
+          Dopo aver applicato il kit: esegui solo <strong>Step 3 (Dipendenze)</strong>, <strong>Step 4 (Integrazioni Windows)</strong> e le impostazioni locali dello <strong>Step 5</strong>. GCP, Cloudflare, Telegram e Back-Office Remoto sono già ereditati dal 1° PC!
+        </div>
+      </div>
       <div class="card" style="margin-bottom:14px;">
         <div class="callout" style="margin-bottom:10px;">
           <strong>Repository Engine Pubblico (HTTPS — nessuna chiave SSH richiesta):</strong> il motore Back-Office viene clonato e aggiornato automaticamente via HTTPS dal mirror pubblico <code>andryxTS/back-office-agents-engine</code> (branch <code>release</code>).
@@ -624,6 +641,10 @@
       6: ['6. Backup GitHub & Remoto', 'Crea il repository privato su GitHub del cliente, collega la Deploy Key RW, esegui il primo push, attiva Auto-Sync 3h, crea il progetto Back-Office Remoto e configura il Setup Script.'],
       7: ['7. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, GCP OAuth In Produzione, canali, Staffetta Remote e smoke test).']
     };
+
+    const SECOND_PC_ONBOARDING_PROMPT =
+      'Ciao! Ho appena completato l\'installazione del 2° PC di Back-Office Agents usando il Kit di trasferimento dal 1° PC (Vault, OAuth Google, repo utente e credenziali cloud già ereditati). ' +
+      'Verifica rapidamente lo stato locale con SYS-008 (verify_and_complete_setup.py audit), poi aiutami solo a collegare i percorsi locali/Google Drive (SYS-007 / local_machine.json) di questo PC fisso senza rifare GCP, Cloudflare, Telegram o Back-Office Remoto.';
 
     const ONBOARDING_PROMPT =
       'Ciao! Ho appena completato l\'installazione Windows di Back-Office Agents tramite l\'Installer GUI. ' +
@@ -958,6 +979,33 @@
         `Repository utente rilevati: <strong>${repos.length > 0 ? repos.join(', ') : 'Nessuno'}</strong>`;
       const step2Ok = !!(st.engine_present && repos.length > 0);
       setDot('dot2', step2Ok ? 'ok' : 'warn');
+      const spc = st.second_pc_kit || {};
+      const spcBanner = document.getElementById('secondPcKitBanner');
+      if (spcBanner) {
+        if (spc.detected) {
+          spcBanner.style.display = 'block';
+          const slugEl = document.getElementById('slugInput');
+          if (slugEl && !slugEl.value && spc.slug) slugEl.value = spc.slug;
+          else if (slugEl && slugEl.value === 'azienda' && spc.slug && spc.slug !== 'azienda') slugEl.value = spc.slug;
+          const metaEl = document.getElementById('secondPcKitMeta');
+          if (metaEl) {
+            metaEl.textContent = `Profilo: ${spc.client_label || spc.slug || '-'} (${spc.slug || '-'})` +
+              (spc.created_at_label ? ` · Creato il ${spc.created_at_label}` : '');
+          }
+          const badgesEl = document.getElementById('secondPcKitBadges');
+          if (badgesEl) {
+            const b = [];
+            b.push(`<span class="pill ${spc.has_secrets_key ? 'ok' : 'warn'}">${spc.has_secrets_key ? '✓' : '○'} Vault secrets.key</span>`);
+            b.push(`<span class="pill ${spc.oauth_count > 0 ? 'ok' : 'warn'}">${spc.oauth_count > 0 ? '✓' : '○'} OAuth Google (${spc.oauth_count || 0})</span>`);
+            b.push(`<span class="pill ${spc.has_ssh_key ? 'ok' : 'warn'}">${spc.has_ssh_key ? '✓' : '○'} Chiave SSH GitHub</span>`);
+            if (spc.has_drop_key) b.push('<span class="pill ok">✓ Telemetria drop_key</span>');
+            if (spc.has_snapshot) b.push('<span class="pill info">Snapshot offline incluso</span>');
+            badgesEl.innerHTML = b.join('');
+          }
+        } else {
+          spcBanner.style.display = 'none';
+        }
+      }
       const cs = st.communication_style || {};
       const commRegEl = document.getElementById('commRegisterInput');
       const commTitleEl = document.getElementById('commTitleInput');
@@ -2026,12 +2074,31 @@
       }
     }
 
+    async function runApplySecondPcKit() {
+      await runStep('apply-second-pc-kit', {
+        base_dir: val('baseDirInput'),
+        repo_url: val('repoUrlInput'),
+        branch: val('branchInput')
+      });
+    }
+
+    async function runCleanupSecondPcKit() {
+      if (!confirm('Eliminare definitivamente la cartella second_pc_bundle (chiavi private e OAuth) dalla chiavetta USB? Fallo solo dopo aver completato il ripristino sul 2° PC.')) {
+        return;
+      }
+      await runStep('cleanup-second-pc-kit', {});
+    }
+
     async function copyOnboardingPrompt() {
+      const spc = (lastState && lastState.second_pc_kit) || {};
+      const promptToCopy = spc.detected ? SECOND_PC_ONBOARDING_PROMPT : ONBOARDING_PROMPT;
       try {
-        await navigator.clipboard.writeText(ONBOARDING_PROMPT);
-        document.getElementById('copyMsg').textContent = 'Prompt copiato negli appunti! Incollalo nella prima chat di Antigravity.';
+        await navigator.clipboard.writeText(promptToCopy);
+        document.getElementById('copyMsg').textContent = spc.detected
+          ? 'Prompt 2° PC copiato negli appunti! Incollalo nella prima chat di Antigravity.'
+          : 'Prompt copiato negli appunti! Incollalo nella prima chat di Antigravity.';
       } catch (e) {
-        document.getElementById('copyMsg').textContent = 'Copia manualmente: ' + ONBOARDING_PROMPT;
+        document.getElementById('copyMsg').textContent = 'Copia manualmente: ' + promptToCopy;
       }
       localStorage.setItem('bo_step7_prompt_copied', '1');
       updateDynamicDots();

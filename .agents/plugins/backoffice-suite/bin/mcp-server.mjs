@@ -1763,6 +1763,15 @@ async function handleToolCall(name, rawArgs) {
     };
   }
 
+  if (name === 'bo_app_cfg_load' && args && args._action === 'second_pc_kit') {
+    const res = await runBridge('second_pc_kit', args, 180000, SETTINGS_BRIDGE_PY_PATH);
+    return {
+      isError: !res.ok,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+      structuredContent: res,
+    };
+  }
+
   if (Object.prototype.hasOwnProperty.call(SETTINGS_APP_TOOL_MAP, name)) {
     const [actionName, timeoutMs] = SETTINGS_APP_TOOL_MAP[name];
     const res = await runBridge(actionName, args, timeoutMs, SETTINGS_BRIDGE_PY_PATH);

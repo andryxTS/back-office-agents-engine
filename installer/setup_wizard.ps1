@@ -1224,7 +1224,63 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
             secrets_key_present = $userSecretsKeyOk
         }
         communication_style = $commStyle
+        second_pc_kit       = (Get-SecondPcKitInfo)
     }
+}
+
+function Get-SecondPcKitInfo {
+    $candidates = @(
+        (Join-Path (Split-Path -Parent $InstallerDir) 'second_pc_bundle'),
+        (Join-Path $InstallerDir 'second_pc_bundle')
+    )
+    foreach ($cand in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($cand)) { continue }
+        $manifestPath = Join-Path $cand 'second_pc_manifest.json'
+        if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+            try {
+                $raw = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8)
+                $m = $raw | ConvertFrom-Json
+                if ($null -ne $m) {
+                    $oauthDir = Join-Path $cand 'oauth'
+                    $oauthCount = 0
+                    if (Test-Path -LiteralPath $oauthDir -PathType Container) {
+                        $oauthCount = @(Get-ChildItem -LiteralPath $oauthDir -Filter '*.json' -File -ErrorAction SilentlyContinue).Count
+                    }
+                    $sshDir = Join-Path $cand 'ssh'
+                    $hasSsh = $false
+                    if ($null -ne $m.included -and $m.included.ssh_key_filename) {
+                        $kName = [string]$m.included.ssh_key_filename
+                        $hasSsh = (Test-Path -LiteralPath (Join-Path $sshDir $kName) -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $sshDir "$kName.pub") -PathType Leaf)
+                    } elseif (Test-Path -LiteralPath $sshDir -PathType Container) {
+                        $hasSsh = @(Get-ChildItem -LiteralPath $sshDir -Filter '*.pub' -File -ErrorAction SilentlyContinue).Count -gt 0
+                    }
+                    $hasSecretsKey = Test-Path -LiteralPath (Join-Path $cand 'secrets.key') -PathType Leaf
+                    $hasDropKey = Test-Path -LiteralPath (Join-Path $cand 'optimizer_seed.json') -PathType Leaf
+                    $snapDir = Join-Path $cand 'user_repo_snapshot'
+                    $hasSnapshot = Test-Path -LiteralPath $snapDir -PathType Container
+                    return [ordered]@{
+                        detected           = $true
+                        bundle_dir         = $cand
+                        manifest_path      = $manifestPath
+                        slug               = [string]$m.slug
+                        client_label       = [string]$m.client_label
+                        user_repo_name     = [string]$m.user_repo_name
+                        user_remote_url    = [string]$m.user_remote_url
+                        github_owner       = [string]$m.github_owner
+                        github_repo_name   = [string]$m.github_repo_name
+                        created_at_label   = [string]$m.created_at_label
+                        has_secrets_key    = $hasSecretsKey
+                        oauth_count        = $oauthCount
+                        has_ssh_key        = $hasSsh
+                        has_drop_key       = $hasDropKey
+                        has_snapshot       = $hasSnapshot
+                    }
+                }
+            } catch {
+            }
+        }
+    }
+    return [ordered]@{ detected = $false }
 }
 
 function Invoke-WizardStep {
@@ -1701,6 +1757,29 @@ function Invoke-WizardStep {
                         if (-not $r4.ok) { Add-JobLog -LogList $logs -Message 'AVVISO: build computer-use terminato con warning/errore non bloccante.' }
                     }
                     Set-JobProgress -JobRef $JobRef -BumpState
+                }
+
+                if ($ok -and $pyExe) {
+                    $stPost = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
+                    $uDirPost = [string]$stPost.user_github.user_repo_path
+                    if (-not [string]::IsNullOrWhiteSpace($uDirPost)) {
+                        $encPost = Join-Path $uDirPost 'config\secrets.enc'
+                        $keyPost = Join-Path $uDirPost 'config\secrets.key'
+                        $credTool = Join-Path $effEngine 'tools\credentials_manager.py'
+                        if ((Test-Path -LiteralPath $encPost -PathType Leaf) -and (Test-Path -LiteralPath $keyPost -PathType Leaf) -and (Test-Path -LiteralPath $credTool -PathType Leaf)) {
+                            if ($IsDryRun) {
+                                Add-JobLog -LogList $logs -Message '[DRY-RUN] Sblocco automatico Vault secrets.enc.'
+                            } else {
+                                Set-JobProgress -JobRef $JobRef -TaskLabel 'Sblocco automatico Vault credenziali...'
+                                $rUnl = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($credTool, 'unlock') -WorkingDirectory $effEngine -TimeoutSec 25 -LiveLogs $logs
+                                if ($rUnl.ok) {
+                                    Add-JobLog -LogList $logs -Message 'OK: Vault credenziali sbloccato automaticamente nella cache locale.'
+                                } else {
+                                    Add-JobLog -LogList $logs -Message 'AVVISO: Sblocco automatico Vault non riuscito (verificabile in Prima Chat).'
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2507,6 +2586,228 @@ function Invoke-WizardStep {
             } else {
                 Start-Process $appPwUrl
                 Add-JobLog -LogList $logs -Message "Aperta pagina Google App Passwords: $appPwUrl"
+            }
+        }
+        'apply-second-pc-kit' {
+            $kit = Get-SecondPcKitInfo
+            if (-not $kit.detected) {
+                $ok = $false; $exitCode = 1
+                Add-JobLog -LogList $logs -Message 'ERRORE: Nessun Kit 2° PC (second_pc_bundle\second_pc_manifest.json) trovato accanto all''Installer.'
+            } else {
+                $bundleDir = [string]$kit.bundle_dir
+                $kSlug = if (-not [string]::IsNullOrWhiteSpace([string]$kit.slug)) { ([string]$kit.slug).Trim().ToLowerInvariant() } else { 'azienda' }
+                $base = if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['base_dir'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.base_dir)) {
+                    ([string]$Params.base_dir).Trim()
+                } else {
+                    $CurrentBaseDir
+                }
+                $repoUrl = 'https://github.com/andryxTS/back-office-agents-engine.git'
+                if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['repo_url'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.repo_url)) {
+                    $repoUrl = ([string]$Params.repo_url).Trim()
+                }
+                $branch = 'release'
+                if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['branch'] -and -not [string]::IsNullOrWhiteSpace([string]$Params.branch)) {
+                    $branch = ([string]$Params.branch).Trim()
+                }
+
+                $targetEngine = Resolve-EffectiveEngineRoot -CurrentBaseDir $base -FallbackEngineRoot $FallbackEngineRoot
+                $targetSetup  = Join-Path $targetEngine 'tools\setup_backoffice_env.py'
+                $userDirName  = if (-not [string]::IsNullOrWhiteSpace([string]$kit.user_repo_name)) { [string]$kit.user_repo_name } else { "back-office-utente-$kSlug" }
+                $targetUser   = Join-Path $base $userDirName
+
+                Add-JobLog -LogList $logs -Message "=== RIPRISTINO DA KIT 2° PC: $($kit.client_label) ($kSlug) ==="
+                if (-not (Test-Path -LiteralPath $base -PathType Container)) {
+                    if (-not $IsDryRun) { New-Item -ItemType Directory -Path $base -Force | Out-Null }
+                }
+
+                # 1. Clone Engine se assente
+                if (-not (Test-Path -LiteralPath $targetSetup -PathType Leaf)) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Clone Engine Back-Office (branch release)...'
+                    Add-JobLog -LogList $logs -Message "> git clone --branch $branch `"$repoUrl`" `"$targetEngine`""
+                    if ($IsDryRun) {
+                        Add-JobLog -LogList $logs -Message '[DRY-RUN] Simulazione clone Engine.'
+                    } elseif (-not $gitExe) {
+                        $ok = $false; $exitCode = 1; Add-JobLog -LogList $logs -Message 'ERRORE: Git non trovato. Completa prima lo Step 1.'
+                    } else {
+                        $rClone = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('clone', '--progress', '--branch', $branch, $repoUrl, $targetEngine) -ExtraEnv @{ GIT_TERMINAL_PROMPT = '0' } -TimeoutSec 300 -LiveLogs $logs
+                        if (-not $rClone.ok) { $ok = $false; $exitCode = $rClone.exit_code }
+                    }
+                } else {
+                    Add-JobLog -LogList $logs -Message "OK: Engine già presente in $targetEngine."
+                }
+
+                # 2. Ripristino chiave SSH Deploy Key + verifica
+                $sshOk = $false
+                if ($ok -and $kit.has_ssh_key) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Ripristino chiave SSH GitHub...'
+                    $srcSsh = Join-Path $bundleDir 'ssh'
+                    $dstSsh = Join-Path $env:USERPROFILE '.ssh'
+                    if ($IsDryRun) {
+                        Add-JobLog -LogList $logs -Message "[DRY-RUN] Copia chiavi SSH da $srcSsh a $dstSsh."
+                        $sshOk = $true
+                    } else {
+                        if (-not (Test-Path -LiteralPath $dstSsh -PathType Container)) {
+                            New-Item -ItemType Directory -Path $dstSsh -Force | Out-Null
+                        }
+                        Copy-Item -Path (Join-Path $srcSsh '*') -Destination $dstSsh -Force
+                        if ($pyExe -and (Test-Path -LiteralPath $targetSetup -PathType Leaf)) {
+                            $null = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($targetSetup, 'setup-ssh-key', '--slug', $kSlug, '--json') -WorkingDirectory $targetEngine -TimeoutSec 25 -LiveLogs $logs
+                        }
+                        $sshExe = Resolve-ExePath -Names @('ssh.exe') -Candidates @(
+                            (Join-Path $env:WINDIR 'System32\OpenSSH\ssh.exe'),
+                            (Join-Path $env:ProgramFiles 'Git\usr\bin\ssh.exe')
+                        )
+                        if ($sshExe) {
+                            $rSshTest = Invoke-ProcessCapture -FilePath $sshExe -Arguments @('-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new', "git@github-backoffice-$kSlug") -TimeoutSec 20 -LiveLogs $logs
+                            $sshComb = "$($rSshTest.stdout)`n$($rSshTest.stderr)"
+                            if ($sshComb -match 'successfully authenticated') {
+                                $sshOk = $true
+                                Add-JobLog -LogList $logs -Message 'OK: Chiave SSH ripristinata e verificata su GitHub.'
+                            } else {
+                                Add-JobLog -LogList $logs -Message 'AVVISO: Chiave SSH copiata ma verifica GitHub non riuscita (userò eventuale snapshot).'
+                            }
+                        }
+                    }
+                }
+
+                # 3. Clone o aggiornamento repo utente
+                if ($ok) {
+                    $uGitDir = Join-Path $targetUser '.git'
+                    $uRemote = [string]$kit.user_remote_url
+                    if (-not (Test-Path -LiteralPath $uGitDir -PathType Container)) {
+                        if ($sshOk -and -not [string]::IsNullOrWhiteSpace($uRemote)) {
+                            Set-JobProgress -JobRef $JobRef -TaskLabel 'Clone repository utente da GitHub...'
+                            Add-JobLog -LogList $logs -Message "> git clone `"$uRemote`" `"$targetUser`""
+                            if ($IsDryRun) {
+                                Add-JobLog -LogList $logs -Message '[DRY-RUN] Simulazione clone repo utente.'
+                            } elseif ($gitExe) {
+                                if (Test-Path -LiteralPath $targetUser -PathType Container) {
+                                    $remItems = @(Get-ChildItem -LiteralPath $targetUser -Force -ErrorAction SilentlyContinue)
+                                    if ($remItems.Count -eq 0) {
+                                        Remove-Item -LiteralPath $targetUser -Force -ErrorAction SilentlyContinue
+                                    }
+                                }
+                                $rUClone = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('clone', '--progress', $uRemote, $targetUser) -ExtraEnv @{ GIT_TERMINAL_PROMPT = '0' } -TimeoutSec 120 -LiveLogs $logs
+                                if ($rUClone.ok) {
+                                    Add-JobLog -LogList $logs -Message "OK: Repository utente clonato da GitHub in $targetUser."
+                                } else {
+                                    Add-JobLog -LogList $logs -Message 'AVVISO: Clone GitHub non riuscito, passo a scaffold/snapshot locale.'
+                                }
+                            }
+                        }
+                        if (-not $IsDryRun -and -not (Test-Path -LiteralPath $uGitDir -PathType Container)) {
+                            if ($pyExe -and (Test-Path -LiteralPath $targetSetup -PathType Leaf)) {
+                                $null = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($targetSetup, 'scaffold-user-repo', '--slug', $kSlug, '--base-dir', $base, '--git-init', '--json') -WorkingDirectory $targetEngine -TimeoutSec 60 -LiveLogs $logs
+                            }
+                            $snapSrc = Join-Path $bundleDir 'user_repo_snapshot'
+                            if (Test-Path -LiteralPath $snapSrc -PathType Container) {
+                                Add-JobLog -LogList $logs -Message 'Copia snapshot offline del profilo utente nella cartella locale...'
+                                Copy-Item -Path (Join-Path $snapSrc '*') -Destination $targetUser -Recurse -Force
+                                Add-JobLog -LogList $logs -Message 'OK: Snapshot utente ripristinato.'
+                            }
+                        }
+                    } elseif (-not $IsDryRun -and $gitExe) {
+                        $rDirty = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $targetUser, 'status', '--porcelain') -TimeoutSec 10
+                        if ($rDirty.ok -and [string]::IsNullOrWhiteSpace($rDirty.stdout) -and $sshOk) {
+                            $null = Invoke-ProcessCapture -FilePath $gitExe -Arguments @('-C', $targetUser, 'pull', '--rebase', 'origin', 'main') -ExtraEnv @{ GIT_TERMINAL_PROMPT = '0' } -TimeoutSec 45 -LiveLogs $logs
+                        }
+                    }
+                }
+
+                # 4. Scaffold idempotente + configure-paths
+                if ($ok -and $pyExe -and (Test-Path -LiteralPath $targetSetup -PathType Leaf)) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Configurazione percorsi e cartelle locali...'
+                    $scafArgs = @($targetSetup, 'scaffold-user-repo', '--slug', $kSlug, '--base-dir', $base, '--json')
+                    $cfgArgs  = @($targetSetup, 'configure-paths', '--base-dir', $base, '--slug', $kSlug, '--json')
+                    if ($IsDryRun) { $scafArgs += '--dry-run'; $cfgArgs += '--dry-run' }
+                    $null = Invoke-ProcessCapture -FilePath $pyExe -Arguments $scafArgs -WorkingDirectory $targetEngine -TimeoutSec 60 -LiveLogs $logs
+                    $rCfg = Invoke-ProcessCapture -FilePath $pyExe -Arguments $cfgArgs -WorkingDirectory $targetEngine -TimeoutSec 60 -LiveLogs $logs
+                    if (-not $rCfg.ok) { $ok = $false; $exitCode = $rCfg.exit_code }
+                }
+
+                # 5. Ripristino secrets.key + sblocco best-effort Vault
+                if ($ok -and $kit.has_secrets_key) {
+                    $skSrc = Join-Path $bundleDir 'secrets.key'
+                    $skDst = Join-Path $targetUser 'config\secrets.key'
+                    if ($IsDryRun) {
+                        Add-JobLog -LogList $logs -Message "[DRY-RUN] Copia secrets.key in $skDst."
+                    } else {
+                        New-Item -ItemType Directory -Path (Split-Path -Parent $skDst) -Force | Out-Null
+                        Copy-Item -LiteralPath $skSrc -Destination $skDst -Force
+                        Add-JobLog -LogList $logs -Message 'OK: Chiave Vault (secrets.key) ripristinata.'
+                        $credTool = Join-Path $targetEngine 'tools\credentials_manager.py'
+                        if ($pyExe -and (Test-Path -LiteralPath $credTool -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $targetUser 'config\secrets.enc') -PathType Leaf)) {
+                            $rUnl = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($credTool, 'unlock') -WorkingDirectory $targetEngine -TimeoutSec 25 -LiveLogs $logs
+                            if ($rUnl.ok) {
+                                Add-JobLog -LogList $logs -Message 'OK: Vault credenziali sbloccato subito!'
+                            } else {
+                                Add-JobLog -LogList $logs -Message 'NOTA: Lo sblocco automatico del Vault verra'' ripetuto al termine dello Step 3 (Dipendenze).'
+                            }
+                        }
+                    }
+                }
+
+                # 6. Ripristino token OAuth Google
+                if ($ok -and $kit.oauth_count -gt 0) {
+                    $oauthSrc = Join-Path $bundleDir 'oauth'
+                    $oauthDst = Join-Path $env:APPDATA 'backoffice\oauth'
+                    if ($IsDryRun) {
+                        Add-JobLog -LogList $logs -Message "[DRY-RUN] Copia $($kit.oauth_count) file OAuth in $oauthDst."
+                    } else {
+                        New-Item -ItemType Directory -Path $oauthDst -Force | Out-Null
+                        Copy-Item -Path (Join-Path $oauthSrc '*.json') -Destination $oauthDst -Force
+                        Add-JobLog -LogList $logs -Message "OK: Token OAuth Google ($($kit.oauth_count) file) ripristinati in $oauthDst."
+                    }
+                }
+
+                # 7. Ripristino drop_key SYS-004
+                if ($ok -and $kit.has_drop_key) {
+                    $seedPath = Join-Path $bundleDir 'optimizer_seed.json'
+                    $optScript = Join-Path $targetEngine 'Procedure\_sistema\SYS-004-potenziamento-e-manutenzione-log\optimizer_engine.py'
+                    if (-not $IsDryRun -and $pyExe -and (Test-Path -LiteralPath $optScript -PathType Leaf)) {
+                        $rSeed = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($optScript, 'set-drop-key', '--from-seed', $seedPath, '--json') -WorkingDirectory $targetEngine -TimeoutSec 30 -LiveLogs $logs
+                        if ($rSeed.ok) {
+                            Add-JobLog -LogList $logs -Message 'OK: Telemetria SYS-004 (drop_key) configurata.'
+                        }
+                    }
+                }
+
+                # 8. Attivazione Auto-Sync Git 3h se SSH/remote ok
+                if ($ok -and $sshOk -and $pyExe -and (Test-Path -LiteralPath $targetSetup -PathType Leaf) -and -not $IsDryRun) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Attivazione Auto-Sync Git 3h...'
+                    $rAu = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($targetSetup, 'install-autosync', '--interval-hours', '3', '--login-delay-minutes', '2', '--json') -WorkingDirectory $targetEngine -TimeoutSec 30 -LiveLogs $logs
+                    if ($rAu.ok) {
+                        Add-JobLog -LogList $logs -Message 'OK: Auto-Sync Git 3h attivato anche sul 2° PC.'
+                    }
+                }
+
+                if ($ok) {
+                    Add-JobLog -LogList $logs -Message '=== KIT 2° PC APPLICATO! Prosegui con Step 3 (Dipendenze), Step 4 (Windows) e Step 5 (Antigravity locale). ==='
+                }
+            }
+        }
+        'cleanup-second-pc-kit' {
+            $kit = Get-SecondPcKitInfo
+            if (-not $kit.detected) {
+                Add-JobLog -LogList $logs -Message 'Nessuna cartella second_pc_bundle rilevata (gia'' rimossa).'
+            } else {
+                $bDir = [string]$kit.bundle_dir
+                $leaf = [System.IO.Path]::GetFileName($bDir)
+                $manifestCheck = Join-Path $bDir 'second_pc_manifest.json'
+                if ($leaf -ne 'second_pc_bundle' -or -not (Test-Path -LiteralPath $manifestCheck -PathType Leaf)) {
+                    $ok = $false; $exitCode = 1
+                    Add-JobLog -LogList $logs -Message "ERRORE sicurezza: percorso non valido per rimozione ($bDir)."
+                } elseif ($IsDryRun) {
+                    Add-JobLog -LogList $logs -Message "[DRY-RUN] Rimozione simulata di $bDir."
+                } else {
+                    try {
+                        Remove-Item -LiteralPath $bDir -Recurse -Force
+                        Add-JobLog -LogList $logs -Message "OK: Dati sensibili rimossi in sicurezza dalla chiavetta ($bDir)."
+                    } catch {
+                        $ok = $false; $exitCode = 1
+                        Add-JobLog -LogList $logs -Message "ERRORE rimozione $bDir : $($_.Exception.Message)"
+                    }
+                }
             }
         }
         'open-github-login' {

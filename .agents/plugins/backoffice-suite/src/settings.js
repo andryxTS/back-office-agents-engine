@@ -21,16 +21,10 @@ const SECTIONS = [
   { id: "antispam", label: "Anti-Spam & Blacklist" },
   { id: "computer_use", label: "AI Computer Use" },
   { id: "remote_support", label: "Assistenza Remota" },
-];
-
-const MAINTAINER_SECTIONS = [
   { id: "installer", label: "Installer" },
 ];
 
-function getVisibleSections(d) {
-  if (d && d.is_maintainer) {
-    return [...SECTIONS, ...MAINTAINER_SECTIONS];
-  }
+function getVisibleSections(_d) {
   return SECTIONS;
 }
 
@@ -78,6 +72,12 @@ const state = {
   instShowDropKey: false,
   instDestInput: "",
   instLastResult: null,
+  spcSyncGitFirst: true,
+  spcIncludeSshKey: true,
+  spcIncludeInstallerCore: true,
+  spcCreateSubfolder: true,
+  spcDestInput: "",
+  spcLastResult: null,
 };
 
 function esc(v) {
@@ -1752,7 +1752,171 @@ function renderRemoteSupportSection(d) {
   `;
 }
 
+function renderSecondPcKitBlock(d) {
+  const spc = d.second_pc_kit || {};
+  const inv = spc.inventory || {};
+  const drives = Array.isArray(spc.drives) ? spc.drives : [];
+  const quickFolders = Array.isArray(spc.quick_folders) ? spc.quick_folders : [];
+  const lastExport = state.spcLastResult || spc.last_export || null;
+  const destVal = state.spcDestInput || (lastExport && lastExport.raw_destination) || "";
+  const hasRemote = Boolean(inv.user_remote_url);
+  const hasVaultKey = Boolean(inv.has_secrets_key);
+  const hasOauth = Number(inv.oauth_count || 0) > 0;
+  const hasSsh = Boolean(inv.has_ssh_key);
+
+  return `
+    <div class="sec-block">
+      <div class="sec-head">Trasferisci su un 2° PC (Kit su chiavetta USB — 1-Clic)</div>
+      <div class="settings-card">
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="inline-controls">
+              <span class="setting-name">${esc(inv.client_label || inv.slug || "Profilo utente")}</span>
+              <span class="pill is-info">${esc(inv.slug || "azienda")}</span>
+              <span class="pill ${hasRemote ? "is-ok" : "is-warn"}">${hasRemote ? "GitHub collegato" : "Solo locale (userà snapshot)"}</span>
+            </div>
+            <div class="setting-desc">
+              Prepara una chiavetta USB (o cartella) con tutto l'occorrente per installare la suite sul 2° PC dello stesso utente, condividendo automaticamente Vault, Email/PEC, Worker Cloudflare, OAuth Google e backup GitHub — senza comandi a terminale.
+            </div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="spc-refresh" ${state.busy ? "disabled" : ""}>Rileva chiavette</button>
+        </div>
+        <div class="s-row-col">
+          <div class="inst-pkg-grid">
+            <span class="pill ${hasVaultKey ? "is-ok" : "is-warn"}">${hasVaultKey ? "✓" : "○"} Chiave Vault (<code>secrets.key</code>)</span>
+            <span class="pill ${hasOauth ? "is-ok" : "is-warn"}">${hasOauth ? "✓" : "○"} OAuth Google (${Number(inv.oauth_count || 0)} file)</span>
+            <span class="pill ${hasSsh ? "is-ok" : "is-warn"}">${hasSsh ? "✓" : "○"} Chiave SSH GitHub</span>
+            <span class="pill ${inv.has_drop_key ? "is-ok" : "is-info"}">${inv.has_drop_key ? "✓" : "○"} Telemetria (<code>drop_key</code>)</span>
+            <span class="pill ${inv.installer_core_ready ? "is-ok" : "is-danger"}">${inv.installer_core_ready ? "✓" : "✕"} Installer base</span>
+          </div>
+        </div>
+        ${drives.length === 0 ? `
+          <div class="s-row">
+            <div class="setting-desc">Nessuna chiavetta USB rilevata. Inserisci la chiavetta e clicca <strong>Rileva chiavette</strong>, oppure scegli una cartella qui sotto.</div>
+          </div>
+        ` : drives.map((drv) => `
+          <div class="s-row">
+            <div class="s-row-info">
+              <div class="inline-controls">
+                <span class="setting-name">${esc(drv.root)} — ${esc(drv.label)}</span>
+                <span class="pill ${drv.has_existing_second_pc_kit ? "is-info" : (drv.has_existing_installer ? "is-ok" : "is-info")}">
+                  ${drv.has_existing_second_pc_kit ? "Kit già presente · aggiorna" : (drv.has_existing_installer ? "Installer già presente" : "Pronta")}
+                </span>
+              </div>
+              <div class="inst-drive-meta">
+                ${esc(drv.fs)} · ${esc(drv.free_label)} liberi su ${esc(drv.total_label)}
+              </div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              data-action="spc-export-drive"
+              data-path="${esc(drv.root)}"
+              ${state.busy ? "disabled" : ""}
+            >Prepara Kit 2° PC su ${esc(drv.letter)}</button>
+          </div>
+        `).join("")}
+        <div class="form-box">
+          <div class="field-group field-full">
+            <label class="field-label" for="spcDestDir">Oppure prepara il Kit in una cartella locale</label>
+            <div class="inline-controls" style="width:100%;">
+              <input
+                id="spcDestDir"
+                class="field-input"
+                style="flex:1;min-width:220px;"
+                type="text"
+                placeholder="Es. E:\\ oppure C:\\Users\\...\\Desktop"
+                value="${esc(destVal)}"
+              />
+              <button type="button" class="btn btn-secondary btn-sm" data-action="spc-browse" ${state.busy ? "disabled" : ""}>Sfoglia…</button>
+            </div>
+          </div>
+          <div class="inline-controls" style="justify-content:space-between;">
+            <div class="inline-controls">
+              ${quickFolders.map((qf) => `
+                <button type="button" class="btn btn-ghost btn-sm" data-action="spc-quick-folder" data-path="${esc(qf.path)}">${esc(qf.label)}</button>
+              `).join("")}
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" data-action="spc-export-folder" ${state.busy ? "disabled" : ""}>Prepara Kit nella cartella</button>
+          </div>
+        </div>
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="setting-name">Sincronizza Git del 1° PC prima di esportare</div>
+            <div class="setting-desc">Invia subito le ultime modifiche di profilo, memoria e <code>secrets.enc</code> su GitHub così il 2° PC li riceve aggiornati.</div>
+          </div>
+          <button
+            type="button"
+            class="ios-switch ${state.spcSyncGitFirst ? "on" : ""}"
+            data-action="spc-toggle-sync"
+            data-val="${!state.spcSyncGitFirst}"
+            role="switch"
+            aria-checked="${state.spcSyncGitFirst}"
+          ><span class="ios-switch-knob"></span></button>
+        </div>
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="setting-name">Includi chiave SSH Deploy Key GitHub</div>
+            <div class="setting-desc">Evita di dover copiare e incollare una nuova Deploy Key su GitHub dal 2° PC. Se disattivato, esporta uno snapshot offline.</div>
+          </div>
+          <button
+            type="button"
+            class="ios-switch ${state.spcIncludeSshKey ? "on" : ""}"
+            data-action="spc-toggle-ssh"
+            data-val="${!state.spcIncludeSshKey}"
+            role="switch"
+            aria-checked="${state.spcIncludeSshKey}"
+            ${!hasSsh ? "disabled" : ""}
+          ><span class="ios-switch-knob"></span></button>
+        </div>
+        <div class="s-row">
+          <div class="s-row-info">
+            <div class="setting-name">Includi/aggiorna file core dell'Installer</div>
+            <div class="setting-desc">Copia <code>Installa_BackOffice.cmd</code> e <code>installer/</code> senza toccare eventuali pacchetti offline già presenti sulla chiavetta.</div>
+          </div>
+          <button
+            type="button"
+            class="ios-switch ${state.spcIncludeInstallerCore ? "on" : ""}"
+            data-action="spc-toggle-core"
+            data-val="${!state.spcIncludeInstallerCore}"
+            role="switch"
+            aria-checked="${state.spcIncludeInstallerCore}"
+          ><span class="ios-switch-knob"></span></button>
+        </div>
+        <div class="s-row">
+          <div class="setting-desc">
+            <strong>Nota sicurezza:</strong> la cartella <code>second_pc_bundle/</code> contiene chiavi private e token OAuth. Dopo l'installazione sul 2° PC clicca <em>«Elimina dati sensibili dalla chiavetta»</em> direttamente nell'Installer.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    ${lastExport && lastExport.target_dir ? `
+      <div class="sec-block">
+        <div class="sec-head">Ultimo Kit 2° PC esportato</div>
+        <div class="settings-card">
+          <div class="s-row">
+            <div class="s-row-info">
+              <div class="inline-controls">
+                <span class="setting-name">${esc(lastExport.target_dir)}</span>
+                <span class="pill is-ok">Pronto</span>
+              </div>
+              <div class="setting-desc">
+                ${Number(lastExport.copied_count || 0)} file preparati${lastExport.elapsed_sec != null ? ` in ${esc(lastExport.elapsed_sec)}s` : ""}${lastExport.timestamp_label ? ` · ${esc(lastExport.timestamp_label)}` : ""}
+              </div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="spc-open-folder" data-path="${esc(lastExport.target_dir)}">Apri in Esplora Risorse</button>
+          </div>
+        </div>
+      </div>
+    ` : ""}
+  `;
+}
+
 function renderInstallerSection(d) {
+  if (!d || !d.is_maintainer) {
+    return renderSecondPcKitBlock(d || {});
+  }
   const ie = d.installer_export || {};
   const inv = ie.inventory || {};
   const drives = Array.isArray(ie.drives) ? ie.drives : [];
@@ -1981,6 +2145,7 @@ function renderInstallerSection(d) {
         </div>
       </div>
     ` : ""}
+    ${renderSecondPcKitBlock(d)}
   `;
 }
 
@@ -2020,7 +2185,7 @@ function render() {
   else if (state.activeSection === "antispam") sectionHtml = renderAntispamSection(d);
   else if (state.activeSection === "computer_use") sectionHtml = renderComputerUseSection(d);
   else if (state.activeSection === "remote_support") sectionHtml = renderRemoteSupportSection(d);
-  else if (state.activeSection === "installer" && d.is_maintainer) sectionHtml = renderInstallerSection(d);
+  else if (state.activeSection === "installer") sectionHtml = renderInstallerSection(d);
 
   root.innerHTML = `
     <div class="settings-shell">
@@ -2271,6 +2436,80 @@ document.addEventListener("click", async (ev) => {
   if (act === "inst-open-folder") {
     const p = btn.getAttribute("data-path") || "";
     const r = await callCfgTool("bo_app_cfg_load", { _action: "installer_export", op: "open_folder", path: p });
+    showToast(r.message || r.error || "Cartella aperta.", r.ok ? "success" : "error");
+    return;
+  }
+  if (act === "spc-refresh") {
+    const r = await callCfgTool("bo_app_cfg_load", { _action: "second_pc_kit", op: "refresh" });
+    if (r.second_pc_kit && state.data) state.data.second_pc_kit = r.second_pc_kit;
+    showToast(r.message || r.error || "Stato aggiornato.", r.ok ? "success" : "error");
+    render();
+    return;
+  }
+  if (act === "spc-browse") {
+    const curVal = (document.getElementById("spcDestDir")?.value || state.spcDestInput || "").trim();
+    const r = await callCfgTool("bo_app_cfg_load", { _action: "second_pc_kit", op: "browse_folder", initial_dir: curVal });
+    if (r.ok && !r.cancelled && r.path) {
+      state.spcDestInput = r.path;
+      render();
+    } else if (!r.ok) {
+      showToast(r.error || "Impossibile aprire il selettore cartelle.", "error");
+    }
+    return;
+  }
+  if (act === "spc-quick-folder") {
+    const p = btn.getAttribute("data-path") || "";
+    if (p) {
+      state.spcDestInput = p;
+      render();
+    }
+    return;
+  }
+  if (act === "spc-toggle-sync") {
+    state.spcSyncGitFirst = btn.getAttribute("data-val") === "true";
+    render();
+    return;
+  }
+  if (act === "spc-toggle-ssh") {
+    state.spcIncludeSshKey = btn.getAttribute("data-val") === "true";
+    render();
+    return;
+  }
+  if (act === "spc-toggle-core") {
+    state.spcIncludeInstallerCore = btn.getAttribute("data-val") === "true";
+    render();
+    return;
+  }
+  if (act === "spc-export-drive" || act === "spc-export-folder") {
+    const dest = act === "spc-export-drive"
+      ? (btn.getAttribute("data-path") || "").trim()
+      : (document.getElementById("spcDestDir")?.value || state.spcDestInput || "").trim();
+    if (!dest) {
+      showToast("Inserisci o seleziona una chiavetta o cartella di destinazione.", "error");
+      return;
+    }
+    state.spcDestInput = dest;
+    showToast("Preparazione del Kit 2° PC in corso…", "info", 0);
+    const r = await callCfgTool("bo_app_cfg_load", {
+      _action: "second_pc_kit",
+      op: "export",
+      destination: dest,
+      sync_git_first: Boolean(state.spcSyncGitFirst),
+      include_ssh_key: Boolean(state.spcIncludeSshKey),
+      include_installer_core: Boolean(state.spcIncludeInstallerCore),
+      create_subfolder: Boolean(state.spcCreateSubfolder),
+    });
+    if (r.second_pc_kit && state.data) state.data.second_pc_kit = r.second_pc_kit;
+    if (r.ok) {
+      state.spcLastResult = r;
+    }
+    showToast(r.message || r.error || "Kit 2° PC pronto.", r.ok ? "success" : "error", 6000);
+    render();
+    return;
+  }
+  if (act === "spc-open-folder") {
+    const p = btn.getAttribute("data-path") || "";
+    const r = await callCfgTool("bo_app_cfg_load", { _action: "second_pc_kit", op: "open_folder", path: p });
     showToast(r.message || r.error || "Cartella aperta.", r.ok ? "success" : "error");
     return;
   }

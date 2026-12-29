@@ -23,6 +23,8 @@ secrets.key
 **/local_machine.json
 secrets.enc
 secrets_cache.json
+second_pc_bundle/
+**/second_pc_bundle/
 
 # Variabili d'ambiente locali
 .env

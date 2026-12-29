@@ -646,6 +646,8 @@ def _clean_placeholder(val: Any) -> str:
 def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
     if str(payload.get("_action") or "").strip().lower() == "installer_export":
         return action_installer_export(payload)
+    if str(payload.get("_action") or "").strip().lower() == "second_pc_kit":
+        return action_second_pc_kit(payload)
     user_root = _resolve_user_root(payload)
     rules_path = _get_rules_path(user_root)
 
@@ -920,6 +922,12 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
         else None
     )
 
+    # 11. Kit di trasferimento 2° PC (disponibile sia su PC Cliente sia Manutentore)
+    second_pc_kit_block = _build_second_pc_kit_summary(
+        user_root,
+        skip_process_check=bool(payload.get("_skip_process_check")),
+    )
+
     return {
         "ok": True,
         "is_maintainer": is_maintainer,
@@ -938,6 +946,7 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
         "send_policy": spm.build_settings_summary(user_root=user_root),
         "remote_support": _get_remote_support_status(),
         "installer_export": installer_export_block,
+        "second_pc_kit": second_pc_kit_block,
     }
 
 
@@ -2943,7 +2952,7 @@ def _iter_installer_core_files() -> List[Tuple[Path, Path]]:
             rel_from_inst = cur.relative_to(inst_dir)
             dirnames[:] = [
                 d for d in dirnames
-                if d.lower() not in {"__pycache__", ".git"}
+                if d.lower() not in {"__pycache__", ".git", "second_pc_bundle"}
                 and not (rel_from_inst == Path(".") and d.lower() == "packages")
             ]
             for fn in filenames:
@@ -3527,6 +3536,439 @@ def action_installer_export(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": False, "error": f"Operazione installer non supportata: {op}"}
 
 
+# ------------------------------------------------------------------------------
+# Azione 17: second_pc_kit (Cliente + Manutentore — Kit Trasferimento 2° PC)
+# ------------------------------------------------------------------------------
+_OAUTH_TRANSFER_FILES: Tuple[str, ...] = (
+    "client_secret.json",
+    "token.json",
+    "calendar_token.json",
+    "gmail_token.json",
+    "oauth_metadata.json",
+)
+_SECOND_PC_SNAPSHOT_SKIP_DIRS = {".git", "runtime", "data", "backups", "__pycache__", ".pytest_cache"}
+_SECOND_PC_SNAPSHOT_SKIP_FILES = {"local_machine.json", "secrets.key", "secrets_cache.json"}
+
+
+def _get_oauth_dir() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(base) / "backoffice" / "oauth"
+    return Path.home() / ".config" / "backoffice" / "oauth"
+
+
+def _get_second_pc_kit_state_path(user_root: Path) -> Path:
+    return workspace_paths.get_runtime_dir(user_root=user_root) / "second_pc_kit_export_state.json"
+
+
+def _read_git_origin_info(user_root: Path) -> Tuple[str, str, str]:
+    """Restituisce (remote_url, github_owner, github_repo_name) in modalità read-only."""
+    if not (user_root / ".git").exists():
+        return "", "", ""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(user_root), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return "", "", ""
+        remote_url = (proc.stdout or "").strip()
+        m = re.search(r"[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?$", remote_url)
+        if m:
+            return remote_url, m.group(1), m.group(2)
+        return remote_url, "", ""
+    except Exception:
+        return "", "", ""
+
+
+def _resolve_user_slug_and_label(user_root: Path) -> Tuple[str, str]:
+    slug = ""
+    meta = _read_json(user_root / ".backoffice-user.json", default={})
+    if isinstance(meta, dict):
+        slug = str(meta.get("profile") or "").strip().lower()
+    if not slug:
+        m = re.match(r"^back-office-utente-(.+)$", user_root.name, re.IGNORECASE)
+        if m:
+            slug = m.group(1).strip().lower()
+    if not slug:
+        slug = "azienda"
+
+    label = slug
+    prof = _read_json(user_root / "config" / "profilo_azienda.json", default={})
+    if isinstance(prof, dict):
+        az = prof.get("azienda") if isinstance(prof.get("azienda"), dict) else {}
+        rag = str(az.get("ragione_sociale") or prof.get("ragione_sociale") or "").strip()
+        tit = str(az.get("titolare") or az.get("referente") or prof.get("titolare") or prof.get("referente") or "").strip()
+        if rag:
+            label = rag
+        elif tit:
+            label = tit
+    return slug, label
+
+
+def _collect_second_pc_inventory(user_root: Path) -> Dict[str, Any]:
+    slug, client_label = _resolve_user_slug_and_label(user_root)
+    secrets_key_path = user_root / "config" / "secrets.key"
+    secrets_enc_path = user_root / "config" / "secrets.enc"
+    oauth_dir = _get_oauth_dir()
+    oauth_files = [
+        fn for fn in _OAUTH_TRANSFER_FILES
+        if (oauth_dir / fn).is_file()
+    ]
+    user_remote_url, github_owner, github_repo_name = _read_git_origin_info(user_root)
+    if not github_repo_name:
+        github_repo_name = user_root.name
+
+    ssh_dir = Path.home() / ".ssh"
+    ssh_key_name = f"backoffice_user_{slug}_ed25519"
+    ssh_priv = ssh_dir / ssh_key_name
+    ssh_pub = ssh_dir / f"{ssh_key_name}.pub"
+    has_ssh_key = ssh_priv.is_file() and ssh_pub.is_file()
+
+    local_cfg = workspace_paths.load_local_machine_config(user_root=user_root)
+    opt_cfg = local_cfg.get("optimizer") if isinstance(local_cfg.get("optimizer"), dict) else {}
+    has_drop_key = bool(str(opt_cfg.get("drop_key") or "").strip())
+
+    has_cmd = (ENGINE_ROOT / "Installa_BackOffice.cmd").is_file()
+    has_wizard = (ENGINE_ROOT / "installer" / "setup_wizard.ps1").is_file()
+
+    return {
+        "slug": slug,
+        "client_label": client_label,
+        "user_repo_name": user_root.name,
+        "user_remote_url": user_remote_url,
+        "github_owner": github_owner,
+        "github_repo_name": github_repo_name,
+        "has_secrets_key": secrets_key_path.is_file(),
+        "has_secrets_enc": secrets_enc_path.is_file(),
+        "oauth_dir": str(oauth_dir),
+        "oauth_files": oauth_files,
+        "oauth_count": len(oauth_files),
+        "has_ssh_key": has_ssh_key,
+        "ssh_key_filename": ssh_key_name if has_ssh_key else "",
+        "has_drop_key": has_drop_key,
+        "installer_core_ready": bool(has_cmd and has_wizard),
+    }
+
+
+def _build_second_pc_kit_summary(user_root: Path, skip_process_check: bool = False) -> Dict[str, Any]:
+    drives = _list_usb_drives(skip_ps=skip_process_check)
+    for drv in drives:
+        root_p = Path(drv["root"])
+        drv["has_existing_second_pc_kit"] = (
+            (root_p / "BackOffice_Installer" / "second_pc_bundle" / "second_pc_manifest.json").is_file()
+            or (root_p / "second_pc_bundle" / "second_pc_manifest.json").is_file()
+        )
+    quick_folders: List[Dict[str, str]] = []
+    for label, cand in (
+        ("Desktop", Path.home() / "Desktop"),
+        ("Download", Path.home() / "Downloads"),
+    ):
+        if cand.is_dir():
+            quick_folders.append({"label": label, "path": str(cand)})
+
+    last_export = _read_json(_get_second_pc_kit_state_path(user_root), default=None)
+    if not isinstance(last_export, dict):
+        last_export = None
+
+    return {
+        "available": True,
+        "inventory": _collect_second_pc_inventory(user_root),
+        "drives": drives,
+        "quick_folders": quick_folders,
+        "last_export": last_export,
+    }
+
+
+def _copy_user_repo_snapshot(user_root: Path, dst_dir: Path) -> int:
+    """Copia uno snapshot portabile del repo utente (escludendo .git, runtime, data, backups e segreti locali)."""
+    copied = 0
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for root_str, dirnames, filenames in os.walk(user_root):
+        cur = Path(root_str)
+        rel = cur.relative_to(user_root)
+        dirnames[:] = [
+            d for d in dirnames
+            if d.lower() not in _SECOND_PC_SNAPSHOT_SKIP_DIRS
+        ]
+        for fn in filenames:
+            low = fn.lower()
+            if low in _SECOND_PC_SNAPSHOT_SKIP_FILES or low in _INSTALLER_SKIP_NAMES or Path(low).suffix in _INSTALLER_SKIP_EXTS:
+                continue
+            src = cur / fn
+            dst = dst_dir / rel / fn
+            _copy_file_resilient(src, dst)
+            copied += 1
+    return copied
+
+
+def action_second_pc_kit(payload: Dict[str, Any]) -> Dict[str, Any]:
+    user_root = _resolve_user_root(payload)
+    op = str(payload.get("op") or "status").strip().lower()
+    skip_proc = bool(payload.get("_skip_process_check"))
+
+    if op in ("status", "refresh"):
+        summary = _build_second_pc_kit_summary(user_root, skip_process_check=skip_proc)
+        n_drv = len(summary["drives"])
+        msg = (
+            f"Rilevate {n_drv} chiavette USB." if n_drv > 1
+            else ("Rilevata 1 chiavetta USB." if n_drv == 1 else "Stato Kit 2° PC aggiornato.")
+        )
+        return {"ok": True, "message": msg, "second_pc_kit": summary}
+
+    if op == "browse_folder":
+        return _browse_folder_windows(str(payload.get("initial_dir") or ""))
+
+    if op == "open_folder":
+        raw_path = str(payload.get("path") or "").strip()
+        if not raw_path:
+            return {"ok": False, "error": "Percorso cartella mancante."}
+        target = Path(raw_path).expanduser()
+        if not target.exists():
+            return {"ok": False, "error": f"Cartella non trovata: {target}"}
+        if sys.platform != "win32":
+            return {"ok": True, "message": f"Cartella pronta: {target}"}
+        try:
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            subprocess.Popen(
+                ["explorer.exe", str(target)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=flags,
+            )
+            return {"ok": True, "message": "Cartella aperta in Esplora Risorse."}
+        except Exception as exc:
+            return {"ok": False, "error": f"Impossibile aprire Esplora Risorse: {exc}"}
+
+    if op == "export":
+        raw_dest_str = str(payload.get("destination") or "").strip()
+        if not raw_dest_str:
+            return {"ok": False, "error": "Inserisci o seleziona una chiavetta USB o cartella di destinazione."}
+
+        sync_git_first = bool(payload.get("sync_git_first", True))
+        include_ssh_key = bool(payload.get("include_ssh_key", True))
+        include_installer_core = bool(payload.get("include_installer_core", True))
+        create_subfolder = bool(payload.get("create_subfolder", True))
+
+        raw_dest = Path(raw_dest_str).expanduser()
+        if raw_dest.anchor and not Path(raw_dest.anchor).exists():
+            return {"ok": False, "error": f"Unità di destinazione non trovata o non montata: {raw_dest.anchor}"}
+        if raw_dest.exists() and raw_dest.is_file():
+            return {"ok": False, "error": "La destinazione selezionata è un file, non una cartella."}
+
+        if (raw_dest / "Installa_BackOffice.cmd").is_file():
+            target_dir = raw_dest
+        elif create_subfolder and raw_dest.name.lower() != "backoffice_installer":
+            target_dir = raw_dest / "BackOffice_Installer"
+        else:
+            target_dir = raw_dest
+
+        # Protezione anti-self-copy verso repository sorgenti
+        try:
+            resolved_target = target_dir.resolve()
+            resolved_engine = ENGINE_ROOT.resolve()
+            resolved_inst = (ENGINE_ROOT / "installer").resolve()
+            resolved_user = user_root.resolve()
+        except Exception as exc:
+            return {"ok": False, "error": f"Percorso destinazione non valido: {exc}"}
+
+        if (
+            resolved_target == resolved_engine
+            or resolved_target == resolved_inst
+            or str(resolved_target).lower().startswith(str(resolved_inst).lower() + os.sep)
+            or resolved_target == resolved_user
+            or str(resolved_target).lower().startswith(str(resolved_user).lower() + os.sep)
+        ):
+            return {"ok": False, "error": "La cartella di destinazione non può coincidere con i repository sorgenti."}
+
+        inv = _collect_second_pc_inventory(user_root)
+
+        # 1. Sync Git best-effort del 1° PC (se richiesto)
+        git_sync: Dict[str, Any] = {"requested": sync_git_first, "ran": False, "ok": False, "status": "skipped"}
+        autosync_py = ENGINE_ROOT / "tools" / "user_git_autosync.py"
+        if sync_git_first and (user_root / ".git").exists() and autosync_py.is_file():
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(autosync_py), "--json"],
+                    cwd=str(ENGINE_ROOT),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=60,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+                    check=False,
+                )
+                git_sync["ran"] = True
+                parsed = json.loads((proc.stdout or "").strip()) if (proc.stdout or "").strip() else {}
+                git_sync["ok"] = bool(proc.returncode == 0 and isinstance(parsed, dict) and parsed.get("ok", True))
+                git_sync["status"] = str(parsed.get("status") or ("ok" if git_sync["ok"] else "error")) if isinstance(parsed, dict) else "error"
+            except Exception as exc:
+                git_sync["ran"] = True
+                git_sync["ok"] = False
+                git_sync["status"] = "error"
+                git_sync["error"] = str(exc)[:200]
+
+        t0 = time.monotonic()
+        copied_count = 0
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+
+            # 2. Aggiorna i file core dell'Installer (senza toccare installer/packages/ già sulla chiavetta)
+            if include_installer_core:
+                for src, rel in _iter_installer_core_files():
+                    _copy_file_resilient(src, target_dir / rel)
+                    copied_count += 1
+
+            # 3. Ricrea second_pc_bundle/ pulito (nessun residuo di export precedenti)
+            bundle_dir = target_dir / "second_pc_bundle"
+            if bundle_dir.exists():
+                shutil.rmtree(bundle_dir)
+            bundle_dir.mkdir(parents=True, exist_ok=True)
+
+            included = {
+                "secrets_key": False,
+                "oauth_files": [],
+                "ssh_key": False,
+                "ssh_key_filename": "",
+                "drop_key": False,
+                "user_repo_snapshot": False,
+                "snapshot_files_count": 0,
+                "installer_core": bool(include_installer_core and inv["installer_core_ready"]),
+            }
+
+            # secrets.key
+            sk_src = user_root / "config" / "secrets.key"
+            if sk_src.is_file():
+                _copy_file_resilient(sk_src, bundle_dir / "secrets.key")
+                included["secrets_key"] = True
+                copied_count += 1
+
+            # OAuth Google
+            oauth_src_dir = _get_oauth_dir()
+            oauth_dst_dir = bundle_dir / "oauth"
+            for fn in inv["oauth_files"]:
+                src = oauth_src_dir / fn
+                if src.is_file():
+                    _copy_file_resilient(src, oauth_dst_dir / fn)
+                    included["oauth_files"].append(fn)
+                    copied_count += 1
+
+            # Chiave SSH Deploy Key del repo utente
+            if include_ssh_key and inv["has_ssh_key"]:
+                ssh_src_dir = Path.home() / ".ssh"
+                ssh_dst_dir = bundle_dir / "ssh"
+                key_name = inv["ssh_key_filename"]
+                for nm in (key_name, f"{key_name}.pub"):
+                    src = ssh_src_dir / nm
+                    if src.is_file():
+                        _copy_file_resilient(src, ssh_dst_dir / nm)
+                        copied_count += 1
+                included["ssh_key"] = True
+                included["ssh_key_filename"] = key_name
+
+            # drop_key SYS-004 (se presente)
+            local_cfg = workspace_paths.load_local_machine_config(user_root=user_root)
+            opt_cfg = local_cfg.get("optimizer") if isinstance(local_cfg.get("optimizer"), dict) else {}
+            dk_val = str(opt_cfg.get("drop_key") or "").strip()
+            rl_val = str(opt_cfg.get("relay_url") or "https://backoffice-remote-support.sgaia.workers.dev").strip()
+            if dk_val:
+                _atomic_write_json(bundle_dir / "optimizer_seed.json", {"relay_url": rl_val, "drop_key": dk_val})
+                included["drop_key"] = True
+                copied_count += 1
+
+            # Fallback snapshot offline/no-SSH
+            need_snapshot = (
+                not inv["user_remote_url"]
+                or not included["ssh_key"]
+                or (git_sync["requested"] and not git_sync["ok"])
+            )
+            if need_snapshot:
+                snap_count = _copy_user_repo_snapshot(user_root, bundle_dir / "user_repo_snapshot")
+                included["user_repo_snapshot"] = snap_count > 0
+                included["snapshot_files_count"] = snap_count
+                copied_count += snap_count
+
+            now_dt = datetime.datetime.now()
+            manifest = {
+                "version": 1,
+                "created_at_iso": now_dt.replace(microsecond=0).isoformat(),
+                "created_at_label": now_dt.strftime("%d/%m/%Y %H:%M"),
+                "slug": inv["slug"],
+                "client_label": inv["client_label"],
+                "user_repo_name": inv["user_repo_name"],
+                "user_remote_url": inv["user_remote_url"],
+                "github_owner": inv["github_owner"],
+                "github_repo_name": inv["github_repo_name"],
+                "included": included,
+                "git_sync": git_sync,
+            }
+            _atomic_write_json(bundle_dir / "second_pc_manifest.json", manifest)
+            copied_count += 1
+
+            readme_lines = [
+                "KIT DI TRASFERIMENTO 2° PC — BACK-OFFICE AGENTS",
+                "===============================================",
+                f"Profilo: {inv['client_label']} ({inv['slug']})",
+                f"Creato il: {manifest['created_at_label']}",
+                "",
+                "COME USARLO SUL 2° PC:",
+                "1. Inserisci questa chiavetta USB nel 2° PC (o copia la cartella).",
+                "2. Apri la cartella e fai doppio clic su Installa_BackOffice.cmd.",
+                "3. Nella finestra dell'Installer clicca:",
+                "   'Installa & Ripristina da Kit 2° PC (1-Clic)'.",
+                "4. Dopo il completamento, clicca 'Elimina dati sensibili dalla chiavetta'",
+                "   (rimuove in sicurezza la cartella second_pc_bundle/).",
+                "",
+                "ATTENZIONE SICUREZZA: questa cartella contiene chiavi private/OAuth.",
+                "Non caricarla su servizi pubblici e rimuovila dalla chiavetta a fine setup.",
+            ]
+            (bundle_dir / "LEGGIMI_SECONDO_PC.txt").write_text("\n".join(readme_lines) + "\n", encoding="utf-8")
+            copied_count += 1
+        except Exception as exc:
+            return {"ok": False, "error": f"Errore durante la creazione del Kit 2° PC: {exc}"}
+
+        elapsed_sec = round(time.monotonic() - t0, 2)
+        export_record = {
+            "target_dir": str(target_dir),
+            "bundle_dir": str(target_dir / "second_pc_bundle"),
+            "raw_destination": raw_dest_str,
+            "slug": inv["slug"],
+            "client_label": inv["client_label"],
+            "copied_count": copied_count,
+            "included": included,
+            "git_sync": git_sync,
+            "elapsed_sec": elapsed_sec,
+            "timestamp_iso": datetime.datetime.now().replace(microsecond=0).isoformat(),
+            "timestamp_label": datetime.datetime.now().strftime("%d/%m/%Y %H:%M"),
+        }
+        try:
+            _atomic_write_json(_get_second_pc_kit_state_path(user_root), export_record)
+        except Exception:
+            pass
+
+        msg = (
+            f"Kit 2° PC pronto in {target_dir} ({copied_count} file in {elapsed_sec}s). "
+            "Inserisci la chiavetta nel 2° PC e avvia Installa_BackOffice.cmd."
+        )
+        return {
+            "ok": True,
+            **export_record,
+            "message": msg,
+            "second_pc_kit": _build_second_pc_kit_summary(user_root, skip_process_check=skip_proc),
+        }
+
+    return {"ok": False, "error": f"Operazione Kit 2° PC non supportata: {op}"}
+
+
 ACTIONS = {
     "load_all": action_load_all,
     "save_watcher": action_save_watcher,
@@ -3545,6 +3987,7 @@ ACTIONS = {
     "save_send_policy": action_save_send_policy,
     "remote_support_action": action_remote_support,
     "installer_export": action_installer_export,
+    "second_pc_kit": action_second_pc_kit,
 }
 
 
