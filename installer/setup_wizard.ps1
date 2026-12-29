@@ -2873,6 +2873,7 @@ function Invoke-WizardStep {
 
                 # 5. Ripristino secrets.key + sblocco best-effort Vault
                 if ($ok -and $kit.has_secrets_key) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Ripristino chiave Vault (secrets.key)...'
                     $skSrc = Join-Path $bundleDir 'secrets.key'
                     $skDst = Join-Path $targetUser 'config\secrets.key'
                     if ($IsDryRun) {
@@ -2895,6 +2896,7 @@ function Invoke-WizardStep {
 
                 # 6. Ripristino token OAuth Google
                 if ($ok -and $kit.oauth_count -gt 0) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Ripristino token OAuth Google...'
                     $oauthSrc = Join-Path $bundleDir 'oauth'
                     $oauthDst = Join-Path $env:APPDATA 'backoffice\oauth'
                     if ($IsDryRun) {
@@ -2908,6 +2910,7 @@ function Invoke-WizardStep {
 
                 # 7. Ripristino drop_key SYS-004
                 if ($ok -and $kit.has_drop_key) {
+                    Set-JobProgress -JobRef $JobRef -TaskLabel 'Configurazione telemetria drop_key...'
                     $seedPath = Join-Path $bundleDir 'optimizer_seed.json'
                     $optScript = Join-Path $targetEngine 'Procedure\_sistema\SYS-004-potenziamento-e-manutenzione-log\optimizer_engine.py'
                     if (-not $IsDryRun -and $pyExe -and (Test-Path -LiteralPath $optScript -PathType Leaf)) {

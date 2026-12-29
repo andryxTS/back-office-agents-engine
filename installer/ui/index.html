@@ -520,17 +520,24 @@
             <div class="check-title" style="color:#065f46;font-size:15px;">Kit di trasferimento 2° PC rilevato!</div>
             <div id="secondPcKitMeta" class="check-meta" style="color:#047857;margin-top:4px;"></div>
           </div>
-          <span class="pill ok">1-Clic automatico</span>
+          <span id="secondPcKitPill" class="pill ok">1-Clic automatico</span>
         </div>
         <div id="secondPcKitBadges" style="display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;"></div>
+        <div id="secondPcKitLiveStatus" class="callout warn" style="display:none;margin:10px 0;font-size:13px;"></div>
+        <div id="secondPcKitDoneBox" class="callout" style="display:none;margin:10px 0;background:#dcfce7;border-color:#4ade80;color:#14532d;font-size:13px;">
+          <strong>✓ Ripristino da Kit 2° PC completato!</strong> Non devi cliccare «Clona Engine / Crea Repo Utente»: prosegui direttamente allo <strong>Step 3 (Dipendenze &amp; Build)</strong>.
+        </div>
         <div class="actions-bar" style="margin-top:8px;">
+          <button id="btnGoStep3FromKit" class="btn" style="display:none;" onclick="showStep(3)">Prosegui allo Step 3: Dipendenze &amp; Build →</button>
           <button id="btnApplySecondPcKit" class="btn" style="background:#059669;" onclick="runApplySecondPcKit()">Installa &amp; Ripristina da Kit 2° PC (1-Clic)</button>
           <button id="btnCleanupSecondPcKit" class="btn btn-sec" onclick="runCleanupSecondPcKit()">Elimina dati sensibili dalla chiavetta</button>
         </div>
-        <div class="check-meta" style="margin-top:8px;color:#065f46;">
-          Dopo aver applicato il kit: esegui solo <strong>Step 3 (Dipendenze)</strong>, <strong>Step 4 (Integrazioni Windows)</strong> e le impostazioni locali dello <strong>Step 5</strong>. GCP, Cloudflare, Telegram e Back-Office Remoto sono già ereditati dal 1° PC!
+        <div id="secondPcKitHint" class="check-meta" style="margin-top:8px;color:#065f46;">
+          <strong>Sostituisce la clonazione manuale:</strong> clicca il pulsante qui sotto, poi passa direttamente allo <strong>Step 3 (Dipendenze)</strong>, <strong>Step 4 (Integrazioni Windows)</strong> e alle impostazioni locali dello <strong>Step 5</strong>. GCP, Cloudflare, Telegram e Back-Office Remoto sono già ereditati dal 1° PC!
         </div>
       </div>
+      <details id="step2ManualDetails" open>
+      <summary id="step2ManualSummary" style="display:none;cursor:pointer;font-size:13px;font-weight:600;color:var(--muted);padding:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:10px;margin-bottom:12px;">Opzioni manuali (NON necessarie con il Kit 2° PC)</summary>
       <div class="card" style="margin-bottom:14px;">
         <div class="callout" style="margin-bottom:10px;">
           <strong>Repository Engine Pubblico (HTTPS — nessuna chiave SSH richiesta):</strong> il motore Back-Office viene clonato e aggiornato automaticamente via HTTPS dal mirror pubblico <code>andryxTS/back-office-agents-engine</code> (branch <code>release</code>).
@@ -611,6 +618,7 @@
           <button class="btn btn-sec" onclick="showStep(3)">Prossimo Step: Dipendenze &amp; Build →</button>
         </div>
       </div>
+      </details>
     </section>
 
     <section id="step3" class="step-panel" data-step="3">
@@ -767,10 +775,13 @@
     let lastState = null;
     let lastStepBaseOk = { s1: false, s2: false, s3: false, s4: false };
     let activeJobId = null;
+    let activeStepName = '';
     let activeTaskLabel = '';
     let activeStartedAt = 0;
     let timerInterval = null;
     let commStyleDirty = false;
+    let secondPcKitRunOk = false;
+    let step2ManualUserToggled = false;
 
     function computeCommPreview(register, rawTitle) {
       const reg = String(register || '').trim().toLowerCase() === 'lei' ? 'lei' : 'default';
@@ -806,11 +817,109 @@
       return `${m}:${s}`;
     }
 
+    function isSecondPcKitApplied(st) {
+      if (secondPcKitRunOk) return true;
+      const spc = (st && st.second_pc_kit) || {};
+      if (!spc.detected) return false;
+      const repos = (st && st.user_repos) || [];
+      const ug = (st && st.user_github) || {};
+      const oa = (st && st.oauth) || {};
+      const slugOk = !spc.slug || (ug.slug && ug.slug.toLowerCase() === String(spc.slug).toLowerCase());
+      const skOk = !spc.has_secrets_key || !!ug.secrets_key_present;
+      const oaOk = !(Number(spc.oauth_count || 0) > 0) || !!oa.client_secret_ok;
+      return !!(st && st.engine_present && repos.length > 0 && slugOk && skOk && oaOk);
+    }
+
+    function updateSecondPcKitBannerState(stOpt) {
+      const st = stOpt || lastState || {};
+      const spc = st.second_pc_kit || {};
+      const pill = document.getElementById('secondPcKitPill');
+      const liveBox = document.getElementById('secondPcKitLiveStatus');
+      const doneBox = document.getElementById('secondPcKitDoneBox');
+      const hintBox = document.getElementById('secondPcKitHint');
+      const btnGo3 = document.getElementById('btnGoStep3FromKit');
+      const btnApply = document.getElementById('btnApplySecondPcKit');
+      const detailsEl = document.getElementById('step2ManualDetails');
+      const summaryEl = document.getElementById('step2ManualSummary');
+
+      if (!spc.detected) {
+        if (detailsEl) detailsEl.open = true;
+        if (summaryEl) summaryEl.style.display = 'none';
+        return;
+      }
+
+      const isRestoring = !!activeJobId && activeStepName === 'apply-second-pc-kit';
+      const isApplied = !isRestoring && isSecondPcKitApplied(st);
+
+      if (pill) {
+        if (isRestoring) {
+          pill.className = 'pill warn';
+          pill.innerHTML = '<span class="spinner"></span>Ripristino in corso...';
+        } else if (isApplied) {
+          pill.className = 'pill ok';
+          pill.textContent = '✓ Ripristino completato';
+        } else {
+          pill.className = 'pill ok';
+          pill.textContent = '1-Clic automatico';
+        }
+      }
+
+      if (liveBox) {
+        if (isRestoring) {
+          const sec = Math.max(0, Math.floor((Date.now() - activeStartedAt) / 1000));
+          const lbl = escapeHtml(activeTaskLabel || 'Preparazione ripristino...');
+          liveBox.style.display = 'block';
+          liveBox.innerHTML = `<span class="spinner"></span><strong>Ripristino da Kit 2° PC in corso:</strong> ${lbl} (${fmtElapsed(sec)})`;
+        } else {
+          liveBox.style.display = 'none';
+        }
+      }
+
+      if (doneBox) {
+        doneBox.style.display = isApplied ? 'block' : 'none';
+      }
+      if (hintBox) {
+        hintBox.style.display = (isRestoring || isApplied) ? 'none' : 'block';
+      }
+      if (btnGo3) {
+        btnGo3.style.display = isApplied ? 'inline-block' : 'none';
+        btnGo3.disabled = !!activeJobId;
+      }
+      if (btnApply) {
+        if (isRestoring) {
+          btnApply.textContent = 'Ripristino in corso...';
+          btnApply.className = 'btn';
+          btnApply.style.background = '#d97706';
+        } else if (isApplied) {
+          btnApply.textContent = 'Riesegui ripristino da Kit 2° PC';
+          btnApply.className = 'btn btn-sec';
+          btnApply.style.background = '';
+        } else {
+          btnApply.textContent = 'Installa & Ripristina da Kit 2° PC (1-Clic)';
+          btnApply.className = 'btn';
+          btnApply.style.background = '#059669';
+        }
+      }
+
+      if (summaryEl && detailsEl) {
+        summaryEl.style.display = 'block';
+        summaryEl.textContent = isApplied
+          ? '✓ Step 2 già completato con il Kit 2° PC — non serve fare Clone (apri solo per opzioni avanzate)'
+          : 'Opzioni manuali (NON necessarie con il Kit 2° PC — usa il riquadro verde qui sopra)';
+        if (!step2ManualUserToggled) {
+          detailsEl.open = false;
+        }
+      }
+    }
+
     function updateJobBanner() {
       const txt = document.getElementById('jobStatusText');
       if (!txt || !activeJobId) return;
       const sec = Math.max(0, Math.floor((Date.now() - activeStartedAt) / 1000));
       txt.textContent = `${activeTaskLabel || 'Operazione in corso...'} (${fmtElapsed(sec)})`;
+      if (activeStepName === 'apply-second-pc-kit') {
+        updateSecondPcKitBannerState();
+      }
     }
 
     function setBusy(isBusy, label) {
@@ -833,6 +942,7 @@
         if (pill) pill.style.display = 'none';
         if (btnCancel) btnCancel.style.display = 'none';
       }
+      updateSecondPcKitBannerState();
     }
 
     async function openLiveTerminal() {
@@ -1101,10 +1211,20 @@
             if (spc.has_snapshot) b.push('<span class="pill info">Snapshot offline incluso</span>');
             badgesEl.innerHTML = b.join('');
           }
+          const detEl = document.getElementById('step2ManualDetails');
+          if (detEl && !detEl.dataset.toggleWired) {
+            detEl.dataset.toggleWired = '1';
+            detEl.addEventListener('toggle', () => {
+              if (lastState && lastState.second_pc_kit && lastState.second_pc_kit.detected) {
+                step2ManualUserToggled = true;
+              }
+            });
+          }
         } else {
           spcBanner.style.display = 'none';
         }
       }
+      updateSecondPcKitBannerState(st);
       const cs = st.communication_style || {};
       const commRegEl = document.getElementById('commRegisterInput');
       const commTitleEl = document.getElementById('commTitleInput');
@@ -1968,7 +2088,8 @@
         return null;
       }
       appendLog(`\n=== Avvio step: ${step} ===`);
-      setBusy(true, `In corso: ${step}...`);
+      activeStepName = step;
+      setBusy(true, step === 'apply-second-pc-kit' ? 'Avvio ripristino da Kit 2° PC...' : `In corso: ${step}...`);
       try {
         const startRes = await fetch('/api/run-step', {
           method: 'POST',
@@ -1981,6 +2102,7 @@
           return null;
         }
         activeJobId = startData.job_id;
+        updateSecondPcKitBannerState();
         let offset = 0;
         let lastStateVersion = 0;
         let consecutiveErrors = 0;
@@ -2020,12 +2142,16 @@
         }
 
         appendLog(finalResult.ok ? `=== Step ${step}: COMPLETATO ===` : `=== Step ${step}: ERRORE (exit ${finalResult.exit_code}) ===`);
+        if (step === 'apply-second-pc-kit' && finalResult && finalResult.ok) {
+          secondPcKitRunOk = true;
+        }
         return finalResult;
       } catch (e) {
         appendLog('Errore richiesta: ' + e.message);
         return null;
       } finally {
         activeJobId = null;
+        activeStepName = '';
         setBusy(false);
         await refreshState();
       }
