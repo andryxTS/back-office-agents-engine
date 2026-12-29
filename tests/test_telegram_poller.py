@@ -882,5 +882,215 @@ class TestPollerLateOffsetReload(unittest.TestCase):
                 _close_poller_logger(state_dir)
 
 
+class TestTypingIndicatorManager(unittest.TestCase):
+    """Test intermittent native typing indicator rhythm, TTL, short acks, and stop signals."""
+
+    def test_compute_next_typing_delay_ranges(self) -> None:
+        import random as _random
+
+        rng = _random.Random(42)
+        for _ in range(100):
+            delay_burst, rem = tp.compute_next_typing_delay(1, rng=rng)
+            self.assertGreaterEqual(delay_burst, 3.8)
+            self.assertLessEqual(delay_burst, 4.3)
+            self.assertEqual(rem, 0)
+
+            delay_pause, next_burst = tp.compute_next_typing_delay(0, rng=rng)
+            self.assertGreaterEqual(delay_pause, 6.0)  # 5.0s Telegram duration + 1.0s min pause
+            self.assertLessEqual(delay_pause, 8.0)     # 5.0s Telegram duration + 3.0s max pause
+            self.assertIn(next_burst, (0, 1))
+
+    def test_activate_step_once_and_stop_session(self) -> None:
+        import random as _random
+        import threading as _threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            stop_event = _threading.Event()
+            mgr = tp.TypingIndicatorManager(
+                data_dir=data_dir,
+                tokens_by_role={"assistant": "111:AST"},
+                stop_event=stop_event,
+                rng=_random.Random(7),
+            )
+            calls: list[tuple[str, str, dict]] = []
+
+            def fake_api(tok, method, payload=None, timeout=3):
+                calls.append((tok, method, dict(payload or {})))
+                return {"ok": True, "result": True}
+
+            with mock.patch.object(tb, "telegram_api_call", side_effect=fake_api):
+                now_wall = time.time()
+                base_mono = time.monotonic()
+                mgr.activate("assistant", "743500749", ttl_seconds=60.0)
+                mgr.step_once(now_mono=base_mono + 0.1, now_wall=now_wall)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0], ("111:AST", "sendChatAction", {"chat_id": "743500749", "action": "typing"}))
+
+                # Before next pulse window -> no extra call
+                mgr.step_once(now_mono=base_mono + 2.0, now_wall=now_wall + 2.0)
+                self.assertEqual(len(calls), 1)
+
+                # Well past max pause (8s) -> fires next pulse
+                mgr.step_once(now_mono=base_mono + 9.0, now_wall=now_wall + 9.0)
+                self.assertEqual(len(calls), 2)
+
+                # Stop session -> no further pulses
+                self.assertTrue(tb.stop_typing_session(data_dir, bot_role="assistant", chat_id="743500749"))
+                mgr.step_once(now_mono=base_mono + 20.0, now_wall=now_wall + 20.0)
+                self.assertEqual(len(calls), 2)
+
+    def test_ttl_expiration_clears_marker_and_stops_pulses(self) -> None:
+        import threading as _threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            stop_event = _threading.Event()
+            mgr = tp.TypingIndicatorManager(
+                data_dir=data_dir,
+                tokens_by_role={"assistant": "111:AST"},
+                stop_event=stop_event,
+            )
+            calls: list[str] = []
+
+            def fake_api(_tok, method, _payload=None, timeout=3):
+                calls.append(method)
+                return {"ok": True, "result": True}
+
+            with mock.patch.object(tb, "telegram_api_call", side_effect=fake_api):
+                now_wall = time.time()
+                base_mono = time.monotonic()
+                mgr.activate("assistant", "743500749", ttl_seconds=10.0)
+                mgr.step_once(now_mono=base_mono + 0.1, now_wall=now_wall)
+                self.assertEqual(len(calls), 1)
+
+                # Past TTL -> marker pruned, no new pulse
+                mgr.step_once(now_mono=base_mono + 15.0, now_wall=now_wall + 15.0)
+                self.assertEqual(len(calls), 1)
+                active, _ = tb.is_typing_session_active(data_dir, bot_role="assistant", chat_id="743500749", now_ts=now_wall + 15.0)
+                self.assertFalse(active)
+
+    def test_process_updates_batch_short_ack_media_and_unknown_user(self) -> None:
+        import threading as _threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            data_dir = Path(tmp) / "data"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            data_dir.mkdir(parents=True, exist_ok=True)
+            users_file = Path(tmp) / "telegram_users.json"
+            tum.save_users_config(
+                users_file,
+                {
+                    "schema_version": "1.0",
+                    "strict_mode": False,
+                    "allowed": [{"nome": "Andrea", "id": "12345"}],
+                    "banned": [],
+                },
+            )
+            users_mgr = tp.DynamicUsersConfig(users_file, allowed_senders=set())
+            health = tp.PollerHealthTracker(state_dir, token="111:AST")
+            offset_path = data_dir / ".offset.json"
+            mgr = tp.TypingIndicatorManager(
+                data_dir=data_dir,
+                tokens_by_role={"assistant": "111:AST"},
+                stop_event=_threading.Event(),
+            )
+            api_calls: list[tuple[str, dict]] = []
+
+            def fake_api(_tok, method, payload=None, timeout=3):
+                api_calls.append((method, dict(payload or {})))
+                return {"ok": True, "result": True}
+
+            with mock.patch.object(tb, "telegram_api_call", side_effect=fake_api):
+                # 1. Unknown user -> no typing, no marker
+                tp.process_updates_batch(
+                    [_make_update(1, 99999, "ciao")],
+                    token="111:AST",
+                    data_dir=data_dir,
+                    offset_path=offset_path,
+                    users_mgr=users_mgr,
+                    health=health,
+                    typing_mgr=mgr,
+                )
+                self.assertEqual(len(api_calls), 0)
+                self.assertEqual(tb.list_active_typing_sessions(data_dir), [])
+
+                # 2. Short ack without media -> one-shot typing, NO persistent marker
+                for uid, txt in ((2, "ok"), (3, "Grazie!"), (4, "👍")):
+                    tp.process_updates_batch(
+                        [_make_update(uid, 12345, txt)],
+                        token="111:AST",
+                        data_dir=data_dir,
+                        offset_path=offset_path,
+                        users_mgr=users_mgr,
+                        health=health,
+                        typing_mgr=mgr,
+                    )
+                self.assertEqual(len(api_calls), 3)
+                self.assertEqual(tb.list_active_typing_sessions(data_dir), [])
+
+                # 3. Real message -> persistent marker activated
+                tp.process_updates_batch(
+                    [_make_update(5, 12345, "Mi prepari il preventivo Rossi?")],
+                    token="111:AST",
+                    data_dir=data_dir,
+                    offset_path=offset_path,
+                    users_mgr=users_mgr,
+                    health=health,
+                    typing_mgr=mgr,
+                )
+                active, _ = tb.is_typing_session_active(data_dir, bot_role="assistant", chat_id="12345")
+                self.assertTrue(active)
+
+                # Clear and verify short ack WITH media DOES activate marker
+                tb.stop_typing_session(data_dir, bot_role="assistant", chat_id="12345")
+                with mock.patch.object(
+                    tb,
+                    "download_telegram_file",
+                    side_effect=lambda _t, _f, dest: (dest.parent.mkdir(parents=True, exist_ok=True), dest.write_bytes(b"img"), dest)[2],
+                ):
+                    tp.process_updates_batch(
+                        [_make_update(6, 12345, "ok", extra_msg={"photo": [{"file_id": "p1"}]})],
+                        token="111:AST",
+                        data_dir=data_dir,
+                        offset_path=offset_path,
+                        users_mgr=users_mgr,
+                        health=health,
+                        typing_mgr=mgr,
+                    )
+                active_media, _ = tb.is_typing_session_active(data_dir, bot_role="assistant", chat_id="12345")
+                self.assertTrue(active_media)
+
+    def test_http_403_stops_typing_session_and_external_start_is_discovered(self) -> None:
+        import threading as _threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            mgr = tp.TypingIndicatorManager(
+                data_dir=data_dir,
+                tokens_by_role={"assistant": "111:AST"},
+                stop_event=_threading.Event(),
+            )
+            # External start (e.g., send --keep-typing or typing --start)
+            tb.start_typing_session(data_dir, bot_role="assistant", chat_id="55501", ttl_seconds=60.0)
+            err_403 = urllib.error.HTTPError(
+                "https://api.telegram.org/bot111:AST/sendChatAction",
+                403,
+                "Forbidden",
+                {},
+                io.BytesIO(b'{"ok": false, "description": "Forbidden: bot was blocked by the user"}'),
+            )
+            with mock.patch.object(tb, "telegram_api_call", side_effect=err_403) as mock_api:
+                mgr.step_once(now_mono=50.0, now_wall=time.time())
+                self.assertEqual(mock_api.call_count, 1)
+
+            active, _ = tb.is_typing_session_active(data_dir, bot_role="assistant", chat_id="55501")
+            self.assertFalse(active)
+
+
 if __name__ == "__main__":
     unittest.main()

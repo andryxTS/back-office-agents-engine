@@ -17,6 +17,7 @@ import json
 import logging
 import logging.handlers
 import os
+import random
 import re
 import shutil
 import signal
@@ -584,14 +585,234 @@ def _commit_offset(
     health.set_offset(offset, bot_role=bot_role)
 
 
-def _send_typing_action(token: str, chat_id: str) -> None:
-    """Invia l'indicatore nativo 'sta scrivendo...' (best-effort, non bloccante)."""
+DEFAULT_TYPING_TTL_SECONDS = tb.DEFAULT_TYPING_MAX_TTL_SECONDS
+TYPING_TELEGRAM_DURATION_SECONDS = 5.0
+TYPING_BURST_INTERVAL_RANGE: tuple[float, float] = (3.8, 4.3)
+TYPING_PAUSE_RANGE: tuple[float, float] = (1.0, 3.0)
+TYPING_SYNC_INTERVAL_SECONDS = 1.0
+
+
+def compute_next_typing_delay(
+    burst_remaining: int,
+    rng: random.Random | None = None,
+) -> tuple[float, int]:
+    """Compute delay before next sendChatAction('typing') pulse.
+
+    Alternates bursts of 1-2 pulses (3.8-4.3s apart, continuous on Telegram)
+    with a 1-3s visible pause after Telegram's 5s typing expiration (6.0-8.0s).
+    """
+    r = rng if rng is not None else random
+    if burst_remaining > 0:
+        return r.uniform(*TYPING_BURST_INTERVAL_RANGE), burst_remaining - 1
+    visible_pause = r.uniform(*TYPING_PAUSE_RANGE)
+    delay = TYPING_TELEGRAM_DURATION_SECONDS + visible_pause
+    next_burst = r.choice((0, 1))
+    return delay, next_burst
+
+
+def _send_typing_action(token: str, chat_id: str) -> str:
+    """Invia l'indicatore nativo 'sta scrivendo...' (best-effort, non bloccante).
+
+    Returns one of: 'ok', 'stop' (HTTP 400/403), 'rate_limited:<sec>', or 'error'.
+    """
     if not token or not chat_id:
-        return
+        return "stop"
     try:
         tb.telegram_api_call(token, "sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=3)
+        return "ok"
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 403):
+            return "stop"
+        if exc.code == 429:
+            retry_after = 10.0
+            try:
+                _, parsed_body = _parse_http_error_body(exc)
+                if isinstance(parsed_body, dict):
+                    params_obj = parsed_body.get("parameters")
+                    if isinstance(params_obj, dict) and params_obj.get("retry_after") is not None:
+                        retry_after = max(1.0, float(params_obj["retry_after"]))
+            except Exception:
+                retry_after = 10.0
+            return f"rate_limited:{retry_after}"
+        return "error"
     except Exception:
-        pass
+        return "error"
+
+
+class TypingIndicatorManager:
+    """Manages intermittent native 'typing' pulses driven by disk markers."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: Path,
+        tokens_by_role: dict[str, str],
+        stop_event: threading.Event,
+        logger: logging.Logger | None = None,
+        ttl_seconds: float = DEFAULT_TYPING_TTL_SECONDS,
+        sync_interval: float = TYPING_SYNC_INTERVAL_SECONDS,
+        rng: random.Random | None = None,
+    ) -> None:
+        self.data_dir = data_dir
+        self.tokens_by_role = dict(tokens_by_role)
+        self.stop_event = stop_event
+        self.logger = logger
+        self.ttl_seconds = max(5.0, float(ttl_seconds))
+        self.sync_interval = max(0.05, float(sync_interval))
+        self._rng = rng if rng is not None else random.Random()
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._sessions: dict[tuple[str, str], dict[str, Any]] = {}
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name="poller-typing",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self, join_timeout: float = 1.0) -> None:
+        self._wake.set()
+        if self._thread is not None and self._thread.is_alive():
+            try:
+                self._thread.join(timeout=max(0.1, float(join_timeout)))
+            except Exception:
+                pass
+
+    def activate(
+        self,
+        bot_role: str,
+        chat_id: str,
+        ttl_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        norm_role = "manager" if str(bot_role or "").strip().lower() == "manager" else "assistant"
+        chat_str = str(chat_id or "").strip()
+        payload = tb.start_typing_session(
+            self.data_dir,
+            bot_role=norm_role,
+            chat_id=chat_str,
+            ttl_seconds=self.ttl_seconds if ttl_seconds is None else float(ttl_seconds),
+        )
+        now_mono = time.monotonic()
+        with self._lock:
+            self._sessions[(norm_role, chat_str)] = {
+                "started_at": float(payload["started_at"]),
+                "next_pulse_mono": now_mono,
+                "burst_remaining": self._rng.choice((0, 1)),
+            }
+        self._wake.set()
+        return payload
+
+    def step_once(
+        self,
+        now_mono: float | None = None,
+        now_wall: float | None = None,
+    ) -> float:
+        """Synchronize with disk markers, fire due typing pulses, and return wait duration."""
+        cur_mono = float(time.monotonic() if now_mono is None else now_mono)
+        cur_wall = float(time.time() if now_wall is None else now_wall)
+
+        disk_records = tb.list_active_typing_sessions(self.data_dir, now_ts=cur_wall)
+        disk_map: dict[tuple[str, str], dict[str, Any]] = {}
+        for rec in disk_records:
+            r_role = "manager" if str(rec.get("bot_role") or "").strip().lower() == "manager" else "assistant"
+            r_chat = str(rec.get("chat_id") or "").strip()
+            if r_chat:
+                disk_map[(r_role, r_chat)] = rec
+
+        due_keys: list[tuple[str, str]] = []
+        with self._lock:
+            for key in list(self._sessions.keys()):
+                if key not in disk_map:
+                    self._sessions.pop(key, None)
+
+            for key, rec in disk_map.items():
+                try:
+                    rec_started = float(rec.get("started_at") or 0.0)
+                except Exception:
+                    rec_started = 0.0
+                existing = self._sessions.get(key)
+                if existing is None:
+                    self._sessions[key] = {
+                        "started_at": rec_started,
+                        "next_pulse_mono": cur_mono,
+                        "burst_remaining": self._rng.choice((0, 1)),
+                    }
+                elif rec_started > float(existing.get("started_at") or 0.0):
+                    existing["started_at"] = rec_started
+                    existing["next_pulse_mono"] = min(float(existing["next_pulse_mono"]), cur_mono)
+
+            for key, entry in self._sessions.items():
+                if float(entry["next_pulse_mono"]) <= cur_mono:
+                    due_keys.append(key)
+
+        for role, chat_id in due_keys:
+            if self.stop_event.is_set():
+                break
+            is_active, _ = tb.is_typing_session_active(
+                self.data_dir,
+                bot_role=role,
+                chat_id=chat_id,
+                now_ts=cur_wall,
+            )
+            if not is_active:
+                with self._lock:
+                    self._sessions.pop((role, chat_id), None)
+                continue
+
+            token = self.tokens_by_role.get(role) or next(iter(self.tokens_by_role.values()), "")
+            outcome = _send_typing_action(token, chat_id)
+
+            if outcome == "stop":
+                tb.stop_typing_session(self.data_dir, bot_role=role, chat_id=chat_id)
+                with self._lock:
+                    self._sessions.pop((role, chat_id), None)
+                if self.logger is not None:
+                    self.logger.info("Stopped typing session for %s:%s (chat unavailable/blocked)", role, chat_id)
+                continue
+
+            if outcome.startswith("rate_limited:"):
+                try:
+                    retry_sec = max(1.0, float(outcome.split(":", 1)[1]))
+                except Exception:
+                    retry_sec = 10.0
+                with self._lock:
+                    entry = self._sessions.get((role, chat_id))
+                    if entry is not None:
+                        entry["next_pulse_mono"] = cur_mono + retry_sec + 1.0
+                continue
+
+            with self._lock:
+                entry = self._sessions.get((role, chat_id))
+                if entry is not None:
+                    delay, next_burst = compute_next_typing_delay(int(entry.get("burst_remaining", 0)), self._rng)
+                    entry["next_pulse_mono"] = cur_mono + delay
+                    entry["burst_remaining"] = next_burst
+
+        min_delta = self.sync_interval
+        with self._lock:
+            for entry in self._sessions.values():
+                delta = float(entry["next_pulse_mono"]) - cur_mono
+                if delta < min_delta:
+                    min_delta = delta
+        return max(0.05, min(self.sync_interval, min_delta))
+
+    def _run_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                wait_s = self.step_once()
+            except Exception as exc:
+                if self.logger is not None:
+                    self.logger.warning("TypingIndicatorManager loop error: %s", exc)
+                wait_s = self.sync_interval
+            if self.stop_event.is_set():
+                break
+            self._wake.wait(timeout=wait_s)
+            self._wake.clear()
 
 
 def process_updates_batch(
@@ -608,6 +829,7 @@ def process_updates_batch(
     bot_display_name: str = "",
     telegram_cfg: dict[str, Any] | None = None,
     single_bot: bool = True,
+    typing_mgr: TypingIndicatorManager | None = None,
 ) -> tuple[int | None, int]:
     """Process a batch of Telegram updates, persisting events before committing offset.
 
@@ -734,7 +956,13 @@ def process_updates_batch(
         written += 1
 
         if auth_payload is None or auth_payload.get("status") != "unknown_unverified":
-            _send_typing_action(token, chat_id)
+            if typing_mgr is not None:
+                if tb.is_short_ack_message(text, media):
+                    _send_typing_action(token, chat_id)
+                else:
+                    typing_mgr.activate(norm_role, chat_id)
+            else:
+                _send_typing_action(token, chat_id)
 
         # Commit offset atomically ONLY AFTER event JSON is persisted on disk
         if next_offset is not None:
@@ -833,6 +1061,7 @@ def _poll_worker_loop(
     once: bool,
     logger: logging.Logger,
     manage_asset_cleanup: bool = True,
+    typing_mgr: TypingIndicatorManager | None = None,
 ) -> None:
     token = str(bot_cfg["token"])
     bot_role = str(bot_cfg.get("bot_role") or "assistant")
@@ -922,6 +1151,7 @@ def _poll_worker_loop(
                     bot_display_name=bot_display_name,
                     telegram_cfg=tg_cfg,
                     single_bot=single_bot,
+                    typing_mgr=typing_mgr,
                 )
                 if new_offset is not None:
                     offset = new_offset
@@ -1166,6 +1396,21 @@ def run_poller(args: argparse.Namespace) -> int:
     hb_thread = threading.Thread(target=_heartbeat_loop, name="poller-heartbeat", daemon=True)
     hb_thread.start()
 
+    tokens_by_role = {
+        str(cfg.get("bot_role") or "assistant"): str(cfg["token"])
+        for cfg in bot_configs
+        if cfg.get("token")
+    }
+    typing_mgr: TypingIndicatorManager | None = None
+    if not args.once:
+        typing_mgr = TypingIndicatorManager(
+            data_dir=data_dir,
+            tokens_by_role=tokens_by_role,
+            stop_event=stop_event,
+            logger=logger,
+        )
+        typing_mgr.start()
+
     initial_cleaned = cleanup_expired_assets(data_dir, ttl_hours=asset_ttl_hours)
     roles_desc = [str(cfg.get("bot_role")) for cfg in bot_configs]
     logger.info(
@@ -1194,6 +1439,7 @@ def run_poller(args: argparse.Namespace) -> int:
                 once=bool(args.once),
                 logger=logger,
                 manage_asset_cleanup=True,
+                typing_mgr=typing_mgr,
             )
         else:
             worker_threads: list[threading.Thread] = []
@@ -1213,6 +1459,7 @@ def run_poller(args: argparse.Namespace) -> int:
                         "once": bool(args.once),
                         "logger": logger,
                         "manage_asset_cleanup": (idx == 0),
+                        "typing_mgr": typing_mgr,
                     },
                     name=f"poller-worker-{bcfg.get('bot_role')}",
                     daemon=True,
@@ -1233,6 +1480,11 @@ def run_poller(args: argparse.Namespace) -> int:
             logger.info("Shutdown requested (%s), shutting down cleanly...", type(exc).__name__)
     finally:
         stop_event.set()
+        if typing_mgr is not None:
+            try:
+                typing_mgr.stop(join_timeout=0.5)
+            except Exception:
+                pass
         try:
             hb_thread.join(timeout=0.5)
         except Exception:

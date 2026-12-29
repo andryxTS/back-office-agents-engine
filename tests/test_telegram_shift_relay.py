@@ -1315,7 +1315,6 @@ class TestTelegramShiftRelay(unittest.TestCase):
             "Step A",
             "Step B",
             "Step C",
-            "Step D",
             "SEMPRE OBBLIGATORIO PER OGNI EVENTO",
             "must_forward_to_parent",
             "send_message",
@@ -1330,6 +1329,92 @@ class TestTelegramShiftRelay(unittest.TestCase):
             "workers.dev",
         ):
             self.assertIn(marker, ssot_prompt)
+        self.assertNotIn("ci sto lavorando", ssot_prompt.lower())
+
+    def test_cmd_send_suppresses_legacy_placeholder_and_preserves_typing_session(self) -> None:
+        tb.start_typing_session(self.data_dir, bot_role="assistant", chat_id="743500749", ttl_seconds=60.0)
+        args_ack = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "send", "--chat-id", "743500749", "--text", "⏳ Ricevuto, ci sto lavorando...",
+        ])
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with (
+            mock.patch.object(tb, "resolve_bot_token", return_value="123:FAKE_TOKEN"),
+            mock.patch.object(tb, "telegram_api_call") as mock_api,
+            redirect_stdout(buf),
+        ):
+            rc = tb.cmd_send(args_ack)
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue().strip())
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["suppressed_placeholder"])
+        mock_api.assert_not_called()
+        active, _ = tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")
+        self.assertTrue(active)
+
+    def test_cmd_send_and_send_document_stop_or_keep_typing(self) -> None:
+        tb.start_typing_session(self.data_dir, bot_role="assistant", chat_id="743500749", ttl_seconds=60.0)
+        args_keep = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "send", "--chat-id", "743500749", "--text", "Controllo subito i documenti...", "--keep-typing",
+        ])
+        args_final = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "send", "--chat-id", "743500749", "--text", "Ecco la risposta finale.",
+        ])
+        sample_pdf = self.data_dir / "doc_typing.pdf"
+        sample_pdf.write_bytes(b"%PDF-1.4 typing")
+        args_doc = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "send-document", "--chat-id", "743500749", "--file", str(sample_pdf),
+        ])
+        with (
+            mock.patch.object(tb, "resolve_bot_token", return_value="123:FAKE_TOKEN"),
+            mock.patch.object(tb, "telegram_api_call", return_value={"ok": True, "result": {"message_id": 11}}),
+            mock.patch.object(tb, "telegram_api_upload", return_value={"ok": True, "result": {"document": {"file_id": "FID_1"}}}),
+        ):
+            self.assertEqual(tb.cmd_send(args_keep), 0)
+            self.assertTrue(tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")[0])
+
+            self.assertEqual(tb.cmd_send(args_final), 0)
+            self.assertFalse(tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")[0])
+
+            tb.start_typing_session(self.data_dir, bot_role="assistant", chat_id="743500749", ttl_seconds=60.0)
+            self.assertEqual(tb.cmd_send_document(args_doc), 0)
+            self.assertFalse(tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")[0])
+
+    def test_cmd_typing_start_and_stop(self) -> None:
+        args_start = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "typing", "--chat-id", "743500749",
+        ])
+        args_stop = tb.build_parser().parse_args([
+            "--state-dir", str(self.state_dir),
+            "--data-dir", str(self.data_dir),
+            "typing", "--chat-id", "743500749", "--stop",
+        ])
+        with (
+            mock.patch.object(tb, "resolve_bot_token", return_value="123:FAKE_TOKEN"),
+            mock.patch.object(tb, "telegram_api_call", return_value={"ok": True, "result": True}) as mock_api,
+        ):
+            self.assertEqual(tb.cmd_typing(args_start), 0)
+            mock_api.assert_called_once_with(
+                "123:FAKE_TOKEN",
+                "sendChatAction",
+                {"chat_id": "743500749", "action": "typing"},
+                timeout=3,
+            )
+            self.assertTrue(tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")[0])
+
+            self.assertEqual(tb.cmd_typing(args_stop), 0)
+            self.assertFalse(tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")[0])
 
 
 if __name__ == "__main__":

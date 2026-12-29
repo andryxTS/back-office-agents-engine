@@ -233,6 +233,167 @@ def _is_ack_placeholder_message(text: str, media: list[dict[str, Any]] | None) -
     return stripped == "⏳ Ricevuto, ci sto lavorando..." or stripped.startswith("⏳ Ricevuto")
 
 
+# ---------------------------------------------------------------------------
+# Intermittent Native Typing Indicator Sessions (Disk-Backed Coordination)
+# ---------------------------------------------------------------------------
+
+TYPING_ACTIVE_DIRNAME = "typing_active"
+DEFAULT_TYPING_MAX_TTL_SECONDS = 240.0
+TYPING_TELEGRAM_DURATION_SECONDS = 5.0
+TYPING_SHORT_ACK_TEXTS = frozenset({
+    "ok",
+    "va bene",
+    "grazie",
+    "perfetto",
+    "ricevuto",
+    "si",
+    "sì",
+    "ottimo",
+    "benissimo",
+    "capito",
+    "👍",
+    "👌",
+    "🙏",
+    "✅",
+})
+
+
+def is_short_ack_message(text: str, media: list[Any] | None = None) -> bool:
+    """Return True for short acknowledgement messages without media attachments."""
+    if media:
+        return False
+    norm = (text or "").strip().rstrip(".!,").strip().lower()
+    return norm in TYPING_SHORT_ACK_TEXTS
+
+
+def _typing_session_path(data_dir: Path, bot_role: str, chat_id: str) -> Path:
+    norm_role = _normalize_bot_role(bot_role)
+    safe_chat = re.sub(r"[^A-Za-z0-9_-]", "_", str(chat_id or "").strip()) or "unknown"
+    return data_dir / TYPING_ACTIVE_DIRNAME / f"{norm_role}_{safe_chat}.json"
+
+
+def start_typing_session(
+    data_dir: Path,
+    *,
+    bot_role: str = "assistant",
+    chat_id: str,
+    ttl_seconds: float = DEFAULT_TYPING_MAX_TTL_SECONDS,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Create or refresh an active typing indicator marker on disk."""
+    now = float(time.time() if now_ts is None else now_ts)
+    ttl = max(5.0, float(ttl_seconds))
+    norm_role = _normalize_bot_role(bot_role)
+    payload: dict[str, Any] = {
+        "bot_role": norm_role,
+        "chat_id": str(chat_id),
+        "started_at": now,
+        "expires_at": now + ttl,
+        "ttl_seconds": ttl,
+    }
+    _atomic_write_json(_typing_session_path(data_dir, norm_role, str(chat_id)), payload)
+    return payload
+
+
+def stop_typing_session(
+    data_dir: Path,
+    *,
+    bot_role: str | None = None,
+    chat_id: str,
+) -> bool:
+    """Remove active typing marker(s) for `chat_id`. Returns True if at least one was removed."""
+    if bot_role is None or str(bot_role).strip().lower() in ("", "auto"):
+        roles: tuple[str, ...] = ("assistant", "manager")
+    else:
+        roles = (_normalize_bot_role(bot_role),)
+    removed = False
+    for role in roles:
+        path = _typing_session_path(data_dir, role, str(chat_id))
+        try:
+            if path.exists():
+                path.unlink(missing_ok=True)
+                removed = True
+        except Exception:
+            pass
+    return removed
+
+
+def is_typing_session_active(
+    data_dir: Path,
+    *,
+    bot_role: str = "assistant",
+    chat_id: str,
+    now_ts: float | None = None,
+) -> tuple[bool, dict[str, Any] | None]:
+    """Check whether a typing marker exists and has not expired."""
+    now = float(time.time() if now_ts is None else now_ts)
+    path = _typing_session_path(data_dir, bot_role, str(chat_id))
+    data = _read_json(path, default=None)
+    if not isinstance(data, dict):
+        return False, None
+    try:
+        expires_at = float(data.get("expires_at") or 0.0)
+    except Exception:
+        expires_at = 0.0
+    if now >= expires_at:
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False, None
+    return True, data
+
+
+def list_active_typing_sessions(
+    data_dir: Path,
+    now_ts: float | None = None,
+) -> list[dict[str, Any]]:
+    """Return all non-expired typing session markers, pruning stale or corrupt files."""
+    typing_dir = data_dir / TYPING_ACTIVE_DIRNAME
+    if not typing_dir.is_dir():
+        return []
+    now = float(time.time() if now_ts is None else now_ts)
+    active: list[dict[str, Any]] = []
+    for path in sorted(typing_dir.glob("*.json")):
+        if not path.is_file():
+            continue
+        data = _read_json(path, default=None)
+        if not isinstance(data, dict):
+            try:
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            continue
+        try:
+            expires_at = float(data.get("expires_at") or 0.0)
+        except Exception:
+            expires_at = 0.0
+        if now >= expires_at:
+            try:
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            continue
+        active.append(data)
+    return active
+
+
+def _resolve_typing_stop_role(args: argparse.Namespace) -> str | None:
+    """Resolve which typing marker role(s) to clear on send/stop (handles single_bot fallback)."""
+    bot_arg = str(getattr(args, "bot", "auto") or "auto").strip().lower()
+    if bot_arg not in ("assistant", "manager"):
+        return None
+    if bot_arg == "manager":
+        try:
+            ast_tok = resolve_bot_token(bot_role="assistant")
+            mgr_tok = resolve_bot_token(bot_role="manager")
+            if ast_tok and mgr_tok and ast_tok == mgr_tok:
+                return None
+        except Exception:
+            pass
+    return bot_arg
+
+
 def append_session_handover(
     data_dir: Path,
     *,
@@ -2013,6 +2174,26 @@ def cmd_send(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": "Provide --text or --text-file"}, ensure_ascii=False), flush=True)
         return 1
 
+    # Backward-compatible suppression of legacy placeholder from older Cloud Automations prompts
+    if _is_ack_placeholder_message(raw_text, None) and not getattr(args, "allow_placeholder", False):
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "suppressed_placeholder": True,
+                    "chat_id": chat_id,
+                    "reason": "replaced_by_typing_indicator",
+                },
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
+        return 0
+
+    st_dir = get_state_dir(getattr(args, "state_dir", None))
+    dt_dir = get_data_dir(st_dir, getattr(args, "data_dir", None))
+    keep_typing = bool(getattr(args, "keep_typing", False))
+
     parse_mode = getattr(args, "parse_mode", "auto") or "auto"
     base_payload: dict[str, Any] = {"chat_id": chat_id}
     if args.reply_to is not None:
@@ -2037,10 +2218,14 @@ def cmd_send(args: argparse.Namespace) -> int:
     if bot_role_for_log not in ("assistant", "manager"):
         bot_role_for_log = "assistant"
 
+    if not keep_typing:
+        try:
+            stop_typing_session(dt_dir, bot_role=_resolve_typing_stop_role(args), chat_id=chat_id)
+        except Exception:
+            pass
+
     def _log_sent_ok() -> None:
         try:
-            st_dir = get_state_dir(getattr(args, "state_dir", None))
-            dt_dir = get_data_dir(st_dir, getattr(args, "data_dir", None))
             append_session_handover(
                 dt_dir,
                 direction="out",
@@ -2050,6 +2235,11 @@ def cmd_send(args: argparse.Namespace) -> int:
             )
         except Exception:
             pass
+        if keep_typing:
+            try:
+                start_typing_session(dt_dir, bot_role=bot_role_for_log, chat_id=chat_id)
+            except Exception:
+                pass
 
     for attempt in range(len(retry_delays) + 1):
         try:
@@ -2135,6 +2325,19 @@ def cmd_send_document(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": "At least one --file or --files path is required"}, ensure_ascii=False), flush=True)
         return 1
 
+    st_dir = get_state_dir(getattr(args, "state_dir", None))
+    dt_dir = get_data_dir(st_dir, getattr(args, "data_dir", None))
+    keep_typing = bool(getattr(args, "keep_typing", False))
+    bot_role_doc = str(getattr(args, "bot", "auto") or "auto").strip().lower()
+    if bot_role_doc not in ("assistant", "manager"):
+        bot_role_doc = "assistant"
+
+    if not keep_typing:
+        try:
+            stop_typing_session(dt_dir, bot_role=_resolve_typing_stop_role(args), chat_id=chat_id)
+        except Exception:
+            pass
+
     retry_delays = (1.0, 2.0, 4.0)
     results: list[dict[str, Any]] = []
     for idx, file_path in enumerate(resolved_files):
@@ -2151,11 +2354,6 @@ def cmd_send_document(args: argparse.Namespace) -> int:
                 resp = telegram_api_upload(token, "sendDocument", fields, "document", file_path, timeout=30)
                 if resp.get("ok"):
                     try:
-                        st_dir = get_state_dir(getattr(args, "state_dir", None))
-                        dt_dir = get_data_dir(st_dir, getattr(args, "data_dir", None))
-                        bot_role_doc = str(getattr(args, "bot", "auto") or "auto").strip().lower()
-                        if bot_role_doc not in ("assistant", "manager"):
-                            bot_role_doc = "assistant"
                         doc_obj = (resp.get("result") or {}).get("document") or {}
                         doc_fid = str(doc_obj.get("file_id") or "").strip()
                         doc_fname = str(doc_obj.get("file_name") or file_path.name).strip()
@@ -2200,10 +2398,67 @@ def cmd_send_document(args: argparse.Namespace) -> int:
             return 1
         results.append(sent_resp)
 
+    if keep_typing:
+        try:
+            start_typing_session(dt_dir, bot_role=bot_role_doc, chat_id=chat_id)
+        except Exception:
+            pass
+
     if len(results) == 1:
         print(json.dumps(results[0], ensure_ascii=False), flush=True)
     else:
         print(json.dumps({"ok": True, "count": len(results), "results": results}, ensure_ascii=False), flush=True)
+    return 0
+
+
+def cmd_typing(args: argparse.Namespace) -> int:
+    """Start or stop the intermittent native 'typing' indicator for a Telegram chat."""
+    state_dir = get_state_dir(args.state_dir)
+    data_dir = get_data_dir(state_dir, args.data_dir)
+    chat_id = _resolve_target_chat_id(args)
+    if not chat_id:
+        print(
+            json.dumps(
+                {"ok": False, "error": "chat_id not provided and no fallback found in routing_state.json or allowed_senders"},
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
+        return 1
+
+    if getattr(args, "stop", False):
+        removed = stop_typing_session(data_dir, bot_role=_resolve_typing_stop_role(args), chat_id=chat_id)
+        print(json.dumps({"ok": True, "action": "stop", "chat_id": chat_id, "removed": removed}, ensure_ascii=False), flush=True)
+        return 0
+
+    bot_arg = str(getattr(args, "bot", "auto") or "auto").strip().lower()
+    norm_role = _normalize_bot_role(bot_arg)
+    session = start_typing_session(
+        data_dir,
+        bot_role=norm_role,
+        chat_id=chat_id,
+        ttl_seconds=float(getattr(args, "ttl", DEFAULT_TYPING_MAX_TTL_SECONDS)),
+    )
+    if not getattr(args, "no_pulse", False):
+        token = _resolve_token_for_cmd(args)
+        if token:
+            try:
+                telegram_api_call(token, "sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=3)
+            except Exception:
+                pass
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "action": "start",
+                "chat_id": chat_id,
+                "bot_role": norm_role,
+                "session": session,
+            },
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
     return 0
 
 
@@ -2698,6 +2953,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--no-preview", action="store_true", help="Disable Telegram web link preview")
     p_send.add_argument("--users-file", default=None, help="Explicit path to config/telegram_users.json for fallback chat_id")
     p_send.add_argument("--bot", choices=["auto", "assistant", "manager"], default="auto", help="Bot profile to send from (default: auto)")
+    p_send.add_argument("--keep-typing", action="store_true", help="Keep/restart intermittent 'typing' indicator after sending this message")
+    p_send.add_argument("--allow-placeholder", action="store_true", help="Bypass suppression of legacy placeholder ack messages")
 
     p_send_doc = sub.add_parser("send-document", help="Send one or more file/PDF documents to Telegram")
     p_send_doc.add_argument("--chat-id", default=None, help="Target Telegram chat_id (optional; falls back to routing_state.json or allowed_senders)")
@@ -2707,6 +2964,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_send_doc.add_argument("--reply-to", type=int, default=None, help="Optional message_id to reply to")
     p_send_doc.add_argument("--users-file", default=None, help="Explicit path to config/telegram_users.json for fallback chat_id")
     p_send_doc.add_argument("--bot", choices=["auto", "assistant", "manager"], default="auto", help="Bot profile to send from (default: auto)")
+    p_send_doc.add_argument("--keep-typing", action="store_true", help="Keep/restart intermittent 'typing' indicator after sending document(s)")
+
+    p_typing = sub.add_parser("typing", help="Start or stop intermittent 'typing' indicator for a chat")
+    p_typing.add_argument("--chat-id", default=None, help="Target Telegram chat_id (optional; falls back to routing_state.json or allowed_senders)")
+    p_typing.add_argument("--bot", choices=["auto", "assistant", "manager"], default="auto", help="Bot profile (default: auto)")
+    p_typing.add_argument("--stop", action="store_true", help="Stop active typing session for chat_id")
+    p_typing.add_argument("--ttl", type=float, default=DEFAULT_TYPING_MAX_TTL_SECONDS, help=f"Max safety TTL in seconds (default: {int(DEFAULT_TYPING_MAX_TTL_SECONDS)})")
+    p_typing.add_argument("--no-pulse", action="store_true", help="Do not send an immediate one-shot sendChatAction pulse")
+    p_typing.add_argument("--users-file", default=None, help="Explicit path to config/telegram_users.json for fallback chat_id")
 
     p_notify = sub.add_parser("notify", help="Enqueue pending event and ping local /notify")
     p_notify.add_argument("--source", required=True, help="Event source identifier")
@@ -2770,6 +3036,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_send(args)
     if args.command == "send-document":
         return cmd_send_document(args)
+    if args.command == "typing":
+        return cmd_typing(args)
     if args.command == "notify":
         return cmd_notify(args)
     if args.command == "heartbeat-report":
