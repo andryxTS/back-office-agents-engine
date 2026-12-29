@@ -2229,11 +2229,27 @@ class CloudflareWorkerTransport(MailTransport):
         ttl_sec: int = 180,
         meta: Optional[Dict[str, Any]] = None,
         timeout: int = 5,
+        *,
+        device_id: Optional[str] = None,
+        idle_sec: Optional[int] = None,
+        session_locked: Optional[bool] = None,
+        last_active_ms: Optional[int] = None,
+        force_takeover: bool = False,
     ) -> Dict[str, Any]:
         safe_ttl = max(60, min(600, int(ttl_sec or 180)))
         payload: Dict[str, Any] = {"owner": str(owner or "local_pc"), "ttl_sec": safe_ttl}
         if isinstance(meta, dict) and meta:
             payload["meta"] = meta
+        if device_id:
+            payload["device_id"] = str(device_id).strip()
+        if idle_sec is not None:
+            payload["idle_sec"] = max(0, int(idle_sec))
+        if session_locked is not None:
+            payload["session_locked"] = bool(session_locked)
+        if last_active_ms is not None:
+            payload["last_active_ms"] = max(0, int(last_active_ms))
+        if force_takeover:
+            payload["force_takeover"] = True
         return self._post("presence_heartbeat", payload, timeout=timeout)
 
     def presence_status(self, owner: str = "local_pc", timeout: int = 5) -> Dict[str, Any]:
@@ -2244,10 +2260,14 @@ class CloudflareWorkerTransport(MailTransport):
         owner: str = "local_pc",
         meta: Optional[Dict[str, Any]] = None,
         timeout: int = 5,
+        *,
+        device_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {"owner": str(owner or "local_pc")}
         if isinstance(meta, dict) and meta:
             payload["meta"] = meta
+        if device_id:
+            payload["device_id"] = str(device_id).strip()
         return self._post("presence_release", payload, timeout=timeout)
 
     def seq_next(self, namespace: str, min_floor: int = 0, timeout: int = 5) -> Dict[str, Any]:
@@ -2432,6 +2452,12 @@ def bridge_presence_heartbeat(
     ttl_sec: int = 180,
     meta: Optional[Dict[str, Any]] = None,
     timeout: int = 5,
+    *,
+    device_id: Optional[str] = None,
+    idle_sec: Optional[int] = None,
+    session_locked: Optional[bool] = None,
+    last_active_ms: Optional[int] = None,
+    force_takeover: bool = False,
 ) -> Dict[str, Any]:
     cb_err = _bridge_cb_check()
     if cb_err:
@@ -2453,7 +2479,24 @@ def bridge_presence_heartbeat(
             "error": "bridge_not_configured_or_disabled",
         }
     try:
-        res = client.presence_heartbeat(owner=owner, ttl_sec=ttl_sec, meta=meta, timeout=timeout)
+        extra_kwargs: Dict[str, Any] = {}
+        if device_id:
+            extra_kwargs["device_id"] = device_id
+        if idle_sec is not None:
+            extra_kwargs["idle_sec"] = idle_sec
+        if session_locked is not None:
+            extra_kwargs["session_locked"] = session_locked
+        if last_active_ms is not None:
+            extra_kwargs["last_active_ms"] = last_active_ms
+        if force_takeover:
+            extra_kwargs["force_takeover"] = True
+        res = client.presence_heartbeat(
+            owner=owner,
+            ttl_sec=ttl_sec,
+            meta=meta,
+            timeout=timeout,
+            **extra_kwargs,
+        )
         res.setdefault("configured", True)
         _bridge_cb_record_success()
         return res
@@ -2515,6 +2558,8 @@ def bridge_presence_release(
     owner: str = "local_pc",
     meta: Optional[Dict[str, Any]] = None,
     timeout: int = 5,
+    *,
+    device_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     cb_err = _bridge_cb_check()
     if cb_err:
@@ -2540,7 +2585,10 @@ def bridge_presence_release(
             "error": "bridge_not_configured_or_disabled",
         }
     try:
-        res = client.presence_release(owner=owner, meta=meta, timeout=timeout)
+        extra_kwargs: Dict[str, Any] = {}
+        if device_id:
+            extra_kwargs["device_id"] = device_id
+        res = client.presence_release(owner=owner, meta=meta, timeout=timeout, **extra_kwargs)
         res.setdefault("configured", True)
         _bridge_cb_record_success()
         return res

@@ -58,6 +58,7 @@ class MailingListDigestSensor(BaseSensor):
         force: bool = False,
         now_dt: Optional[datetime.datetime] = None,
         timezone_name: str = DEFAULT_PROACTIVE_TZ,
+        remote_fired_ids: Optional[set] = None,
     ) -> None:
         self.user_root = Path(user_root).resolve()
         self.store = store
@@ -65,6 +66,7 @@ class MailingListDigestSensor(BaseSensor):
         self.force = bool(force)
         self._now_override = now_dt
         self.timezone_name = str(timezone_name or DEFAULT_PROACTIVE_TZ).strip() or DEFAULT_PROACTIVE_TZ
+        self.remote_fired_ids = {str(x) for x in (remote_fired_ids or set())}
 
     def poll(self) -> Dict[str, Any]:
         cfg = mlm.load_config(self.user_root)
@@ -97,6 +99,17 @@ class MailingListDigestSensor(BaseSensor):
             }
 
         ext_id = f"mailing_list_digest:{today_iso}" if not self.force else f"mailing_list_digest:{today_iso}:{int(now_dt.timestamp())}"
+        if (
+            not self.force
+            and (
+                ext_id in self.remote_fired_ids
+                or f"mailing_list_digest:{ext_id}" in self.remote_fired_ids
+            )
+        ):
+            return {
+                "signals": [],
+                "diagnostics": {"enabled": True, "handled_remote_kv": True, "emitted": 0},
+            }
         if not self.force and self.store is not None and self.store.has_event("mailing_list_digest", "local", ext_id):
             return {
                 "signals": [],

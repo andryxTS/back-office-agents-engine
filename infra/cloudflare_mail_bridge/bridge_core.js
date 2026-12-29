@@ -896,6 +896,121 @@ export class BridgeStateSqlCore {
     return { ok: true, value: nextVal };
   }
 
+  presenceHeartbeatLocalPc(key, payload = {}, nowMs = Date.now()) {
+    const rawCur = this.getRaw(key, nowMs);
+    const existing = rawCur.state === "found" ? _parseStoredValue(rawCur.value, "json") : null;
+    const ttlSec = sanitizePresenceTtl(payload?.ttl_sec);
+    const metaTtlSec = Number.isFinite(Number(payload?.meta_ttl_sec))
+      ? Math.max(60, Math.floor(Number(payload.meta_ttl_sec)))
+      : PRESENCE_META_TTL_SEC;
+    const arb = evaluateLocalPcArbitration(existing, payload, nowMs);
+    const updatedAt = new Date(nowMs).toISOString();
+    if (!arb.is_leader) {
+      return {
+        is_leader: false,
+        leader_device_id: arb.leader_device_id,
+        leader_host: arb.leader_host,
+        fencing_token: arb.fencing_token,
+        leader_since_ms: arb.leader_since_ms,
+        handoff_reason: arb.handoff_reason,
+        updated_at: existing?.updated_at || updatedAt,
+        expires_at: existing?.expires_at || updatedAt,
+        ttl_sec: Number(existing?.ttl_sec || ttlSec),
+        meta: existing && typeof existing.meta === "object" ? existing.meta : {},
+      };
+    }
+    const expiresAt = new Date(nowMs + ttlSec * 1000).toISOString();
+    const record = {
+      owner: "local_pc",
+      protocol_version: 2,
+      updated_at: updatedAt,
+      expires_at: expiresAt,
+      ttl_sec: ttlSec,
+      released: false,
+      meta: payload?.meta && typeof payload.meta === "object" ? payload.meta : {},
+      device_id: arb.leader_device_id,
+      host: arb.leader_host,
+      idle_sec: arb.challenger_idle_sec,
+      session_locked: arb.challenger_session_locked,
+      last_active_ms: arb.challenger_last_active_ms,
+      fencing_token: arb.fencing_token,
+      leader_since_ms: arb.leader_since_ms,
+    };
+    this.putRaw(key, JSON.stringify(record), metaTtlSec, nowMs);
+    return {
+      is_leader: true,
+      leader_device_id: record.device_id,
+      leader_host: record.host,
+      fencing_token: record.fencing_token,
+      leader_since_ms: record.leader_since_ms,
+      handoff_reason: arb.handoff_reason,
+      updated_at: updatedAt,
+      expires_at: expiresAt,
+      ttl_sec: ttlSec,
+      meta: record.meta,
+    };
+  }
+
+  presenceReleaseLocalPc(key, payload = {}, nowMs = Date.now()) {
+    const rawCur = this.getRaw(key, nowMs);
+    const existing = rawCur.state === "found" ? _parseStoredValue(rawCur.value, "json") : null;
+    const reqDeviceId = String(payload?.device_id || "").trim();
+    const markTombstone = payload?.mark_tombstone === true;
+    const meta = payload?.meta && typeof payload.meta === "object" ? payload.meta : {};
+    const metaTtlSec = Number.isFinite(Number(payload?.meta_ttl_sec))
+      ? Math.max(60, Math.floor(Number(payload.meta_ttl_sec)))
+      : PRESENCE_META_TTL_SEC;
+
+    if (
+      reqDeviceId &&
+      existing &&
+      typeof existing === "object" &&
+      existing.released !== true &&
+      Number.isFinite(Date.parse(existing.expires_at)) &&
+      Date.parse(existing.expires_at) > nowMs &&
+      existing.device_id &&
+      String(existing.device_id) !== reqDeviceId
+    ) {
+      return {
+        released: false,
+        skipped_not_leader: true,
+        local_pc_active: true,
+        leader_device_id: String(existing.device_id),
+        leader_host: String(existing.host || ""),
+        fencing_token: Number.isInteger(existing.fencing_token) ? existing.fencing_token : 0,
+      };
+    }
+
+    if (Object.keys(meta).length > 0) {
+      const updatedAt = new Date(nowMs).toISOString();
+      const prevFence = Number.isInteger(existing?.fencing_token) ? existing.fencing_token : 0;
+      this.putRaw(
+        key,
+        JSON.stringify({
+          owner: "local_pc",
+          protocol_version: 2,
+          updated_at: updatedAt,
+          expires_at: updatedAt,
+          ttl_sec: 0,
+          released: true,
+          device_id: reqDeviceId || String(existing?.device_id || ""),
+          host: String(existing?.host || ""),
+          fencing_token: prevFence,
+          meta,
+        }),
+        metaTtlSec,
+        nowMs
+      );
+    } else {
+      this.deleteKey(key, markTombstone);
+    }
+    return {
+      released: true,
+      skipped_not_leader: false,
+      local_pc_active: false,
+    };
+  }
+
   async handleFetch(request) {
     const url = new URL(request.url);
     const op = url.pathname.replace(/^\/+/, "");
@@ -926,6 +1041,12 @@ export class BridgeStateSqlCore {
       return _doJsonResponse(
         this.seqNext(key, body?.min_floor ?? 0, body?.legacy_value ?? null)
       );
+    }
+    if (op === "presence_heartbeat_local_pc") {
+      return _doJsonResponse(this.presenceHeartbeatLocalPc(key, body, nowMs));
+    }
+    if (op === "presence_release_local_pc") {
+      return _doJsonResponse(this.presenceReleaseLocalPc(key, body, nowMs));
     }
     return _doJsonResponse({ ok: false, error: `unknown_do_op:${op}` }, 404);
   }
@@ -1050,6 +1171,21 @@ export function createBridgeStateStore(env) {
         });
         return seqRes?.value ?? null;
       },
+      async presenceHeartbeatLocalPc(key, payload, nowMs = Date.now()) {
+        return callDo("presence_heartbeat_local_pc", {
+          key,
+          ...payload,
+          now_ms: nowMs,
+        });
+      },
+      async presenceReleaseLocalPc(key, payload, nowMs = Date.now()) {
+        return callDo("presence_release_local_pc", {
+          key,
+          ...payload,
+          mark_tombstone: Boolean(legacyKv),
+          now_ms: nowMs,
+        });
+      },
     };
   }
 
@@ -1081,6 +1217,113 @@ export function createBridgeStateStore(env) {
       await kv.put(key, String(nextVal));
       return nextVal;
     },
+    async presenceHeartbeatLocalPc(key, payload, nowMs = Date.now()) {
+      const existing = await kv.get(key, "json");
+      const ttlSec = sanitizePresenceTtl(payload?.ttl_sec);
+      const metaTtlSec = Number.isFinite(Number(payload?.meta_ttl_sec))
+        ? Math.max(60, Math.floor(Number(payload.meta_ttl_sec)))
+        : PRESENCE_META_TTL_SEC;
+      const arb = evaluateLocalPcArbitration(existing, payload, nowMs);
+      const updatedAt = new Date(nowMs).toISOString();
+      if (!arb.is_leader) {
+        return {
+          is_leader: false,
+          leader_device_id: arb.leader_device_id,
+          leader_host: arb.leader_host,
+          fencing_token: arb.fencing_token,
+          leader_since_ms: arb.leader_since_ms,
+          handoff_reason: arb.handoff_reason,
+          updated_at: existing?.updated_at || updatedAt,
+          expires_at: existing?.expires_at || updatedAt,
+          ttl_sec: Number(existing?.ttl_sec || ttlSec),
+          meta: existing && typeof existing.meta === "object" ? existing.meta : {},
+        };
+      }
+      const expiresAt = new Date(nowMs + ttlSec * 1000).toISOString();
+      const record = {
+        owner: "local_pc",
+        protocol_version: 2,
+        updated_at: updatedAt,
+        expires_at: expiresAt,
+        ttl_sec: ttlSec,
+        released: false,
+        meta: payload?.meta && typeof payload.meta === "object" ? payload.meta : {},
+        device_id: arb.leader_device_id,
+        host: arb.leader_host,
+        idle_sec: arb.challenger_idle_sec,
+        session_locked: arb.challenger_session_locked,
+        last_active_ms: arb.challenger_last_active_ms,
+        fencing_token: arb.fencing_token,
+        leader_since_ms: arb.leader_since_ms,
+      };
+      await kv.put(key, JSON.stringify(record), { expirationTtl: metaTtlSec });
+      return {
+        is_leader: true,
+        leader_device_id: record.device_id,
+        leader_host: record.host,
+        fencing_token: record.fencing_token,
+        leader_since_ms: record.leader_since_ms,
+        handoff_reason: arb.handoff_reason,
+        updated_at: updatedAt,
+        expires_at: expiresAt,
+        ttl_sec: ttlSec,
+        meta: record.meta,
+      };
+    },
+    async presenceReleaseLocalPc(key, payload, nowMs = Date.now()) {
+      const existing = await kv.get(key, "json");
+      const reqDeviceId = String(payload?.device_id || "").trim();
+      const meta = payload?.meta && typeof payload.meta === "object" ? payload.meta : {};
+      const metaTtlSec = Number.isFinite(Number(payload?.meta_ttl_sec))
+        ? Math.max(60, Math.floor(Number(payload.meta_ttl_sec)))
+        : PRESENCE_META_TTL_SEC;
+      if (
+        reqDeviceId &&
+        existing &&
+        typeof existing === "object" &&
+        existing.released !== true &&
+        Number.isFinite(Date.parse(existing.expires_at)) &&
+        Date.parse(existing.expires_at) > nowMs &&
+        existing.device_id &&
+        String(existing.device_id) !== reqDeviceId
+      ) {
+        return {
+          released: false,
+          skipped_not_leader: true,
+          local_pc_active: true,
+          leader_device_id: String(existing.device_id),
+          leader_host: String(existing.host || ""),
+          fencing_token: Number.isInteger(existing.fencing_token) ? existing.fencing_token : 0,
+        };
+      }
+      if (Object.keys(meta).length > 0) {
+        const updatedAt = new Date(nowMs).toISOString();
+        const prevFence = Number.isInteger(existing?.fencing_token) ? existing.fencing_token : 0;
+        await kv.put(
+          key,
+          JSON.stringify({
+            owner: "local_pc",
+            protocol_version: 2,
+            updated_at: updatedAt,
+            expires_at: updatedAt,
+            ttl_sec: 0,
+            released: true,
+            device_id: reqDeviceId || String(existing?.device_id || ""),
+            host: String(existing?.host || ""),
+            fencing_token: prevFence,
+            meta,
+          }),
+          { expirationTtl: metaTtlSec }
+        );
+      } else {
+        await kv.delete(key);
+      }
+      return {
+        released: true,
+        skipped_not_leader: false,
+        local_pc_active: false,
+      };
+    },
   };
 }
 
@@ -1094,6 +1337,135 @@ const KV_KEY_RE = /^[a-z0-9_-]{1,64}$/;
 export const KV_MAX_VALUE_BYTES = 24576;
 export const KV_DEFAULT_TTL_SEC = 7 * 24 * 3600;
 export const KV_MAX_TTL_SEC = 7 * 24 * 3600;
+export const DEVICE_ID_RE = /^[a-zA-Z0-9._-]{3,64}$/;
+export const HANDOFF_HYSTERESIS_MS = 15000;
+export const HANDOFF_MIN_HOLD_MS = 20000;
+export const ACTIVE_IDLE_THRESHOLD_SEC = 30;
+export const INCUMBENT_IDLE_THRESHOLD_SEC = 45;
+
+export function sanitizeDeviceId(raw) {
+  if (raw === undefined || raw === null) return "";
+  const clean = String(raw).trim();
+  if (!clean) return "";
+  if (!DEVICE_ID_RE.test(clean)) {
+    throw new BridgeValidationError(
+      `Parametro 'device_id' non valido: '${clean.slice(0, 64)}'.`,
+      400
+    );
+  }
+  return clean;
+}
+
+export function evaluateLocalPcArbitration(existing, challenger, nowMs = Date.now()) {
+  const chDeviceId = sanitizeDeviceId(challenger?.device_id);
+  const chHost = String(challenger?.host || challenger?.meta?.host || "").trim().slice(0, 120);
+  const rawIdle = Number(challenger?.idle_sec);
+  const chIdleSec = Number.isFinite(rawIdle) ? Math.max(0, Math.floor(rawIdle)) : 0;
+  const chLocked = challenger?.session_locked === true;
+  const rawLastActive = Number(challenger?.last_active_ms);
+  const chLastActiveMs = Number.isFinite(rawLastActive)
+    ? Math.min(nowMs, Math.max(0, Math.floor(rawLastActive)))
+    : Math.max(0, nowMs - chIdleSec * 1000);
+  const chForce = challenger?.force_takeover === true;
+
+  const existingActive = Boolean(
+    existing &&
+      typeof existing === "object" &&
+      existing.released !== true &&
+      Number.isFinite(Date.parse(existing.expires_at)) &&
+      Date.parse(existing.expires_at) > nowMs
+  );
+  const prevFence =
+    existing && Number.isInteger(existing.fencing_token) && existing.fencing_token > 0
+      ? existing.fencing_token
+      : 0;
+  const incDeviceId = existing && typeof existing === "object" ? String(existing.device_id || "").trim() : "";
+  const incHost = existing && typeof existing === "object" ? String(existing.host || existing.meta?.host || "").trim().slice(0, 120) : "";
+
+  if (!existingActive || !incDeviceId) {
+    return {
+      is_leader: true,
+      leader_device_id: chDeviceId,
+      leader_host: chHost,
+      fencing_token: prevFence + 1,
+      leader_since_ms: nowMs,
+      handoff_reason: "acquired_vacant",
+      challenger_idle_sec: chIdleSec,
+      challenger_session_locked: chLocked,
+      challenger_last_active_ms: chLastActiveMs,
+    };
+  }
+
+  if (incDeviceId === chDeviceId) {
+    const incSince = Number.isFinite(Number(existing.leader_since_ms))
+      ? Number(existing.leader_since_ms)
+      : nowMs;
+    return {
+      is_leader: true,
+      leader_device_id: chDeviceId,
+      leader_host: chHost || incHost,
+      fencing_token: prevFence || 1,
+      leader_since_ms: incSince,
+      handoff_reason: "renewed",
+      challenger_idle_sec: chIdleSec,
+      challenger_session_locked: chLocked,
+      challenger_last_active_ms: chLastActiveMs,
+    };
+  }
+
+  const incUpdatedMs = Number.isFinite(Date.parse(existing.updated_at))
+    ? Date.parse(existing.updated_at)
+    : nowMs;
+  const elapsedSec = Math.max(0, (nowMs - incUpdatedMs) / 1000);
+  const incIdleBase = Number.isFinite(Number(existing.idle_sec))
+    ? Math.max(0, Number(existing.idle_sec))
+    : 0;
+  const incEffectiveIdleSec = incIdleBase + elapsedSec;
+  const incLastActiveMs = Number.isFinite(Number(existing.last_active_ms))
+    ? Number(existing.last_active_ms)
+    : Math.max(0, incUpdatedMs - incIdleBase * 1000);
+  const lastTransferMs = Number.isFinite(Number(existing.leader_since_ms))
+    ? Number(existing.leader_since_ms)
+    : incUpdatedMs;
+
+  const challengerIsActive = !chLocked && chIdleSec < ACTIVE_IDLE_THRESHOLD_SEC;
+  const holdElapsed = nowMs - lastTransferMs >= HANDOFF_MIN_HOLD_MS;
+
+  let takeoverReason = "";
+  if (chForce) {
+    takeoverReason = "force_takeover";
+  } else if (challengerIsActive && (existing.session_locked === true || incEffectiveIdleSec >= INCUMBENT_IDLE_THRESHOLD_SEC)) {
+    takeoverReason = "incumbent_idle_or_locked";
+  } else if (challengerIsActive && holdElapsed && chLastActiveMs > incLastActiveMs + HANDOFF_HYSTERESIS_MS) {
+    takeoverReason = "challenger_more_recent_activity";
+  }
+
+  if (takeoverReason) {
+    return {
+      is_leader: true,
+      leader_device_id: chDeviceId,
+      leader_host: chHost,
+      fencing_token: prevFence + 1,
+      leader_since_ms: nowMs,
+      handoff_reason: takeoverReason,
+      challenger_idle_sec: chIdleSec,
+      challenger_session_locked: chLocked,
+      challenger_last_active_ms: chLastActiveMs,
+    };
+  }
+
+  return {
+    is_leader: false,
+    leader_device_id: incDeviceId,
+    leader_host: incHost,
+    fencing_token: prevFence || 1,
+    leader_since_ms: lastTransferMs,
+    handoff_reason: "incumbent_retained",
+    challenger_idle_sec: chIdleSec,
+    challenger_session_locked: chLocked,
+    challenger_last_active_ms: chLastActiveMs,
+  };
+}
 
 export function sanitizePresenceOwner(raw = "local_pc") {
   if (raw === undefined || raw === null || String(raw).trim() === "") {
@@ -1167,6 +1539,7 @@ export async function handlePresenceHeartbeat(body, env, nowMs = Date.now()) {
   const owner = sanitizePresenceOwner(body?.owner);
   const ttlSec = sanitizePresenceTtl(body?.ttl_sec);
   const meta = _sanitizePresenceMeta(body?.meta);
+  const deviceId = sanitizeDeviceId(body?.device_id);
   const store = createBridgeStateStore(env);
 
   if (!store.configured) {
@@ -1177,6 +1550,43 @@ export async function handlePresenceHeartbeat(body, env, nowMs = Date.now()) {
       skipped: true,
       reason: "kv_not_configured",
       owner,
+      is_leader: true,
+    };
+  }
+
+  if (owner === "local_pc" && deviceId) {
+    const arbRes = await store.presenceHeartbeatLocalPc(
+      "presence:local_pc",
+      {
+        device_id: deviceId,
+        host: String(body?.host || meta.host || "").trim().slice(0, 120),
+        idle_sec: body?.idle_sec,
+        session_locked: body?.session_locked === true,
+        last_active_ms: body?.last_active_ms,
+        force_takeover: body?.force_takeover === true,
+        ttl_sec: ttlSec,
+        meta,
+        meta_ttl_sec: PRESENCE_META_TTL_SEC,
+      },
+      nowMs
+    );
+    return {
+      ok: true,
+      kv_configured: true,
+      storage_backend: store.backend,
+      protocol_version: 2,
+      local_pc_active: true,
+      owner: "local_pc",
+      is_leader: Boolean(arbRes.is_leader),
+      leader_device_id: arbRes.leader_device_id,
+      leader_host: arbRes.leader_host,
+      fencing_token: arbRes.fencing_token,
+      leader_since_ms: arbRes.leader_since_ms,
+      handoff_reason: arbRes.handoff_reason,
+      updated_at: arbRes.updated_at,
+      expires_at: arbRes.expires_at,
+      ttl_sec: arbRes.ttl_sec,
+      meta: arbRes.meta || {},
     };
   }
 
@@ -1269,6 +1679,7 @@ export async function handlePresenceStatus(body, env, nowMs = Date.now()) {
 export async function handlePresenceRelease(body, env, nowMs = Date.now()) {
   const owner = sanitizePresenceOwner(body?.owner);
   const meta = _sanitizePresenceMeta(body?.meta);
+  const deviceId = sanitizeDeviceId(body?.device_id);
   const store = createBridgeStateStore(env);
   if (!store.configured) {
     return {
@@ -1277,6 +1688,30 @@ export async function handlePresenceRelease(body, env, nowMs = Date.now()) {
       storage_backend: store.backend,
       released: false,
       local_pc_active: false,
+      owner,
+    };
+  }
+
+  if (owner === "local_pc" && deviceId) {
+    const relRes = await store.presenceReleaseLocalPc(
+      "presence:local_pc",
+      {
+        device_id: deviceId,
+        meta,
+        meta_ttl_sec: PRESENCE_META_TTL_SEC,
+      },
+      nowMs
+    );
+    return {
+      ok: true,
+      kv_configured: true,
+      storage_backend: store.backend,
+      protocol_version: 2,
+      released: Boolean(relRes.released),
+      skipped_not_leader: Boolean(relRes.skipped_not_leader),
+      local_pc_active: Boolean(relRes.local_pc_active),
+      leader_device_id: relRes.leader_device_id || "",
+      leader_host: relRes.leader_host || "",
       owner,
     };
   }

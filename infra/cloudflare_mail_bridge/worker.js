@@ -31,7 +31,7 @@ import {
 } from "./bridge_core.js";
 
 const SERVICE_NAME = "ag-cf-mail-bridge";
-const SERVICE_VERSION = "2.4.0";
+const SERVICE_VERSION = "2.5.0";
 
 const SEARCH_HEADER_FIELDS =
   "FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO CONTENT-TYPE X-RICEVUTA X-TRASPORTO";

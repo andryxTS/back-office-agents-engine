@@ -29,6 +29,7 @@ import {
   KV_MAX_VALUE_BYTES,
   BridgeStateSqlCore,
   resolveStateBackend,
+  evaluateLocalPcArbitration,
 } from "./bridge_core.js";
 
 const enc = new TextEncoder();
@@ -857,6 +858,195 @@ await test("DO SQLite: release senza meta scrive tombstone e blocca rilettura KV
   assert.equal(st.local_pc_active, false);
   assert.equal(legacyKv.counts.get, 0);
   assert.equal(legacyKv.counts.delete, 0);
+});
+
+await test("Multi-PC v2.5: acquire, renew, active steals from idle/locked, hysteresis & anti-flapping", async () => {
+  const sql = createMockDoSql();
+  const env = { BRIDGE_STATE_DO: createMockDoBinding(sql) };
+  const t0 = 1_700_000_000_000;
+
+  // 1. Vacant acquire -> PC-A becomes Leader (fence 1)
+  const rA1 = await handlePresenceHeartbeat(
+    {
+      owner: "local_pc",
+      ttl_sec: 600,
+      device_id: "pc_a_001",
+      host: "PC-A",
+      idle_sec: 2,
+      session_locked: false,
+      last_active_ms: t0 - 2_000,
+      meta: { host: "PC-A", email_last_uid: 100 },
+    },
+    env,
+    t0
+  );
+  assert.equal(rA1.ok, true);
+  assert.equal(rA1.protocol_version, 2);
+  assert.equal(rA1.is_leader, true);
+  assert.equal(rA1.leader_device_id, "pc_a_001");
+  assert.equal(rA1.fencing_token, 1);
+  assert.equal(rA1.handoff_reason, "acquired_vacant");
+
+  // 2. Same device renew keeps fence 1
+  const rA2 = await handlePresenceHeartbeat(
+    {
+      owner: "local_pc",
+      ttl_sec: 600,
+      device_id: "pc_a_001",
+      host: "PC-A",
+      idle_sec: 1,
+      session_locked: false,
+      last_active_ms: t0 + 4_000,
+      meta: { host: "PC-A", email_last_uid: 105 },
+    },
+    env,
+    t0 + 5_000
+  );
+  assert.equal(rA2.is_leader, true);
+  assert.equal(rA2.fencing_token, 1);
+  assert.equal(rA2.handoff_reason, "renewed");
+
+  // 3. Anti-flapping: PC-B slightly newer inside min-hold (20s) -> PC-A retained & meta untouched
+  const rB1 = await handlePresenceHeartbeat(
+    {
+      owner: "local_pc",
+      ttl_sec: 600,
+      device_id: "pc_b_002",
+      host: "PC-B",
+      idle_sec: 0,
+      session_locked: false,
+      last_active_ms: t0 + 10_000,
+      meta: { host: "PC-B", email_last_uid: 50 },
+    },
+    env,
+    t0 + 10_000
+  );
+  assert.equal(rB1.is_leader, false);
+  assert.equal(rB1.leader_device_id, "pc_a_001");
+  assert.equal(rB1.handoff_reason, "incumbent_retained");
+  assert.equal(rB1.meta.email_last_uid, 105);
+
+  // 4. Standby release from PC-B MUST NOT release PC-A's lease
+  const relB = await handlePresenceRelease(
+    { owner: "local_pc", device_id: "pc_b_002", meta: { host: "PC-B", email_last_uid: 50 } },
+    env,
+    t0 + 12_000
+  );
+  assert.equal(relB.released, false);
+  assert.equal(relB.skipped_not_leader, true);
+  assert.equal(relB.local_pc_active, true);
+  assert.equal(relB.leader_device_id, "pc_a_001");
+
+  // 5. After min-hold (>=20s), PC-B with last_active_ms > PC-A + 15s takes over (fence 2)
+  const rB2 = await handlePresenceHeartbeat(
+    {
+      owner: "local_pc",
+      ttl_sec: 600,
+      device_id: "pc_b_002",
+      host: "PC-B",
+      idle_sec: 0,
+      session_locked: false,
+      last_active_ms: t0 + 25_000,
+      meta: { host: "PC-B", email_last_uid: 108 },
+    },
+    env,
+    t0 + 25_000
+  );
+  assert.equal(rB2.is_leader, true);
+  assert.equal(rB2.leader_device_id, "pc_b_002");
+  assert.equal(rB2.fencing_token, 2);
+  assert.equal(rB2.handoff_reason, "challenger_more_recent_activity");
+
+  // 6. Overnight both idle -> incumbent PC-B retained
+  const rAIdle = await handlePresenceHeartbeat(
+    {
+      owner: "local_pc",
+      ttl_sec: 600,
+      device_id: "pc_a_001",
+      host: "PC-A",
+      idle_sec: 1200,
+      session_locked: false,
+      last_active_ms: t0 + 4_000,
+    },
+    env,
+    t0 + 120_000
+  );
+  assert.equal(rAIdle.is_leader, false);
+  assert.equal(rAIdle.leader_device_id, "pc_b_002");
+  assert.equal(rAIdle.handoff_reason, "incumbent_retained");
+
+  // 7. PC-A wakes up active while PC-B is effectively idle >=45s -> PC-A takes over (fence 3)
+  const rAActive = await handlePresenceHeartbeat(
+    {
+      owner: "local_pc",
+      ttl_sec: 600,
+      device_id: "pc_a_001",
+      host: "PC-A",
+      idle_sec: 1,
+      session_locked: false,
+      last_active_ms: t0 + 121_000,
+      meta: { host: "PC-A", email_last_uid: 112 },
+    },
+    env,
+    t0 + 122_000
+  );
+  assert.equal(rAActive.is_leader, true);
+  assert.equal(rAActive.leader_device_id, "pc_a_001");
+  assert.equal(rAActive.fencing_token, 3);
+  assert.equal(rAActive.handoff_reason, "incumbent_idle_or_locked");
+
+  // 8. Leader release from PC-A succeeds preserving latest cursor meta
+  const relA = await handlePresenceRelease(
+    { owner: "local_pc", device_id: "pc_a_001", meta: { host: "PC-A", email_last_uid: 115 } },
+    env,
+    t0 + 125_000
+  );
+  assert.equal(relA.released, true);
+  assert.equal(relA.local_pc_active, false);
+  const stAfter = await handlePresenceStatus({ owner: "local_pc" }, env, t0 + 126_000);
+  assert.equal(stAfter.active, false);
+  assert.equal(stAfter.last_meta.email_last_uid, 115);
+
+  // 9. Locked incumbent immediately yields to active challenger
+  const arbLocked = evaluateLocalPcArbitration(
+    {
+      device_id: "pc_a_001",
+      host: "PC-A",
+      idle_sec: 0,
+      session_locked: true,
+      last_active_ms: t0 + 129_000,
+      fencing_token: 3,
+      leader_since_ms: t0 + 129_000,
+      updated_at: new Date(t0 + 129_000).toISOString(),
+      expires_at: new Date(t0 + 729_000).toISOString(),
+      released: false,
+    },
+    {
+      device_id: "pc_b_002",
+      host: "PC-B",
+      idle_sec: 0,
+      session_locked: false,
+      last_active_ms: t0 + 130_000,
+    },
+    t0 + 130_000
+  );
+  assert.equal(arbLocked.is_leader, true);
+  assert.equal(arbLocked.fencing_token, 4);
+  assert.equal(arbLocked.handoff_reason, "incumbent_idle_or_locked");
+
+  // 10. Legacy KV backend fallback parity (no DO)
+  const kvOnly = createCountingMockKv();
+  const envKv = { BRIDGE_STATE_KV: kvOnly };
+  const rKv1 = await handlePresenceHeartbeat(
+    { owner: "local_pc", ttl_sec: 600, device_id: "pc_a_001", host: "PC-A", idle_sec: 0, session_locked: false },
+    envKv,
+    t0
+  );
+  assert.equal(rKv1.is_leader, true);
+  assert.equal(rKv1.protocol_version, 2);
+  const relKvB = await handlePresenceRelease({ owner: "local_pc", device_id: "pc_b_002" }, envKv, t0 + 1_000);
+  assert.equal(relKvB.released, false);
+  assert.equal(relKvB.skipped_not_leader, true);
 });
 
 console.log(`\nRisultato: ${passed} passed, ${failed} failed.`);

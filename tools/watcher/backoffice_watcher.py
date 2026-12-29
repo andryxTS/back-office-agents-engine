@@ -74,6 +74,7 @@ from notifications_ui import NotificationsUIServer  # noqa: E402
 import live_bridge  # noqa: E402
 import wakeup_adapter  # noqa: E402
 import win_notify  # noqa: E402
+import device_activity  # noqa: E402
 
 
 def resolve_user_root(user_root: Optional[str] = None) -> Path:
@@ -586,11 +587,23 @@ def _resolve_manager_chat_ids(user_root: Optional[Path] = None) -> List[str]:
 KV_SNOOZED_NOTIFICATIONS_KEY = "snoozed_notifications"
 KV_FIRED_SCHEDULED_KEY = "fired_scheduled_tasks"
 KV_MUTE_STATE_KEY = "watcher_mute_until"
+KV_EMAIL_CURSORS_KEY = "watcher_email_cursors"
+KV_PROACTIVE_FIRED_KEY = "watcher_proactive_fired"
+KV_MAINTENANCE_WATERMARKS_KEY = "watcher_maintenance_watermarks"
+KV_LEGACY_LEADER_KEY = "local_pc_leader"
+HANDOFF_HYSTERESIS_MS = 15000
+HANDOFF_MIN_HOLD_MS = 20000
+ACTIVE_IDLE_THRESHOLD_SEC = 30
+INCUMBENT_IDLE_THRESHOLD_SEC = 45
 _RETRY_BACKOFF_SECONDS = (30, 120, 300, 900, 1800)
 _MAX_ONLINE_RETRY_ATTEMPTS = 5
 
 _FIRED_SCHED_CACHE: Dict[str, Any] = {"ts": 0.0, "items": {}}
 _FIRED_SCHED_LOCK = threading.Lock()
+_PROACTIVE_FIRED_CACHE: Dict[str, Any] = {"ts": 0.0, "items": {}}
+_PROACTIVE_FIRED_LOCK = threading.Lock()
+_MAINT_WATERMARKS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": {}}
+_MAINT_WATERMARKS_LOCK = threading.Lock()
 _MUTE_STATE_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 _MUTE_STATE_LOCK = threading.Lock()
 _RUNTIME_READY_CACHE: Dict[str, Any] = {"ts": 0.0, "res": None}
@@ -902,6 +915,594 @@ def _mark_remote_fired_scheduled_id(external_id: str, owner: str = "local_pc") -
     except Exception:
         pass
     return False
+
+
+def _parse_iso_to_epoch_ms(raw: Any) -> Optional[float]:
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(txt)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp() * 1000.0
+    except ValueError:
+        return None
+
+
+def evaluate_local_pc_arbitration(
+    existing: Optional[Dict[str, Any]],
+    challenger: Dict[str, Any],
+    now_ms: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Parity 1:1 con `evaluateLocalPcArbitration` del Cloudflare Worker v2.5.0."""
+    now = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+    ch_device_id = str(challenger.get("device_id") or "").strip()
+    ch_host = str(challenger.get("host") or (challenger.get("meta") or {}).get("host") or "").strip()[:120]
+    try:
+        ch_idle_sec = max(0, int(challenger.get("idle_sec") or 0))
+    except (TypeError, ValueError):
+        ch_idle_sec = 0
+    ch_locked = bool(challenger.get("session_locked") is True)
+    raw_last_act = challenger.get("last_active_ms")
+    try:
+        ch_last_active_ms = min(now, max(0, int(raw_last_act))) if raw_last_act is not None else max(0, now - ch_idle_sec * 1000)
+    except (TypeError, ValueError):
+        ch_last_active_ms = max(0, now - ch_idle_sec * 1000)
+    ch_force = bool(challenger.get("force_takeover") is True)
+
+    existing_active = False
+    prev_fence = 0
+    inc_device_id = ""
+    inc_host = ""
+    if isinstance(existing, dict):
+        exp_ms = _parse_iso_to_epoch_ms(existing.get("expires_at"))
+        existing_active = bool(existing.get("released") is not True and exp_ms is not None and exp_ms > now)
+        raw_fence = existing.get("fencing_token")
+        if isinstance(raw_fence, int) and not isinstance(raw_fence, bool) and raw_fence > 0:
+            prev_fence = raw_fence
+        inc_device_id = str(existing.get("device_id") or "").strip()
+        inc_host = str(existing.get("host") or (existing.get("meta") or {}).get("host") or "").strip()[:120]
+
+    if not existing_active or not inc_device_id:
+        return {
+            "is_leader": True,
+            "leader_device_id": ch_device_id,
+            "leader_host": ch_host,
+            "fencing_token": prev_fence + 1,
+            "leader_since_ms": now,
+            "handoff_reason": "acquired_vacant",
+            "challenger_idle_sec": ch_idle_sec,
+            "challenger_session_locked": ch_locked,
+            "challenger_last_active_ms": ch_last_active_ms,
+        }
+
+    if inc_device_id == ch_device_id:
+        inc_since_raw = existing.get("leader_since_ms") if isinstance(existing, dict) else None
+        try:
+            inc_since = int(inc_since_raw) if inc_since_raw is not None else now
+        except (TypeError, ValueError):
+            inc_since = now
+        return {
+            "is_leader": True,
+            "leader_device_id": ch_device_id,
+            "leader_host": ch_host or inc_host,
+            "fencing_token": prev_fence or 1,
+            "leader_since_ms": inc_since,
+            "handoff_reason": "renewed",
+            "challenger_idle_sec": ch_idle_sec,
+            "challenger_session_locked": ch_locked,
+            "challenger_last_active_ms": ch_last_active_ms,
+        }
+
+    inc_updated_ms = _parse_iso_to_epoch_ms(existing.get("updated_at") if isinstance(existing, dict) else None)
+    if inc_updated_ms is None:
+        inc_updated_ms = float(now)
+    elapsed_sec = max(0.0, (now - inc_updated_ms) / 1000.0)
+    try:
+        inc_idle_base = max(0.0, float(existing.get("idle_sec") or 0.0)) if isinstance(existing, dict) else 0.0
+    except (TypeError, ValueError):
+        inc_idle_base = 0.0
+    inc_effective_idle_sec = inc_idle_base + elapsed_sec
+    inc_last_raw = existing.get("last_active_ms") if isinstance(existing, dict) else None
+    try:
+        inc_last_active_ms = float(inc_last_raw) if inc_last_raw is not None else max(0.0, inc_updated_ms - inc_idle_base * 1000.0)
+    except (TypeError, ValueError):
+        inc_last_active_ms = max(0.0, inc_updated_ms - inc_idle_base * 1000.0)
+    last_transfer_raw = existing.get("leader_since_ms") if isinstance(existing, dict) else None
+    try:
+        last_transfer_ms = float(last_transfer_raw) if last_transfer_raw is not None else inc_updated_ms
+    except (TypeError, ValueError):
+        last_transfer_ms = inc_updated_ms
+
+    challenger_is_active = (not ch_locked) and (ch_idle_sec < ACTIVE_IDLE_THRESHOLD_SEC)
+    hold_elapsed = (now - last_transfer_ms) >= HANDOFF_MIN_HOLD_MS
+
+    takeover_reason = ""
+    if ch_force:
+        takeover_reason = "force_takeover"
+    elif challenger_is_active and (
+        bool(isinstance(existing, dict) and existing.get("session_locked") is True)
+        or inc_effective_idle_sec >= INCUMBENT_IDLE_THRESHOLD_SEC
+    ):
+        takeover_reason = "incumbent_idle_or_locked"
+    elif challenger_is_active and hold_elapsed and ch_last_active_ms > (inc_last_active_ms + HANDOFF_HYSTERESIS_MS):
+        takeover_reason = "challenger_more_recent_activity"
+
+    if takeover_reason:
+        return {
+            "is_leader": True,
+            "leader_device_id": ch_device_id,
+            "leader_host": ch_host,
+            "fencing_token": prev_fence + 1,
+            "leader_since_ms": now,
+            "handoff_reason": takeover_reason,
+            "challenger_idle_sec": ch_idle_sec,
+            "challenger_session_locked": ch_locked,
+            "challenger_last_active_ms": ch_last_active_ms,
+        }
+
+    return {
+        "is_leader": False,
+        "leader_device_id": inc_device_id,
+        "leader_host": inc_host,
+        "fencing_token": prev_fence or 1,
+        "leader_since_ms": int(last_transfer_ms),
+        "handoff_reason": "incumbent_retained",
+        "challenger_idle_sec": ch_idle_sec,
+        "challenger_session_locked": ch_locked,
+        "challenger_last_active_ms": ch_last_active_ms,
+    }
+
+
+def _invalidate_shared_watcher_caches() -> None:
+    with _FIRED_SCHED_LOCK:
+        _FIRED_SCHED_CACHE["ts"] = 0.0
+    with _PROACTIVE_FIRED_LOCK:
+        _PROACTIVE_FIRED_CACHE["ts"] = 0.0
+    with _MAINT_WATERMARKS_LOCK:
+        _MAINT_WATERMARKS_CACHE["ts"] = 0.0
+
+
+def _load_remote_proactive_fired_ids(cache_ttl_sec: float = 30.0) -> Dict[str, float]:
+    """Legge (con cache breve, fail-open) gli ID eventi proattivi già gestiti su KV/DO."""
+    now = time.time()
+    with _PROACTIVE_FIRED_LOCK:
+        if cache_ttl_sec > 0 and (now - float(_PROACTIVE_FIRED_CACHE.get("ts") or 0.0)) < cache_ttl_sec:
+            return dict(_PROACTIVE_FIRED_CACHE.get("items") or {})
+    try:
+        import email_tool  # type: ignore
+
+        if not hasattr(email_tool, "bridge_kv_get"):
+            return {}
+        kv_res = email_tool.bridge_kv_get(key=KV_PROACTIVE_FIRED_KEY, timeout=4)
+        val = (kv_res or {}).get("value") if isinstance(kv_res, dict) else None
+        raw_items = (val or {}).get("items") if isinstance(val, dict) else None
+        cleaned: Dict[str, float] = {}
+        cutoff = now - 7.0 * 86400.0
+        if isinstance(raw_items, dict):
+            for k, v in raw_items.items():
+                try:
+                    ts_v = float(v.get("ts") if isinstance(v, dict) else v)
+                except (TypeError, ValueError):
+                    ts_v = now
+                if k and ts_v >= cutoff:
+                    cleaned[str(k)] = ts_v
+        with _PROACTIVE_FIRED_LOCK:
+            _PROACTIVE_FIRED_CACHE["ts"] = now
+            _PROACTIVE_FIRED_CACHE["items"] = dict(cleaned)
+        return cleaned
+    except Exception:
+        return {}
+
+
+def _mark_remote_proactive_fired_id(event_key: str, owner: str = "local_pc") -> bool:
+    """Registra su KV/DO (TTL 7gg, cap 300) un evento proattivo già emesso."""
+    clean_id = str(event_key or "").strip()
+    if not clean_id:
+        return False
+    try:
+        import email_tool  # type: ignore
+
+        if not hasattr(email_tool, "bridge_kv_put"):
+            return False
+        now = time.time()
+        existing = _load_remote_proactive_fired_ids(cache_ttl_sec=0.0)
+        existing[clean_id] = now
+        if len(existing) > 300:
+            sorted_items = sorted(existing.items(), key=lambda kv: kv[1], reverse=True)[:300]
+            existing = dict(sorted_items)
+        res = email_tool.bridge_kv_put(
+            key=KV_PROACTIVE_FIRED_KEY,
+            value={"updated_at": now, "owner": str(owner or "local_pc"), "items": existing},
+            ttl_sec=7 * 86400,
+            timeout=4,
+        )
+        if isinstance(res, dict) and res.get("ok"):
+            with _PROACTIVE_FIRED_LOCK:
+                _PROACTIVE_FIRED_CACHE["ts"] = now
+                _PROACTIVE_FIRED_CACHE["items"] = dict(existing)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _load_maintenance_watermarks(cache_ttl_sec: float = 60.0) -> Dict[str, Any]:
+    """Legge (fail-open) i watermark condivisi di memory_digest e auto_optimizer."""
+    now = time.time()
+    with _MAINT_WATERMARKS_LOCK:
+        if cache_ttl_sec > 0 and (now - float(_MAINT_WATERMARKS_CACHE.get("ts") or 0.0)) < cache_ttl_sec:
+            return dict(_MAINT_WATERMARKS_CACHE.get("data") or {})
+    try:
+        import email_tool  # type: ignore
+
+        if not hasattr(email_tool, "bridge_kv_get"):
+            return {}
+        kv_res = email_tool.bridge_kv_get(key=KV_MAINTENANCE_WATERMARKS_KEY, timeout=4)
+        val = (kv_res or {}).get("value") if isinstance(kv_res, dict) else None
+        cleaned = dict(val) if isinstance(val, dict) else {}
+        with _MAINT_WATERMARKS_LOCK:
+            _MAINT_WATERMARKS_CACHE["ts"] = now
+            _MAINT_WATERMARKS_CACHE["data"] = dict(cleaned)
+        return cleaned
+    except Exception:
+        return {}
+
+
+def _update_maintenance_watermarks(patch: Dict[str, Any]) -> bool:
+    """Aggiorna (merge shallow, fail-open) i watermark condivisi su KV/DO."""
+    if not isinstance(patch, dict) or not patch:
+        return False
+    try:
+        import email_tool  # type: ignore
+
+        if not hasattr(email_tool, "bridge_kv_put"):
+            return False
+        cur = _load_maintenance_watermarks(cache_ttl_sec=0.0)
+        cur.update(patch)
+        cur["updated_at"] = round(time.time(), 3)
+        res = email_tool.bridge_kv_put(
+            key=KV_MAINTENANCE_WATERMARKS_KEY,
+            value=cur,
+            ttl_sec=7 * 86400,
+            timeout=4,
+        )
+        if isinstance(res, dict) and res.get("ok"):
+            with _MAINT_WATERMARKS_LOCK:
+                _MAINT_WATERMARKS_CACHE["ts"] = time.time()
+                _MAINT_WATERMARKS_CACHE["data"] = dict(cur)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _sync_shared_email_cursors_from_kv(store: WatcherStateStore) -> bool:
+    """Sincronizza i cursori IMAP multi-account da KV/DO condiviso (`watcher_email_cursors`) in modo monotonico."""
+    try:
+        import email_tool  # type: ignore
+
+        if not hasattr(email_tool, "bridge_kv_get"):
+            return False
+        kv_res = email_tool.bridge_kv_get(key=KV_EMAIL_CURSORS_KEY, timeout=4)
+        val = (kv_res or {}).get("value") if isinstance(kv_res, dict) else None
+        if not isinstance(val, dict):
+            return False
+        cursors = val.get("cursors")
+        if not isinstance(cursors, list):
+            return False
+        updated = False
+        for item in cursors:
+            if not isinstance(item, dict):
+                continue
+            c_acc = str(item.get("account") or "").strip()
+            c_fld = str(item.get("folder") or "INBOX").strip()
+            c_uv = str(item.get("uidvalidity") or "").strip()
+            c_uid = item.get("last_uid")
+            if not (c_acc and c_fld and c_uv):
+                continue
+            if not isinstance(c_uid, int) or isinstance(c_uid, bool) or c_uid <= 0:
+                continue
+            cur = store.get_cursor(c_acc, c_fld)
+            if cur is None or (str(cur[0]) == c_uv and int(c_uid) > int(cur[1])):
+                store.set_cursor(c_acc, c_fld, c_uv, int(c_uid))
+                updated = True
+        return updated
+    except Exception:
+        return False
+
+
+def _publish_shared_email_cursors_to_kv(store: WatcherStateStore, rules_cfg: Dict[str, Any]) -> bool:
+    """Pubblica su KV/DO (`watcher_email_cursors`) i cursori IMAP multi-account con merge monotonico."""
+    try:
+        import email_tool  # type: ignore
+
+        if not hasattr(email_tool, "bridge_kv_get") or not hasattr(email_tool, "bridge_kv_put"):
+            return False
+        meta = _collect_local_cursor_meta(store, rules_cfg)
+        local_list: List[Dict[str, Any]] = []
+        raw_multi = meta.get("email_cursors")
+        if isinstance(raw_multi, list) and raw_multi:
+            local_list = [dict(x) for x in raw_multi if isinstance(x, dict)]
+        elif meta.get("email_account") and meta.get("email_uidvalidity") and meta.get("email_last_uid"):
+            local_list = [
+                {
+                    "account": str(meta["email_account"]),
+                    "folder": str(meta.get("email_folder") or "INBOX"),
+                    "uidvalidity": str(meta["email_uidvalidity"]),
+                    "last_uid": int(meta["email_last_uid"]),
+                }
+            ]
+        if not local_list:
+            return False
+
+        merged: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        try:
+            kv_res = email_tool.bridge_kv_get(key=KV_EMAIL_CURSORS_KEY, timeout=4)
+            val = (kv_res or {}).get("value") if isinstance(kv_res, dict) else None
+            if isinstance(val, dict) and isinstance(val.get("cursors"), list):
+                for item in val["cursors"]:
+                    if not isinstance(item, dict):
+                        continue
+                    k_acc = str(item.get("account") or "").strip()
+                    k_fld = str(item.get("folder") or "INBOX").strip()
+                    k_uv = str(item.get("uidvalidity") or "").strip()
+                    k_uid = item.get("last_uid")
+                    if k_acc and k_uv and isinstance(k_uid, int) and not isinstance(k_uid, bool) and k_uid > 0:
+                        merged[(k_acc, k_fld)] = {
+                            "account": k_acc,
+                            "folder": k_fld,
+                            "uidvalidity": k_uv,
+                            "last_uid": int(k_uid),
+                        }
+        except Exception:
+            pass
+
+        changed = False
+        for item in local_list:
+            k_acc = str(item.get("account") or "").strip()
+            k_fld = str(item.get("folder") or "INBOX").strip()
+            k_uv = str(item.get("uidvalidity") or "").strip()
+            k_uid = item.get("last_uid")
+            if not (k_acc and k_uv and isinstance(k_uid, int) and not isinstance(k_uid, bool) and k_uid > 0):
+                continue
+            prev = merged.get((k_acc, k_fld))
+            if prev is None or str(prev["uidvalidity"]) != k_uv or int(k_uid) > int(prev["last_uid"]):
+                merged[(k_acc, k_fld)] = {
+                    "account": k_acc,
+                    "folder": k_fld,
+                    "uidvalidity": k_uv,
+                    "last_uid": int(k_uid),
+                }
+                changed = True
+
+        if not changed:
+            return True
+
+        res = email_tool.bridge_kv_put(
+            key=KV_EMAIL_CURSORS_KEY,
+            value={"updated_at": round(time.time(), 3), "cursors": list(merged.values())},
+            ttl_sec=7 * 86400,
+            timeout=4,
+        )
+        return bool(isinstance(res, dict) and res.get("ok"))
+    except Exception:
+        return False
+
+
+def _negotiate_local_pc_leadership(
+    machine_identity: Dict[str, str],
+    activity: Dict[str, Any],
+    ttl_sec: int,
+    meta: Dict[str, Any],
+    *,
+    current_is_leader: bool = True,
+    force_takeover: bool = False,
+) -> Dict[str, Any]:
+    """Negozia la leadership `local_pc` su Cloudflare Worker v2.5.0 (atomico) o fallback v2.4.0 (`local_pc_leader`)."""
+    dev_id = str(machine_identity.get("device_id") or "").strip()
+    host = str(machine_identity.get("hostname") or socket.gethostname() or "").strip()[:120]
+    try:
+        import email_tool  # type: ignore
+
+        if not hasattr(email_tool, "bridge_presence_heartbeat"):
+            return {"ok": True, "is_leader": True, "kv_configured": False, "mode": "standalone"}
+
+        res = email_tool.bridge_presence_heartbeat(
+            owner="local_pc",
+            ttl_sec=ttl_sec,
+            meta=meta,
+            device_id=dev_id,
+            idle_sec=int(activity.get("idle_sec") or 0),
+            session_locked=bool(activity.get("session_locked") is True),
+            last_active_ms=int(activity.get("last_active_ms") or int(time.time() * 1000)),
+            force_takeover=bool(force_takeover),
+        )
+    except Exception as exc:
+        return {
+            "ok": False,
+            "is_leader": bool(current_is_leader),
+            "kept_previous": True,
+            "error": str(exc),
+        }
+
+    if not isinstance(res, dict):
+        return {
+            "ok": False,
+            "is_leader": bool(current_is_leader),
+            "kept_previous": True,
+            "error": "invalid_presence_response",
+        }
+    if res.get("configured") is False:
+        return {
+            "ok": True,
+            "is_leader": True,
+            "configured": False,
+            "kv_configured": False,
+            "mode": "standalone",
+        }
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "is_leader": bool(current_is_leader),
+            "kept_previous": True,
+            "kv_configured": res.get("kv_configured"),
+            "error": str(res.get("error") or "heartbeat_failed"),
+        }
+    if res.get("kv_configured") is False:
+        return {
+            "ok": True,
+            "is_leader": True,
+            "configured": bool(res.get("configured", True)),
+            "kv_configured": False,
+            "mode": "standalone",
+        }
+
+    # Worker v2.5.0+: arbitraggio atomico lato server (DO SQLite / KV)
+    if int(res.get("protocol_version") or 0) >= 2:
+        return {
+            "ok": True,
+            "kv_configured": True,
+            "protocol_version": int(res.get("protocol_version") or 2),
+            "mode": "worker_v2_atomic",
+            "is_leader": bool(res.get("is_leader", True)),
+            "leader_device_id": str(res.get("leader_device_id") or dev_id),
+            "leader_host": str(res.get("leader_host") or host),
+            "fencing_token": int(res.get("fencing_token") or 0),
+            "handoff_reason": str(res.get("handoff_reason") or ""),
+            "updated_at": res.get("updated_at"),
+            "expires_at": res.get("expires_at"),
+            "meta": res.get("meta") if isinstance(res.get("meta"), dict) else {},
+        }
+
+    # Fallback automatico per Worker v2.4.0 legacy via chiave dedicata `local_pc_leader`
+    now_ms = int(time.time() * 1000)
+    existing_leader: Optional[Dict[str, Any]] = None
+    try:
+        import email_tool  # type: ignore
+
+        if hasattr(email_tool, "bridge_kv_get"):
+            kv_res = email_tool.bridge_kv_get(key=KV_LEGACY_LEADER_KEY, timeout=4)
+            val = (kv_res or {}).get("value") if isinstance(kv_res, dict) else None
+            if isinstance(val, dict):
+                existing_leader = val
+    except Exception:
+        existing_leader = None
+
+    challenger = {
+        "device_id": dev_id,
+        "host": host,
+        "idle_sec": int(activity.get("idle_sec") or 0),
+        "session_locked": bool(activity.get("session_locked") is True),
+        "last_active_ms": int(activity.get("last_active_ms") or now_ms),
+        "force_takeover": bool(force_takeover),
+        "meta": meta,
+    }
+    arb = evaluate_local_pc_arbitration(existing_leader, challenger, now_ms=now_ms)
+    updated_at_iso = datetime.datetime.fromtimestamp(now_ms / 1000.0, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    expires_at_iso = datetime.datetime.fromtimestamp((now_ms + ttl_sec * 1000) / 1000.0, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    if arb["is_leader"]:
+        new_rec = {
+            "device_id": dev_id,
+            "host": host,
+            "idle_sec": arb["challenger_idle_sec"],
+            "session_locked": arb["challenger_session_locked"],
+            "last_active_ms": arb["challenger_last_active_ms"],
+            "fencing_token": arb["fencing_token"],
+            "leader_since_ms": arb["leader_since_ms"],
+            "updated_at": updated_at_iso,
+            "expires_at": expires_at_iso,
+            "released": False,
+            "meta": meta,
+        }
+        try:
+            import email_tool  # type: ignore
+
+            if hasattr(email_tool, "bridge_kv_put"):
+                email_tool.bridge_kv_put(
+                    key=KV_LEGACY_LEADER_KEY,
+                    value=new_rec,
+                    ttl_sec=max(120, min(7 * 86400, ttl_sec + 3600)),
+                    timeout=4,
+                )
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "kv_configured": True,
+        "protocol_version": 1,
+        "mode": "legacy_kv_fallback",
+        "is_leader": bool(arb["is_leader"]),
+        "leader_device_id": str(arb["leader_device_id"]),
+        "leader_host": str(arb["leader_host"]),
+        "fencing_token": int(arb["fencing_token"]),
+        "handoff_reason": str(arb["handoff_reason"]),
+        "updated_at": updated_at_iso if arb["is_leader"] else (existing_leader or {}).get("updated_at"),
+        "expires_at": expires_at_iso if arb["is_leader"] else (existing_leader or {}).get("expires_at"),
+        "meta": meta if arb["is_leader"] else ((existing_leader or {}).get("meta") if isinstance((existing_leader or {}).get("meta"), dict) else {}),
+    }
+
+
+def _release_local_pc_leadership(
+    machine_identity: Dict[str, str],
+    meta: Dict[str, Any],
+    *,
+    current_is_leader: bool = True,
+    protocol_version: int = 0,
+) -> Dict[str, Any]:
+    """Rilascia `presence:local_pc` SOLO se questa macchina è il Leader corrente."""
+    if not current_is_leader:
+        return {"ok": True, "released": False, "skipped_standby": True}
+    dev_id = str(machine_identity.get("device_id") or "").strip()
+    try:
+        import email_tool  # type: ignore
+
+        if protocol_version < 2 and hasattr(email_tool, "bridge_kv_get"):
+            try:
+                kv_res = email_tool.bridge_kv_get(key=KV_LEGACY_LEADER_KEY, timeout=4)
+                val = (kv_res or {}).get("value") if isinstance(kv_res, dict) else None
+                if isinstance(val, dict):
+                    exp_ms = _parse_iso_to_epoch_ms(val.get("expires_at"))
+                    now_ms = int(time.time() * 1000)
+                    active_other = (
+                        val.get("released") is not True
+                        and exp_ms is not None
+                        and exp_ms > now_ms
+                        and str(val.get("device_id") or "").strip()
+                        and str(val.get("device_id") or "").strip() != dev_id
+                    )
+                    if active_other:
+                        return {
+                            "ok": True,
+                            "released": False,
+                            "skipped_not_leader": True,
+                            "leader_device_id": str(val.get("device_id") or ""),
+                        }
+                    if hasattr(email_tool, "bridge_kv_put"):
+                        rel_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                        email_tool.bridge_kv_put(
+                            key=KV_LEGACY_LEADER_KEY,
+                            value={
+                                **val,
+                                "released": True,
+                                "updated_at": rel_iso,
+                                "expires_at": rel_iso,
+                                "meta": meta,
+                            },
+                            ttl_sec=86400,
+                            timeout=4,
+                        )
+            except Exception:
+                pass
+
+        return email_tool.bridge_presence_release(owner="local_pc", meta=meta, device_id=dev_id)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def check_agent_runtime_ready(force: bool = False, cache_ttl_sec: float = 15.0) -> Dict[str, Any]:
@@ -1805,7 +2406,12 @@ def poll_proactive_once(
 
     remote_fired_ids: Dict[str, float] = {}
     remote_fired_loaded = False
+    remote_proactive_fired_ids: Dict[str, float] = {}
+    remote_proactive_loaded = False
     sensors = []
+    if not dry_run and (run_calendar or run_digest or run_mailing_lists):
+        remote_proactive_fired_ids = _load_remote_proactive_fired_ids(cache_ttl_sec=30.0)
+        remote_proactive_loaded = True
     if run_scheduled and sched_cfg.get("enabled", True):
         if not dry_run:
             remote_fired_ids = _load_remote_fired_scheduled_ids(cache_ttl_sec=30.0)
@@ -1894,6 +2500,7 @@ def poll_proactive_once(
                     dry_run=dry_run,
                     now_dt=now_dt,
                     timezone_name=ml_tz_name,
+                    remote_fired_ids=set(remote_proactive_fired_ids.keys()),
                 )
                 ml_out = ml_sensor.poll()
                 sensor_diags[ml_sensor.sensor_name] = ml_out.get("diagnostics", {})
@@ -1923,6 +2530,14 @@ def poll_proactive_once(
     ):
         remote_fired_ids = _load_remote_fired_scheduled_ids(cache_ttl_sec=30.0)
         remote_fired_loaded = True
+
+    if (
+        not dry_run
+        and not remote_proactive_loaded
+        and any(str(getattr(s, "source", "") or "").lower() in ("proactive_digest", "stale_followup", "mailing_list_digest", "calendar") for s in all_signals)
+    ):
+        remote_proactive_fired_ids = _load_remote_proactive_fired_ids(cache_ttl_sec=30.0)
+        remote_proactive_loaded = True
 
     if remote_telegram and not dry_run and not push_suppressed:
         try:
@@ -1976,9 +2591,33 @@ def poll_proactive_once(
             )
             continue
 
+        src_low_cur = str(sig.source or "").lower()
+        proactive_dedup_key = f"{src_low_cur}:{sig.external_id}"
         if (
             not dry_run
-            and str(sig.source or "").lower() == "scheduled_task"
+            and src_low_cur in ("proactive_digest", "stale_followup", "mailing_list_digest", "calendar")
+            and (proactive_dedup_key in remote_proactive_fired_ids or sig.external_id in remote_proactive_fired_ids)
+        ):
+            store.record_event(
+                source=sig.source,
+                account=sig.account,
+                external_id=sig.external_id,
+                title=sig.title,
+                action=ev["action"],
+                rule_id=ev["rule_id"],
+                message_id=sig.message_id,
+                uid=sig.uid,
+                sender=sig.sender,
+                status="read",
+                wakeup_status="handled_remote",
+                launch_url=base_ui_url or "",
+                payload={"signal": sig.to_dict(), "reasons": ev["reasons"], "handled_remote_kv": True},
+            )
+            continue
+
+        if (
+            not dry_run
+            and src_low_cur == "scheduled_task"
             and sig.external_id in remote_fired_ids
         ):
             store.record_event(
@@ -2041,6 +2680,16 @@ def poll_proactive_once(
 
         event_url = f"{base_ui_url.rstrip('/')}/?event={event_id}" if base_ui_url else None
         toast_info: Optional[Dict[str, Any]] = None
+        if (
+            inserted
+            and not dry_run
+            and src_low_cur in ("proactive_digest", "stale_followup", "mailing_list_digest", "calendar")
+        ):
+            threading.Thread(
+                target=_mark_remote_proactive_fired_id,
+                args=(proactive_dedup_key, "remote_vm" if remote_telegram else "local_pc"),
+                daemon=True,
+            ).start()
         if inserted and should_enqueue:
             queued_this_poll += 1
             on_auto_prepare(event_id)
@@ -4013,6 +4662,10 @@ def poll_once(
             pass
     elif not remote_telegram and mock_eml_dir is None and not ignore_presence:
         try:
+            _sync_shared_email_cursors_from_kv(store)
+        except Exception:
+            pass
+        try:
             import email_tool as _email_tool  # type: ignore
             remote_status = _email_tool.bridge_presence_status(owner="remote_vm")
             _sync_cursor_from_presence_payload(store, remote_status)
@@ -4578,8 +5231,12 @@ def cmd_run(
     presence_lock = threading.Lock()
     presence_cfg = dict(rules_cfg.get("presence") or {})
     presence_ttl_sec = max(60, min(900, int(presence_cfg.get("ttl_sec") or 600)))
-    presence_hb_sec = max(30, min(presence_ttl_sec - 15, int(presence_cfg.get("heartbeat_sec") or 240)))
+    presence_hb_sec = max(30, min(60, presence_ttl_sec // 3, int(presence_cfg.get("heartbeat_sec") or 60)))
+    standby_probe_sec = 45.0
+    standby_fast_probe_cooldown_sec = 12.0
+    machine_identity = device_activity.get_or_create_machine_identity(user_root)
     last_heartbeat_wall_ref = [time.time()]
+    last_standby_probe_wall_ref = [0.0]
     heartbeat_in_flight_ref = [False]
     next_heartbeat_retry_wall_ref = [0.0]
     last_cursor_sig_ref: List[Optional[str]] = [None]
@@ -4591,6 +5248,15 @@ def cmd_run(
         "last_heartbeat_at": None,
         "expires_at": None,
         "last_error": "",
+        "device_id": machine_identity["device_id"],
+        "hostname": machine_identity["hostname"],
+        "is_leader": True,
+        "standby": False,
+        "leader_device_id": machine_identity["device_id"],
+        "leader_host": machine_identity["hostname"],
+        "fencing_token": 0,
+        "handoff_reason": "init",
+        "protocol_version": 0,
     }
 
     def _on_signal(_signum: int, _frame: Any) -> None:
@@ -5082,8 +5748,42 @@ def cmd_run(
         with presence_lock:
             return bool(presence_state["local_email_paused"])
 
+    def _is_active_local_leader() -> bool:
+        if remote_telegram or not use_sidecar:
+            return True
+        with presence_lock:
+            return bool(presence_state["is_leader"]) and not bool(presence_state["local_email_paused"])
+
+    def _on_become_leader() -> None:
+        _invalidate_shared_watcher_caches()
+        try:
+            _sync_shared_email_cursors_from_kv(store)
+        except Exception:
+            pass
+        try:
+            import email_tool as _et_ld  # type: ignore
+
+            _sync_cursor_from_presence_payload(store, _et_ld.bridge_presence_status(owner="remote_vm"))
+        except Exception:
+            pass
+        try:
+            import user_repo_git as _urg_ld  # type: ignore
+
+            _urg_ld.ensure_git_pull_once(user_root, force=True, timeout=10)
+        except Exception:
+            pass
+        logger.info("Ruolo attivo acquisito su questo PC (%s): sincronizzati cursori e stato.", machine_identity["hostname"])
+
+    def _on_step_down_to_standby(new_leader_host: str) -> None:
+        try:
+            cfg_sd = load_watcher_rules(get_rules_path(user_root))
+            _publish_shared_email_cursors_to_kv(store, cfg_sd)
+        except Exception:
+            pass
+        logger.info("Passaggio silenzioso in Standby: sta operando %s.", new_leader_host or "un altro PC")
+
     def _build_presence_meta() -> Dict[str, Any]:
-        meta: Dict[str, Any] = {"host": socket.gethostname(), "mode": "sidecar"}
+        meta: Dict[str, Any] = {"host": machine_identity["hostname"], "mode": "sidecar"}
         try:
             cfg_now = load_watcher_rules(get_rules_path(user_root))
             meta.update(_collect_local_cursor_meta(store, cfg_now))
@@ -5094,13 +5794,21 @@ def cmd_run(
     def _release_presence_lease() -> Dict[str, Any]:
         if dry_run or remote_telegram or not use_sidecar:
             return {"ok": True, "skipped": True}
+        with presence_lock:
+            cur_is_leader = bool(presence_state["is_leader"])
+            proto_ver = int(presence_state.get("protocol_version") or 0)
         try:
-            import email_tool  # type: ignore
-            res = email_tool.bridge_presence_release(owner="local_pc", meta=_build_presence_meta())
+            res = _release_local_pc_leadership(
+                machine_identity,
+                _build_presence_meta(),
+                current_is_leader=cur_is_leader,
+                protocol_version=proto_ver,
+            )
             with presence_lock:
                 if res.get("kv_configured") is not None:
                     presence_state["kv_configured"] = bool(res.get("kv_configured"))
-                presence_state["expires_at"] = None
+                if res.get("released"):
+                    presence_state["expires_at"] = None
                 presence_state["last_error"] = "" if res.get("ok") else str(res.get("error") or "")
             return res
         except Exception as exc:
@@ -5108,15 +5816,17 @@ def cmd_run(
                 presence_state["last_error"] = str(exc)
             return {"ok": False, "error": str(exc)}
 
-    def _send_presence_heartbeat() -> Dict[str, Any]:
+    def _send_presence_heartbeat(
+        *,
+        force_active_hint: bool = False,
+        trigger_poll_on_promote: bool = True,
+    ) -> Dict[str, Any]:
         if dry_run or remote_telegram or not use_sidecar:
             return {"ok": True, "skipped": True}
         with presence_lock:
             heartbeat_in_flight_ref[0] = True
-            if presence_state["local_email_paused"]:
-                paused_now = True
-            else:
-                paused_now = False
+            paused_now = bool(presence_state["local_email_paused"])
+            prev_is_leader = bool(presence_state["is_leader"])
         try:
             if paused_now:
                 res_rel = _release_presence_lease()
@@ -5124,32 +5834,70 @@ def cmd_run(
                     next_heartbeat_retry_wall_ref[0] = 0.0
                 return res_rel
             try:
-                import email_tool  # type: ignore
                 meta = _build_presence_meta()
-                res = email_tool.bridge_presence_heartbeat(owner="local_pc", ttl_sec=presence_ttl_sec, meta=meta)
+                act = device_activity.get_os_activity_snapshot()
+                if force_active_hint:
+                    now_ms_hint = int(time.time() * 1000)
+                    act = {
+                        **act,
+                        "idle_sec": 0,
+                        "session_locked": False,
+                        "last_active_ms": now_ms_hint,
+                        "active": True,
+                    }
+                res = _negotiate_local_pc_leadership(
+                    machine_identity,
+                    act,
+                    presence_ttl_sec,
+                    meta,
+                    current_is_leader=prev_is_leader,
+                )
+                became_leader = False
+                stepped_down = False
+                new_leader_host = ""
                 with presence_lock:
                     if res.get("kv_configured") is not None:
                         presence_state["kv_configured"] = bool(res.get("kv_configured"))
                     if res.get("ok"):
+                        new_is_leader = bool(res.get("is_leader", True))
+                        new_leader_host = str(res.get("leader_host") or "")
+                        presence_state["is_leader"] = new_is_leader
+                        presence_state["standby"] = not new_is_leader
+                        presence_state["leader_device_id"] = str(res.get("leader_device_id") or machine_identity["device_id"])
+                        presence_state["leader_host"] = new_leader_host or machine_identity["hostname"]
+                        presence_state["fencing_token"] = int(res.get("fencing_token") or 0)
+                        presence_state["handoff_reason"] = str(res.get("handoff_reason") or "")
+                        presence_state["protocol_version"] = int(res.get("protocol_version") or presence_state.get("protocol_version") or 0)
                         presence_state["last_heartbeat_at"] = res.get("updated_at")
                         presence_state["expires_at"] = res.get("expires_at")
                         presence_state["last_error"] = ""
-                        last_heartbeat_wall_ref[0] = time.time()
+                        now_w = time.time()
+                        last_heartbeat_wall_ref[0] = now_w
+                        last_standby_probe_wall_ref[0] = now_w
                         next_heartbeat_retry_wall_ref[0] = 0.0
-                        last_cursor_sig_ref[0] = json.dumps(
-                            {
-                                "email_account": meta.get("email_account"),
-                                "email_folder": meta.get("email_folder"),
-                                "email_uidvalidity": meta.get("email_uidvalidity"),
-                                "email_last_uid": meta.get("email_last_uid"),
-                            },
-                            sort_keys=True,
-                        )
+                        if new_is_leader:
+                            last_cursor_sig_ref[0] = json.dumps(
+                                {
+                                    "email_account": meta.get("email_account"),
+                                    "email_folder": meta.get("email_folder"),
+                                    "email_uidvalidity": meta.get("email_uidvalidity"),
+                                    "email_last_uid": meta.get("email_last_uid"),
+                                },
+                                sort_keys=True,
+                            )
+                        became_leader = (not prev_is_leader) and new_is_leader
+                        stepped_down = prev_is_leader and (not new_is_leader)
                     else:
                         err_msg = str(res.get("error") or "heartbeat_failed")
                         presence_state["last_error"] = err_msg
                         next_heartbeat_retry_wall_ref[0] = time.time() + 30.0
                         logger.warning("Presence heartbeat fallito: %s (retry in 30s)", err_msg)
+                if became_leader:
+                    _on_become_leader()
+                    if trigger_poll_on_promote:
+                        threading.Thread(target=_safe_poll, daemon=True).start()
+                elif stepped_down:
+                    _on_step_down_to_standby(new_leader_host)
                 return res
             except Exception as exc:
                 with presence_lock:
@@ -5213,6 +5961,7 @@ def cmd_run(
             if use_sidecar and not remote_telegram:
                 with presence_lock:
                     local_paused = bool(presence_state["local_email_paused"])
+                    is_leader_now = bool(presence_state["is_leader"])
                 if local_paused:
                     if not dry_run:
                         _release_presence_lease()
@@ -5220,6 +5969,15 @@ def cmd_run(
                     return {
                         "ok": True,
                         "skipped_local_paused": True,
+                        "total_scanned": 0,
+                        "discarded": 0,
+                        "matched_or_notified": 0,
+                        "unread_total": store.unread_count(),
+                    }
+                if not is_leader_now:
+                    return {
+                        "ok": True,
+                        "skipped_standby": True,
                         "total_scanned": 0,
                         "discarded": 0,
                         "matched_or_notified": 0,
@@ -5269,6 +6027,11 @@ def cmd_run(
                     except Exception:
                         pass
                     if new_sig_cnt > 0 or cursor_changed:
+                        try:
+                            cfg_pub = load_watcher_rules(get_rules_path(user_root))
+                            threading.Thread(target=_publish_shared_email_cursors_to_kv, args=(store, cfg_pub), daemon=True).start()
+                        except Exception:
+                            pass
                         threading.Thread(target=_send_presence_heartbeat, daemon=True).start()
             _sync_badge(int(res.get("unread_total") or 0))
             return res
@@ -6762,10 +7525,19 @@ def cmd_run(
             return requeued
 
         def _trigger_memory_digest() -> None:
+            if not _is_active_local_leader():
+                return
             if not memory_digest_lock.acquire(blocking=False):
                 return
             try:
                 cfg_md = load_watcher_rules(get_rules_path(user_root))
+                if not dry_run and use_sidecar and not remote_telegram:
+                    md_state_cur = _load_memory_digest_state(user_root)
+                    local_slot = str(md_state_cur.get("last_scheduled_slot") or "")
+                    wm = _load_maintenance_watermarks(cache_ttl_sec=60.0)
+                    remote_slot = str(wm.get("memory_digest_last_slot") or "")
+                    if remote_slot and remote_slot == local_slot and int((cfg_md.get("memory_digest") or {}).get("interval_minutes") or 0) <= 0:
+                        return
                 run_memory_digest_batch(
                     user_root=user_root,
                     rules_cfg=cfg_md,
@@ -6781,12 +7553,18 @@ def cmd_run(
                     stop_ev=stop_ev,
                     logger=logger,
                 )
+                if not dry_run and use_sidecar and not remote_telegram:
+                    slot_now = str(_load_memory_digest_state(user_root).get("last_scheduled_slot") or "")
+                    if slot_now:
+                        _update_maintenance_watermarks({"memory_digest_last_slot": slot_now})
             except Exception as exc:
                 logger.warning("Errore batch memory_digest: %s", exc)
             finally:
                 memory_digest_lock.release()
 
         def _trigger_auto_optimizer() -> None:
+            if not _is_active_local_leader():
+                return
             if not auto_optimizer_lock.acquire(blocking=False):
                 return
             try:
@@ -6799,6 +7577,10 @@ def cmd_run(
                     stop_ev=stop_ev,
                     logger=logger,
                 )
+                if not dry_run and use_sidecar and not remote_telegram:
+                    _update_maintenance_watermarks({
+                        "auto_optimizer_last_run_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    })
             except Exception as exc:
                 logger.warning("Errore batch auto_optimizer: %s", exc)
             finally:
@@ -6873,25 +7655,35 @@ def cmd_run(
             finally:
                 cloud_auto_refresh_lock.release()
 
+        boot_is_leader = True
         if use_sidecar and not remote_telegram and not dry_run:
-            threading.Thread(target=_send_presence_heartbeat, daemon=True).start()
-            try:
-                import user_repo_git as _urg_boot  # type: ignore
+            hb_boot = _send_presence_heartbeat(trigger_poll_on_promote=False)
+            boot_is_leader = bool(hb_boot.get("is_leader", True))
+            if boot_is_leader:
+                _sync_shared_email_cursors_from_kv(store)
+                try:
+                    import user_repo_git as _urg_boot  # type: ignore
 
-                boot_pull = _urg_boot.ensure_git_pull_once(user_root, force=True, timeout=10)
-                if not boot_pull.get("ok") and not boot_pull.get("skipped"):
-                    logger.warning("Pull Git iniziale repo utente non riuscito: %s", boot_pull.get("stderr") or boot_pull.get("reason"))
-            except Exception as exc_bp:
-                logger.warning("Pull Git iniziale repo utente saltato: %s", exc_bp)
-        _safe_poll()
+                    boot_pull = _urg_boot.ensure_git_pull_once(user_root, force=True, timeout=10)
+                    if not boot_pull.get("ok") and not boot_pull.get("skipped"):
+                        logger.warning("Pull Git iniziale repo utente non riuscito: %s", boot_pull.get("stderr") or boot_pull.get("reason"))
+                except Exception as exc_bp:
+                    logger.warning("Pull Git iniziale repo utente saltato: %s", exc_bp)
+            else:
+                logger.info(
+                    "Avvio in Standby silenzioso: PC attivo %s.",
+                    hb_boot.get("leader_host") or hb_boot.get("leader_device_id") or "altro PC",
+                )
+        if boot_is_leader:
+            _safe_poll()
         if use_sidecar and not remote_telegram and not dry_run:
             def _startup_sync() -> None:
-                if not stop_ev.wait(timeout=5.0):
+                if not stop_ev.wait(timeout=5.0) and _is_active_local_leader():
                     _sync_remote_bridge(show_login=False)
             threading.Thread(target=_startup_sync, daemon=True).start()
 
             def _startup_memory_catchup() -> None:
-                if not stop_ev.wait(timeout=90.0):
+                if not stop_ev.wait(timeout=90.0) and _is_active_local_leader():
                     cfg_boot = load_watcher_rules(get_rules_path(user_root))
                     md_boot = cfg_boot.get("memory_digest") or {}
                     if md_boot.get("enabled", True) and md_boot.get("run_on_startup", True):
@@ -6909,7 +7701,7 @@ def cmd_run(
             threading.Thread(target=_startup_ag_update_check, daemon=True).start()
 
             def _startup_cloud_auto_refresh() -> None:
-                if not stop_ev.wait(timeout=65.0):
+                if not stop_ev.wait(timeout=65.0) and _is_active_local_leader():
                     _trigger_cloud_automations_refresh()
             threading.Thread(target=_startup_cloud_auto_refresh, daemon=True).start()
         step_sec = _compute_loop_step_seconds(use_tray, use_sidecar, remote_telegram, poll_sec)
@@ -6919,44 +7711,56 @@ def cmd_run(
             current_poll_sec = poll_sec if interval is not None else max(60, min(3600, int(cfg_loop.get("poll_interval_seconds") or 300)))
             if tray_app is not None:
                 _sync_badge()
-            try:
-                snz_res = _process_due_snoozed_toasts(
-                    user_root=user_root,
-                    store=store,
-                    rules_cfg=cfg_loop,
-                    logger=logger,
-                    dry_run=dry_run,
-                    presence_paused=_get_presence_paused(),
-                    remote_telegram=remote_telegram,
-                    bridge_state_dir=bridge_state_dir,
-                )
-                if (
-                    tray_app is not None
-                    and isinstance(snz_res, dict)
-                    and (snz_res.get("fired_windows") or snz_res.get("fired_telegram") or snz_res.get("cancelled"))
-                ):
-                    _sync_badge()
-            except Exception as exc_snz:
-                logger.warning("Errore controllo avvisi posticipati: %s", exc_snz)
             if use_sidecar and not remote_telegram and not dry_run:
                 should_hb = False
                 with presence_lock:
+                    cur_is_leader = bool(presence_state["is_leader"])
                     if not heartbeat_in_flight_ref[0]:
                         retry_at = next_heartbeat_retry_wall_ref[0]
                         if retry_at > 0.0:
                             should_hb = now_wall >= retry_at
-                        else:
+                        elif cur_is_leader:
                             should_hb = (now_wall - last_heartbeat_wall_ref[0]) >= presence_hb_sec
+                        else:
+                            # In Standby: sondaggio rapido appena l'utente muove mouse/tastiera su questo PC
+                            elapsed_standby = now_wall - last_standby_probe_wall_ref[0]
+                            if elapsed_standby >= standby_probe_sec:
+                                should_hb = True
+                            elif elapsed_standby >= standby_fast_probe_cooldown_sec:
+                                act_now = device_activity.get_os_activity_snapshot()
+                                if (not act_now.get("session_locked")) and int(act_now.get("idle_sec") or 0) < 15:
+                                    should_hb = True
                         if should_hb:
                             heartbeat_in_flight_ref[0] = True
                 if should_hb:
                     threading.Thread(target=_send_presence_heartbeat, daemon=True).start()
-            if now_wall - last_poll_wall >= current_poll_sec:
+            local_leader_now = _is_active_local_leader()
+            if local_leader_now or remote_telegram:
+                try:
+                    snz_res = _process_due_snoozed_toasts(
+                        user_root=user_root,
+                        store=store,
+                        rules_cfg=cfg_loop,
+                        logger=logger,
+                        dry_run=dry_run,
+                        presence_paused=_get_presence_paused(),
+                        remote_telegram=remote_telegram,
+                        bridge_state_dir=bridge_state_dir,
+                    )
+                    if (
+                        tray_app is not None
+                        and isinstance(snz_res, dict)
+                        and (snz_res.get("fired_windows") or snz_res.get("fired_telegram") or snz_res.get("cancelled"))
+                    ):
+                        _sync_badge()
+                except Exception as exc_snz:
+                    logger.warning("Errore controllo avvisi posticipati: %s", exc_snz)
+            if (local_leader_now or remote_telegram) and (now_wall - last_poll_wall >= current_poll_sec):
                 last_poll_wall = now_wall
                 _safe_poll()
             # Timer proattivi (Scheduled Tasks, Calendar + Meeting-Aware DND, Digest/Stale, Keep Bidirezionale)
             pro_loop_cfg = cfg_loop.get("proactive") if isinstance(cfg_loop.get("proactive"), dict) else {}
-            if use_sidecar and not remote_telegram and not dry_run and (now_wall - last_retry_reconcile_wall) >= 30.0:
+            if use_sidecar and not remote_telegram and not dry_run and local_leader_now and (now_wall - last_retry_reconcile_wall) >= 30.0:
                 last_retry_reconcile_wall = now_wall
                 try:
                     _reconcile_deferred_wakeups(cfg_loop)
@@ -6988,7 +7792,7 @@ def cmd_run(
                             )
                         except Exception:
                             pass
-                    if not skip_remote_sched:
+                    if not skip_remote_sched and (local_leader_now or remote_telegram):
                         try:
                             poll_proactive_once(
                                 user_root=user_root,
@@ -7013,7 +7817,7 @@ def cmd_run(
                 cal_sec = max(60, int(cal_lcfg.get("poll_minutes") or 15) * 60)
                 if now_wall - last_cal_wall >= cal_sec:
                     last_cal_wall = now_wall
-                    if not _is_remote_paused_by_local_pc(now_wall):
+                    if not _is_remote_paused_by_local_pc(now_wall) and (local_leader_now or remote_telegram):
                         try:
                             cal_res = poll_proactive_once(
                                 user_root=user_root,
@@ -7047,7 +7851,7 @@ def cmd_run(
             if dd_lcfg.get("enabled", False) or sf_lcfg.get("enabled", False) or ml_enabled_here:
                 if now_wall - last_digest_wall >= 600:
                     last_digest_wall = now_wall
-                    if not _is_remote_paused_by_local_pc(now_wall):
+                    if not _is_remote_paused_by_local_pc(now_wall) and (local_leader_now or remote_telegram):
                         try:
                             poll_proactive_once(
                                 user_root=user_root,
@@ -7079,28 +7883,34 @@ def cmd_run(
                             if remote_telegram:
                                 if not _is_remote_paused_by_local_pc(now_wall):
                                     _enqueue_remote_triage_batch()
-                            else:
+                            elif local_leader_now:
                                 _run_doubtful_triage_batch()
                         except Exception as exc:
                             logger.warning("Errore batch triage periodico: %s", exc)
             if use_sidecar and not remote_telegram and not dry_run:
                 rs_cfg = cfg_loop.get("remote_sync") or {}
-                if rs_cfg.get("enabled", True):
+                if local_leader_now and rs_cfg.get("enabled", True):
                     rs_sec = max(120, int(rs_cfg.get("interval_minutes") or 10) * 60)
                     if now_wall - last_remote_sync_wall >= rs_sec:
                         last_remote_sync_wall = now_wall
                         threading.Thread(target=_sync_remote_bridge, kwargs={"show_login": False}, daemon=True).start()
                 md_cfg = cfg_loop.get("memory_digest") or {}
-                if md_cfg.get("enabled", True):
+                if local_leader_now and md_cfg.get("enabled", True):
                     try:
                         md_state_cur = _load_memory_digest_state(user_root)
                         due_slot, slot_key = should_run_scheduled_memory_digest(md_cfg, md_state_cur)
                         explicit_interval_min = int(md_cfg.get("interval_minutes") or 0)
                         if due_slot and slot_key:
-                            md_state_cur["last_scheduled_slot"] = slot_key
-                            _save_memory_digest_state(user_root, md_state_cur)
-                            last_memory_digest_wall = now_wall
-                            threading.Thread(target=_trigger_memory_digest, daemon=True).start()
+                            wm_md = _load_maintenance_watermarks(cache_ttl_sec=60.0)
+                            if str(wm_md.get("memory_digest_last_slot") or "") == str(slot_key):
+                                md_state_cur["last_scheduled_slot"] = slot_key
+                                _save_memory_digest_state(user_root, md_state_cur)
+                                last_memory_digest_wall = now_wall
+                            else:
+                                md_state_cur["last_scheduled_slot"] = slot_key
+                                _save_memory_digest_state(user_root, md_state_cur)
+                                last_memory_digest_wall = now_wall
+                                threading.Thread(target=_trigger_memory_digest, daemon=True).start()
                         elif explicit_interval_min > 0:
                             md_sec = max(300, explicit_interval_min * 60)
                             if now_wall - last_memory_digest_wall >= md_sec:
@@ -7109,7 +7919,7 @@ def cmd_run(
                     except Exception as exc:
                         logger.warning("Errore schedulazione memory_digest: %s", exc)
                 ao_cfg = cfg_loop.get("auto_optimizer") or {}
-                if ao_cfg.get("enabled", True) and (now_wall - last_auto_optimizer_wall) >= 900.0:
+                if local_leader_now and ao_cfg.get("enabled", True) and (now_wall - last_auto_optimizer_wall) >= 900.0:
                     last_auto_optimizer_wall = now_wall
                     try:
                         ao_state_cur = _load_auto_optimizer_state(user_root)
@@ -7118,6 +7928,13 @@ def cmd_run(
                             opt_st_path = workspace_paths.get_optimizer_state_path(user_root=user_root)
                             if opt_st_path.is_file():
                                 opt_last_iso = json.loads(opt_st_path.read_text(encoding="utf-8")).get("last_run_at")
+                        except Exception:
+                            pass
+                        try:
+                            wm_ao = _load_maintenance_watermarks(cache_ttl_sec=60.0)
+                            wm_ao_iso = str(wm_ao.get("auto_optimizer_last_run_at") or "").strip()
+                            if wm_ao_iso and (not opt_last_iso or wm_ao_iso > str(opt_last_iso)):
+                                opt_last_iso = wm_ao_iso
                         except Exception:
                             pass
                         due_ao, reason_ao = should_run_scheduled_auto_optimizer(
@@ -7138,11 +7955,11 @@ def cmd_run(
                 if now_wall - last_ag_update_wall >= 7200.0:
                     last_ag_update_wall = now_wall
                     threading.Thread(target=_trigger_antigravity_update_check, daemon=True).start()
-                if now_wall - last_cloud_auto_refresh_wall >= 3600.0:
+                if local_leader_now and now_wall - last_cloud_auto_refresh_wall >= 3600.0:
                     last_cloud_auto_refresh_wall = now_wall
                     threading.Thread(target=_trigger_cloud_automations_refresh, daemon=True).start()
                 kross_cfg = _load_kross_watcher_config(user_root)
-                if kross_cfg is not None:
+                if local_leader_now and kross_cfg is not None:
                     kross_sec = max(300, int(kross_cfg.get("watcher_sync_minutes") or 30) * 60)
                     if now_wall - last_kross_sync_wall >= kross_sec:
                         last_kross_sync_wall = now_wall
