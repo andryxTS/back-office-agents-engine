@@ -49,6 +49,7 @@ VM Linux (`/home/antigravity`): **FERMATI QUI** (`global-agent-rules`+`project-a
 - [Nextcloud (Files/WebDAV, Opt-in)](./Skills/SKILL_NEXTCLOUD_COWORKING.md): `nextcloud_tool.py` (WebDAV+OCS, App Password Vault): esplora, cerca, download/upload, mkdir/move/copy, link condivisione, anteprima `:3016`.
 - [Studio/Pazienti & MioDottore (Opt-in)](./Skills/SKILL_STUDIO_AGENDA.md): `studio_agenda_tool.py` (RO CDP `:9223`+override `<USER_ROOT>`, SQLite+FTS5): agenda, pazienti, backup, GCalendar.
 - [Salute & Ottimizzazione PC](./Skills/SKILL_OTTIMIZZAZIONE_PC.md): diagnostica RO Windows (avvio/`StartupApproved`, servizi/task residui, RAM/`WebView2`, cache/spazio, Event Log, DNS) + pulizia utente e script Admin 1-clic previa conferma.
+- [Smartphone Android (USB/Wireless)](./Skills/SKILL_ANDROID_COWORKING.md): solo Android (cavo USB 1ª connessione/`enable-tcpip`), `android_bridge.py`: diagnostica/salute, file `/sdcard/`, L1/L2 UI/screenshot, Sotto-Skill [Media/Galleria](./Skills/android/01_MEDIA_E_GALLERIA.md).
 - Governance ([Manutentore](./Manutentore/INDICE.md) · [Procedure](./Procedure/README.md)): `manutentore_telemetry.py`, `<USER_ROOT>/manutentore/`, `_blueprint/`, `_sistema/`.
 
 ## ENGINE vs UTENTE & PROCEDURE DI SISTEMA (`Blueprint v2.0`)
