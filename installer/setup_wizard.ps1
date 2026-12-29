@@ -635,6 +635,58 @@ function Get-WindowsUacStatus {
     }
 }
 
+function Get-SmartAppControlStatus {
+    $code = -1
+    try {
+        $props = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -Name 'VerifiedAndReputablePolicyState' -ErrorAction SilentlyContinue
+        if ($null -ne $props -and $null -ne $props.PSObject.Properties['VerifiedAndReputablePolicyState'] -and $null -ne $props.VerifiedAndReputablePolicyState) {
+            $code = [int]$props.VerifiedAndReputablePolicyState
+        }
+    } catch {
+        $code = -1
+    }
+
+    $state = 'unknown'
+    $label = 'Non rilevato'
+    $isBlocking = $false
+    $isEval = $false
+    switch ($code) {
+        1 {
+            $state = 'on'
+            $label = 'Attivato (Blocca DLL/EXE locali e limita PowerShell)'
+            $isBlocking = $true
+            $isEval = $false
+        }
+        2 {
+            $state = 'eval'
+            $label = 'In valutazione (Windows 11)'
+            $isBlocking = $false
+            $isEval = $true
+        }
+        0 {
+            $state = 'off'
+            $label = 'Disattivato'
+            $isBlocking = $false
+            $isEval = $false
+        }
+        default {
+            $state = 'unknown'
+            $label = 'Non rilevato'
+            $isBlocking = $false
+            $isEval = $false
+            $code = -1
+        }
+    }
+
+    return [ordered]@{
+        state       = $state
+        code        = $code
+        label       = $label
+        is_blocking = $isBlocking
+        is_eval     = $isEval
+    }
+}
+
 function Enable-WindowsDeveloperMode {
     param(
         [object]$LiveLogs = $null
@@ -702,6 +754,8 @@ function Install-ContextMenuIntegration {
 
     $isWin11 = Test-IsWindows11
     $devModeOn = Test-DeveloperModeEnabled
+    $sacStatus = Get-SmartAppControlStatus
+    $sacBlocking = [bool]$sacStatus.is_blocking
     $w11Dir = Join-Path $EffEngine 'docx_preview_sidecar\win11_context_menu'
     $w11Script = Join-Path $w11Dir 'install_win11_context_menu.ps1'
     $w10Script = Join-Path $EffEngine 'docx_preview_sidecar\win10_context_menu\install_win10_context_menu.ps1'
@@ -711,6 +765,10 @@ function Install-ContextMenuIntegration {
         if (-not $isWin11) {
             Add-JobLog -LogList $LiveLogs -Message "[DRY-RUN] Windows 10 rilevato (mode=$effMode): esecuzione install_win10_context_menu.ps1 (senza privilegi Admin ne Modalita Sviluppatore)."
             return @{ ok = $true; mode = 'dry_run'; requested_mode = $effMode }
+        }
+        if ($sacBlocking -and $effMode -ne 'fallback_only') {
+            Add-JobLog -LogList $LiveLogs -Message "[DRY-RUN] ATTENZIONE: Smart App Control attivo (VerifiedAndReputablePolicyState=1) — il menu Win11 di 1° livello verrebbe bloccato (0x800711C7). Verrebbe applicato il fallback classico finche' Smart App Control non viene disattivato."
+            return @{ ok = $true; mode = 'dry_run'; requested_mode = $effMode; sac_blocked = $true }
         }
         if ($effMode -eq 'fallback_only') {
             Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Modalita fallback_only: nessuna modifica a Modalita Sviluppatore / nessuna richiesta UAC; rimozione eventuali pacchetti Win11 residui + install_win10_context_menu.ps1 + install_sendto.ps1.'
@@ -761,6 +819,18 @@ function Install-ContextMenuIntegration {
             Add-JobLog -LogList $LiveLogs -Message '[INFO] Scelta senza Modalita Sviluppatore: nessuna modifica a Windows / nessuna richiesta UAC. Configurazione fallback classico ("Mostra altre opzioni" + "Invia a")...'
             $fbOk = & $installFallback
             return @{ ok = [bool]$fbOk; mode = 'fallback'; requested_mode = $effMode }
+        }
+
+        if ($sacBlocking) {
+            Add-JobLog -LogList $LiveLogs -Message "[AVVISO] Smart App Control (Controllo intelligente delle app) e' ATTIVO (VerifiedAndReputablePolicyState=1): Windows blocca la DLL del menu contestuale Win11 di 1° livello (0x800711C7) e attiva la modalita' limitata di PowerShell."
+            if ($effMode -eq 'win11_enable_devmode') {
+                Add-JobLog -LogList $LiveLogs -Message 'Per usare il menu Win11 al 1° clic, disattiva prima "Controllo intelligente delle app" in Sicurezza di Windows (windowsdefender://smartapp), poi riprova. Nel frattempo configuro il fallback classico ("Mostra altre opzioni" + "Invia a") funzionante anche con Smart App Control attivo.'
+                $fbOk = & $installFallback
+                return @{ ok = $false; mode = 'fallback'; requested_mode = $effMode; sac_blocked = $true; fallback_ok = [bool]$fbOk }
+            }
+            Add-JobLog -LogList $LiveLogs -Message 'Configurazione automatica del fallback classico ("Mostra altre opzioni" + "Invia a") compatibile con Smart App Control. Potrai passare al menu Win11 di 1° livello dopo aver disattivato Smart App Control.'
+            $fbOk = & $installFallback
+            return @{ ok = [bool]$fbOk; mode = 'fallback'; requested_mode = $effMode; sac_blocked = $true; fallback_ok = [bool]$fbOk }
         }
 
         if ($effMode -eq 'win11_enable_devmode' -and -not $devModeOn) {
@@ -1089,11 +1159,14 @@ function Get-InstallerState {
     $isWin11    = ($winBuild -ge 22000)
     $devModeOn     = Test-DeveloperModeEnabled
     $uacStatus     = Get-WindowsUacStatus
+    $sacStatus     = Get-SmartAppControlStatus
+    $sacBlocking   = [bool]$sacStatus.is_blocking
     $win11CtxOk    = Test-Win11ContextMenuInstalled
     $win10CtxOk    = Test-Win10ContextMenuInstalled
     $ctxFallbackOk = ($win10CtxOk -or $sendToOk)
     $ctxMode = if ($isWin11) {
-        if ($win11CtxOk -and $devModeOn) { 'win11' }
+        if ($win11CtxOk -and $devModeOn -and $sacBlocking) { 'win11_blocked_by_sac' }
+        elseif ($win11CtxOk -and $devModeOn) { 'win11' }
         elseif ($win11CtxOk -and -not $devModeOn) { 'win11_without_devmode' }
         elseif ($ctxFallbackOk) { 'fallback' }
         else { 'none' }
@@ -1102,9 +1175,11 @@ function Get-InstallerState {
         elseif ($sendToOk) { 'sendto' }
         else { 'none' }
     }
-    $ctxMismatch = ($isWin11 -and ((-not $devModeOn -and $win11CtxOk) -or ($devModeOn -and -not $win11CtxOk)))
+    $ctxMismatch = ($isWin11 -and (($win11CtxOk -and (-not $devModeOn -or $sacBlocking)) -or ($devModeOn -and -not $sacBlocking -and -not $win11CtxOk)))
     $ctxOk = if ($isWin11) {
-        if ($devModeOn) {
+        if ($sacBlocking) {
+            ((-not $win11CtxOk) -and $ctxFallbackOk)
+        } elseif ($devModeOn) {
             $win11CtxOk
         } else {
             ((-not $win11CtxOk) -and $ctxFallbackOk)
@@ -1321,6 +1396,11 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
             uac_label                = $uacStatus.label
             uac_is_relaxed_or_off    = [bool]$uacStatus.is_relaxed_or_off
             uac_is_standard          = [bool]$uacStatus.is_standard
+            smart_app_control_state    = $sacStatus.state
+            smart_app_control_code     = $sacStatus.code
+            smart_app_control_label    = $sacStatus.label
+            smart_app_control_blocking = $sacBlocking
+            smart_app_control_eval     = [bool]$sacStatus.is_eval
             win11_context_menu       = $win11CtxOk
             win10_context_menu       = $win10CtxOk
             sendto_shortcut          = $sendToOk
@@ -2118,14 +2198,26 @@ function Invoke-WizardStep {
             Set-JobProgress -JobRef $JobRef -TaskLabel 'Configurazione Menu Contestuale Windows...'
             $rCtx = Install-ContextMenuIntegration -EffEngine $effEngine -IsDryRun $IsDryRun -Mode $reqCtxMode -AllowEnableDevMode ($reqCtxMode -eq 'win11_enable_devmode') -LiveLogs $logs
             if ($rCtx.mode -eq 'fallback') {
-                $ok = [bool]$rCtx.ok
-                if (-not $ok) { $exitCode = 1 }
-                if ($reqCtxMode -eq 'fallback_only') {
-                    Add-JobLog -LogList $logs -Message 'OK: configurato il fallback classico ("Mostra altre opzioni" / "Invia a") senza attivare la Modalita Sviluppatore.'
-                } elseif ($rCtx.dev_mode_failed) {
-                    Add-JobLog -LogList $logs -Message 'AVVISO: Modalita Sviluppatore non attivata (UAC annullato o bloccato). Installato il fallback classico ("Mostra altre opzioni" / "Invia a").'
+                if ($rCtx.sac_blocked) {
+                    if ($reqCtxMode -eq 'win11_enable_devmode') {
+                        $ok = $false
+                        $exitCode = 1
+                        Add-JobLog -LogList $logs -Message 'AVVISO: Smart App Control ha bloccato il menu Win11 di 1° livello (0x800711C7). Configurato il fallback classico ("Mostra altre opzioni" / "Invia a"). Disattiva "Controllo intelligente delle app" (windowsdefender://smartapp) per attivare il menu Win11 al 1° clic.'
+                    } else {
+                        $ok = [bool]$rCtx.ok
+                        if (-not $ok) { $exitCode = 1 }
+                        Add-JobLog -LogList $logs -Message 'OK: Smart App Control rilevato attivo -> configurato fallback classico ("Mostra altre opzioni" / "Invia a") compatibile senza blocchi.'
+                    }
                 } else {
-                    Add-JobLog -LogList $logs -Message 'OK: menu allineato allo stato attuale (Dev Mode spenta -> fallback classico "Mostra altre opzioni" / "Invia a").'
+                    $ok = [bool]$rCtx.ok
+                    if (-not $ok) { $exitCode = 1 }
+                    if ($reqCtxMode -eq 'fallback_only') {
+                        Add-JobLog -LogList $logs -Message 'OK: configurato il fallback classico ("Mostra altre opzioni" / "Invia a") senza attivare la Modalita Sviluppatore.'
+                    } elseif ($rCtx.dev_mode_failed) {
+                        Add-JobLog -LogList $logs -Message 'AVVISO: Modalita Sviluppatore non attivata (UAC annullato o bloccato). Installato il fallback classico ("Mostra altre opzioni" / "Invia a").'
+                    } else {
+                        Add-JobLog -LogList $logs -Message 'OK: menu allineato allo stato attuale (Dev Mode spenta -> fallback classico "Mostra altre opzioni" / "Invia a").'
+                    }
                 }
             } else {
                 $ok = [bool]$rCtx.ok
@@ -2148,6 +2240,14 @@ function Invoke-WizardStep {
                 $uacExe = Join-Path $env:WINDIR 'System32\UserAccountControlSettings.exe'
                 Start-Process -FilePath $uacExe
                 Add-JobLog -LogList $logs -Message 'Aperte Impostazioni Controllo account utente (UAC). Scegli il livello desiderato e conferma, poi torna qui.'
+            }
+        }
+        'open-smart-app-control' {
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message '[DRY-RUN] Apertura simulata Sicurezza di Windows (windowsdefender://smartapp).'
+            } else {
+                Start-Process 'windowsdefender://smartapp'
+                Add-JobLog -LogList $logs -Message 'Aperta Sicurezza di Windows -> Controllo intelligente delle app (windowsdefender://smartapp). Se desideri il menu contestuale Win11 di 1° livello ed evitare blocchi su DLL/EXE locali e PowerShell, imposta su "Disattivato", poi torna qui e clicca "Ricontrolla stato".'
             }
         }
         'install-engine-autoupdate' {

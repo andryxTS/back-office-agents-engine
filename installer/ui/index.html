@@ -498,6 +498,7 @@
         Clicca <strong>Installa / Scarica Antigravity</strong> nella riga qui sotto, completa l'installazione e poi clicca <strong>Aggiorna Stato</strong>.
       </div>
       <div id="uacPreInstallCard" class="card" style="margin-bottom:14px;">Caricamento stato UAC...</div>
+      <div id="sacPreInstallCard" class="card" style="display:none;margin-bottom:14px;border-color:#fca5a5;background:#fef2f2;"></div>
       <div class="card">
         <div id="prereqsList">Caricamento stato...</div>
         <div class="callout" style="margin-top:12px;margin-bottom:0;">
@@ -1169,6 +1170,55 @@
           </div>
         `;
       }
+      const sacCard = document.getElementById('sacPreInstallCard');
+      if (sacCard) {
+        const sacBlockingPre = !!uacWin.smart_app_control_blocking;
+        const sacEvalPre = !!uacWin.smart_app_control_eval;
+        const sacLabelPre = escapeHtml(uacWin.smart_app_control_label || '');
+        if (uacWin.is_win11 !== false && (sacBlockingPre || sacEvalPre)) {
+          sacCard.style.display = 'block';
+          if (sacBlockingPre) {
+            sacCard.style.borderColor = '#fca5a5';
+            sacCard.style.background = '#fef2f2';
+            sacCard.innerHTML = `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+                <div class="check-title" style="font-size:14.5px;color:#991b1b;">Smart App Control (Controllo intelligente delle app) ATTIVO — Rilevato su questo Windows 11</div>
+                <span class="pill err">Attivato (Blocca DLL/PowerShell)</span>
+              </div>
+              <div class="check-meta" style="line-height:1.5;color:#7f1d1d;">
+                Su questo Windows 11 il <strong>Controllo intelligente delle app</strong> è attivo (${sacLabelPre}). Questo provoca due effetti:
+                <ul style="margin:6px 0 6px 18px;padding:0;">
+                  <li>Blocca DLL/EXE locali non firmati, incluso il <strong>Menu Contestuale Windows 11 di 1° livello</strong> (errore <code>0x800711C7</code>) e i binari locali di Computer Use.</li>
+                  <li>Attiva la <strong>modalità limitata di PowerShell</strong> (<em>Constrained Language Mode</em>), causando l'avviso Windows <em>«alcune funzioni di PowerShell sono disattivate»</em>.</li>
+                </ul>
+                <em>Nota trasparente:</em> disattivarlo è un'impostazione manuale di Sicurezza di Windows (permanente fino a un eventuale ripristino di Windows). Se preferisci lasciarlo attivo, allo Step 4 verrà usato automaticamente il <strong>Fallback classico</strong> per il menu contestuale.
+              </div>
+              <div class="actions-bar" style="margin-top:10px;">
+                <button class="btn btn-sm" onclick="runStep('open-smart-app-control', {})">Apri Controllo intelligente delle app (Sicurezza di Windows)</button>
+                <button class="btn btn-sec btn-sm" onclick="refreshState()">Ricontrolla stato</button>
+              </div>
+            `;
+          } else {
+            sacCard.style.borderColor = '#fde68a';
+            sacCard.style.background = '#fffbeb';
+            sacCard.innerHTML = `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+                <div class="check-title" style="font-size:14.5px;color:#92400e;">Smart App Control in Valutazione (Windows 11)</div>
+                <span class="pill warn">In valutazione</span>
+              </div>
+              <div class="check-meta" style="line-height:1.5;color:#78350f;">
+                Su questo Windows 11 il <strong>Controllo intelligente delle app</strong> è in modalità valutazione: al momento non blocca, ma Windows potrebbe attivarlo automaticamente in futuro bloccando DLL/EXE locali e limitando PowerShell.
+              </div>
+              <div class="actions-bar" style="margin-top:10px;">
+                <button class="btn btn-sec btn-sm" onclick="runStep('open-smart-app-control', {})">Apri Controllo intelligente delle app (Sicurezza di Windows)</button>
+                <button class="btn btn-sec btn-sm" onclick="refreshState()">Ricontrolla stato</button>
+              </div>
+            `;
+          }
+        } else {
+          sacCard.style.display = 'none';
+        }
+      }
       setDot('dot1', pAllOk ? 'ok' : 'warn');
 
       const repos = st.user_repos || [];
@@ -1252,18 +1302,23 @@
       const w = st.windows || {};
       const isWin11 = (w.is_win11 !== false);
       const devModeOn = !!w.dev_mode_enabled;
+      const sacBlocking = !!w.smart_app_control_blocking;
+      const sacEval = !!w.smart_app_control_eval;
+      const sacState = w.smart_app_control_state || 'unknown';
       const win11MenuOn = !!w.win11_context_menu;
       const win10MenuOn = !!w.win10_context_menu;
       const sendToOn = !!w.sendto_shortcut;
       const fallbackOn = !!(w.context_menu_fallback_ok || win10MenuOn || sendToOn);
       const ctxMode = w.context_menu_mode || (isWin11
-        ? (win11MenuOn && devModeOn ? 'win11' : (win11MenuOn ? 'win11_without_devmode' : (fallbackOn ? 'fallback' : 'none')))
+        ? (win11MenuOn && devModeOn && sacBlocking ? 'win11_blocked_by_sac' : (win11MenuOn && devModeOn ? 'win11' : (win11MenuOn ? 'win11_without_devmode' : (fallbackOn ? 'fallback' : 'none'))))
         : (win10MenuOn ? 'win10' : (sendToOn ? 'sendto' : 'none')));
       const ctxMismatch = !!w.context_menu_mismatch;
 
       let ctxMeta = '';
       if (isWin11) {
-        if (ctxMode === 'win11') {
+        if (ctxMode === 'win11_blocked_by_sac') {
+          ctxMeta = 'Bloccato da Smart App Control (0x800711C7): disattiva "Controllo intelligente delle app" qui sotto oppure passa al Fallback classico.';
+        } else if (ctxMode === 'win11') {
           ctxMeta = 'Win11 1° livello attivo (Modalità Sviluppatore attiva — voci al 1° clic destro)';
         } else if (ctxMode === 'win11_without_devmode') {
           ctxMeta = 'Disallineato: pacchetti Win11 ancora presenti con Modalità Sviluppatore spenta. Configura nella sezione qui sotto.';
@@ -1292,7 +1347,10 @@
         if (isWin11) {
           let menuPillCls = 'warn';
           let menuPillTxt = 'Menu attivo: Nessuno';
-          if (ctxMode === 'win11') {
+          if (ctxMode === 'win11_blocked_by_sac') {
+            menuPillCls = 'err';
+            menuPillTxt = 'Menu attivo: ⚠️ Bloccato da Smart App Control (0x800711C7)';
+          } else if (ctxMode === 'win11') {
             menuPillCls = 'ok';
             menuPillTxt = 'Menu attivo: Win11 1° livello ✓';
           } else if (ctxMode === 'win11_without_devmode') {
@@ -1306,8 +1364,19 @@
             menuPillTxt = `Menu attivo: ${fbDetail} ✓`;
           }
 
+          let sacPillHtml = '';
+          if (sacBlocking) {
+            sacPillHtml = '<span class="pill err">Smart App Control: ATTIVO (blocca menu Win11)</span>';
+          } else if (sacEval) {
+            sacPillHtml = '<span class="pill warn">Smart App Control: Valutazione</span>';
+          } else if (sacState === 'off') {
+            sacPillHtml = '<span class="pill ok">Smart App Control: Disattivato</span>';
+          }
+
           let statusBannerHtml = '';
-          if (devModeOn && win11MenuOn) {
+          if (sacBlocking) {
+            statusBannerHtml = `<div class="callout" style="background:#fef2f2;border-color:#fca5a5;color:#7f1d1d;"><strong>Smart App Control ATTIVO (blocco <code>0x800711C7</code>):</strong> anche con la Modalità Sviluppatore attiva, <strong>Smart App Control blocca il caricamento di <code>AntigravityShellImpl.dll</code></strong> e limita PowerShell, impedendo alle voci di comparire al 1° clic destro.<ol style="margin:6px 0 0 18px;padding:0;"><li>Clicca <strong>«Apri Controllo intelligente delle app»</strong> e impostalo su <strong>Disattivato</strong>, poi clicca <strong>«Ricontrolla stato»</strong> (e, se necessario, <strong>«Reinstalla / Ripara Menu Win11»</strong>).</li><li>Oppure clicca <strong>«Passa a Fallback senza Dev Mode»</strong> (menu classico <em>Mostra altre opzioni</em> + <em>Invia a</em>, che non usa DLL locali e funziona subito anche con Smart App Control attivo).</li></ol></div>`;
+          } else if (devModeOn && win11MenuOn) {
             statusBannerHtml = `<div class="callout" style="background:#f0fdf4;border-color:#bbf7d0;color:#14532d;"><strong>Tutto allineato (Win11 1° livello):</strong> la Modalità Sviluppatore è attiva e le voci <em>«Apri in Anteprima Antigravity»</em> e <em>«Allega in chat Antigravity»</em> sono registrate al 1° clic destro. <strong>Promemoria:</strong> lascia attiva la Modalità Sviluppatore anche dopo il setup, altrimenti Windows può disabilitare o impedire futuri aggiornamenti del menu.</div>`;
           } else if (devModeOn && !win11MenuOn) {
             statusBannerHtml = `<div class="callout warn"><strong>Modalità Sviluppatore attiva — passaggio mancante:</strong> clicca <strong>«Installa Menu Win11 (1° livello)»</strong> per registrare le voci al 1° clic destro (e rimuovere eventuali duplicati classici).</div>`;
@@ -1320,7 +1389,12 @@
           }
 
           let actionBtnsHtml = '';
-          if (!devModeOn) {
+          if (sacBlocking) {
+            actionBtnsHtml = `
+              <button class="btn" onclick="runStep('open-smart-app-control', {})">Apri Controllo intelligente delle app (Sicurezza di Windows)</button>
+              <button class="btn btn-sec" onclick="runStep('install-context-menu', { mode: 'fallback_only' })">Passa a Fallback senza Dev Mode</button>
+              <button class="btn btn-sec" onclick="refreshState()">Ricontrolla stato</button>`;
+          } else if (!devModeOn) {
             const fbBtnLabel = win11MenuOn
               ? 'Rimuovi Win11 &amp; Installa Fallback senza Dev Mode'
               : 'Installa senza Dev Mode (Menu Classico + Invia a)';
@@ -1348,6 +1422,7 @@
             </div>
             <div class="status-strip">
               <span class="pill ${devModeOn ? 'ok' : 'warn'}">Modalità Sviluppatore: ${devModeOn ? 'ATTIVA' : 'SPENTA'}</span>
+              ${sacPillHtml}
               <span class="pill ${menuPillCls}">${menuPillTxt}</span>
             </div>
             ${statusBannerHtml}
