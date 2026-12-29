@@ -721,7 +721,7 @@
       2: ['2. Repository & Profilo', 'Clona il repository Engine pubblico (HTTPS, branch release) e crea il repository utente.'],
       3: ['3. Dipendenze & Build', 'Installa pacchetti Python, sidecar Node, Playwright JS e pre-scarica il modello ONNX.'],
       4: ['4. Integrazioni Windows', 'Regole globali, avvio automatico anteprima documenti, AHK Dock, Tray, Menu Contestuale e Auto-Update.'],
-      5: ['5. Configura Antigravity', 'Checklist guidata: login, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, modelli, indicatore quota, MCP browser, plugin Google, GCP OAuth (anteprime GDocs/GSheets & Sensore Calendario), Gmail, WhatsApp/Telegram.'],
+      5: ['5. Configura Antigravity', 'Checklist guidata: login, pin sulla barra delle applicazioni, progetto, cartelle workspace, background, evita sleep, telemetria, messaggi immediati, Turbo, modelli, indicatore quota, MCP browser, plugin Google, GCP OAuth (anteprime GDocs/GSheets & Sensore Calendario), Gmail, WhatsApp/Telegram.'],
       6: ['6. Backup GitHub & Remoto', 'Crea il repository privato su GitHub del cliente, collega la Deploy Key RW, esegui il primo push, attiva Auto-Sync 3h, crea il progetto Back-Office Remoto e configura il Setup Script.'],
       7: ['7. Prima Chat & Onboarding', 'Copia il prompt di onboarding e lascia proseguire l\'agente in autonomia (SYS-008, plugin Google, GCP OAuth In Produzione, canali, Staffetta Remote e smoke test).']
     };
@@ -1044,6 +1044,7 @@
       setDot('dot0', chk('intro_ack') ? 'ok' : 'warn');
       const step5Ok = !!(
         chk('login') &&
+        (w.antigravity_taskbar_pinned || chk('taskbar_pin')) &&
         chk('proj') &&
         chk('userdir') &&
         w.antigravity_run_in_bg &&
@@ -1481,6 +1482,16 @@
           <div>
             <div class="check-title">1. Accedi ad Antigravity 2.0</div>
             <div class="check-meta">Apri Antigravity e fai login con l'account del cliente.</div>
+          </div>
+        </div>
+        <div class="guide-item">
+          <input type="checkbox" ${(w.antigravity_taskbar_pinned || localStorage.getItem('bo_chk_taskbar_pin') === '1') ? 'checked' : ''} onchange="onGuideCheck('taskbar_pin', this.checked)" />
+          <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div class="check-title">1-bis. Aggiungi Antigravity alla barra delle applicazioni (Pin)</div>
+              <div class="check-meta">Dopo aver avviato Antigravity (punto 1), fai <strong>clic destro sull'icona di Antigravity nella barra delle applicazioni Windows</strong> → <strong>Aggiungi alla barra delle applicazioni</strong> (così resta sempre a portata di clic). Poi clicca <strong>Ricontrolla Impostazioni</strong> oppure spunta la casella.</div>
+            </div>
+            <span class="pill ${(w.antigravity_taskbar_pinned || localStorage.getItem('bo_chk_taskbar_pin') === '1') ? 'ok' : 'warn'}">${w.antigravity_taskbar_pinned ? 'Fissato ✓' : (localStorage.getItem('bo_chk_taskbar_pin') === '1' ? 'Confermato' : 'Da fissare')}</span>
           </div>
         </div>
         <div class="guide-item">

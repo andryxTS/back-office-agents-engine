@@ -351,6 +351,20 @@ function Test-AntigravityRunInBackground {
     return (Get-AntigravityAppSettings).run_in_background
 }
 
+function Test-AntigravityTaskbarPinned {
+    if ([string]::IsNullOrWhiteSpace($env:APPDATA)) { return $false }
+    $taskbarDir = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+    if (-not (Test-Path -LiteralPath $taskbarDir -PathType Container)) { return $false }
+    try {
+        $hit = Get-ChildItem -LiteralPath $taskbarDir -Filter '*.lnk' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '(?i)^antigravity' } |
+            Select-Object -First 1
+        return ($null -ne $hit)
+    } catch {
+        return $false
+    }
+}
+
 function Test-ChromeDevToolsMcpConfigured {
     if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) { return $false }
     $mcpPath = Join-Path $env:USERPROFILE '.gemini\config\mcp_config.json'
@@ -1101,6 +1115,7 @@ function Get-InstallerState {
     $agySettings = Get-AntigravityAppSettings
     $agyRunInBg = [bool]$agySettings.run_in_background
     $agyKeepAwake = [bool]$agySettings.keep_computer_awake
+    $agyTaskbarPinned = Test-AntigravityTaskbarPinned
     $chromeMcpOk = Test-ChromeDevToolsMcpConfigured
     $globalPluginsDir = Join-Path $env:USERPROFILE '.gemini\config\plugins'
     $suitePluginsSynced = (Test-Path -LiteralPath (Join-Path $globalPluginsDir 'backoffice-suite\plugin.json') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $globalPluginsDir 'computer-use\plugin.json') -PathType Leaf)
@@ -1292,9 +1307,10 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
             word_server_task       = $wordTaskOk
             engine_autoupdate_task = $engineAutoUpdateTaskOk
             ahk_startup            = (-not [string]::IsNullOrWhiteSpace($ahkLnk) -and (Test-Path -LiteralPath $ahkLnk -PathType Leaf))
-            antigravity_tray       = (-not [string]::IsNullOrWhiteSpace($agyLnk) -and (Test-Path -LiteralPath $agyLnk -PathType Leaf))
-            antigravity_run_in_bg  = $agyRunInBg
-            antigravity_keep_awake = $agyKeepAwake
+            antigravity_tray           = (-not [string]::IsNullOrWhiteSpace($agyLnk) -and (Test-Path -LiteralPath $agyLnk -PathType Leaf))
+            antigravity_run_in_bg      = $agyRunInBg
+            antigravity_keep_awake     = $agyKeepAwake
+            antigravity_taskbar_pinned = $agyTaskbarPinned
             chrome_devtools_mcp    = $chromeMcpOk
             suite_plugins_synced   = $suitePluginsSynced
             suite_plugins_enabled  = $suitePluginsEnabled
@@ -3310,6 +3326,7 @@ $WorkerFunctionNames = @(
     'Resolve-EffectiveEngineRoot',
     'Get-AntigravityAppSettings',
     'Test-AntigravityRunInBackground',
+    'Test-AntigravityTaskbarPinned',
     'Test-ChromeDevToolsMcpConfigured',
     'Test-SuitePluginsEnabled',
     'Find-LocalPackageInstaller',
