@@ -1095,13 +1095,13 @@ Su tutte le nuove installazioni PMI con Bot Telegram su **Antigravity Remote (uV
 **Checklist rapida di setup su nuova macchina / account cliente:**
 1. **Prerequisito Worker Cloudflare (`v2.4.0+`, retrocompatibile `v2.3.0+`)**: verificare che il Worker cliente (`infra/cloudflare_mail_bridge/`) sia deployato con **Durable Object SQLite `BRIDGE_STATE_DO`** (`BridgeStateDO`, predefinito v2.4.0) oppure con il precedente `BRIDGE_STATE_KV` configurato (`kv_get`/`kv_put` + `presence_*`) e `MAIL_BRIDGE_URL`/`MAIL_BRIDGE_TOKEN` salvati nel Vault (`credentials_manager.py`).
 2. **Settings Globali Antigravity Remote (OBBLIGATORIO — `Read URLs` + Modelli Orchestratore)**: su `https://antigravity.google.com/` (o scheda **Remote** nell'app desktop):
-   - **Permissions → Remote → Network access rules → Read URLs → Add (`Allow`)** — inserire i **6 domini standard** (`read_url` copre automaticamente tutti i sottodomini):
+   - **Permissions → Remote → Network access rules → Read URLs → Add (`Allow`)** — inserire i **5 domini base** **+ l'hostname esatto del Worker Cloudflare** *(il generico `workers.dev` non copre i sottodomini a 2 livelli nei run unattended delle Cloud Automations)*:
      - `api.telegram.org`
      - `github.com` *(copre anche `api.github.com`)*
      - `googleapis.com` *(copre anche `oauth2.googleapis.com` e `www.googleapis.com`)*
      - `pypi.org`
      - `pythonhosted.org` *(copre anche `files.pythonhosted.org`)*
-     - `workers.dev` *(copre tutti i sottodomini `mail-bridge-<slug>.<subdomain>.workers.dev`)*
+     - **`mail-bridge-<slug>.<subdominio>.workers.dev`** *(hostname specifico del cliente)*
    - **Models & Usage → Orchestrator Settings**: impostare **Orchestratore → `Neon Medium`** ed **Esecutore → `Helium Medium`** *(stessa configurazione di Antigravity locale; per le 4 Cloud Automations Telegram del punto 3 resta `Flash`)*.
 3. **Creare 4 Cloud Automations giornaliere** nella GUI web/desktop di Antigravity (**Automations ➔ New Automation**):
    - **Progetto**: progetto remoto del cliente (es. `Back-Office Remoto`).
@@ -1110,7 +1110,7 @@ Su tutte le nuove installazioni PMI con Bot Telegram su **Antigravity Remote (uV
    - **Prompt**: incollare integralmente il **Template Prompt Ufficiale portabile** da [`SKILL_TELEGRAM_BRIDGE.md`](./SKILL_TELEGRAM_BRIDGE.md) **Sezione 2.5** (oppure copiarlo con 1 clic dalle **Impostazioni Back-Office ➔ Telegram & Remoto**).
 4. **Connettere l'account nella schermata Automations (OBBLIGATORIO)**: dopo aver creato le 4 automazioni, cliccare l'apposito pulsante in alto nella stessa schermata **Automations** per connettere l'account (installa le credenziali necessarie affinché le automazioni partano in autonomia in remoto).
    - **Nota Piano Free / Plus (senza Cloud Automations)**: sui piani Free/Plus sono disponibili i Remote Agents ma non le **Cloud Automations** (riservate a Google AI Pro / Ultra). Per testare o mostrare Telegram basta incollare il Prompt Staffetta in una **normale chat remota** su `Back-Office Remoto`.
-5. **Smoke test end-to-end obbligatorio (Verifica Staffetta + Inoltro Padre)**: avviare manualmente una delle 4 automazioni (**Run Now**), attendere ~20–30s l'acquisizione del turno, poi inviare `"sei in ascolto?"` da Telegram al bot. Entro ~1–2s compare l'indicatore nativo intermittente `"sta scrivendo..."` (gestito automaticamente dal Poller) ed entro ~15s deve arrivare la risposta reale di merito dall'Agente Padre (`Flash`). Se compare solo `"sta scrivendo..."` senza risposta, verificare che il prompt incollato nelle automazioni sia quello aggiornato (Step A–C) e che `Read URLs` includa tutti i 6 domini.
+5. **Smoke test end-to-end obbligatorio (Verifica Staffetta + Inoltro Padre)**: avviare manualmente una delle 4 automazioni (**Run Now**), attendere ~20–30s l'acquisizione del turno, poi inviare `"sei in ascolto?"` da Telegram al bot. Entro ~1–2s compare l'indicatore nativo intermittente `"sta scrivendo..."` (gestito automaticamente dal Poller) ed entro ~15s deve arrivare la risposta reale di merito dall'Agente Padre (`Flash`). Se compare solo `"sta scrivendo..."` senza risposta, verificare che il prompt incollato nelle automazioni sia quello aggiornato (Step A–C) e che `Read URLs` includa tutti i 5 domini base **+ l'hostname esatto del Worker Cloudflare**.
 6. **Monitoraggio & Zero conflitti**: nelle **Impostazioni Back-Office ➔ Telegram & Remoto** sono disponibili stato live dal cloud (Cloudflare KV), arresto pulito del turno attivo, copia prompt e pulsante 1-click per disattivare l'eventuale vecchio timer locale Windows (Sez. 5.10.2).
 
 ---
@@ -1807,8 +1807,8 @@ python3 -m pip install --user --break-system-packages -q pymupdf openpyxl python
 *(La passphrase rimane effimera solo durante l'esecuzione del Setup script al boot della uVM e non persiste nell'ambiente della chat: `credentials_manager.py status` mostrerà comunque **`cache_ready: true`** / `State: UNLOCKED` anche con `key_configured: false`, quindi l'agente può usare subito tutte le credenziali senza chiedere alcuna password all'utente.)*
 
 > [!IMPORTANT]
-> **Requisito Rete / Egress uVM Remota (`Read URLs` Allowlist — Standard 6 domini)**: in **Settings → Permissions → Remote → Network access rules → Read URLs → Add (`Allow`)** *(su `https://antigravity.google.com/` o scheda **Remote** dell'App desktop)* inserire obbligatoriamente questi **6 domini** (`read_url` copre automaticamente tutti i sottodomini):
-> - `api.telegram.org`, `github.com` *(copre anche `api.github.com`)*, `googleapis.com` *(copre anche `oauth2.googleapis.com` e `www.googleapis.com`)*, `pypi.org`, `pythonhosted.org` *(copre anche `files.pythonhosted.org`)*, `workers.dev` *(copre tutti i sottodomini `mail-bridge-<slug>.<subdomain>.workers.dev`)*.
+> **Requisito Rete / Egress uVM Remota (`Read URLs` Allowlist — 5 domini base + hostname Worker esatto)**: in **Settings → Permissions → Remote → Network access rules → Read URLs → Add (`Allow`)** *(su `https://antigravity.google.com/` o scheda **Remote** dell'App desktop)* inserire obbligatoriamente i **5 domini base** **più l'hostname esatto del Worker Cloudflare** *(il generico `workers.dev` non copre i sottodomini a 2 livelli nei run unattended)*:
+> - `api.telegram.org`, `github.com` *(copre anche `api.github.com`)*, `googleapis.com` *(copre anche `oauth2.googleapis.com` e `www.googleapis.com`)*, `pypi.org`, `pythonhosted.org` *(copre anche `files.pythonhosted.org`)*, **`mail-bridge-<slug>.<subdominio>.workers.dev`** *(hostname specifico del cliente)*.
 > Impostare inoltre su Antigravity Remote **Settings → Models & Usage → Orchestrator Settings**: **Orchestratore `Neon Medium`** & **Esecutore `Helium Medium`** (stessa scelta di Antigravity locale).
 > Se la sandbox blocca `api.telegram.org`, `telegram_shift_relay.py acquire` esce subito con codice `4` (`network_egress_blocked`) senza avviare poller né watcher.
 

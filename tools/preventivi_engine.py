@@ -2288,7 +2288,7 @@ def cmd_save_later(
         err_msg = (imap_draft_res or {}).get("error") or (imap_draft_res or {}).get("reason") or "errore sconosciuto"
         warnings.append(f"Salvataggio bozza su IMAP Drafts fallito ({err_msg}).")
     qev = ((todo_res.get("remote_sync") or todo_res.get("keep_sync") or {}).get("queue_event") or {})
-    if qev and not qev.get("ok"):
+    if qev and not qev.get("ok") and not qev.get("git_pushed") and not qev.get("outbox_synced"):
         q_err = qev.get("git_error") or (qev.get("git") or {}).get("stderr") or "git push non riuscito"
         warnings.append(f"Sincronizzazione remota promemoria su Git non riuscita ({q_err}).")
 

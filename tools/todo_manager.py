@@ -505,7 +505,10 @@ class LocalJsonTodoProvider(BaseTodoProvider):
             git_commit=True,
             push=True,
         )
-        st_val = "queued_remote" if q_res.get("ok") else "queued_remote_push_failed"
+        if q_res.get("ok"):
+            st_val = "queued_remote_cf_outbox" if (q_res.get("outbox_synced") and not q_res.get("git_pushed")) else "queued_remote"
+        else:
+            st_val = "queued_remote_push_failed"
         item["sync_status"] = st_val
         if tid:
             self._update_item_sync_status(tid, st_val)
@@ -886,7 +889,12 @@ def enqueue_remote_todo_event(
             )
             res["git"] = git_res
             res["git_pushed"] = bool(git_res.get("pushed"))
-            if push and not git_res.get("ok") and not git_res.get("skipped_push"):
+            res["outbox_synced"] = bool(git_res.get("outbox_synced"))
+            res["sync_transport"] = git_res.get("transport") or ("git" if res["git_pushed"] else None)
+            if git_res.get("outbox_synced"):
+                res["ok"] = True
+                res["op_id"] = git_res.get("op_id")
+            elif push and not git_res.get("ok") and not git_res.get("skipped_push"):
                 res["ok"] = False
                 res["git_error"] = git_res.get("stderr") or git_res.get("error") or git_res.get("reason") or "git_push_failed"
             elif not git_res.get("ok"):

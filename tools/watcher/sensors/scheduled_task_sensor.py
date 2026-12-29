@@ -259,18 +259,63 @@ class ScheduledTaskSensor(BaseSensor):
         self.remote_fired_ids: set[str] = set(remote_fired_ids or ())
 
     def _load_remote_sync_items(self) -> List[Dict[str, Any]]:
+        by_id: Dict[str, Dict[str, Any]] = {}
+        anon_items: List[Dict[str, Any]] = []
         sync_path = self.user_root / "notifiche" / "scheduled_tasks_sync.json"
-        if not sync_path.is_file():
-            return []
-        try:
-            raw = json.loads(sync_path.read_text(encoding="utf-8"))
-            if isinstance(raw, list):
-                return [x for x in raw if isinstance(x, dict)]
-            if isinstance(raw, dict) and isinstance(raw.get("items"), list):
-                return [x for x in raw["items"] if isinstance(x, dict)]
-        except Exception:
-            pass
-        return []
+        if sync_path.is_file():
+            try:
+                raw = json.loads(sync_path.read_text(encoding="utf-8"))
+                base_list: List[Dict[str, Any]] = []
+                if isinstance(raw, list):
+                    base_list = [x for x in raw if isinstance(x, dict)]
+                elif isinstance(raw, dict) and isinstance(raw.get("items"), list):
+                    base_list = [x for x in raw["items"] if isinstance(x, dict)]
+                for it in base_list:
+                    iid = str(it.get("id") or "").strip()
+                    if iid:
+                        by_id[iid] = dict(it)
+                    else:
+                        anon_items.append(dict(it))
+            except Exception:
+                pass
+
+        qdir = self.user_root / "notifiche" / "todo_queue"
+        if qdir.is_dir():
+            for qfile in sorted(qdir.glob("*.json"), key=lambda p: p.name):
+                try:
+                    ev = json.loads(qfile.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                action = str(ev.get("action") or "add").strip().lower()
+                item = ev.get("item")
+                if not isinstance(item, dict):
+                    continue
+                iid = str(item.get("id") or "").strip()
+                if not iid:
+                    continue
+                if action in ("delete", "cancel"):
+                    by_id.pop(iid, None)
+                elif action in ("done", "complete"):
+                    if iid in by_id:
+                        by_id[iid]["status"] = "done"
+                        by_id[iid]["execution_state"] = "done"
+                    else:
+                        done_it = dict(item)
+                        done_it["status"] = "done"
+                        by_id[iid] = done_it
+                elif action == "update":
+                    if iid in by_id:
+                        merged = dict(by_id[iid])
+                        merged.update(item)
+                        by_id[iid] = merged
+                    else:
+                        by_id[iid] = dict(item)
+                else:  # "add" or unknown
+                    by_id[iid] = dict(item)
+
+        return list(by_id.values()) + anon_items
 
     def _safe_update_item(self, provider: Any, task_id: str, **kwargs: Any) -> None:
         if self.dry_run or provider is None or not kwargs:

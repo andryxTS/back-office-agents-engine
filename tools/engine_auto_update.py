@@ -96,6 +96,8 @@ SELF_UPDATE_HOOK_FILES = frozenset({
     "tools/engine_auto_update.py",
     "tools/post_update_migrations.py",
     "tools/migrate_vbs_launchers.py",
+    "tools/migrate_worker_allowlist.py",
+    "tools/antigravity_allowlist_browser.cjs",
     "Procedure/_sistema/SYS-005-aggiornamento-suite/suite_updater.py",
 })
 

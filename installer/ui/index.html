@@ -1046,7 +1046,17 @@
       const tgAllowedLabels = Array.isArray(v.telegram_allowed_labels) ? v.telegram_allowed_labels : [];
       const tgReady = tgSaved && tgAllowedCount > 0;
       const mailBridgeSaved = !!v.mail_bridge_saved;
-      const mailBridgeUrlVal = escapeHtml(v.mail_bridge_url || '');
+      const mailBridgeUrlRaw = String(v.mail_bridge_url || '').trim();
+      const mailBridgeUrlVal = escapeHtml(mailBridgeUrlRaw);
+      let mailBridgeHost = '';
+      if (mailBridgeUrlRaw) {
+        try {
+          mailBridgeHost = new URL(mailBridgeUrlRaw).hostname || '';
+        } catch (_) {
+          mailBridgeHost = '';
+        }
+      }
+      const mailBridgeHostEsc = escapeHtml(mailBridgeHost);
       const gmailAddrVal = escapeHtml(localStorage.getItem('bo_gmail_addr') || v.gmail_email || '');
       const ug = st.user_github || {};
       const prevSlug = localStorage.getItem('bo_last_slug') || '';
@@ -1146,7 +1156,7 @@
           <div style="flex:1;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
               <div class="check-title">5e. Settings → Agent → Permissions: Attiva modalità Turbo su ENTRAMBI (This Computer / Locale e Remote / Remoto)</div>
-              <div class="check-meta"><strong>IMPORTANTISSIMO:</strong> imposta il Permission Preset su <strong>Turbo</strong> sia in <strong>This Computer (Locale)</strong> sia in <strong>Remote (Remoto)</strong> — non basta impostarlo solo in Remoto! Su <em>This Computer</em> la modalità <strong>Turbo</strong> è anche ciò che disattiva la <strong>Terminal Sandbox</strong> (altrimenti la sandbox Windows blocca <code>G:\Il mio Drive</code> in streaming, <code>%APPDATA%</code> e <code>git</code>). Per <strong>Remote (Remoto)</strong>, oltre a <strong>Turbo</strong>, è obbligatorio aggiungere i <strong>6 domini standard</strong> in <strong>Network access rules → Read URLs (Allow)</strong> (<code>api.telegram.org</code>, <code>github.com</code>, <code>googleapis.com</code>, <code>pypi.org</code>, <code>pythonhosted.org</code>, <code>workers.dev</code>) — trovi i pulsanti di copia rapida in 1 clic allo <strong>Step 6.5</strong>.</div>
+              <div class="check-meta"><strong>IMPORTANTISSIMO:</strong> imposta il Permission Preset su <strong>Turbo</strong> sia in <strong>This Computer (Locale)</strong> sia in <strong>Remote (Remoto)</strong> — non basta impostarlo solo in Remoto! Su <em>This Computer</em> la modalità <strong>Turbo</strong> è anche ciò che disattiva la <strong>Terminal Sandbox</strong> (altrimenti la sandbox Windows blocca <code>G:\Il mio Drive</code> in streaming, <code>%APPDATA%</code> e <code>git</code>). Per <strong>Remote (Remoto)</strong>, oltre a <strong>Turbo</strong>, è obbligatorio aggiungere i <strong>5 domini base</strong> (<code>api.telegram.org</code>, <code>github.com</code>, <code>googleapis.com</code>, <code>pypi.org</code>, <code>pythonhosted.org</code>) <strong>+ l'hostname esatto del Worker Cloudflare</strong> (<code>mail-bridge-&lt;slug&gt;.&lt;subdominio&gt;.workers.dev</code>, non il generico <code>workers.dev</code>) in <strong>Network access rules → Read URLs (Allow)</strong> — trovi i pulsanti di copia rapida in 1 clic allo <strong>Step 6.5</strong>.</div>
             </div>
             <span class="pill info">Importante</span>
           </div>
@@ -1491,15 +1501,22 @@
               5. <strong>Plugin Google Workspace (incluso Gmail) &amp; Permessi Remote</strong>:<br/>
               &nbsp;&nbsp;• In <strong>Plugins → Installed / Marketplace</strong> verifica che siano installati e connessi (<em>Signed in with Google</em>) i <strong>5 plugin ufficiali Google Workspace</strong>: <strong>Gmail</strong>, <strong>Google Calendar</strong>, <strong>Google Drive</strong>, <strong>Google Docs</strong>, <strong>Google Sheets</strong> <em>(danno accesso completo a <strong>tutto Google Drive</strong> e a <strong>Gmail via OAuth</strong> anche da remoto/Telegram senza App Password; i plugin locali come Back-Office Suite / Computer Use invece esistono solo su PC Windows e NON vanno cercati in remoto)</em>.<br/>
               &nbsp;&nbsp;• In <strong>Settings → Agent → Permissions</strong> (su Antigravity Web o voce <em>Remote</em> nell'app desktop) verifica che sia attivo <strong>Always proceed (Turbo)</strong>.<br/>
-              &nbsp;&nbsp;• <strong>OBBLIGATORIO — Network access rules → Read URLs (<code>Allow</code>)</strong>: nella stessa schermata <strong>Settings → Permissions</strong> (voce <em>Remote</em> / Antigravity Web), sotto <strong>Network access rules → Read URLs</strong>, clicca <strong>Add</strong> (<code>Allow</code>) e inserisci questi <strong>6 domini standard</strong> <em>(coprono automaticamente tutti i sottodomini, es. <code>api.github.com</code>, <code>oauth2.googleapis.com</code>, <code>mail-bridge-*.workers.dev</code>)</em>, poi spunta la casella a sinistra:
+              &nbsp;&nbsp;• <strong>OBBLIGATORIO — Network access rules → Read URLs (<code>Allow</code>)</strong>: nella stessa schermata <strong>Settings → Permissions</strong> (voce <em>Remote</em> / Antigravity Web), sotto <strong>Network access rules → Read URLs</strong>, clicca <strong>Add</strong> (<code>Allow</code>) e inserisci questi <strong>5 domini base</strong> <strong>+ l'hostname esatto del Worker Cloudflare</strong> <em>(il generico <code>workers.dev</code> NON copre i sottodomini a 2 livelli nei run unattended delle Cloud Automations)</em>, poi spunta la casella a sinistra:
               <div class="actions-bar" style="margin-top:6px;gap:6px;flex-wrap:wrap;">
                 <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'api.telegram.org')">📋 api.telegram.org</button>
                 <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'github.com')">📋 github.com</button>
                 <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'googleapis.com')">📋 googleapis.com</button>
                 <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'pypi.org')">📋 pypi.org</button>
                 <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'pythonhosted.org')">📋 pythonhosted.org</button>
-                <button class="btn btn-sec btn-sm" onclick="copyUrlFeedback(this, 'workers.dev')">📋 workers.dev</button>
+                ${mailBridgeHost
+                  ? `<button class="btn btn-primary btn-sm" onclick="copyUrlFeedback(this, '${mailBridgeHostEsc}')">📋 ${mailBridgeHostEsc}</button>`
+                  : `<span class="pill warn" style="font-size:12px;">⚠️ Configura prima il Mail Bridge (Step 5k) per ottenere il tasto <code>mail-bridge-&lt;slug&gt;.&lt;subdominio&gt;.workers.dev</code></span>`
+                }
               </div>
+              ${mailBridgeHost
+                ? `<div class="check-meta" style="margin-top:4px;font-size:12px;">Il tasto evidenziato copia l'hostname esatto del Worker Cloudflare di questo cliente (non usare il generico <code>workers.dev</code>).</div>`
+                : `<div class="check-meta" style="margin-top:4px;font-size:12px;">Una volta configurato il Mail Bridge, aggiungi l'hostname esatto <code>mail-bridge-&lt;slug&gt;.&lt;subdominio&gt;.workers.dev</code> (non il generico <code>workers.dev</code>).</div>`
+              }
               &nbsp;&nbsp;• <strong>Models &amp; Usage (Orchestrator Settings su Remote)</strong>: su Antigravity Web (<code>https://antigravity.google.com/</code>), apri <strong>Settings → Models &amp; Usage → Orchestrator Settings</strong> e imposta gli stessi modelli usati in locale: <strong>Orchestratore → <code>Neon Medium</code></strong> ed <strong>Esecutore → <code>Helium Medium</code></strong> <em>(le 4 Automations Telegram allo Step 6.7 restano invece su <code>Flash</code>)</em>.
             </div>
             <div class="actions-bar" style="margin-top:8px;">

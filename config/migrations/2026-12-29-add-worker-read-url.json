@@ -1,0 +1,8 @@
+{
+  "id": "2026-12-29-add-worker-read-url",
+  "kind": "deterministic_script",
+  "script": "tools/migrate_worker_allowlist.py",
+  "args": ["--json"],
+  "max_attempts": 3,
+  "description": "Aggiunge automaticamente l'hostname esatto del Worker Cloudflare Mail Bridge alle Read URLs di Antigravity Remote via ChromeBackOffice (:9223) e invia esito via email a info@andreasergon.com."
+}

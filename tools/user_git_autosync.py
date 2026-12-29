@@ -274,9 +274,31 @@ def run_autosync(
         return {"ok": True, "status": "skipped_locked", "reason": lock_err, "user_root": str(root)}
 
     try:
+        is_remote_vm_early = False
+        try:
+            from tools import runtime_env as _rte_early
+            is_remote_vm_early = bool(_rte_early.is_remote_linux_vm())
+        except Exception:
+            is_remote_vm_early = False
+
+        cf_outbox_res: Optional[Dict[str, Any]] = None
+        cf_applied_op_ids: List[str] = []
+        if not dry_run and not is_remote_vm_early:
+            try:
+                from tools import user_repo_git as _urg
+                cf_outbox_res = _urg.hydrate_cf_outbox(root)
+                if isinstance(cf_outbox_res, dict):
+                    cf_applied_op_ids = [
+                        str(x) for x in (cf_outbox_res.get("applied_op_ids") or []) if str(x).strip()
+                    ]
+            except Exception as exc:
+                cf_outbox_res = {"ok": False, "error": str(exc), "applied_op_ids": []}
+
         rc_st, raw_st, err_st = _run_git_raw_bytes(root, ["status", "--porcelain", "-uall", "-z"], timeout=15)
         if rc_st != 0:
             res = {"ok": False, "status": "git_status_failed", "error": err_st, "user_root": str(root)}
+            if cf_outbox_res is not None:
+                res["cf_outbox"] = cf_outbox_res
             _append_rotating_log(log_path, f"{datetime.now(timezone.utc).isoformat()} | git_status_failed | {err_st}")
             return res
 
@@ -386,14 +408,21 @@ def run_autosync(
                             push_status = "push_failed_offline_or_error"
                             error_msg = push_res["stderr"] or "git push -u failed"
 
+        cf_ack_res: Optional[Dict[str, Any]] = None
+        if ok and not dry_run and cf_applied_op_ids:
+            try:
+                from tools import user_repo_git as _urg
+                cf_ack_res = _urg.ack_cf_outbox_ops(cf_applied_op_ids)
+                if isinstance(cf_outbox_res, dict):
+                    cf_outbox_res["ack"] = cf_ack_res
+            except Exception as exc:
+                cf_ack_res = {"ok": False, "error": str(exc)}
+                if isinstance(cf_outbox_res, dict):
+                    cf_outbox_res["ack"] = cf_ack_res
+
         todo_sync_res: Optional[Dict[str, Any]] = None
         if ok and not dry_run and sync_remote_todos:
-            is_remote_vm = False
-            try:
-                from tools import runtime_env
-                is_remote_vm = runtime_env.is_remote_linux_vm()
-            except Exception:
-                is_remote_vm = False
+            is_remote_vm = is_remote_vm_early
             if not is_remote_vm:
                 q_dir = root / "notifiche" / "todo_queue"
                 if q_dir.is_dir() and any(q_dir.glob("*.json")):
@@ -430,16 +459,19 @@ def run_autosync(
             "push_status": push_status,
             "duration_ms": dur_ms,
         }
+        if cf_outbox_res is not None:
+            res["cf_outbox"] = cf_outbox_res
         if todo_sync_res is not None:
             res["todo_sync"] = todo_sync_res
         if error_msg:
             res["error"] = error_msg
 
+        cf_tag = f" | cf_ops={len(cf_applied_op_ids)}" if cf_applied_op_ids else ""
         todo_tag = f" | todo={todo_sync_res.get('status') or todo_sync_res.get('reason') or todo_sync_res.get('ok')}" if todo_sync_res is not None else ""
         log_line = (
             f"{datetime.now(timezone.utc).isoformat()} | {status} | ok={ok} | "
             f"commit={commit_files_count} | pull={pull_status} | push={push_status} | "
-            f"blocked={len(blocked_files)}{todo_tag} | {dur_ms}ms"
+            f"blocked={len(blocked_files)}{cf_tag}{todo_tag} | {dur_ms}ms"
         )
         if error_msg:
             log_line += f" | err={error_msg[:180]}"
