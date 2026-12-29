@@ -574,6 +574,53 @@ function Test-DeveloperModeEnabled {
     return $false
 }
 
+function Get-WindowsUacStatus {
+    $enableLua = 1
+    $consent = 5
+    $secureDesktop = 1
+    try {
+        $props = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'EnableLUA', 'ConsentPromptBehaviorAdmin', 'PromptOnSecureDesktop' -ErrorAction SilentlyContinue
+        if ($null -ne $props) {
+            if ($null -ne $props.PSObject.Properties['EnableLUA'] -and $null -ne $props.EnableLUA) {
+                $enableLua = [int]$props.EnableLUA
+            }
+            if ($null -ne $props.PSObject.Properties['ConsentPromptBehaviorAdmin'] -and $null -ne $props.ConsentPromptBehaviorAdmin) {
+                $consent = [int]$props.ConsentPromptBehaviorAdmin
+            }
+            if ($null -ne $props.PSObject.Properties['PromptOnSecureDesktop'] -and $null -ne $props.PromptOnSecureDesktop) {
+                $secureDesktop = [int]$props.PromptOnSecureDesktop
+            }
+        }
+    } catch {
+    }
+
+    $level = 'custom'
+    $label = 'Personalizzato'
+    if ($enableLua -eq 0 -or $consent -eq 0) {
+        $level = 'off'
+        $label = 'Disattivato (Non notificare mai)'
+    } elseif ($consent -eq 5 -and $secureDesktop -eq 0) {
+        $level = 'relaxed'
+        $label = 'Meno restrittivo (Non oscura il desktop)'
+    } elseif ($consent -eq 5 -and $secureDesktop -eq 1) {
+        $level = 'default'
+        $label = 'Predefinito Windows (Consigliato)'
+    } elseif ($consent -eq 2) {
+        $level = 'always'
+        $label = 'Massimo (Notifica sempre)'
+    }
+
+    return [ordered]@{
+        level             = $level
+        label             = $label
+        enable_lua        = $enableLua
+        consent_behavior  = $consent
+        secure_desktop    = $secureDesktop
+        is_relaxed_or_off = ($level -in @('off', 'relaxed'))
+        is_standard       = ($level -in @('default', 'always'))
+    }
+}
+
 function Enable-WindowsDeveloperMode {
     param(
         [object]$LiveLogs = $null
@@ -627,9 +674,18 @@ function Install-ContextMenuIntegration {
     param(
         [string]$EffEngine,
         [bool]$IsDryRun = $false,
-        [bool]$AllowEnableDevMode = $true,
+        [string]$Mode = 'sync_current',
+        [bool]$AllowEnableDevMode = $false,
         [object]$LiveLogs = $null
     )
+    $effMode = if ([string]::IsNullOrWhiteSpace($Mode)) { 'sync_current' } else { $Mode.Trim().ToLowerInvariant() }
+    if ($effMode -eq 'sync_current' -and $AllowEnableDevMode) {
+        $effMode = 'win11_enable_devmode'
+    }
+    if ($effMode -notin @('sync_current', 'win11_enable_devmode', 'fallback_only')) {
+        $effMode = 'sync_current'
+    }
+
     $isWin11 = Test-IsWindows11
     $devModeOn = Test-DeveloperModeEnabled
     $w11Dir = Join-Path $EffEngine 'docx_preview_sidecar\win11_context_menu'
@@ -638,26 +694,79 @@ function Install-ContextMenuIntegration {
     $sndScript = Join-Path $EffEngine 'docx_preview_sidecar\install_sendto.ps1'
 
     if ($IsDryRun) {
-        if ($isWin11 -and -not $devModeOn) {
-            Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Richiesta UAC per attivare Modalita Sviluppatore Windows 11 + install_win11_context_menu.ps1 (fallback: install_win10_context_menu.ps1 + install_sendto.ps1).'
-        } elseif ($isWin11) {
-            Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Windows 11 con Modalita Sviluppatore attiva: esecuzione install_win11_context_menu.ps1.'
-        } else {
-            Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Windows 10 rilevato: esecuzione install_win10_context_menu.ps1 (senza privilegi Admin ne Modalita Sviluppatore).'
+        if (-not $isWin11) {
+            Add-JobLog -LogList $LiveLogs -Message "[DRY-RUN] Windows 10 rilevato (mode=$effMode): esecuzione install_win10_context_menu.ps1 (senza privilegi Admin ne Modalita Sviluppatore)."
+            return @{ ok = $true; mode = 'dry_run'; requested_mode = $effMode }
         }
-        return @{ ok = $true; mode = 'dry_run' }
+        if ($effMode -eq 'fallback_only') {
+            Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Modalita fallback_only: nessuna modifica a Modalita Sviluppatore / nessuna richiesta UAC; rimozione eventuali pacchetti Win11 residui + install_win10_context_menu.ps1 + install_sendto.ps1.'
+        } elseif ($effMode -eq 'win11_enable_devmode') {
+            if (-not $devModeOn) {
+                Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Modalita win11_enable_devmode: richiesta UAC per attivare Modalita Sviluppatore Windows 11 + install_win11_context_menu.ps1 (fallback: install_win10_context_menu.ps1 + install_sendto.ps1).'
+            } else {
+                Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Modalita win11_enable_devmode (Dev Mode gia attiva): esecuzione install_win11_context_menu.ps1 e rimozione eventuali duplicati classici.'
+            }
+        } else {
+            if ($devModeOn) {
+                Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Modalita sync_current (Dev Mode attiva): esecuzione install_win11_context_menu.ps1 e rimozione eventuali duplicati classici.'
+            } else {
+                Add-JobLog -LogList $LiveLogs -Message '[DRY-RUN] Modalita sync_current (Dev Mode spenta): nessuna richiesta UAC; rimozione eventuali pacchetti Win11 residui + install_win10_context_menu.ps1 + install_sendto.ps1.'
+            }
+        }
+        return @{ ok = $true; mode = 'dry_run'; requested_mode = $effMode }
     }
 
     if ($isWin11) {
-        if (-not $devModeOn -and $AllowEnableDevMode) {
+        $devModeFailed = $false
+        $installFallback = {
+            if ((Test-Win11ContextMenuInstalled) -and (Test-Path -LiteralPath $w11Script -PathType Leaf)) {
+                Add-JobLog -LogList $LiveLogs -Message '> Rimozione pacchetti Win11 non coerenti con Dev Mode spenta / fallback...'
+                $rUnW11 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w11Script, '-Uninstall') -TimeoutSec 45 -LiveLogs $LiveLogs
+                if (-not $rUnW11.ok) {
+                    Add-JobLog -LogList $LiveLogs -Message "AVVISO rimozione pacchetti Win11: exit $($rUnW11.exit_code)"
+                }
+            }
+            $win10OkLocal = $false
+            if (Test-Path -LiteralPath $w10Script -PathType Leaf) {
+                Add-JobLog -LogList $LiveLogs -Message "> Fallback Menu Classico (Mostra altre opzioni): powershell -File `"$w10Script`""
+                $rW10Local = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w10Script) -TimeoutSec 30 -LiveLogs $LiveLogs
+                $win10OkLocal = ($rW10Local.ok -and (Test-Win10ContextMenuInstalled))
+                if (-not $win10OkLocal) { Add-JobLog -LogList $LiveLogs -Message "AVVISO Menu Classico: exit $($rW10Local.exit_code)" }
+            }
+            $sndOkLocal = $false
+            if (Test-Path -LiteralPath $sndScript -PathType Leaf) {
+                Add-JobLog -LogList $LiveLogs -Message "> Fallback SendTo: powershell -File `"$sndScript`""
+                $rSndLocal = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sndScript) -TimeoutSec 30 -LiveLogs $LiveLogs
+                $sndOkLocal = [bool]$rSndLocal.ok
+                if (-not $sndOkLocal) { Add-JobLog -LogList $LiveLogs -Message "AVVISO SendTo: exit $($rSndLocal.exit_code)" }
+            }
+            return ($win10OkLocal -or $sndOkLocal)
+        }
+
+        if ($effMode -eq 'fallback_only') {
+            Add-JobLog -LogList $LiveLogs -Message '[INFO] Scelta senza Modalita Sviluppatore: nessuna modifica a Windows / nessuna richiesta UAC. Configurazione fallback classico ("Mostra altre opzioni" + "Invia a")...'
+            $fbOk = & $installFallback
+            return @{ ok = [bool]$fbOk; mode = 'fallback'; requested_mode = $effMode }
+        }
+
+        if ($effMode -eq 'win11_enable_devmode' -and -not $devModeOn) {
             Add-JobLog -LogList $LiveLogs -Message '[INFO] Windows 11 rilevato con Modalita Sviluppatore disattivata: avvio richiesta UAC per attivarla e installare il Menu Contestuale in 1° livello (Apri in Anteprima + Allega in chat)...'
             $rDev = Enable-WindowsDeveloperMode -LiveLogs $LiveLogs
             $devModeOn = [bool]$rDev.ok
             if ($devModeOn) {
                 Add-JobLog -LogList $LiveLogs -Message 'OK: Modalita Sviluppatore Windows 11 attivata.'
             } else {
-                Add-JobLog -LogList $LiveLogs -Message 'AVVISO: Modalita Sviluppatore Windows 11 non attivata (UAC annullato o bloccato). Passo al fallback classico (Mostra altre opzioni + Invia a).'
+                $devModeFailed = $true
+                Add-JobLog -LogList $LiveLogs -Message 'AVVISO: Modalita Sviluppatore Windows 11 non attivata (UAC annullato o bloccato da policy IT). Passo al fallback classico (Mostra altre opzioni + Invia a).'
             }
+        }
+
+        if (-not $devModeOn) {
+            if ($effMode -eq 'sync_current') {
+                Add-JobLog -LogList $LiveLogs -Message '[INFO] Windows 11 con Modalita Sviluppatore spenta: nessuna richiesta UAC. Allineamento al fallback classico ("Mostra altre opzioni" + "Invia a")...'
+            }
+            $fbOk = & $installFallback
+            return @{ ok = [bool]$fbOk; mode = 'fallback'; requested_mode = $effMode; dev_mode_failed = $devModeFailed }
         }
 
         $win11Ok = $false
@@ -680,25 +789,12 @@ function Install-ContextMenuIntegration {
                     $null = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w10Script, '-Uninstall') -TimeoutSec 30
                 }
                 Add-JobLog -LogList $LiveLogs -Message 'OK: Menu Contestuale Windows 11 di 1° livello registrato ("Apri in Anteprima Antigravity" su Word/Excel/PDF/... + "Allega in chat Antigravity").'
-                return @{ ok = $true; mode = 'win11' }
+                return @{ ok = $true; mode = 'win11'; requested_mode = $effMode }
             }
         }
 
-        $win10Ok = $false
-        if (Test-Path -LiteralPath $w10Script -PathType Leaf) {
-            Add-JobLog -LogList $LiveLogs -Message "> Fallback Menu Classico (Mostra altre opzioni): powershell -File `"$w10Script`""
-            $rW10 = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $w10Script) -TimeoutSec 30 -LiveLogs $LiveLogs
-            $win10Ok = ($rW10.ok -and (Test-Win10ContextMenuInstalled))
-            if (-not $win10Ok) { Add-JobLog -LogList $LiveLogs -Message "AVVISO Menu Classico: exit $($rW10.exit_code)" }
-        }
-        $sndOk = $false
-        if (Test-Path -LiteralPath $sndScript -PathType Leaf) {
-            Add-JobLog -LogList $LiveLogs -Message "> Fallback SendTo: powershell -File `"$sndScript`""
-            $rSnd = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sndScript) -TimeoutSec 30 -LiveLogs $LiveLogs
-            $sndOk = [bool]$rSnd.ok
-            if (-not $sndOk) { Add-JobLog -LogList $LiveLogs -Message "AVVISO SendTo: exit $($rSnd.exit_code)" }
-        }
-        return @{ ok = ($win10Ok -or $sndOk); mode = 'fallback' }
+        $fbOk = & $installFallback
+        return @{ ok = [bool]$fbOk; mode = 'fallback'; requested_mode = $effMode; dev_mode_failed = $devModeFailed }
     } else {
         Add-JobLog -LogList $LiveLogs -Message '[INFO] Windows 10 rilevato: registrazione diretta Menu Contestuale (senza privilegi Admin ne Modalita Sviluppatore)...'
         $win10Ok = $false
@@ -708,7 +804,7 @@ function Install-ContextMenuIntegration {
             $win10Ok = ($rW10.ok -and (Test-Win10ContextMenuInstalled))
             if ($win10Ok) {
                 Add-JobLog -LogList $LiveLogs -Message 'OK: Menu Contestuale Windows 10 registrato ("Aprilo in Antigravity" su Word/Excel/PDF/... + "Allega in chat Antigravity").'
-                return @{ ok = $true; mode = 'win10' }
+                return @{ ok = $true; mode = 'win10'; requested_mode = $effMode }
             }
             Add-JobLog -LogList $LiveLogs -Message "AVVISO Menu Win10: exit $($rW10.exit_code)"
         }
@@ -719,7 +815,7 @@ function Install-ContextMenuIntegration {
             $sndOk = [bool]$rSnd.ok
             if (-not $sndOk) { Add-JobLog -LogList $LiveLogs -Message "AVVISO SendTo: exit $($rSnd.exit_code)" }
         }
-        return @{ ok = $sndOk; mode = 'sendto' }
+        return @{ ok = $sndOk; mode = 'sendto'; requested_mode = $effMode }
     }
 }
 
@@ -977,10 +1073,31 @@ function Get-InstallerState {
     $sendToOk   = Test-Path -LiteralPath $sendToLnk -PathType Leaf
     $winBuild   = Get-WindowsBuildNumber
     $isWin11    = ($winBuild -ge 22000)
-    $devModeOn  = Test-DeveloperModeEnabled
-    $win11CtxOk = Test-Win11ContextMenuInstalled
-    $win10CtxOk = Test-Win10ContextMenuInstalled
-    $ctxOk      = if ($isWin11) { $win11CtxOk } else { $win10CtxOk }
+    $devModeOn     = Test-DeveloperModeEnabled
+    $uacStatus     = Get-WindowsUacStatus
+    $win11CtxOk    = Test-Win11ContextMenuInstalled
+    $win10CtxOk    = Test-Win10ContextMenuInstalled
+    $ctxFallbackOk = ($win10CtxOk -or $sendToOk)
+    $ctxMode = if ($isWin11) {
+        if ($win11CtxOk -and $devModeOn) { 'win11' }
+        elseif ($win11CtxOk -and -not $devModeOn) { 'win11_without_devmode' }
+        elseif ($ctxFallbackOk) { 'fallback' }
+        else { 'none' }
+    } else {
+        if ($win10CtxOk) { 'win10' }
+        elseif ($sendToOk) { 'sendto' }
+        else { 'none' }
+    }
+    $ctxMismatch = ($isWin11 -and ((-not $devModeOn -and $win11CtxOk) -or ($devModeOn -and -not $win11CtxOk)))
+    $ctxOk = if ($isWin11) {
+        if ($devModeOn) {
+            $win11CtxOk
+        } else {
+            ((-not $win11CtxOk) -and $ctxFallbackOk)
+        }
+    } else {
+        $ctxFallbackOk
+    }
     $agySettings = Get-AntigravityAppSettings
     $agyRunInBg = [bool]$agySettings.run_in_background
     $agyKeepAwake = [bool]$agySettings.keep_computer_awake
@@ -1184,10 +1301,16 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
             is_win11                 = $isWin11
             win_build                = $winBuild
             dev_mode_enabled         = $devModeOn
+            uac_level                = $uacStatus.level
+            uac_label                = $uacStatus.label
+            uac_is_relaxed_or_off    = [bool]$uacStatus.is_relaxed_or_off
+            uac_is_standard          = [bool]$uacStatus.is_standard
             win11_context_menu       = $win11CtxOk
             win10_context_menu       = $win10CtxOk
             sendto_shortcut          = $sendToOk
-            context_menu_fallback_ok = ($win10CtxOk -or $sendToOk)
+            context_menu_fallback_ok = $ctxFallbackOk
+            context_menu_mode        = $ctxMode
+            context_menu_mismatch    = $ctxMismatch
             context_menu_ok          = $ctxOk
         }
         vault       = [ordered]@{
@@ -1944,7 +2067,7 @@ function Invoke-WizardStep {
                 }
 
                 Set-JobProgress -JobRef $JobRef -TaskLabel 'Configurazione Menu Contestuale Windows...' -BumpState
-                $null = Install-ContextMenuIntegration -EffEngine $effEngine -IsDryRun $false -AllowEnableDevMode $true -LiveLogs $logs
+                $null = Install-ContextMenuIntegration -EffEngine $effEngine -IsDryRun $false -Mode 'sync_current' -AllowEnableDevMode $false -LiveLogs $logs
 
                 # Auto-Update Engine incluso nel pulsante blu (protetto sul PC Manutentore branch 'main')
                 $curBranch = ''
@@ -1969,11 +2092,25 @@ function Invoke-WizardStep {
             }
         }
         'install-context-menu' {
+            $reqCtxMode = 'sync_current'
+            if ($null -ne $Params -and $null -ne $Params.PSObject.Properties['mode']) {
+                $candMode = ([string]$Params.mode).Trim().ToLowerInvariant()
+                if ($candMode -in @('sync_current', 'win11_enable_devmode', 'fallback_only')) {
+                    $reqCtxMode = $candMode
+                }
+            }
             Set-JobProgress -JobRef $JobRef -TaskLabel 'Configurazione Menu Contestuale Windows...'
-            $rCtx = Install-ContextMenuIntegration -EffEngine $effEngine -IsDryRun $IsDryRun -AllowEnableDevMode $true -LiveLogs $logs
+            $rCtx = Install-ContextMenuIntegration -EffEngine $effEngine -IsDryRun $IsDryRun -Mode $reqCtxMode -AllowEnableDevMode ($reqCtxMode -eq 'win11_enable_devmode') -LiveLogs $logs
             if ($rCtx.mode -eq 'fallback') {
-                $ok = $true
-                Add-JobLog -LogList $logs -Message 'AVVISO: installato solo il fallback classico ("Mostra altre opzioni" / "Invia a"). Per il 1° livello su Windows 11 attiva la Modalita Sviluppatore e riprova.'
+                $ok = [bool]$rCtx.ok
+                if (-not $ok) { $exitCode = 1 }
+                if ($reqCtxMode -eq 'fallback_only') {
+                    Add-JobLog -LogList $logs -Message 'OK: configurato il fallback classico ("Mostra altre opzioni" / "Invia a") senza attivare la Modalita Sviluppatore.'
+                } elseif ($rCtx.dev_mode_failed) {
+                    Add-JobLog -LogList $logs -Message 'AVVISO: Modalita Sviluppatore non attivata (UAC annullato o bloccato). Installato il fallback classico ("Mostra altre opzioni" / "Invia a").'
+                } else {
+                    Add-JobLog -LogList $logs -Message 'OK: menu allineato allo stato attuale (Dev Mode spenta -> fallback classico "Mostra altre opzioni" / "Invia a").'
+                }
             } else {
                 $ok = [bool]$rCtx.ok
                 if (-not $ok) { $exitCode = 1 }
@@ -1985,7 +2122,16 @@ function Invoke-WizardStep {
                 Add-JobLog -LogList $logs -Message '[DRY-RUN] Apertura simulata Impostazioni Windows (ms-settings:developers).'
             } else {
                 Start-Process 'ms-settings:developers'
-                Add-JobLog -LogList $logs -Message 'Aperte Impostazioni Windows -> Per sviluppatori (attiva "Modalita sviluppatore", poi clicca "Installa Menu Win11").'
+                Add-JobLog -LogList $logs -Message 'Aperte Impostazioni Windows -> Per sviluppatori. Attiva o disattiva "Modalita sviluppatore", poi torna qui e clicca "Applica menu coerente con lo stato attuale".'
+            }
+        }
+        'open-uac-settings' {
+            if ($IsDryRun) {
+                Add-JobLog -LogList $logs -Message '[DRY-RUN] Apertura simulata Impostazioni UAC Windows (UserAccountControlSettings.exe).'
+            } else {
+                $uacExe = Join-Path $env:WINDIR 'System32\UserAccountControlSettings.exe'
+                Start-Process -FilePath $uacExe
+                Add-JobLog -LogList $logs -Message 'Aperte Impostazioni Controllo account utente (UAC). Scegli il livello desiderato e conferma, poi torna qui.'
             }
         }
         'install-engine-autoupdate' {

@@ -275,6 +275,77 @@
       padding-top: 12px;
       border-top: 1px solid var(--border);
     }
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin: 8px 0 12px;
+    }
+    .decision-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin: 12px 0;
+    }
+    @media (max-width: 760px) {
+      .decision-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    .decision-box {
+      border-radius: 10px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .decision-box.yes {
+      background: #f0fdf4;
+      border-color: #bbf7d0;
+      color: #14532d;
+    }
+    .decision-box.no {
+      background: #fffbeb;
+      border-color: #fde68a;
+      color: #78350f;
+    }
+    .decision-box h4 {
+      margin: 0 0 8px;
+      font-size: 13.5px;
+    }
+    .decision-box ul {
+      margin: 0;
+      padding-left: 18px;
+    }
+    .decision-box li {
+      margin-bottom: 5px;
+    }
+    .decision-box li:last-child {
+      margin-bottom: 0;
+    }
+    .howto-box {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 13px;
+      line-height: 1.5;
+      margin: 12px 0;
+    }
+    .howto-box h4 {
+      margin: 0 0 8px;
+      font-size: 13.5px;
+      color: var(--text);
+    }
+    .howto-box ol,
+    .howto-box ul {
+      margin: 4px 0 0;
+      padding-left: 18px;
+    }
+    .howto-box li {
+      margin-bottom: 4px;
+    }
   </style>
 </head>
 <body>
@@ -426,6 +497,7 @@
         <strong>Passaggio guidato — Antigravity 2.0:</strong> Antigravity non risulta ancora installato su questo PC.
         Clicca <strong>Installa / Scarica Antigravity</strong> nella riga qui sotto, completa l'installazione e poi clicca <strong>Aggiorna Stato</strong>.
       </div>
+      <div id="uacPreInstallCard" class="card" style="margin-bottom:14px;">Caricamento stato UAC...</div>
       <div class="card">
         <div id="prereqsList">Caricamento stato...</div>
         <div class="callout" style="margin-top:12px;margin-bottom:0;">
@@ -559,6 +631,9 @@
         <div class="actions-bar">
           <button class="btn" onclick="runStep('install-windows', {})">Configura Integrazioni Windows (incl. Auto-Update)</button>
         </div>
+      </div>
+      <div id="devModeContextSection" class="card" style="margin-top:16px;">
+        <div id="devModeContextBody">Caricamento stato Menu Contestuale...</div>
         <div class="step-nav-footer">
           <button class="btn btn-sec" onclick="showStep(5)">Prossimo Step: Configura Antigravity →</button>
         </div>
@@ -599,6 +674,7 @@
 
     <section id="step7" class="step-panel" data-step="7">
       <div class="card">
+        <div id="uacRestoreBanner" style="margin-bottom:12px;"></div>
         <div id="healthList">Caricamento stato...</div>
         <div class="callout" style="margin-top:12px;">
           <strong>Ultimo passo (Onboarding Automatico):</strong><br/>
@@ -873,6 +949,7 @@
       );
       const step6Ok = !!(ug.ssh_key_ok && ug.remote_url && ug.first_push_ok && ug.autosync_task && chk('remote_project') && chk('remote_setup_copied'));
       const promptCopied = localStorage.getItem('bo_step7_prompt_copied') === '1' || localStorage.getItem('bo_step6_prompt_copied') === '1';
+      const uacOkForFinish = !w.uac_is_relaxed_or_off || chk('uac_keep_custom');
       const step7Ok = !!(
         lastStepBaseOk.s1 &&
         lastStepBaseOk.s2 &&
@@ -881,7 +958,8 @@
         step5Ok &&
         step6Ok &&
         h.sidecar_3016_online &&
-        promptCopied
+        promptCopied &&
+        uacOkForFinish
       );
       setDot('dot5', step5Ok ? 'ok' : 'warn');
       setDot('dot6', step6Ok ? 'ok' : 'warn');
@@ -959,6 +1037,27 @@
           ? 'Tutti i prerequisiti automatici sono gia\' installati'
           : `Installa Tutti i Prerequisiti Mancanti (${missingAutoCount})`;
       }
+      const uacWin = st.windows || {};
+      const uacCard = document.getElementById('uacPreInstallCard');
+      if (uacCard) {
+        const uacLabel = escapeHtml(uacWin.uac_label || 'Predefinito Windows (Consigliato)');
+        const isRelaxed = !!uacWin.uac_is_relaxed_or_off;
+        const uacPillClass = isRelaxed ? 'ok' : 'warn';
+        const uacText = isRelaxed
+          ? 'L\'UAC risulta già abbassato o disattivato: l\'installazione dei prerequisiti procederà senza blocchi sul desktop protetto. Ricordati di <strong>ripristinarlo allo Step 7</strong> prima di consegnare il PC.'
+          : 'Durante l\'installazione dei prerequisiti (Git, Node, Chrome, Drive) Windows mostra finestre UAC che possono bloccare lo script in attesa del clic su <em>«Sì»</em> (soprattutto con desktop oscurato). Se stai installando <strong>sul posto</strong>, conviene abbassarlo temporaneamente al <strong>secondo livello dal basso</strong> (<em>«Non oscurare il desktop»</em>) o disattivarlo, e ripristinarlo allo <strong>Step 7</strong>.';
+        uacCard.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+            <div class="check-title" style="font-size:14.5px;">Controllo Account Utente (UAC) — Promemoria prima dei prerequisiti</div>
+            <span class="pill ${uacPillClass}">Livello attuale: ${uacLabel}</span>
+          </div>
+          <div class="check-meta" style="line-height:1.5;">${uacText}</div>
+          <div class="actions-bar" style="margin-top:10px;">
+            <button class="btn btn-sec btn-sm" onclick="runStep('open-uac-settings', {})">Apri Impostazioni UAC Windows</button>
+            <button class="btn btn-sec btn-sm" onclick="refreshState()">Aggiorna stato UAC</button>
+          </div>
+        `;
+      }
       setDot('dot1', pAllOk ? 'ok' : 'warn');
 
       const repos = st.user_repos || [];
@@ -1031,27 +1130,154 @@
 
       const w = st.windows || {};
       const isWin11 = (w.is_win11 !== false);
+      const devModeOn = !!w.dev_mode_enabled;
+      const win11MenuOn = !!w.win11_context_menu;
+      const win10MenuOn = !!w.win10_context_menu;
+      const sendToOn = !!w.sendto_shortcut;
+      const fallbackOn = !!(w.context_menu_fallback_ok || win10MenuOn || sendToOn);
+      const ctxMode = w.context_menu_mode || (isWin11
+        ? (win11MenuOn && devModeOn ? 'win11' : (win11MenuOn ? 'win11_without_devmode' : (fallbackOn ? 'fallback' : 'none')))
+        : (win10MenuOn ? 'win10' : (sendToOn ? 'sendto' : 'none')));
+      const ctxMismatch = !!w.context_menu_mismatch;
+
       let ctxMeta = '';
-      let ctxActionHtml = '';
       if (isWin11) {
-        if (w.win11_context_menu) {
-          ctxMeta = 'Menu Contestuale Win11 di 1° livello attivo ("Apri in Anteprima Antigravity" su Word/Excel/PDF + "Allega in chat Antigravity")';
-        } else if (w.dev_mode_enabled) {
-          ctxMeta = 'Modalità Sviluppatore attiva — clicca per registrare entrambe le voci nel menu di 1° livello.';
-          ctxActionHtml = `<button class="btn btn-sm" onclick="runStep('install-context-menu', {})">Installa Menu Win11</button>`;
+        if (ctxMode === 'win11') {
+          ctxMeta = 'Win11 1° livello attivo (Modalità Sviluppatore attiva — voci al 1° clic destro)';
+        } else if (ctxMode === 'win11_without_devmode') {
+          ctxMeta = 'Disallineato: pacchetti Win11 ancora presenti con Modalità Sviluppatore spenta. Configura nella sezione qui sotto.';
+        } else if (devModeOn && !win11MenuOn) {
+          ctxMeta = 'Modalità Sviluppatore attiva, ma il Menu Win11 di 1° livello non è ancora registrato. Configura qui sotto.';
+        } else if (ctxMode === 'fallback') {
+          ctxMeta = 'Fallback senza Modalità Sviluppatore attivo ("Mostra altre opzioni" + "Invia a").';
         } else {
-          const fallbackSuffix = w.win10_context_menu
-            ? ' (attualmente solo fallback in "Mostra altre opzioni")'
-            : (w.sendto_shortcut ? ' (attualmente solo "Invia a")' : '');
-          ctxMeta = 'Richiede Modalità Sviluppatore per le voci in 1° livello (Word/Excel Anteprima + Allega in chat) — attivabile in 1 clic con UAC.' + fallbackSuffix;
-          ctxActionHtml = `<button class="btn btn-sm" onclick="runStep('install-context-menu', {})">Attiva Dev Mode &amp; Menu Win11</button><button class="btn btn-sec btn-sm" onclick="runStep('open-developer-settings', {})">Impostazioni Win</button>`;
+          ctxMeta = 'Da configurare nella sezione dedicata qui sotto (1° livello con Dev Mode oppure Fallback senza Dev Mode).';
         }
       } else {
-        if (w.win10_context_menu) {
-          ctxMeta = 'Menu Contestuale Win10 attivo ("Aprilo in Antigravity" su Word/Excel/PDF + "Allega in chat Antigravity" — zero Dev Mode)';
+        if (win10MenuOn) {
+          ctxMeta = 'Menu Contestuale Win10 attivo ("Aprilo in Antigravity" + "Allega in chat" — zero Dev Mode)';
+        } else if (sendToOn) {
+          ctxMeta = 'Scorciatoia "Invia a" attiva (puoi completare il Menu Win10 qui sotto).';
         } else {
-          ctxMeta = 'Aggiunge "Aprilo in Antigravity" (Word/Excel/PDF/...) e "Allega in chat Antigravity" nel menu contestuale (zero Admin / zero Dev Mode).';
-          ctxActionHtml = `<button class="btn btn-sm" onclick="runStep('install-context-menu', {})">Installa Menu Win10</button>`;
+          ctxMeta = 'Da configurare nella sezione qui sotto (zero Admin / zero Dev Mode).';
+        }
+      }
+      const ctxActionHtml = (!w.context_menu_ok || ctxMismatch)
+        ? `<button class="btn btn-sec btn-sm" onclick="document.getElementById('devModeContextSection')?.scrollIntoView({behavior:'smooth', block:'start'})">Configura qui sotto ↓</button>`
+        : '';
+
+      const devModeBodyEl = document.getElementById('devModeContextBody');
+      if (devModeBodyEl) {
+        if (isWin11) {
+          let menuPillCls = 'warn';
+          let menuPillTxt = 'Menu attivo: Nessuno';
+          if (ctxMode === 'win11') {
+            menuPillCls = 'ok';
+            menuPillTxt = 'Menu attivo: Win11 1° livello ✓';
+          } else if (ctxMode === 'win11_without_devmode') {
+            menuPillCls = 'err';
+            menuPillTxt = 'Menu attivo: ⚠️ Pacchetti Win11 residui (Dev Mode spenta)';
+          } else if (ctxMode === 'fallback') {
+            menuPillCls = 'ok';
+            const fbDetail = win10MenuOn && sendToOn
+              ? 'Classico ("Mostra altre opzioni") + "Invia a"'
+              : (win10MenuOn ? 'Classico ("Mostra altre opzioni")' : '"Invia a"');
+            menuPillTxt = `Menu attivo: ${fbDetail} ✓`;
+          }
+
+          let statusBannerHtml = '';
+          if (devModeOn && win11MenuOn) {
+            statusBannerHtml = `<div class="callout" style="background:#f0fdf4;border-color:#bbf7d0;color:#14532d;"><strong>Tutto allineato (Win11 1° livello):</strong> la Modalità Sviluppatore è attiva e le voci <em>«Apri in Anteprima Antigravity»</em> e <em>«Allega in chat Antigravity»</em> sono registrate al 1° clic destro. <strong>Promemoria:</strong> lascia attiva la Modalità Sviluppatore anche dopo il setup, altrimenti Windows può disabilitare o impedire futuri aggiornamenti del menu.</div>`;
+          } else if (devModeOn && !win11MenuOn) {
+            statusBannerHtml = `<div class="callout warn"><strong>Modalità Sviluppatore attiva — passaggio mancante:</strong> clicca <strong>«Installa Menu Win11 (1° livello)»</strong> per registrare le voci al 1° clic destro (e rimuovere eventuali duplicati classici).</div>`;
+          } else if (!devModeOn && win11MenuOn) {
+            statusBannerHtml = `<div class="callout warn"><strong>Disallineamento rilevato:</strong> la Modalità Sviluppatore è spenta ma risultano ancora i pacchetti Win11 non firmati. Clicca <strong>«Rimuovi Win11 &amp; Installa Fallback senza Dev Mode»</strong> per pulirli e usare il menu classico, oppure riattiva la Modalità Sviluppatore.</div>`;
+          } else if (!devModeOn && fallbackOn) {
+            statusBannerHtml = `<div class="callout"><strong>Configurazione senza Modalità Sviluppatore attiva:</strong> sono attive le voci classiche (<em>«Mostra altre opzioni»</em> / <code>Shift + tasto destro</code> e <em>«Invia a»</em>). Nessuna impostazione di sistema Windows è stata modificata.</div>`;
+          } else {
+            statusBannerHtml = `<div class="callout warn"><strong>Scegli la modalità per questo PC:</strong> valuta qui sotto se attivare la Modalità Sviluppatore (menu al 1° clic destro) oppure lasciare Windows intatto e usare il Fallback classico.</div>`;
+          }
+
+          let actionBtnsHtml = '';
+          if (!devModeOn) {
+            const fbBtnLabel = win11MenuOn
+              ? 'Rimuovi Win11 &amp; Installa Fallback senza Dev Mode'
+              : 'Installa senza Dev Mode (Menu Classico + Invia a)';
+            actionBtnsHtml = `
+              <button class="btn" onclick="runStep('install-context-menu', { mode: 'win11_enable_devmode' })">Attiva Dev Mode &amp; Installa Menu Win11 (1° livello)</button>
+              <button class="btn btn-sec" onclick="runStep('install-context-menu', { mode: 'fallback_only' })">${fbBtnLabel}</button>
+              <button class="btn btn-sec" onclick="runStep('open-developer-settings', {})">Apri Impostazioni Windows (Per sviluppatori)</button>
+              <button class="btn btn-sec" onclick="runStep('install-context-menu', { mode: 'sync_current' })">Applica menu coerente con lo stato attuale</button>`;
+          } else {
+            const w11BtnCls = win11MenuOn ? 'btn btn-sec' : 'btn';
+            const w11BtnLbl = win11MenuOn
+              ? 'Reinstalla / Ripara Menu Win11 (1° livello)'
+              : 'Installa Menu Win11 (1° livello)';
+            actionBtnsHtml = `
+              <button class="${w11BtnCls}" onclick="runStep('install-context-menu', { mode: 'sync_current' })">${w11BtnLbl}</button>
+              <button class="btn btn-sec" onclick="runStep('open-developer-settings', {})">Apri Impostazioni Windows (Per sviluppatori)</button>
+              <button class="btn btn-sec" onclick="runStep('install-context-menu', { mode: 'fallback_only' })">Passa a Fallback senza Dev Mode</button>
+              <button class="btn btn-sec" onclick="refreshState()">Ricontrolla stato</button>`;
+          }
+
+          devModeBodyEl.innerHTML = `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div class="check-title" style="font-size:15.5px;">Menu Contestuale Windows 11 &amp; Modalità Sviluppatore</div>
+              <span class="check-meta">Build rilevata: ${escapeHtml(String(w.win_build || 'Win11'))}</span>
+            </div>
+            <div class="status-strip">
+              <span class="pill ${devModeOn ? 'ok' : 'warn'}">Modalità Sviluppatore: ${devModeOn ? 'ATTIVA' : 'SPENTA'}</span>
+              <span class="pill ${menuPillCls}">${menuPillTxt}</span>
+            </div>
+            ${statusBannerHtml}
+            <div class="decision-grid">
+              <div class="decision-box yes">
+                <h4>✅ Quando CONVIENE attivarla</h4>
+                <ul>
+                  <li>PC autonomo di professionisti, studi o PMI senza reparto IT.</li>
+                  <li>Impatto visivo e pratico <strong>nullo</strong> per l'utente (nessun cambio grafico né rallentamento; Windows Defender, SmartScreen, Firewall e UAC restano 100% attivi).</li>
+                  <li>Abilita le voci <strong>direttamente al 1° clic destro</strong> (<em>«Apri in Anteprima Antigravity»</em> e <em>«Allega in chat Antigravity»</em>) senza passare da <em>Mostra altre opzioni</em>.</li>
+                  <li><strong>Nota:</strong> va lasciata attiva anche dopo il setup (spegnerla può disabilitare o impedire futuri aggiornamenti del menu).</li>
+                </ul>
+              </div>
+              <div class="decision-box no">
+                <h4>⛔ Quando NON conviene attivarla</h4>
+                <ul>
+                  <li>PC aziendale gestito da reparto IT (Active Directory / Intune / policy di compliance): può essere bloccata da Group Policy o segnalata in audit IT.</li>
+                  <li>Quando preferisci non modificare impostazioni di sistema (abilita il sideloading di pacchetti <code>.msix</code>/<code>.appx</code> non firmati e symlink senza admin).</li>
+                  <li>In questo caso lascia l'opzione <strong>spenta</strong> e usa il <strong>Fallback classico</strong> (<em>Mostra altre opzioni</em> / <code>Shift + tasto destro</code> + <em>Invia a</em>): zero privilegi Admin e zero modifiche a Windows.</li>
+                </ul>
+              </div>
+            </div>
+            <div class="howto-box">
+              <h4>Come fare a livello pratico</h4>
+              <ul>
+                <li><strong>Via rapida (1 clic):</strong> clicca <strong>«Attiva Dev Mode &amp; Installa Menu Win11 (1° livello)»</strong> e premi <strong>Sì</strong> nella finestra di conferma Windows (UAC).</li>
+                <li><strong>Via manuale (Impostazioni Windows, per attivare o disattivare):</strong>
+                  <ol>
+                    <li>Clicca <strong>«Apri Impostazioni Windows (Per sviluppatori)»</strong> <em>(oppure Start → Impostazioni → Sistema → Per sviluppatori)</em>.</li>
+                    <li>Sposta <strong>Modalità sviluppatore</strong> su <strong>Attivato</strong> (conferma <strong>Sì</strong>) o <strong>Disattivato</strong>. <em>Lascia spente tutte le altre opzioni della pagina (Portale dispositivi, PowerShell, ecc.).</em></li>
+                    <li>Torna in questa finestra (lo stato si aggiorna da solo) e clicca <strong>«Applica menu coerente con lo stato attuale»</strong>: l'installer installerà automaticamente il menu Win11 di 1° livello se attiva, oppure rimuoverà i pacchetti Win11 e installerà il fallback classico + <em>Invia a</em> se spenta.</li>
+                  </ol>
+                </li>
+                <li><strong>Senza modificare Windows:</strong> clicca <strong>«Installa senza Dev Mode (Menu Classico + Invia a)»</strong>.</li>
+              </ul>
+            </div>
+            <div class="actions-bar">
+              ${actionBtnsHtml}
+            </div>`;
+        } else {
+          devModeBodyEl.innerHTML = `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+              <div class="check-title" style="font-size:15.5px;">Menu Contestuale Windows 10 — Modalità Sviluppatore non necessaria</div>
+              <span class="pill ${win10MenuOn ? 'ok' : 'warn'}">${win10MenuOn ? 'Menu Win10 attivo ✓' : (sendToOn ? 'Solo "Invia a" attivo' : 'Da installare')}</span>
+            </div>
+            <div class="callout" style="background:#f0fdf4;border-color:#bbf7d0;color:#14532d;margin-bottom:10px;">
+              Su Windows 10 le voci di menu contestuale di 1° livello (<em>«Aprilo in Antigravity»</em> e <em>«Allega in chat Antigravity»</em>) funzionano già <strong>senza privilegi di amministratore né Modalità Sviluppatore</strong>. Non occorre modificare alcuna impostazione di Windows.
+            </div>
+            <div class="actions-bar">
+              <button class="btn ${win10MenuOn ? 'btn-sec' : ''}" onclick="runStep('install-context-menu', { mode: 'sync_current' })">${win10MenuOn ? 'Reinstalla / Ripara Menu Win10' : 'Installa Menu Win10'}</button>
+            </div>`;
         }
       }
       const isMaintainerMain = (st.engine_branch === 'main');
@@ -1630,7 +1856,38 @@
         </div>
       `;
 
+      const uacBanner = document.getElementById('uacRestoreBanner');
+      if (uacBanner) {
+        if (w.uac_is_relaxed_or_off) {
+          const uacLabel7 = escapeHtml(w.uac_label || 'Ridotto/Disattivato');
+          uacBanner.innerHTML = `
+            <div class="callout warn" style="margin-bottom:0;">
+              <strong>Promemoria finale — Ripristina UAC Windows:</strong> il Controllo Account Utente risulta ancora impostato su <strong>${uacLabel7}</strong>. Prima di consegnare il PC al cliente, ripristinalo al livello <strong>Predefinito Windows (secondo dall'alto — Consigliato)</strong>.
+              <div class="actions-bar" style="margin-top:8px;">
+                <button class="btn btn-sm" onclick="runStep('open-uac-settings', {})">Apri Impostazioni UAC per Ripristinare</button>
+                <button class="btn btn-sec btn-sm" onclick="refreshState()">Ricontrolla stato UAC</button>
+              </div>
+              <label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-weight:500;color:#92400e;cursor:pointer;">
+                <input type="checkbox" ${chkState('uac_keep_custom')} onchange="onGuideCheck('uac_keep_custom', this.checked)" />
+                <span>Lascia intenzionalmente questo livello UAC su questo PC</span>
+              </label>
+            </div>
+          `;
+        } else {
+          uacBanner.innerHTML = '';
+        }
+      }
+
+      const uacHealthOk = !w.uac_is_relaxed_or_off;
+      const uacHealthMeta = uacHealthOk
+        ? escapeHtml(w.uac_label || 'Predefinito Windows')
+        : `Attualmente: ${escapeHtml(w.uac_label || 'Ridotto/Disattivato')} — ripristina al livello predefinito prima della consegna`;
+      const uacHealthAction = uacHealthOk
+        ? ''
+        : `<button class="btn btn-sm" onclick="runStep('open-uac-settings', {})">Ripristina UAC</button>`;
+
       document.getElementById('healthList').innerHTML =
+        rowHtml('Controllo Account Utente (UAC Windows)', uacHealthMeta, uacHealthOk, uacHealthAction) +
         rowHtml('Anteprima Documenti (:3016)', h.sidecar_3016_online ? 'Attivo e raggiungibile' : 'Offline (avvia da Step 4 o Antigravity)', !!h.sidecar_3016_online) +
         rowHtml('Antigravity "Run in background"', w.antigravity_run_in_bg ? 'Attivo' : 'Da attivare in Step 5', !!w.antigravity_run_in_bg) +
         rowHtml('Antigravity "Keep computer awake"', w.antigravity_keep_awake ? 'Attivo' : 'Da attivare in Step 5', !!w.antigravity_keep_awake) +
@@ -2136,6 +2393,18 @@
       } catch (e) {}
       window.close();
     }
+
+    let lastFocusRefreshAt = 0;
+    window.addEventListener('focus', () => {
+      const step1Active = document.getElementById('step1')?.classList.contains('active');
+      const step4Active = document.getElementById('step4')?.classList.contains('active');
+      const step7Active = document.getElementById('step7')?.classList.contains('active');
+      if ((!step1Active && !step4Active && !step7Active) || activeJobId) return;
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < 2000) return;
+      lastFocusRefreshAt = now;
+      refreshState();
+    });
 
     refreshState();
   </script>
