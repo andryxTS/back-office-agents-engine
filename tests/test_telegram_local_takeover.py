@@ -236,6 +236,51 @@ class TestTelegramLocalTakeover(unittest.TestCase):
         mock_wake.assert_not_called()
         self.assertFalse(self.ctrl.local_active)
 
+    def test_collect_workspace_dirs_includes_work_and_nas_mounts(self) -> None:
+        work_dir = Path(self._tmp.name) / "work_docs"
+        nas_dir = Path(self._tmp.name) / "nas_archive"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        nas_dir.mkdir(parents=True, exist_ok=True)
+        missing_dir = Path(self._tmp.name) / "does_not_exist"
+
+        cfg_path = self.user_root / "config" / "local_machine.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(
+            json.dumps({
+                "paths": {
+                    "cartella_documenti_lavoro": str(work_dir),
+                    "archivio_nas": str(nas_dir),
+                },
+                "drive_mirror": {
+                    "sources": {
+                        "offline_src": {"local_dir": str(missing_dir)},
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        ev = {"event": "telegram_message", "event_id": "ev_ws_1", "chat_id": "743500749", "text": "test"}
+        fake_proc = mock.Mock(
+            returncode=0,
+            stdout=json.dumps({"event": "result", "result": {"conversation_id": "sess-ws-1234", "status": "SUCCESS"}}) + "\n",
+            stderr="",
+        )
+        with (
+            mock.patch.object(tlt.subprocess, "run", return_value=fake_proc) as mock_run,
+            mock.patch.object(tsr, "_run_bridge_subcommand", return_value={"ok": True}),
+        ):
+            res = self.ctrl.dispatch_local_event(ev)
+
+        self.assertTrue(res["ok"])
+        cmd = mock_run.call_args.args[0]
+        add_dirs = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--add-dir"]
+        self.assertIn(str(_REPO_ROOT.resolve()), add_dirs)
+        self.assertIn(str(self.user_root.resolve()), add_dirs)
+        self.assertIn(str(work_dir.resolve()), add_dirs)
+        self.assertIn(str(nas_dir.resolve()), add_dirs)
+        self.assertNotIn(str(missing_dir), add_dirs)
+
 
 if __name__ == "__main__":
     unittest.main()

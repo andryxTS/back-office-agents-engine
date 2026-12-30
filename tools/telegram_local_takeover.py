@@ -45,6 +45,7 @@ import agy_keepalive as ka  # noqa: E402
 import device_activity  # noqa: E402
 import telegram_bridge as tb  # noqa: E402
 import telegram_shift_relay as tsr  # noqa: E402
+import workspace_paths  # noqa: E402
 
 for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
@@ -433,6 +434,57 @@ class TelegramLocalTakeoverController:
         self.logger.info("Presa in carico Telegram locale attiva (shift_id=%s, offset=%s).", shift_id, local_off)
         return {"ok": True, "shift_id": shift_id, "local_offset": local_off}
 
+    def _collect_workspace_dirs(self) -> list[str]:
+        """Collect Engine, User, `work://`, optional `nas://`, and local `drive_mirror.sources` dirs."""
+        dirs: list[str] = []
+        seen: set[str] = set()
+
+        def _add(raw_path: Path | str | None, *, require_exists: bool = True) -> None:
+            if not raw_path:
+                return
+            try:
+                p = Path(raw_path).expanduser()
+                if require_exists and not p.is_dir():
+                    return
+                resolved = str(p.resolve()) if p.exists() else str(p)
+            except Exception:
+                return
+            key = os.path.normcase(resolved)
+            if key not in seen:
+                seen.add(key)
+                dirs.append(resolved)
+
+        _add(self.engine_root, require_exists=False)
+        _add(self.user_root, require_exists=False)
+        try:
+            _add(workspace_paths.get_work_dir(user_root=self.user_root, engine_root=self.engine_root))
+        except Exception:
+            pass
+        try:
+            _add(workspace_paths.get_nas_dir(user_root=self.user_root, engine_root=self.engine_root))
+        except Exception:
+            pass
+        try:
+            local_cfg = workspace_paths.load_local_machine_config(
+                user_root=self.user_root,
+                engine_root=self.engine_root,
+            )
+            sources = (
+                local_cfg.get("drive_mirror", {}).get("sources", {})
+                if isinstance(local_cfg.get("drive_mirror"), dict)
+                else {}
+            )
+            if isinstance(sources, dict):
+                for src in sources.values():
+                    if isinstance(src, dict):
+                        for key in ("local_dir", "local_path", "path"):
+                            if isinstance(src.get(key), str) and src[key].strip():
+                                _add(src[key].strip())
+                                break
+        except Exception:
+            pass
+        return dirs
+
     def _build_local_dispatch_prompt(self, event: dict[str, Any]) -> str:
         payload_json = json.dumps(event, ensure_ascii=False)
         return (
@@ -474,11 +526,9 @@ class TelegramLocalTakeoverController:
             "--dangerously-skip-permissions",
             "--output-format",
             "stream-json",
-            "--add-dir",
-            str(self.engine_root),
-            "--add-dir",
-            str(self.user_root),
         ]
+        for ws_dir in self._collect_workspace_dirs():
+            cmd.extend(["--add-dir", ws_dir])
         if conv_to_resume:
             cmd.append(f"--conversation={conv_to_resume}")
         cmd.extend(["-p", prompt])
