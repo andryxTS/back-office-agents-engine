@@ -339,6 +339,96 @@ def _run_kross_sync_job(user_root: Path, logger: logging.Logger) -> Dict[str, An
         return {"ok": False, "error": str(exc)}
 
 
+def run_agy_login_gate_check(
+    user_root: Path,
+    store: WatcherStateStore,
+    rules_cfg: Dict[str, Any],
+    logger: logging.Logger,
+    *,
+    dry_run: bool = False,
+    ui_base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Controlla il blocco obbligatorio login Google per Telegram e bombarda ogni 20 min finche' completato."""
+    _ = rules_cfg
+    try:
+        from tools import agy_login_gate as _alg
+
+        res = _alg.evaluate_for_watcher(user_root=user_root, engine_root=ENGINE_ROOT)
+    except Exception as exc:
+        logger.warning("Errore agy_login_gate: %s", exc)
+        return {"ok": False, "error": str(exc)}
+
+    clear_ev_id = res.get("should_clear_event_id")
+    if clear_ev_id and not dry_run:
+        try:
+            store.mark_read(int(clear_ev_id))
+            _alg.clear_watcher_notification(Path(res["state_path"]))
+            logger.info("Blocco login Telegram risolto: notifica event_id=%s archiviata.", clear_ev_id)
+        except Exception as exc:
+            logger.warning("Errore rimozione notifica agy_login_gate: %s", exc)
+
+    if not res.get("should_notify") or dry_run:
+        return res
+
+    title = str(res.get("title") or _alg.NOTIFY_TITLE)
+    body = str(res.get("body") or _alg.NOTIFY_BODY)
+    detail = str(res.get("detail") or _alg.NOTIFY_DETAIL)
+    base_ui = (ui_base_url or resolve_active_ui_url(user_root) or "").rstrip("/")
+    ev_id, created = store.record_event(
+        source=_alg.EVENT_SOURCE,
+        account="system",
+        external_id=_alg.EVENT_EXTERNAL_ID,
+        title=title,
+        action="notify_only",
+        rule_id=_alg.EVENT_RULE_ID,
+        status="unread",
+        wakeup_status="none",
+        launch_url=base_ui,
+        payload={
+            "agy_login_gate": {
+                "detail": detail,
+                "mandatory": True,
+            },
+            "signal": {
+                "subject": title,
+                "body_snippet": body,
+            },
+        },
+    )
+    # Garantisce che resti sempre unread finche' il login non risulta completato.
+    try:
+        store.update_event(int(ev_id), status="unread")
+    except Exception:
+        pass
+
+    should_toast = bool(res.get("should_toast"))
+    try:
+        _alg.mark_watcher_notified(Path(res["state_path"]), int(ev_id), toasted=should_toast)
+    except Exception as exc:
+        logger.warning("Errore persistenza agy_login_gate_state: %s", exc)
+
+    res["event_id"] = ev_id
+    res["created"] = created
+    if should_toast:
+        toast_uri = f"backoffice-toast://agy-login?event={ev_id}"
+        try:
+            _send_or_defer_toast(
+                store,
+                logger,
+                event_id=ev_id,
+                rule_id=_alg.EVENT_RULE_ID,
+                title=title,
+                body=body,
+                launch_url=toast_uri,
+                buttons=[{"label": "Accedi ora con Google (1 clic)", "url": toast_uri}],
+                defer_in_meeting=False,
+                meeting_active=False,
+            )
+        except Exception as exc:
+            logger.warning("Errore toast agy_login_gate: %s", exc)
+    return res
+
+
 def run_antigravity_update_check(
     user_root: Path,
     store: WatcherStateStore,
@@ -7605,6 +7695,21 @@ def cmd_run(
             finally:
                 migrations_lock.release()
 
+        def _trigger_agy_login_gate_check() -> None:
+            try:
+                cfg_now = load_watcher_rules(get_rules_path(user_root))
+                g_res = run_agy_login_gate_check(
+                    user_root=user_root,
+                    store=store,
+                    rules_cfg=cfg_now,
+                    logger=logger,
+                    dry_run=dry_run,
+                )
+                if g_res.get("should_notify") or g_res.get("should_clear_event_id"):
+                    _sync_badge()
+            except Exception as exc:
+                logger.warning("Errore check agy_login_gate: %s", exc)
+
         def _trigger_antigravity_update_check() -> None:
             if not ag_update_lock.acquire(blocking=False):
                 return
@@ -7713,6 +7818,11 @@ def cmd_run(
                 if not stop_ev.wait(timeout=25.0):
                     _trigger_post_update_migrations()
             threading.Thread(target=_startup_migrations_check, daemon=True).start()
+
+            def _startup_ag_login_gate_check() -> None:
+                if not stop_ev.wait(timeout=35.0):
+                    _trigger_agy_login_gate_check()
+            threading.Thread(target=_startup_ag_login_gate_check, daemon=True).start()
 
             def _startup_ag_update_check() -> None:
                 if not stop_ev.wait(timeout=40.0):
@@ -7974,6 +8084,9 @@ def cmd_run(
                 if now_wall - last_ag_update_wall >= 7200.0:
                     last_ag_update_wall = now_wall
                     threading.Thread(target=_trigger_antigravity_update_check, daemon=True).start()
+                if local_leader_now and now_wall - last_migrations_wall >= 0.0:
+                    if int(now_wall) % 300 < int(max(1.0, step_sec)):
+                        threading.Thread(target=_trigger_agy_login_gate_check, daemon=True).start()
                 if local_leader_now and now_wall - last_cloud_auto_refresh_wall >= 3600.0:
                     last_cloud_auto_refresh_wall = now_wall
                     threading.Thread(target=_trigger_cloud_automations_refresh, daemon=True).start()
@@ -9084,6 +9197,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         qs = urllib.parse.parse_qs(parsed.query)
         raw_ev = (qs.get("event") or qs.get("event_id") or qs.get("id") or [""])[0]
         raw_mins = (qs.get("minutes") or [""])[0]
+        if action_host == "agy-login":
+            try:
+                from tools import agy_login_gate as _alg
+
+                out = _alg.launch_login_flow()
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)[:240]}
+            print(json.dumps(out, ensure_ascii=False, indent=2) if args.json else str(out))
+            return 0 if out.get("ok") else 1
         if action_host not in ("snooze", "ack", "read", "done") or not str(raw_ev).isdigit():
             out = {"ok": False, "error": "uri_non_valido", "uri": raw_uri}
             print(json.dumps(out, ensure_ascii=False, indent=2) if args.json else str(out))

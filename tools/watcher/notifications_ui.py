@@ -2935,6 +2935,10 @@ function isCloudAutomationsRefreshEvent(ev) {
   return String((ev && ev.source) || '').toLowerCase() === 'cloud_automations_refresh';
 }
 
+function isAgyLoginGateEvent(ev) {
+  return String((ev && ev.source) || '').toLowerCase() === 'agy_login_gate';
+}
+
 function formatItalianDate(isoStr) {
   const raw = String(isoStr || '').trim();
   if (!raw) return '';
@@ -3029,10 +3033,17 @@ function humanStatus(ev) {
     if (ev.status === 'unread') return { text: 'Corsia Gialla · In attesa', cls: 'badge-warn', working: false };
     return { text: 'In attesa di decisione', cls: 'badge-warn', working: false };
   }
+  if (isAgyLoginGateEvent(ev)) {
+    return renderAgyLoginGateDetail(ev);
+  }
   if (isAntigravityUpdateEvent(ev)) {
     if (payload.dismissed_at) return { text: 'Archiviato', cls: 'badge-ok', working: false };
     if (ev.status === 'unread') return { text: 'Aggiornamento disponibile', cls: 'badge-warn', working: false };
     return { text: 'Letto', cls: 'badge-ok', working: false };
+  }
+  if (isAgyLoginGateEvent(ev)) {
+    if (ev.status === 'unread') return { text: 'OBBLIGATORIO · Login richiesto', cls: 'badge-warn', working: false };
+    return { text: 'Completato', cls: 'badge-ok', working: false };
   }
   if (isCloudAutomationsRefreshEvent(ev)) {
     if (payload.dismissed_at) return { text: 'Archiviato', cls: 'badge-ok', working: false };
@@ -4104,6 +4115,64 @@ async function openOptimizerInChat(evId, btn) {
   });
 }
 
+function renderAgyLoginGateDetail(ev) {
+  const payload = ev.payload || {};
+  const sig = payload.signal || {};
+  const info = payload.agy_login_gate || {};
+  const title = ev.title || sig.subject || 'Azione obbligatoria da Andrea — Login Telegram';
+  const detailText = String(info.detail || sig.body_snippet || 'Andrea ha modificato il sistema Telegram e ti chiede di fare un login Google una-tantum. Senza questo accesso il sistema Telegram non può funzionare.').trim();
+  const detailHtml = detailText
+    .split(/\n{2,}/)
+    .map(p => `<p style="margin:0 0 10px 0;line-height:1.55;">${esc(p).replace(/\n/g, '<br>')}</p>`)
+    .join('');
+  return `
+    <div class="detail-pane">
+      <div class="detail-card" style="border:2px solid #dc2626;">
+        <div class="detail-head">
+          <div>
+            <div class="eyebrow" style="color:#dc2626;font-weight:700;">Azione obbligatoria · Non saltabile</div>
+            <h2 class="detail-title">${esc(title)}</h2>
+          </div>
+          <span class="pill badge-warn"><span class="dot"></span>Login richiesto</span>
+        </div>
+        <div class="detail-body" style="margin-top:14px;">
+          ${detailHtml}
+          <div id="agyLoginGateMsg" style="margin-top:10px;font-size:0.9rem;color:#991b1b;font-weight:500;"></div>
+        </div>
+        <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+          <button type="button" class="btn-primary" style="background:#dc2626;border-color:#dc2626;" onclick="triggerAgyLoginGate()">${svgIcon('check')}Accedi ora con Google (1 clic)</button>
+          <button type="button" class="btn-ghost" onclick="verifyAgyLoginGate()">Ho fatto — Verifica accesso</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function triggerAgyLoginGate() {
+  const el = document.getElementById('agyLoginGateMsg');
+  if (el) el.textContent = 'Apertura pagina di accesso Google nel browser...';
+  const res = await postJson('api/agy-login', {});
+  if (el) {
+    el.textContent = (res && res.ok)
+      ? 'Pagina Google aperta nel browser! Seleziona il tuo account e clicca Continua / Consenti, poi premi «Ho fatto — Verifica accesso».'
+      : 'Impossibile aprire automaticamente la pagina di accesso. Riprova tra qualche secondo.';
+  }
+}
+
+async function verifyAgyLoginGate() {
+  const el = document.getElementById('agyLoginGateMsg');
+  if (el) el.textContent = 'Verifica in corso...';
+  const res = await postJson('api/agy-check', {});
+  if (res && res.authenticated) {
+    showMsg('Perfetto! Accesso confermato.');
+    selectedId = null;
+    lastFingerprint = '';
+    await fetchState();
+  } else if (el) {
+    el.textContent = 'Accesso non ancora rilevato: completa il clic su «Continua / Consenti» nel browser e poi riprova.';
+  }
+}
+
 function renderAntigravityUpdateDetail(ev) {
   const evId = Number(ev.id);
   const payload = ev.payload || {};
@@ -4206,8 +4275,15 @@ function renderDetail(ev, baseArchiveUrl) {
   if (isAutoOptimizerEvent(ev)) {
     return renderAutoOptimizerDetail(ev, baseArchiveUrl);
   }
+  if (isAgyLoginGateEvent(ev)) {
+    return renderAgyLoginGateDetail(ev);
+  }
   if (isAntigravityUpdateEvent(ev)) {
     return renderAntigravityUpdateDetail(ev);
+  }
+  if (isAgyLoginGateEvent(ev)) {
+    if (ev.status === 'unread') return { text: 'OBBLIGATORIO · Login richiesto', cls: 'badge-warn', working: false };
+    return { text: 'Completato', cls: 'badge-ok', working: false };
   }
   if (isCloudAutomationsRefreshEvent(ev)) {
     return renderCloudAutomationsRefreshDetail(ev);
@@ -4717,6 +4793,7 @@ function render(data) {
             const isScad = isScadenziarioEvent(ev);
             const isPro = isProactiveEvent(ev);
             const isOpt = isAutoOptimizerEvent(ev);
+            const isAgyGate = isAgyLoginGateEvent(ev);
             const isAgUpd = isAntigravityUpdateEvent(ev);
             const isCloudRef = isCloudAutomationsRefreshEvent(ev);
             const optRev = (ev.live && ev.live.optimizer_review) || (ev.payload && ev.payload.optimizer_review) || null;
@@ -4727,7 +4804,9 @@ function render(data) {
               : (isOpt
                   ? ((optRev && optRev.proposal_id) ? optRev.proposal_id : '')
                   : (q && Number(q.totale || 0) > 0 ? formatEuro(q.totale) : ''));
-            const who = isScad
+            const who = isAgyGate
+              ? '⚠️ Andrea · Login obbligatorio'
+              : (isScad
               ? 'Controllo scadenziario'
               : (isOpt
                   ? 'Ottimizzazione sistema'
@@ -7986,13 +8065,53 @@ class NotificationsUIServer:
                         res = parent.on_poll_now() if parent.on_poll_now else {"ok": True}
                         self._send_json(200, {"ok": True, "poll": res, **parent._build_state()})
                         return
+                    if path == "/api/agy-login":
+                        try:
+                            from tools import agy_login_gate as _alg
+
+                            lres = _alg.launch_login_flow()
+                        except Exception as exc:
+                            lres = {"ok": False, "error": str(exc)[:240]}
+                        self._send_json(200 if lres.get("ok") else 500, lres)
+                        return
+                    if path == "/api/agy-check":
+                        try:
+                            from tools import agy_login_gate as _alg
+
+                            vres = _alg.verify_and_sync(parent.user_root)
+                        except Exception as exc:
+                            vres = {"ok": False, "authenticated": False, "error": str(exc)[:240]}
+                        unread = parent.store.unread_count()
+                        if parent.on_badge_changed:
+                            parent.on_badge_changed(unread)
+                        self._send_json(200, {**vres, "unread_count": unread})
+                        return
                     if path == "/api/ack":
                         source = str(data.get("source") or "ui").strip() or "ui"
+                        gate_required = False
+                        gate_ev_id = None
+                        try:
+                            from tools import agy_login_gate as _alg
+
+                            gr = _alg.is_gate_required(parent.user_root, force_refresh=False)
+                            gate_required = bool(gr.get("required"))
+                            gate_ev_id = gr.get("last_event_id")
+                        except Exception:
+                            pass
                         if data.get("all"):
                             parent.store.mark_all_read()
+                            if gate_required and gate_ev_id:
+                                try:
+                                    parent.store.update_event(int(gate_ev_id), status="unread")
+                                except Exception:
+                                    pass
                             event_id_log: Any = "all"
                         elif data.get("id") is not None:
                             ev_id = int(data["id"])
+                            if gate_required and gate_ev_id and ev_id == int(gate_ev_id):
+                                unread = parent.store.unread_count()
+                                self._send_json(200, {"ok": False, "blocked": True, "reason": "agy_login_required", "unread_count": unread})
+                                return
                             parent.store.mark_read(ev_id)
                             event_id_log = ev_id
                         else:

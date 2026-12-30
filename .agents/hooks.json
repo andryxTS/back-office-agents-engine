@@ -17,6 +17,15 @@
       }
     ]
   },
+  "backoffice-agy-login-gate": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python hooks\\agy_login_gate_hook.py",
+        "timeout": 10
+      }
+    ]
+  },
   "backoffice-sidecar-context": {
     "PreInvocation": [
       {

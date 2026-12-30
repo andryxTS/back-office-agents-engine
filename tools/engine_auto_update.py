@@ -99,6 +99,7 @@ SELF_UPDATE_HOOK_FILES = frozenset({
     "tools/migrate_worker_allowlist.py",
     "tools/antigravity_allowlist_browser.cjs",
     "tools/agy_cli_setup.py",
+    "tools/agy_login_gate.py",
     "tools/migrate_telegram_2h_automations.py",
     "tools/cloud_automations_sync.py",
     "tools/cloud_automations_sync_browser.cjs",
@@ -539,7 +540,7 @@ def _restart_services_if_needed(engine_root: Path, changed_files: Sequence[str])
     touched_watcher = any(
         f.startswith("tools/watcher/")
         or f.startswith(".agents/plugins/backoffice-suite/sidecars/backoffice_watcher/")
-        or f in ("tools/telegram_local_takeover.py", "tools/telegram_shift_relay.py")
+        or f in ("tools/telegram_local_takeover.py", "tools/telegram_shift_relay.py", "tools/agy_login_gate.py")
         for f in changed_files
     )
     if touched_watcher:
