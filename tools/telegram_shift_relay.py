@@ -103,8 +103,15 @@ _NON_TRANSIENT_CF_ERRORS = frozenset({
 })
 DEFAULT_TZ = "Europe/Rome"
 DEFAULT_SHIFT_SLOT_HOURS = "8,12,16,20,20:15"
+DEFAULT_2H_SLOT_HOURS = "8,10,12,14,16,18,20,23"
 DEFAULT_DAILY_END_TIME = "20:15"
+DEFAULT_HARD_EVENING_END_TIME = "22:58"
 DAILY_END_DISABLE_TOKENS = frozenset({"none", "off", "disabled", "false", "0"})
+DEFAULT_QUOTA_BUDGET_KEY = "tg_quota_budget"
+DEFAULT_QUOTA_BUDGET_TTL_SEC = 172800  # 48h
+DEFAULT_DAILY_REMOTE_BUDGET_MINUTES = 735.0  # 12h 15m
+DEFAULT_SHIFT_OVERHEAD_SECONDS = 240.0  # 4 min boot/idle tail per remote shift
+DEFAULT_MORNING_RESERVE_MINUTES = 64.0  # reserves 08:00->09:00 + overhead for next morning
 
 SHIFT_STATE_FILENAME = "shift_relay_state.json"
 REMOTE_WATCHER_PID_FILENAME = "remote_watcher.pid"
@@ -124,7 +131,7 @@ def build_shift_relay_prompt(slot_hours: str = DEFAULT_SHIFT_SLOT_HOURS) -> str:
         "2. Acquisisci il turno ed avvia poller + watcher remoto (`--remote-telegram` gestito automaticamente da `acquire`/`release`):\n"
         f"   `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py acquire --slot-hours {clean_slots} --tz Europe/Rome --margin-seconds 120`\n"
         "   - Salva mentalmente `recent_context` restituito nel JSON di `acquire` (ultimi messaggi e `recent_media` con `file_id` del turno precedente).\n"
-        "   - Se `acquire` esce con codice 3 (`previous_shift_still_active` o `outside_daily_window`), fermati e riporta l'esito.\n"
+        "   - Se `acquire` esce con codice 3 (`previous_shift_still_active`, `outside_daily_window`, `local_pc_active` o `daily_budget_exhausted`), fermati e riporta l'esito.\n"
         "   - Se `acquire` esce con codice 4 (`network_egress_blocked`), NON spawnare il Listener: fermati subito e segnala il blocco DNS/egress verso `api.telegram.org` (verificare `Settings → Permissions → Remote → Network access rules → Read URLs`: `api.telegram.org`, `github.com`, `googleapis.com`, `pypi.org`, `pythonhosted.org` + l'hostname esatto del Worker Cloudflare `mail-bridge-<slug>.<subdominio>.workers.dev`, non il generico `workers.dev`).\n"
         "3. Spawna il Subagente Listener Ultra-Snello con `invoke_subagent(TypeName=\"self\", Model=\"flash_lite\", Role=\"Telegram Shift Listener\")` passando questo micro-prompt inline (sostituendo `<PARENT_CONV_ID>` con il tuo conversation ID e `<ENG_DIR>` con la root Engine risolta al punto 1):\n"
         "   \"Sei il Subagente Listener Ultra-Snello del turno Telegram. Agente Padre: <PARENT_CONV_ID>. Root Engine (`cwd`): <ENG_DIR>.\n"
@@ -205,6 +212,53 @@ class _EuropeRomeFallbackTZ(tzinfo):
         return (utc_naive + timedelta(hours=1)).replace(tzinfo=self, fold=fold)
 
 
+def _nth_sunday_of_month(year: int, month: int, nth: int) -> int:
+    """Return day-of-month (1..31) for the `nth` Sunday (1-indexed) of `month` in `year`."""
+    first_day = datetime(year, month, 1, tzinfo=timezone.utc)
+    # weekday(): Monday=0 ... Sunday=6
+    offset_to_first_sunday = (6 - first_day.weekday()) % 7
+    return 1 + offset_to_first_sunday + (max(1, int(nth)) - 1) * 7
+
+
+class _AmericaLosAngelesFallbackTZ(tzinfo):
+    """Pure-stdlib US Pacific PST/PDT timezone (2nd Sunday Mar 02:00 -> 1st Sunday Nov 02:00)."""
+
+    def _is_dst_local(self, dt: datetime | None) -> bool:
+        if dt is None:
+            return False
+        local_naive = dt.replace(tzinfo=None)
+        year = local_naive.year
+        dst_start_local = datetime(year, 3, _nth_sunday_of_month(year, 3, 2), 2, 0)
+        dst_end_ambig_start = datetime(year, 11, _nth_sunday_of_month(year, 11, 1), 1, 0)
+        dst_end_local = datetime(year, 11, _nth_sunday_of_month(year, 11, 1), 2, 0)
+        if local_naive < dst_start_local or local_naive >= dst_end_local:
+            return False
+        if dst_end_ambig_start <= local_naive < dst_end_local:
+            return getattr(dt, "fold", 0) == 0
+        return True
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        return timedelta(hours=-7 if self._is_dst_local(dt) else -8)
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        return timedelta(hours=1 if self._is_dst_local(dt) else 0)
+
+    def tzname(self, dt: datetime | None) -> str:
+        return "PDT" if self._is_dst_local(dt) else "PST"
+
+    def fromutc(self, dt: datetime) -> datetime:
+        if dt.tzinfo is not self:
+            raise ValueError("fromutc: dt.tzinfo is not self")
+        utc_naive = dt.replace(tzinfo=None)
+        year = utc_naive.year
+        dst_start_utc = datetime(year, 3, _nth_sunday_of_month(year, 3, 2), 10, 0)
+        dst_end_utc = datetime(year, 11, _nth_sunday_of_month(year, 11, 1), 9, 0)
+        if dst_start_utc <= utc_naive < dst_end_utc:
+            return (utc_naive - timedelta(hours=7)).replace(tzinfo=self, fold=0)
+        fold = 1 if (dst_end_utc <= utc_naive < dst_end_utc + timedelta(hours=1)) else 0
+        return (utc_naive - timedelta(hours=8)).replace(tzinfo=self, fold=fold)
+
+
 def _resolve_timezone(tz_name: str | None) -> tzinfo:
     name = (tz_name or DEFAULT_TZ).strip()
     if name.upper() == "UTC":
@@ -214,9 +268,44 @@ def _resolve_timezone(tz_name: str | None) -> tzinfo:
             return ZoneInfo(name)
         except Exception:
             pass
-    if name.lower() in ("europe/rome", "cet", "cest", "rome", "italy"):
+    low = name.lower()
+    if low in ("europe/rome", "cet", "cest", "rome", "italy"):
         return _EuropeRomeFallbackTZ()
+    if low in ("america/los_angeles", "us/pacific", "pt", "pst", "pdt"):
+        return _AmericaLosAngelesFallbackTZ()
     return timezone.utc
+
+
+def pt_billing_day_key(ts: float) -> str:
+    """Return `YYYY-MM-DD` billing day key in `America/Los_Angeles` (Google reset `00:00 PT`)."""
+    pt_tz = _resolve_timezone("America/Los_Angeles")
+    return datetime.fromtimestamp(float(ts), tz=pt_tz).strftime("%Y-%m-%d")
+
+
+def split_interval_by_pt_day(start_ts: float, end_ts: float) -> dict[str, float]:
+    """Split `[start_ts, end_ts]` seconds accurately across `00:00 America/Los_Angeles` boundaries."""
+    s = float(start_ts)
+    e = float(end_ts)
+    if e <= s:
+        return {}
+    pt_tz = _resolve_timezone("America/Los_Angeles")
+    out: dict[str, float] = {}
+    cur = s
+    for _ in range(14):  # safety cap for multi-day intervals
+        if cur >= e:
+            break
+        cur_dt = datetime.fromtimestamp(cur, tz=pt_tz)
+        day_key = cur_dt.strftime("%Y-%m-%d")
+        next_date = cur_dt.date() + timedelta(days=1)
+        next_midnight = datetime(next_date.year, next_date.month, next_date.day, 0, 0, 0, tzinfo=pt_tz).timestamp()
+        if next_midnight <= cur:
+            next_midnight = cur + 86400.0
+        chunk_end = min(e, next_midnight)
+        delta = max(0.0, chunk_end - cur)
+        if delta > 0:
+            out[day_key] = out.get(day_key, 0.0) + delta
+        cur = chunk_end
+    return out
 
 
 def parse_time_hhmm(raw: str | int | tuple[int, int] | None) -> tuple[int, int]:
@@ -864,6 +953,131 @@ def _record_incoming_event_to_handover(data_dir: Path, event: dict[str, Any]) ->
         pass
 
 
+# ---------------------------------------------------------------------------
+# Dynamic KV Quota Budget (`state:tg_quota_budget`)
+# ---------------------------------------------------------------------------
+
+def _normalize_budget_doc(raw: Any, *, now_ts: float | None = None) -> dict[str, Any]:
+    now = float(time.time() if now_ts is None else now_ts)
+    doc: dict[str, Any] = {"days": {}, "updated_at": round(now, 1)}
+    if isinstance(raw, dict):
+        raw_days = raw.get("days")
+        if isinstance(raw_days, dict):
+            pt_tz = _resolve_timezone("America/Los_Angeles")
+            cutoff_key = (datetime.fromtimestamp(now, tz=pt_tz).date() - timedelta(days=3)).strftime("%Y-%m-%d")
+            cleaned_days: dict[str, Any] = {}
+            for day_k, day_v in raw_days.items():
+                if not isinstance(day_k, str) or day_k < cutoff_key or not isinstance(day_v, dict):
+                    continue
+                shifts = day_v.get("shifts") if isinstance(day_v.get("shifts"), dict) else {}
+                local_shifts = day_v.get("local_shifts") if isinstance(day_v.get("local_shifts"), dict) else {}
+                cleaned_days[day_k] = {
+                    "shifts": dict(shifts),
+                    "local_shifts": dict(local_shifts),
+                }
+            doc["days"] = cleaned_days
+        try:
+            if raw.get("updated_at"):
+                doc["updated_at"] = round(float(raw["updated_at"]), 1)
+        except Exception:
+            pass
+    return doc
+
+
+def load_quota_budget_from_cf(
+    *,
+    budget_key: str = DEFAULT_QUOTA_BUDGET_KEY,
+    timeout: int = 5,
+) -> dict[str, Any]:
+    """Load and normalize `state:tg_quota_budget` from Cloudflare KV (fail-safe empty doc)."""
+    res = _cf_kv_get(budget_key, timeout=timeout)
+    if res.get("ok") and res.get("kv_configured") and res.get("found"):
+        return _normalize_budget_doc(res.get("value"))
+    return _normalize_budget_doc(None)
+
+
+def record_remote_shift_usage_to_cf(
+    shift_id: str,
+    started_at: float,
+    ended_at: float,
+    *,
+    overhead_sec: float = DEFAULT_SHIFT_OVERHEAD_SECONDS,
+    budget_key: str = DEFAULT_QUOTA_BUDGET_KEY,
+    ttl_sec: int = DEFAULT_QUOTA_BUDGET_TTL_SEC,
+) -> dict[str, Any]:
+    """Idempotently record remote uVM shift duration split across `America/Los_Angeles` billing days."""
+    if not shift_id or float(ended_at) <= float(started_at):
+        return {"ok": True, "skipped": True, "reason": "empty_interval"}
+    chunks = split_interval_by_pt_day(started_at, ended_at)
+    if not chunks:
+        return {"ok": True, "skipped": True, "reason": "empty_chunks"}
+    doc = load_quota_budget_from_cf(budget_key=budget_key)
+    days = doc.setdefault("days", {})
+    last_day = max(chunks.keys())
+    for day_k, sec in chunks.items():
+        day_entry = days.setdefault(day_k, {"shifts": {}, "local_shifts": {}})
+        shifts = day_entry.setdefault("shifts", {})
+        ov = int(round(overhead_sec)) if day_k == last_day else 0
+        shifts[str(shift_id)[:80]] = {"sec": int(round(sec)), "overhead": ov}
+    doc["updated_at"] = round(time.time(), 1)
+    return _cf_kv_put(budget_key, doc, ttl_sec=ttl_sec)
+
+
+def record_local_pc_saved_to_cf(
+    shift_id: str,
+    started_at: float,
+    ended_at: float,
+    *,
+    budget_key: str = DEFAULT_QUOTA_BUDGET_KEY,
+    ttl_sec: int = DEFAULT_QUOTA_BUDGET_TTL_SEC,
+) -> dict[str, Any]:
+    """Idempotently record local-PC covered seconds split across `America/Los_Angeles` billing days."""
+    if not shift_id or float(ended_at) <= float(started_at):
+        return {"ok": True, "skipped": True, "reason": "empty_interval"}
+    chunks = split_interval_by_pt_day(started_at, ended_at)
+    if not chunks:
+        return {"ok": True, "skipped": True, "reason": "empty_chunks"}
+    doc = load_quota_budget_from_cf(budget_key=budget_key)
+    days = doc.setdefault("days", {})
+    for day_k, sec in chunks.items():
+        day_entry = days.setdefault(day_k, {"shifts": {}, "local_shifts": {}})
+        local_shifts = day_entry.setdefault("local_shifts", {})
+        local_shifts[str(shift_id)[:80]] = int(round(sec))
+    doc["updated_at"] = round(time.time(), 1)
+    return _cf_kv_put(budget_key, doc, ttl_sec=ttl_sec)
+
+
+def summarize_pt_day_budget(budget_doc: dict[str, Any] | None, now_ts: float) -> dict[str, Any]:
+    """Summarize remote seconds used and local-PC seconds saved for the PT billing day of `now_ts`."""
+    day_key = pt_billing_day_key(now_ts)
+    days = (budget_doc or {}).get("days") if isinstance(budget_doc, dict) else {}
+    day_entry = days.get(day_key) if isinstance(days, dict) and isinstance(days.get(day_key), dict) else {}
+    shifts = day_entry.get("shifts") if isinstance(day_entry.get("shifts"), dict) else {}
+    local_shifts = day_entry.get("local_shifts") if isinstance(day_entry.get("local_shifts"), dict) else {}
+
+    used_remote_sec = 0.0
+    remote_shift_count = 0
+    for rec in shifts.values():
+        if isinstance(rec, dict):
+            used_remote_sec += max(0.0, float(rec.get("sec") or 0.0)) + max(0.0, float(rec.get("overhead") or 0.0))
+            remote_shift_count += 1
+        elif isinstance(rec, (int, float)):
+            used_remote_sec += max(0.0, float(rec))
+            remote_shift_count += 1
+
+    local_saved_sec = 0.0
+    for val in local_shifts.values():
+        if isinstance(val, (int, float)):
+            local_saved_sec += max(0.0, float(val))
+
+    return {
+        "pt_day": day_key,
+        "used_remote_sec": round(used_remote_sec, 1),
+        "local_saved_sec": round(local_saved_sec, 1),
+        "remote_shift_count": remote_shift_count,
+    }
+
+
 def _build_kv_meta(
     *,
     shift_id: str,
@@ -874,12 +1088,15 @@ def _build_kv_meta(
     offset_mgr: int | None = None,
     reason: str | None = None,
     released_at: float | None = None,
+    host: str | None = None,
 ) -> dict[str, Any]:
     """Build a compact KV meta dict adhering strictly to `bridge_core.js` limits (<= 8 keys, no None)."""
     meta: dict[str, Any] = {
         "shift_id": str(shift_id)[:120],
         "state": str(state)[:32],
     }
+    if host:
+        meta["host"] = str(host)[:24]
     if started_at is not None:
         meta["started_at"] = int(started_at)
     if ends_at is not None:
@@ -1181,6 +1398,9 @@ def run_acquire(
     margin_seconds: float = DEFAULT_MARGIN_SECONDS,
     min_shift_minutes: float = DEFAULT_MIN_SHIFT_MINUTES,
     daily_end_time: str | None = None,
+    hard_evening_end_time: str = DEFAULT_HARD_EVENING_END_TIME,
+    daily_remote_budget_minutes: float = DEFAULT_DAILY_REMOTE_BUDGET_MINUTES,
+    host: str = "remote_uvm",
     acquire_timeout: float = DEFAULT_ACQUIRE_TIMEOUT,
     poll_interval: float = DEFAULT_ACQUIRE_POLL_INTERVAL,
     ttl_sec: int = DEFAULT_TTL_SEC,
@@ -1209,10 +1429,14 @@ def run_acquire(
     else:
         eff_daily_end_time, daily_end_source = None, "not_applicable"
 
+    eff_host = str(host or "remote_uvm").strip() or "remote_uvm"
     daily_cap_ts: float | None = None
     if eff_daily_end_time is not None:
         daily_cap_ts = _compute_daily_cap_ts(init_ts, eff_daily_end_time, tz)
-        if init_ts >= daily_cap_ts - 60.0:
+        hard_cap_ts = _compute_daily_cap_ts(init_ts, hard_evening_end_time, tz)
+        # Fast pre-check: only exit immediately if past the HARD evening ceiling (or static cap when CF disabled).
+        fast_guard_cap = daily_cap_ts if no_cf else max(daily_cap_ts, hard_cap_ts)
+        if init_ts >= fast_guard_cap - 60.0:
             return 3, {
                 "ok": False,
                 "acquired": False,
@@ -1262,6 +1486,21 @@ def run_acquire(
             cur_meta = status_res.get("meta") if isinstance(status_res.get("meta"), dict) else {}
             prev_shift_id = str(cur_meta.get("shift_id") or "")
             if status_res.get("active") and prev_shift_id != shift_id:
+                # If a local PC is actively covering Telegram (and did NOT request handback), yield immediately.
+                if (
+                    eff_host != "local_pc"
+                    and str(cur_meta.get("host") or "").strip().lower() == "local_pc"
+                    and str(cur_meta.get("state") or "").strip().lower() != "handback_requested"
+                ):
+                    return 3, {
+                        "ok": False,
+                        "acquired": False,
+                        "reason": "local_pc_active",
+                        "active_owner_meta": cur_meta,
+                        "shift_id": shift_id,
+                        "message": "PC locale attivo in gestione Telegram: turno cloud saltato per risparmiare quota remota.",
+                        "ts": time.time(),
+                    }
                 handoff_requested = True
                 _cf_presence_heartbeat(
                     owner=handoff_owner,
@@ -1313,6 +1552,64 @@ def run_acquire(
             if isinstance(raw_off_mgr, int) and raw_off_mgr > 0:
                 remote_offset_mgr = raw_off_mgr
 
+    # Dynamic evening cap extension based on `state:tg_quota_budget` (fail-safe: static 20:15 if local_saved_sec == 0)
+    quota_budget_info: dict[str, Any] | None = None
+    effective_daily_end_str = eff_daily_end_time
+    if eff_daily_end_time is not None and daily_cap_ts is not None:
+        effective_cap_ts = daily_cap_ts
+        if cf_mode == "active" and eff_host == "remote_uvm":
+            try:
+                budget_doc = load_quota_budget_from_cf()
+                summary = summarize_pt_day_budget(budget_doc, init_ts)
+                used_remote_sec = float(summary["used_remote_sec"])
+                local_saved_sec = float(summary["local_saved_sec"])
+                hard_cap_ts = _compute_daily_cap_ts(init_ts, hard_evening_end_time, tz)
+                if local_saved_sec > 0.0:
+                    extended_cap_ts = min(hard_cap_ts, daily_cap_ts + local_saved_sec)
+                    if used_remote_sec > 0.0:
+                        now_local = datetime.fromtimestamp(init_ts, tz=tz)
+                        morning_reserve_sec = (DEFAULT_MORNING_RESERVE_MINUTES * 60.0) if now_local.hour >= 9 else 0.0
+                        remaining_budget_sec = (
+                            (float(daily_remote_budget_minutes) * 60.0)
+                            - used_remote_sec
+                            - DEFAULT_SHIFT_OVERHEAD_SECONDS
+                            - morning_reserve_sec
+                        )
+                        if remaining_budget_sec < 180.0:
+                            return 3, {
+                                "ok": False,
+                                "acquired": False,
+                                "reason": "daily_budget_exhausted",
+                                "shift_id": shift_id,
+                                "quota_budget": summary,
+                                "message": "Budget giornaliero remoto esaurito: turno saltato per preservare la quota.",
+                                "ts": time.time(),
+                            }
+                        effective_cap_ts = min(extended_cap_ts, init_ts + remaining_budget_sec)
+                    else:
+                        effective_cap_ts = extended_cap_ts
+                summary["effective_cap_iso"] = datetime.fromtimestamp(effective_cap_ts, tz=tz).isoformat()
+                quota_budget_info = summary
+                daily_cap_ts = effective_cap_ts
+                effective_daily_end_str = datetime.fromtimestamp(effective_cap_ts, tz=tz).strftime("%H:%M")
+            except Exception:
+                pass
+        if init_ts >= daily_cap_ts - 60.0:
+            return 3, {
+                "ok": False,
+                "acquired": False,
+                "reason": "outside_daily_window",
+                "daily_end_time": effective_daily_end_str,
+                "daily_end_source": daily_end_source,
+                "shift_id": shift_id,
+                "quota_budget": quota_budget_info,
+                "message": (
+                    f"Orario oltre il cap giornaliero ({effective_daily_end_str}): "
+                    "turno saltato per preservare la quota remota."
+                ),
+                "ts": time.time(),
+            }
+
     seed_info = seed_local_offsets(
         data_dir,
         remote_offset=remote_offset,
@@ -1327,11 +1624,12 @@ def run_acquire(
             "ok": False,
             "acquired": False,
             "reason": "outside_daily_window",
-            "daily_end_time": eff_daily_end_time,
+            "daily_end_time": effective_daily_end_str,
             "daily_end_source": daily_end_source,
             "shift_id": shift_id,
+            "quota_budget": quota_budget_info,
             "message": (
-                f"Orario oltre il cap giornaliero ({eff_daily_end_time}): "
+                f"Orario oltre il cap giornaliero ({effective_daily_end_str}): "
                 "turno saltato per preservare la quota remota."
             ),
             "ts": time.time(),
@@ -1351,9 +1649,9 @@ def run_acquire(
         tz_name=tz_name,
         margin_seconds=margin_seconds,
         min_shift_minutes=min_shift_minutes,
-        daily_end_time=eff_daily_end_time,
+        daily_end_time=effective_daily_end_str,
     )
-    daily_end_clamped = bool(eff_daily_end_time and ends_at < unclamped_ends_at - 1.0)
+    daily_end_clamped = bool(effective_daily_end_str and ends_at < unclamped_ends_at - 1.0)
 
     if cf_mode == "active":
         # Clear any pending handoff signal and acquire primary shift lease
@@ -1361,6 +1659,7 @@ def run_acquire(
         hb_meta = _build_kv_meta(
             shift_id=shift_id,
             state="active",
+            host=eff_host,
             started_at=started_at,
             ends_at=ends_at,
             offset=local_off,
@@ -1379,6 +1678,7 @@ def run_acquire(
         "shift_id": shift_id,
         "owner": owner,
         "handoff_owner": handoff_owner,
+        "host": eff_host,
         "started_at": started_at,
         "ends_at": ends_at,
         "ttl_sec": int(ttl_sec),
@@ -1388,7 +1688,7 @@ def run_acquire(
         "cf_retry_eligible": cf_retry_eligible if cf_mode == "fallback_timer_only" else False,
         "cf_warning": cf_warning,
         "cf_promote_attempts": 0,
-        "daily_end_time": eff_daily_end_time,
+        "daily_end_time": effective_daily_end_str,
         "daily_end_source": daily_end_source,
         "daily_end_clamped": daily_end_clamped,
         "released": False,
@@ -1445,9 +1745,11 @@ def run_acquire(
         "started_at_iso": datetime.fromtimestamp(started_at, tz=tz).isoformat(),
         "ends_at_iso": datetime.fromtimestamp(ends_at, tz=tz).isoformat(),
         "remaining_seconds": round(max(0.0, ends_at - time.time()), 1),
-        "daily_end_time": eff_daily_end_time,
+        "daily_end_time": effective_daily_end_str,
         "daily_end_source": daily_end_source,
         "daily_end_clamped": daily_end_clamped,
+        "quota_budget": quota_budget_info,
+        "host": eff_host,
         "cf_mode": cf_mode,
         "cf_warning": cf_warning,
         "handoff_requested": handoff_requested,
@@ -1718,9 +2020,11 @@ def run_wait(
             if cf_enabled and (now_mono - last_hb_mono) >= heartbeat_sec:
                 last_hb_mono = now_mono
                 local_off, local_off_mgr = read_local_offsets(data_dir)
+                cur_host = str(shift_state.get("host") or "remote_uvm")
                 hb_meta = _build_kv_meta(
                     shift_id=shift_id,
                     state="active",
+                    host=cur_host,
                     started_at=started_at,
                     ends_at=ends_at,
                     offset=local_off,
@@ -1728,6 +2032,11 @@ def run_wait(
                 )
                 _cf_presence_heartbeat(owner=owner, ttl_sec=ttl_sec, meta=hb_meta)
                 _sync_handover_to_cf(data_dir, force=False)
+                if cur_host == "remote_uvm" and started_at > 0:
+                    try:
+                        record_remote_shift_usage_to_cf(shift_id, started_at, time.time())
+                    except Exception:
+                        pass
 
             # 5. Check `max_wait` idle timeout
             if now_mono >= wait_deadline:
@@ -1801,6 +2110,8 @@ def run_release(
 
     shift_id = str(shift_state.get("shift_id") or "unknown_shift")
     eff_owner = owner or str(shift_state.get("owner") or DEFAULT_OWNER)
+    eff_host = str(shift_state.get("host") or "remote_uvm")
+    started_at_rel = float(shift_state.get("started_at") or 0.0)
 
     remote_watcher_stop_res: dict[str, Any] | None = None
     if not no_stop_watcher:
@@ -1845,9 +2156,15 @@ def run_release(
                 }
             else:
                 cf_context_sync = _sync_handover_to_cf(data_dir, force=False)
+                if eff_host == "remote_uvm" and started_at_rel > 0:
+                    try:
+                        record_remote_shift_usage_to_cf(shift_id, started_at_rel, time.time())
+                    except Exception:
+                        pass
                 rel_meta = _build_kv_meta(
                     shift_id=shift_id,
                     state="released",
+                    host=eff_host,
                     reason=reason,
                     offset=local_off,
                     offset_mgr=local_off_mgr,
@@ -1856,9 +2173,15 @@ def run_release(
                 cf_release_res = _cf_presence_release(owner=eff_owner, meta=rel_meta)
         else:
             cf_context_sync = _sync_handover_to_cf(data_dir, force=False)
+            if eff_host == "remote_uvm" and started_at_rel > 0:
+                try:
+                    record_remote_shift_usage_to_cf(shift_id, started_at_rel, time.time())
+                except Exception:
+                    pass
             rel_meta = _build_kv_meta(
                 shift_id=shift_id,
                 state="released",
+                host=eff_host,
                 reason=reason,
                 offset=local_off,
                 offset_mgr=local_off_mgr,
@@ -1990,6 +2313,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_acq.add_argument("--duration-minutes", type=float, default=None, help="Fixed shift duration in minutes (e.g. 5 or 238).")
     p_acq.add_argument("--slot-hours", default=None, help="Comma-separated slot times in --tz (e.g. '8,12,16,20,20:15').")
     p_acq.add_argument("--daily-end-time", default=None, help=f"Daily end-time cap HH:MM in --tz (default: {DEFAULT_DAILY_END_TIME}; 'none' to disable).")
+    p_acq.add_argument("--host", default="remote_uvm", help="Lease host identifier ('remote_uvm' or 'local_pc').")
     p_acq.add_argument("--tz", default=DEFAULT_TZ, help=f"IANA timezone for --slot-hours (default: {DEFAULT_TZ}).")
     p_acq.add_argument("--margin-seconds", type=float, default=DEFAULT_MARGIN_SECONDS, help="Seconds before next slot to end shift (default: 120).")
     p_acq.add_argument("--min-shift-minutes", type=float, default=DEFAULT_MIN_SHIFT_MINUTES, help="Minimum minutes ahead when picking next slot (default: 10).")
@@ -2069,6 +2393,7 @@ def main(argv: list[str] | None = None) -> int:
             margin_seconds=args.margin_seconds,
             min_shift_minutes=args.min_shift_minutes,
             daily_end_time=args.daily_end_time,
+            host=args.host,
             acquire_timeout=args.acquire_timeout,
             poll_interval=args.poll_interval,
             ttl_sec=args.ttl_sec,

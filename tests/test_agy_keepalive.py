@@ -487,5 +487,45 @@ class TestPtyNeverSendsEscapeOrCtrlC(unittest.TestCase):
         self.assertEqual(proc.exitstatus, 0)
 
 
+class TestHandbackBomAndAuthPhrasing(unittest.TestCase):
+    """Tests for v1.6.x auth phrasing, UTF-8 BOM config loading, and trigger_remote_handback()."""
+
+    def test_detect_auth_error_v16_phrasing(self) -> None:
+        self.assertTrue(ka.detect_auth_error("Welcome to the Antigravity CLI. You are currently not signed in."))
+        self.assertTrue(ka.detect_auth_error("Error: Please sign in to view available models."))
+
+    def test_load_config_accepts_utf8_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "keepalive_config.json"
+            cfg_path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"project": "TestBOM", "enabled": False}).encode("utf-8"))
+            loaded = ka.load_config(str(cfg_path))
+            self.assertEqual(loaded["project"], "TestBOM")
+            self.assertFalse(loaded["enabled"])
+            self.assertNotIn("_config_warning", loaded)
+
+    def test_trigger_remote_handback_success_and_auth_error(self) -> None:
+        with mock.patch.object(
+            ka,
+            "run_pty_command",
+            return_value=("ok --conversation=11111111-2222-3333-4444-555555555555", 0, False),
+        ) as pty_mock:
+            res = ka.trigger_remote_handback("Avvia turno", project="Back-Office Remoto", model="flash")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["conversation_id"], "11111111-2222-3333-4444-555555555555")
+        self.assertIn("--remote-agent", pty_mock.call_args.kwargs["cmd"])
+        self.assertIn("flash", pty_mock.call_args.kwargs["cmd"])
+
+        with mock.patch.object(
+            ka,
+            "run_pty_command",
+            return_value=("Welcome to the Antigravity CLI. You are currently not signed in.", 1, False),
+        ):
+            res_auth = ka.trigger_remote_handback("Avvia turno")
+        self.assertFalse(res_auth["ok"])
+        self.assertEqual(res_auth["status"], "auth_error")
+        self.assertEqual(res_auth["returncode"], ka.EXIT_AUTH_ERROR)
+
+
 if __name__ == "__main__":
     unittest.main()

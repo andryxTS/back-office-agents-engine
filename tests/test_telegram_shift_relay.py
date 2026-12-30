@@ -571,9 +571,11 @@ class TestTelegramShiftRelay(unittest.TestCase):
             )
 
         self.assertEqual(rc_r, 0)
-        self.assertEqual(len(kv_puts), 1)
-        self.assertEqual(kv_puts[0]["key"], tsr.DEFAULT_CONTEXT_KEY)
-        self.assertEqual(kv_puts[0]["value"]["recent_media"][0]["file_id"], "AgAC_PHOTO_1")
+        ctx_puts = [p for p in kv_puts if p["key"] == tsr.DEFAULT_CONTEXT_KEY]
+        budget_puts = [p for p in kv_puts if p["key"] == tsr.DEFAULT_QUOTA_BUDGET_KEY]
+        self.assertEqual(len(ctx_puts), 1)
+        self.assertEqual(ctx_puts[0]["value"]["recent_media"][0]["file_id"], "AgAC_PHOTO_1")
+        self.assertEqual(len(budget_puts), 1)
         self.assertTrue(rel["cf_context_sync"]["ok"])
 
     def test_fetch_file_resolves_filename_from_handover_and_downloads(self) -> None:
@@ -1407,7 +1409,8 @@ class TestTelegramShiftRelay(unittest.TestCase):
         now_2016 = datetime(2026, 12, 30, 20, 16, 0, tzinfo=tz).timestamp()
         with (
             mock.patch.object(tb, "load_telegram_profile_config", return_value={}),
-            mock.patch.object(tsr, "_cf_presence_status") as mock_cf,
+            mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "last_meta": {}}) as mock_cf,
+            mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
             mock.patch.object(tsr, "_run_bridge_subcommand") as mock_sub,
             mock.patch.object(tsr, "_start_remote_watcher") as mock_w,
         ):
@@ -1417,6 +1420,7 @@ class TestTelegramShiftRelay(unittest.TestCase):
                 slot_hours="8,12,16,20,23",
                 tz_name="Europe/Rome",
                 margin_seconds=120.0,
+                cf_retry_delays=(),
                 now_ts=now_2016,
             )
 
@@ -1425,9 +1429,30 @@ class TestTelegramShiftRelay(unittest.TestCase):
         self.assertFalse(payload["acquired"])
         self.assertEqual(payload["reason"], "outside_daily_window")
         self.assertEqual(payload["daily_end_time"], "20:15")
-        mock_cf.assert_not_called()
         mock_sub.assert_not_called()
         mock_w.assert_not_called()
+
+        # Past the hard evening ceiling (22:58) exits immediately without touching KV
+        now_2300 = datetime(2026, 12, 30, 23, 0, 0, tzinfo=tz).timestamp()
+        with (
+            mock.patch.object(tb, "load_telegram_profile_config", return_value={}),
+            mock.patch.object(tsr, "_cf_presence_status") as mock_cf_hard,
+            mock.patch.object(tsr, "_run_bridge_subcommand") as mock_sub_hard,
+            mock.patch.object(tsr, "_start_remote_watcher") as mock_w_hard,
+        ):
+            rc_h, payload_h = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                slot_hours="8,12,16,20,23",
+                tz_name="Europe/Rome",
+                margin_seconds=120.0,
+                now_ts=now_2300,
+            )
+        self.assertEqual(rc_h, 3)
+        self.assertEqual(payload_h["reason"], "outside_daily_window")
+        mock_cf_hard.assert_not_called()
+        mock_sub_hard.assert_not_called()
+        mock_w_hard.assert_not_called()
 
     def test_acquire_daytime_slots_unchanged_with_legacy_prompt(self) -> None:
         tz = tsr._resolve_timezone("Europe/Rome")
@@ -1499,6 +1524,121 @@ class TestTelegramShiftRelay(unittest.TestCase):
         self.assertIsNone(p_off["daily_end_time"])
         self.assertEqual(p_off["daily_end_source"], "disabled")
         self.assertFalse(p_off["daily_end_clamped"])
+
+    def test_split_interval_by_pt_day_crosses_midnight_pt(self) -> None:
+        # 2026-12-30 08:00 CET (23:00 PST Dec 29) -> 09:58 CET (00:58 PST Dec 30)
+        cet = tsr._resolve_timezone("Europe/Rome")
+        start = datetime(2026, 12, 30, 8, 0, 0, tzinfo=cet).timestamp()
+        end = datetime(2026, 12, 30, 9, 58, 0, tzinfo=cet).timestamp()
+        chunks = tsr.split_interval_by_pt_day(start, end)
+        self.assertEqual(sorted(chunks.keys()), ["2026-12-29", "2026-12-30"])
+        self.assertAlmostEqual(chunks["2026-12-29"], 3600.0, places=1)
+        self.assertAlmostEqual(chunks["2026-12-30"], 3480.0, places=1)
+
+    def test_acquire_yields_when_local_pc_active_and_negotiates_on_handback(self) -> None:
+        # 1. local_pc active -> rc=3 local_pc_active (no handoff write!)
+        with (
+            mock.patch.object(tb, "load_telegram_profile_config", return_value={}),
+            mock.patch.object(
+                tsr,
+                "_cf_presence_status",
+                return_value={
+                    "ok": True,
+                    "kv_configured": True,
+                    "active": True,
+                    "meta": {"shift_id": "local_1", "host": "local_pc", "state": "active"},
+                },
+            ),
+            mock.patch.object(tsr, "_cf_presence_heartbeat") as mock_hb,
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=60.0,
+                no_start_poller=True,
+            )
+        self.assertEqual(rc, 3)
+        self.assertEqual(payload["reason"], "local_pc_active")
+        mock_hb.assert_not_called()
+
+        # 2. local_pc state=handback_requested -> negotiates handoff cleanly
+        status_seq = [
+            {
+                "ok": True,
+                "kv_configured": True,
+                "active": True,
+                "meta": {"shift_id": "local_1", "host": "local_pc", "state": "handback_requested"},
+            },
+            {
+                "ok": True,
+                "kv_configured": True,
+                "active": False,
+                "last_meta": {"shift_id": "local_1", "host": "local_pc", "offset": 321},
+            },
+        ]
+        with (
+            mock.patch.object(tb, "load_telegram_profile_config", return_value={}),
+            mock.patch.object(tsr, "_cf_presence_status", side_effect=status_seq),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}) as mock_hb2,
+            mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+            mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
+        ):
+            rc2, payload2 = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                duration_minutes=60.0,
+                poll_interval=0.1,
+                no_start_poller=True,
+            )
+        self.assertEqual(rc2, 0)
+        self.assertTrue(payload2["handoff_requested"])
+        self.assertEqual(payload2["local_offset"], 321)
+        self.assertEqual(mock_hb2.call_args_list[0].kwargs["owner"], tsr.DEFAULT_HANDOFF_OWNER)
+
+    def test_acquire_dynamic_evening_cap_extension_and_budget_guard(self) -> None:
+        cet = tsr._resolve_timezone("Europe/Rome")
+        now_20 = datetime(2026, 12, 30, 20, 0, 5, tzinfo=cet).timestamp()
+        pt_day = tsr.pt_billing_day_key(now_20)
+
+        def _run_with_budget(budget_doc: dict):
+            with (
+                mock.patch.object(tb, "load_telegram_profile_config", return_value={}),
+                mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "last_meta": {}}),
+                mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+                mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+                mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": True, "value": budget_doc}),
+            ):
+                return tsr.run_acquire(
+                    state_dir=self.state_dir,
+                    data_dir=self.data_dir,
+                    slot_hours="8,10,12,14,16,18,20,23",
+                    tz_name="Europe/Rome",
+                    margin_seconds=120.0,
+                    no_start_poller=True,
+                    now_ts=now_20,
+                )
+
+        # Case 1: 0 saved -> stays at 20:15
+        rc0, p0 = _run_with_budget({"days": {pt_day: {"shifts": {}, "local_shifts": {}}}})
+        self.assertEqual(rc0, 0)
+        self.assertAlmostEqual(p0["ends_at"], datetime(2026, 12, 30, 20, 15, 0, tzinfo=cet).timestamp(), places=1)
+
+        # Case 2: 2h saved -> extends to 22:15
+        rc2, p2 = _run_with_budget({"days": {pt_day: {"shifts": {}, "local_shifts": {"loc_1": 7200}}}})
+        self.assertEqual(rc2, 0)
+        self.assertAlmostEqual(p2["ends_at"], datetime(2026, 12, 30, 22, 15, 0, tzinfo=cet).timestamp(), places=1)
+
+        # Case 3: 3.5h saved -> hard-capped at 22:58
+        rc3, p3 = _run_with_budget({"days": {pt_day: {"shifts": {}, "local_shifts": {"loc_1": 12600}}}})
+        self.assertEqual(rc3, 0)
+        self.assertAlmostEqual(p3["ends_at"], datetime(2026, 12, 30, 22, 58, 0, tzinfo=cet).timestamp(), places=1)
+
+        # Case 4: remote budget exhausted -> rc=3 daily_budget_exhausted
+        rc4, p4 = _run_with_budget(
+            {"days": {pt_day: {"shifts": {"rem_1": {"sec": 42000, "overhead": 1200}}, "local_shifts": {"loc_1": 7200}}}}
+        )
+        self.assertEqual(rc4, 3)
+        self.assertEqual(p4["reason"], "daily_budget_exhausted")
 
     def test_cmd_send_suppresses_legacy_placeholder_and_preserves_typing_session(self) -> None:
         tb.start_typing_session(self.data_dir, bot_role="assistant", chat_id="743500749", ttl_seconds=60.0)

@@ -1,0 +1,8 @@
+{
+  "id": "2026-12-30-migrate-telegram-2h-automations",
+  "kind": "deterministic_script",
+  "script": "tools/migrate_telegram_2h_automations.py",
+  "args": ["--json"],
+  "max_attempts": 3,
+  "description": "Migra automaticamente le Cloud Automations Telegram del cliente alla griglia ogni 2 ore (08-20 CET, cap dinamico KV + takeover PC locale) via ChromeBackOffice (:9223) e invia report esito a info@andreasergon.com."
+}

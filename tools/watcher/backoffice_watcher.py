@@ -7676,7 +7676,26 @@ def cmd_run(
                 )
         if boot_is_leader:
             _safe_poll()
+        takeover_ctrl: Any = None
         if use_sidecar and not remote_telegram and not dry_run:
+            try:
+                from tools import telegram_local_takeover as _tlt
+
+                takeover_ctrl = _tlt.TelegramLocalTakeoverController(
+                    user_root=user_root,
+                    engine_root=ENGINE_ROOT,
+                    logger=logger,
+                )
+                threading.Thread(
+                    target=takeover_ctrl.run_background_loop,
+                    kwargs={"stop_ev": stop_ev, "is_leader_fn": _is_active_local_leader},
+                    name="telegram-local-takeover",
+                    daemon=True,
+                ).start()
+            except Exception as _tlt_exc:
+                logger.warning("Impossibile avviare telegram_local_takeover: %s", _tlt_exc)
+                takeover_ctrl = None
+
             def _startup_sync() -> None:
                 if not stop_ev.wait(timeout=5.0) and _is_active_local_leader():
                     _sync_remote_bridge(show_login=False)
@@ -8459,6 +8478,11 @@ def cmd_run(
         stop_ev.set()
     finally:
         if use_sidecar and not remote_telegram and not dry_run:
+            if takeover_ctrl is not None:
+                try:
+                    takeover_ctrl.shutdown()
+                except Exception:
+                    pass
             try:
                 _release_presence_lease()
             except Exception:

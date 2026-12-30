@@ -177,3 +177,60 @@ def get_os_activity_snapshot(now_ms: Optional[int] = None) -> Dict[str, Any]:
         "active": (not locked and idle_sec < ACTIVE_IDLE_THRESHOLD_SEC),
         "supported": True,
     }
+
+
+def get_power_status_snapshot() -> Dict[str, Any]:
+    """Restituisce stato alimentazione/batteria OS (`GetSystemPowerStatus` su Windows)."""
+    if sys.platform != "win32":
+        return {
+            "ac_online": True,
+            "has_battery": False,
+            "battery_percent": None,
+            "supported": False,
+        }
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class SYSTEM_POWER_STATUS(ctypes.Structure):
+            _fields_ = [
+                ("ACLineStatus", wintypes.BYTE),
+                ("BatteryFlag", wintypes.BYTE),
+                ("BatteryLifePercent", wintypes.BYTE),
+                ("SystemStatusFlag", wintypes.BYTE),
+                ("BatteryLifeTime", wintypes.DWORD),
+                ("BatteryFullLifeTime", wintypes.DWORD),
+            ]
+
+        sps = SYSTEM_POWER_STATUS()
+        ok = ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(sps))
+        if not ok:
+            return {
+                "ac_online": True,
+                "has_battery": False,
+                "battery_percent": None,
+                "supported": False,
+            }
+        no_battery = (int(sps.BatteryFlag) & 0x80) != 0 or int(sps.BatteryLifePercent) == 255
+        if no_battery:
+            return {
+                "ac_online": True,
+                "has_battery": False,
+                "battery_percent": None,
+                "supported": True,
+            }
+        ac_online = int(sps.ACLineStatus) == 1
+        battery_percent = max(0, min(100, int(sps.BatteryLifePercent)))
+        return {
+            "ac_online": ac_online,
+            "has_battery": True,
+            "battery_percent": battery_percent,
+            "supported": True,
+        }
+    except Exception:
+        return {
+            "ac_online": True,
+            "has_battery": False,
+            "battery_percent": None,
+            "supported": False,
+        }

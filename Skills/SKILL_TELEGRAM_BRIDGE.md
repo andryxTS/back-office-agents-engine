@@ -186,7 +186,7 @@ Avvia il turno della staffetta Telegram Back-Office (Architettura Opzione C: tu 
 2. Acquisisci il turno ed avvia poller + watcher remoto (`--remote-telegram` gestito automaticamente da `acquire`/`release`):
    `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py acquire --slot-hours 8,12,16,20,20:15 --tz Europe/Rome --margin-seconds 120`
    - Salva mentalmente `recent_context` restituito nel JSON di `acquire` (ultimi messaggi e `recent_media` con `file_id` del turno precedente).
-   - Se `acquire` esce con codice 3 (`previous_shift_still_active` o `outside_daily_window`), fermati e riporta l'esito.
+   - Se `acquire` esce con codice 3 (`previous_shift_still_active`, `outside_daily_window`, `local_pc_active` o `daily_budget_exhausted`), fermati e riporta l'esito.
    - Se `acquire` esce con codice 4 (`network_egress_blocked`), NON spawnare il Listener: fermati subito e segnala il blocco DNS/egress verso `api.telegram.org` (verificare `Settings → Permissions → Remote → Network access rules → Read URLs`: `api.telegram.org`, `github.com`, `googleapis.com`, `pypi.org`, `pythonhosted.org` + l'hostname esatto del Worker Cloudflare `mail-bridge-<slug>.<subdominio>.workers.dev`, non il generico `workers.dev`).
 3. Spawna il Subagente Listener Ultra-Snello con `invoke_subagent(TypeName="self", Model="flash_lite", Role="Telegram Shift Listener")` passando questo micro-prompt inline (sostituendo `<PARENT_CONV_ID>` con il tuo conversation ID e `<ENG_DIR>` con la root Engine risolta al punto 1):
    "Sei il Subagente Listener Ultra-Snello del turno Telegram. Agente Padre: <PARENT_CONV_ID>. Root Engine (`cwd`): <ENG_DIR>.

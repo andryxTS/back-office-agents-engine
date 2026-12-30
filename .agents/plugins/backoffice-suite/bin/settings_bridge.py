@@ -121,6 +121,22 @@ SHIFT_RELAY_PRESETS: Dict[str, Dict[str, Any]] = {
         "automation_hours": ["09:00", "13:00", "17:00", "21:00"],
         "slots_display": ["09:00 – 12:58", "13:00 – 16:58", "17:00 – 20:58", "21:00 – 21:15"],
     },
+    "08_2h": {
+        "label": "08:00 – 22:58 dinamico (7 turni da 2h + PC locale)",
+        "coverage_label": "08:00 – 22:58 (dinamico)",
+        "slot_hours": "8,10,12,14,16,18,20,23",
+        "daily_end_time": "20:15",
+        "automation_hours": ["08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00"],
+        "slots_display": [
+            "08:00 – 09:58",
+            "10:00 – 11:58",
+            "12:00 – 13:58",
+            "14:00 – 15:58",
+            "16:00 – 17:58",
+            "18:00 – 19:58",
+            "20:00 – 20:15/22:58 (dinamico)",
+        ],
+    },
 }
 
 _EMAIL_TOOL_MOD: Any = None

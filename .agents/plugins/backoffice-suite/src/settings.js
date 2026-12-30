@@ -427,6 +427,7 @@ function renderTelegramSection(d) {
     { id: "08_2015", label: "08:00 – 20:15 (4 turni, ~12h15m — consigliata)" },
     { id: "08_20", label: "08:00 – 19:58 (3 turni, ~12h — margine extra)" },
     { id: "09_2115", label: "09:00 – 21:15 (4 turni, ~12h15m — allineata al reset 09:00)" },
+    { id: "08_2h", label: "08:00 – 22:58 dinamico (7 turni da 2h + PC locale)" },
   ];
   const curPreset = String(sr.preset || "08_2015");
   const slotsDisplay = Array.isArray(sr.slots_display) && sr.slots_display.length

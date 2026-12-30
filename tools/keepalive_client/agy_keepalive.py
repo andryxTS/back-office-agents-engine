@@ -177,6 +177,8 @@ AUTH_ERROR_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"session\s+expired", re.IGNORECASE),
     re.compile(r"credentials?\s+(?:expired|invalid|missing)", re.IGNORECASE),
     re.compile(r"re-?authenticate", re.IGNORECASE),
+    re.compile(r"(?:currently\s+)?not\s+signed\s+in", re.IGNORECASE),
+    re.compile(r"please\s+sign\s+in", re.IGNORECASE),
 ]
 
 
@@ -247,7 +249,7 @@ def load_config(config_path_arg: str | None) -> dict[str, Any]:
     cfg_path = expand_path(raw_path)
     if cfg_path.is_file():
         try:
-            with cfg_path.open("r", encoding="utf-8") as fh:
+            with cfg_path.open("r", encoding="utf-8-sig") as fh:
                 user_cfg = json.load(fh)
             if isinstance(user_cfg, dict):
                 cfg.update({k: v for k, v in user_cfg.items() if v is not None})
@@ -944,6 +946,81 @@ def run_pty_command(
             load_wait_seconds=load_wait_seconds,
         )
     raise RuntimeError(f"Piattaforma non supportata per PTY: {sys.platform} / {os.name}")
+
+
+def trigger_remote_handback(
+    prompt: str,
+    *,
+    project: str = "Back-Office Remoto",
+    model: str = "flash",
+    agy_bin: str = "agy",
+    wait_seconds: float = 25.0,
+    exit_wait_seconds: float = 4.0,
+    logger: logging.Logger | None = None,
+) -> dict[str, Any]:
+    """Lancia in modo invisibile (ConPTY SW_HIDE + Ctrl+D x2) una nuova chat remota per l'handback."""
+    eff_logger = logger if logger is not None else logging.getLogger("agy_keepalive")
+    cmd = build_command(agy_bin, project, prompt, conversation_id=None, model=model)
+    try:
+        raw_output, proc_rc, auth_error = run_pty_command(
+            cmd=cmd,
+            wait_seconds=wait_seconds,
+            exit_wait_seconds=exit_wait_seconds,
+            logger=eff_logger,
+            stdin_prompt=None,
+        )
+    except ImportError as exc:
+        return {
+            "ok": False,
+            "status": "missing_dep",
+            "returncode": EXIT_MISSING_DEP,
+            "conversation_id": None,
+            "output_tail": str(exc)[:240],
+        }
+    except FileNotFoundError as exc:
+        return {
+            "ok": False,
+            "status": "error",
+            "returncode": EXIT_ERROR,
+            "conversation_id": None,
+            "output_tail": str(exc)[:240],
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "status": "error",
+            "returncode": EXIT_ERROR,
+            "conversation_id": None,
+            "output_tail": str(exc)[:240],
+        }
+
+    clean_output = strip_ansi(raw_output)
+    conv_id = extract_conversation_id(clean_output)
+    tail = " ".join(clean_output.split())[-240:]
+
+    if auth_error or detect_auth_error(clean_output):
+        return {
+            "ok": False,
+            "status": "auth_error",
+            "returncode": EXIT_AUTH_ERROR,
+            "conversation_id": conv_id,
+            "output_tail": tail,
+        }
+    if detect_project_not_found(clean_output):
+        return {
+            "ok": False,
+            "status": "project_not_found",
+            "returncode": EXIT_ERROR,
+            "conversation_id": conv_id,
+            "output_tail": tail,
+        }
+    return {
+        "ok": True,
+        "status": "ok",
+        "returncode": int(proc_rc),
+        "conversation_id": conv_id,
+        "output_tail": tail,
+    }
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
