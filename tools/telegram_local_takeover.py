@@ -41,6 +41,7 @@ for _p in (str(_TOOLS_DIR), str(_ENGINE_ROOT), str(_WATCHER_DIR), str(_KEEPALIVE
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import agy_cli_setup  # noqa: E402
 import agy_keepalive as ka  # noqa: E402
 import device_activity  # noqa: E402
 import telegram_bridge as tb  # noqa: E402
@@ -235,8 +236,8 @@ class TelegramLocalTakeoverController:
         if not force and self._auth_cache_ok is not None and (now - self._auth_cache_ts) < ttl:
             return self._auth_cache_ok
 
-        agy_bin = str(self.cfg.get("agy_bin") or "agy")
-        if not shutil.which(agy_bin):
+        agy_bin = agy_cli_setup.find_agy_binary(str(self.cfg.get("agy_bin") or "agy"))
+        if not agy_bin:
             self._auth_cache_ok = False
             self._auth_cache_ts = now
             return False
@@ -506,7 +507,9 @@ class TelegramLocalTakeoverController:
         chat_id = _extract_primary_chat_id(event)
         prompt = self._build_local_dispatch_prompt(event)
 
-        agy_bin = str(self.cfg.get("agy_bin") or "agy")
+        agy_bin = agy_cli_setup.find_agy_binary(str(self.cfg.get("agy_bin") or "agy")) or str(
+            self.cfg.get("agy_bin") or "agy"
+        )
         model = str(self.cfg.get("local_model") or "gemini-4-hydrogen-low")
         timeout_sec = max(30.0, float(self.cfg.get("local_dispatch_timeout_sec", 240.0)))
         ctx_ttl = float(self.cfg.get("session_context_ttl_sec", 1200.0))
@@ -642,7 +645,8 @@ class TelegramLocalTakeoverController:
                 prompt,
                 project=str(self.cfg.get("remote_project") or "Back-Office Remoto"),
                 model=str(self.cfg.get("remote_model") or "flash"),
-                agy_bin=str(self.cfg.get("agy_bin") or "agy"),
+                agy_bin=agy_cli_setup.find_agy_binary(str(self.cfg.get("agy_bin") or "agy"))
+                or str(self.cfg.get("agy_bin") or "agy"),
                 logger=self.logger,
             )
             if wake_res.get("ok"):

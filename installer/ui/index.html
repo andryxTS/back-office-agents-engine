@@ -1112,7 +1112,8 @@
         ['AutoHotkey v2', p.ahk],
         ['Google Chrome', p.chrome],
         ['Google Drive for Desktop (Sync Cartelle)', p.gdrive],
-        ['Antigravity 2.0', p.antigravity]
+        ['Antigravity 2.0', p.antigravity],
+        ['Antigravity CLI (agy — Takeover Telegram)', p.agy_cli]
       ];
       let pHtml = '';
       let pAllOk = true;
@@ -1122,10 +1123,21 @@
         if (!isOk) pAllOk = false;
         const hasLocal = !!(info && info.local_installer);
         const hasWinget = !!(info && info.winget_id);
-        if (!isOk && (hasLocal || hasWinget)) missingAutoCount++;
+        const hasAuto = !!(info && info.auto_install);
+        if (!isOk && (hasLocal || hasWinget || hasAuto)) missingAutoCount++;
         const localBadge = hasLocal ? `<span class="pill info">Offline pronto</span>` : '';
         let btn = '';
-        if (!isOk) {
+        let detail = (info && (info.version || info.path)) || 'Non rilevato';
+        if (info && info.key === 'agy_cli') {
+          if (!isOk) {
+            btn = `<button class="btn btn-sm" onclick="runStep('install-prereq', { key: 'agy_cli' })">Installa (Auto)</button>`;
+          } else if (!info.authenticated) {
+            btn = `<span class="pill warn">Login richiesto</span><button class="btn btn-sec btn-sm" onclick="runStep('login-agy-cli', {})">Accedi (agy login)</button>`;
+            detail = `${info.version || 'Installata'} — Accesso Google richiesto per takeover locale`;
+          } else {
+            detail = `${info.version || 'Installata'} — Autenticata ✓`;
+          }
+        } else if (!isOk) {
           if (info && info.key === 'antigravity' && !hasLocal) {
             btn = `<span class="btn-pair"><button class="btn btn-sm" onclick="runStep('open-antigravity-download', {})">Scarica Antigravity</button><button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://antigravity.google/download')">📋</button></span>`;
           } else if (hasLocal || hasWinget) {
@@ -1135,7 +1147,7 @@
             btn = `<button class="btn btn-sm" onclick="runStep('install-prereq', { key: '${pKey}', winget_id: '${wId}' })">${btnLabel}</button>`;
           }
         }
-        pHtml += rowHtml(label, (info && (info.version || info.path)) || 'Non rilevato', isOk, localBadge + btn);
+        pHtml += rowHtml(label, detail, isOk, localBadge + btn);
       }
       document.getElementById('prereqsList').innerHTML = pHtml;
       const agyCallout = document.getElementById('agyCallout');
@@ -2036,17 +2048,17 @@
           <input type="checkbox" ${tgAutomationsOk ? 'checked' : ''} onchange="localStorage.setItem('bo_chk_tg_automations', this.checked ? '1' : '0'); if (lastState) renderState(lastState); else updateDynamicDots();" />
           <div style="flex:1;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <div class="check-title">6.7 (Facoltativo — solo se usa Bot Telegram) Crea le 4 Automazioni della Staffetta</div>
+              <div class="check-title">6.7 (Facoltativo — solo se usa Bot Telegram) Crea le 7 Automazioni della Staffetta (2h)</div>
               <span class="pill ${tgAutomationsOk ? 'ok' : 'info'}">${tgAutomationsOk ? 'Configurate ✓' : 'Facoltativo — Telegram'}</span>
             </div>
             <div class="check-meta" style="margin-top:4px;">
               <em>Se il cliente non usa il Bot Telegram, ignora questo punto — non blocca il semaforo verde.</em><br/>
               1. Apri <strong>Automations</strong> su <strong>Antigravity Web</strong> (<code>https://antigravity.google.com/</code>) o nell'app desktop.<br/>
               2. Clicca <strong>Copia Prompt Ufficiale Staffetta Telegram</strong> qui sotto <em>(letto direttamente da <code>Skills/SKILL_TELEGRAM_BRIDGE.md</code>)</em>.<br/>
-              3. Crea <strong>4 automazioni giornaliere</strong> impostate TASSATIVAMENTE così:<br/>
-              &nbsp;&nbsp;• <strong>Orari</strong>: <strong><code>08:00</code></strong>, <strong><code>12:00</code></strong>, <strong><code>16:00</code></strong>, <strong><code>20:00</code></strong> (ogni giorno, fuso <code>Europe/Rome</code> — copertura <code>08:00 → 20:15</code>).<br/>
+              3. Crea <strong>7 automazioni giornaliere</strong> impostate TASSATIVAMENTE così:<br/>
+              &nbsp;&nbsp;• <strong>Orari</strong>: <strong><code>08:00</code></strong>, <strong><code>10:00</code></strong>, <strong><code>12:00</code></strong>, <strong><code>14:00</code></strong>, <strong><code>16:00</code></strong>, <strong><code>18:00</code></strong>, <strong><code>20:00</code></strong> (ogni giorno, fuso <code>Europe/Rome</code> — copertura <code>08:00 → 20:15</code> + estensione dinamica PC locale).<br/>
               &nbsp;&nbsp;• <strong>Ambiente</strong>: <strong><code>Remote</code></strong> <em>(MAI This Computer)</em> · <strong>Progetto</strong>: <strong><code>Back-Office Remoto</code></strong> · <strong>Modello</strong>: <strong><code>Flash</code></strong>.<br/>
-              &nbsp;&nbsp;• <strong>Prompt</strong>: incolla (<code>Ctrl+V</code>) lo stesso identico prompt ufficiale in tutte e 4.<br/>
+              &nbsp;&nbsp;• <strong>Prompt</strong>: incolla (<code>Ctrl+V</code>) lo stesso identico prompt ufficiale in tutte e 7.<br/>
               4. <strong>OBBLIGATORIO — Connetti l'account per l'avvio autonomo remoto</strong>: nella parte alta della stessa schermata <strong>Automations</strong>, clicca l'apposito pulsante per <strong>connettere l'account</strong> (installa le credenziali necessarie affinché le automazioni partano in autonomia da remoto), poi spunta la casella a sinistra.
             </div>
             <div class="callout" style="margin-top:8px;margin-bottom:0;font-size:12px;">
@@ -2054,6 +2066,11 @@
             </div>
             <div class="actions-bar" style="margin-top:8px;">
               <button id="btnCopyTgAutomationsPrompt" class="btn btn-sec btn-sm" onclick="copyTelegramAutomationsPrompt(this)">Copia Prompt Ufficiale Staffetta Telegram</button>
+              ${(p.agy_cli && !p.agy_cli.ok)
+                ? `<button class="btn btn-sm" onclick="runStep('install-prereq', { key: 'agy_cli' })">Installa agy CLI (Risparmio Quota PC)</button>`
+                : ((p.agy_cli && p.agy_cli.ok && !p.agy_cli.authenticated)
+                  ? `<button class="btn btn-sm" onclick="runStep('login-agy-cli', {})">Accedi ad agy CLI (Risparmio Quota PC)</button>`
+                  : '')}
               <span class="btn-pair">
                 <button class="btn btn-sec btn-sm" onclick="runStep('open-antigravity-web', {})">Apri Antigravity Web (Remote)</button>
                 <button class="btn-copy-url" title="Copia link negli appunti (es. per altro browser/profilo)" onclick="copyUrlFeedback(this, 'https://antigravity.google.com/')">📋</button>

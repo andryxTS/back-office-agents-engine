@@ -1263,6 +1263,19 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
     $locGdrive = Find-LocalPackageInstaller 'gdrive'
     $locAgy    = Find-LocalPackageInstaller 'antigravity'
 
+    $agyCliExe = Resolve-ExePath -Names @('agy.exe', 'agy') -Candidates @(
+        (Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'),
+        (Join-Path $env:USERPROFILE '.gemini\bin\agy.exe'),
+        (Join-Path $env:USERPROFILE '.local\bin\agy.exe')
+    )
+    $agyCliVer = ''
+    $agyCliAuth = $false
+    if ($agyCliExe) {
+        $agyCliVer = Get-CommandVersionLine $agyCliExe @('--version')
+        $rAgyAuth = Invoke-ProcessCapture -FilePath $agyCliExe -Arguments @('login', '--status') -TimeoutSec 8
+        if ($rAgyAuth.ok) { $agyCliAuth = $true }
+    }
+
     $wordTaskOk = $false
     $engineAutoUpdateTaskOk = $false
     try {
@@ -1369,6 +1382,7 @@ cal = resolve_oauth_file('calendar_token.json', for_write=False); p_cal = Path.h
             chrome      = [ordered]@{ ok = [bool]$chromeExe; path = $chromeExe; winget_id = 'Google.Chrome'; key = 'chrome'; local_installer = $(if ($locChrome) { [System.IO.Path]::GetFileName($locChrome) } else { '' }) }
             gdrive      = [ordered]@{ ok = [bool]$gdrivePath; path = $gdrivePath; version = $gdriveVer; winget_id = 'Google.GoogleDrive'; key = 'gdrive'; local_installer = $(if ($locGdrive) { [System.IO.Path]::GetFileName($locGdrive) } else { '' }) }
             antigravity = [ordered]@{ ok = [bool]$agyExe;    path = $agyExe;    key = 'antigravity'; local_installer = $(if ($locAgy) { [System.IO.Path]::GetFileName($locAgy) } else { '' }) }
+            agy_cli     = [ordered]@{ ok = [bool]$agyCliExe; path = $agyCliExe; version = $agyCliVer; authenticated = [bool]$agyCliAuth; key = 'agy_cli'; auto_install = $true }
         }
         deps        = [ordered]@{
             python_packages    = $pyDepsOk
@@ -1569,6 +1583,32 @@ function Invoke-WizardStep {
                     }
                 }
                 Set-JobProgress -JobRef $JobRef -BumpState
+            } elseif ($pkgKey -eq 'agy_cli') {
+                Set-JobProgress -JobRef $JobRef -TaskLabel 'Installazione Antigravity CLI (agy)...'
+                if ($IsDryRun) {
+                    Add-JobLog -LogList $logs -Message '[DRY-RUN] Installazione simulata Antigravity CLI (https://antigravity.google/cli/install.ps1).'
+                } else {
+                    $agySetupPy = Join-Path $effEngine 'tools\agy_cli_setup.py'
+                    if ($pyExe -and (Test-Path -LiteralPath $agySetupPy -PathType Leaf)) {
+                        [void]$logs.Add("> python tools/agy_cli_setup.py install --json")
+                        $rAgyCli = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($agySetupPy, 'install', '--json') -WorkingDirectory $effEngine -TimeoutSec 120 -LiveLogs $logs
+                        $ok = [bool]$rAgyCli.ok; $exitCode = $rAgyCli.exit_code
+                    } else {
+                        $tmpAgy = Join-Path $env:TEMP 'install_agy_cli.ps1'
+                        try {
+                            Invoke-WebRequest -Uri 'https://antigravity.google/cli/install.ps1' -OutFile $tmpAgy -TimeoutSec 20 -UseBasicParsing
+                            $rAgyCli = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $tmpAgy) -TimeoutSec 120 -LiveLogs $logs
+                            $ok = [bool]$rAgyCli.ok; $exitCode = $rAgyCli.exit_code
+                        } finally {
+                            if (Test-Path -LiteralPath $tmpAgy) { Remove-Item -LiteralPath $tmpAgy -Force -ErrorAction SilentlyContinue }
+                        }
+                    }
+                    Refresh-ProcessPath
+                    if ($ok) {
+                        Add-JobLog -LogList $logs -Message 'OK: Antigravity CLI (agy.exe) installata correttamente.'
+                    }
+                }
+                Set-JobProgress -JobRef $JobRef -BumpState
             } elseif ($pkgKey -eq 'antigravity') {
                 $dlUrl = 'https://antigravity.google/download'
                 if ($IsDryRun) {
@@ -1612,14 +1652,15 @@ function Invoke-WizardStep {
         'install-all-prereqs' {
             $stNow = Get-InstallerState -CurrentBaseDir $CurrentBaseDir
             $pMap = $stNow.prereqs
-            $keys = @('git', 'python', 'node', 'ahk', 'chrome', 'gdrive', 'antigravity')
+            $keys = @('git', 'python', 'node', 'ahk', 'chrome', 'gdrive', 'antigravity', 'agy_cli')
             $missing = New-Object System.Collections.Generic.List[object]
             foreach ($k in $keys) {
                 $item = $pMap[$k]
                 if ($null -ne $item -and (-not [bool]$item.ok)) {
                     $hasLocal = -not [string]::IsNullOrWhiteSpace([string]$item.local_installer)
                     $hasWinget = ($null -ne $item.winget_id) -and (-not [string]::IsNullOrWhiteSpace([string]$item.winget_id))
-                    if ($hasLocal -or $hasWinget) {
+                    $hasAuto = ($null -ne $item.auto_install) -and [bool]$item.auto_install
+                    if ($hasLocal -or $hasWinget -or $hasAuto) {
                         $missing.Add($item)
                     }
                 }
@@ -1662,6 +1703,32 @@ function Invoke-WizardStep {
                                 if ($pKey -eq 'python') {
                                     $pyAfter = Resolve-PythonExe
                                     Repair-PythonEnvironment -PythonExe $pyAfter -LogList $logs
+                                }
+                            }
+                        } elseif ($pKey -eq 'agy_cli') {
+                            Set-JobProgress -JobRef $JobRef -TaskLabel "Installazione Antigravity CLI (agy) ($idxPkg/$totPkg)..."
+                            if ($IsDryRun) {
+                                Add-JobLog -LogList $logs -Message '[DRY-RUN] Installazione simulata Antigravity CLI (https://antigravity.google/cli/install.ps1).'
+                            } else {
+                                $agySetupPy = Join-Path $effEngine 'tools\agy_cli_setup.py'
+                                $rAgyCli = $null
+                                if ($pyExe -and (Test-Path -LiteralPath $agySetupPy -PathType Leaf)) {
+                                    $rAgyCli = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($agySetupPy, 'install', '--json') -WorkingDirectory $effEngine -TimeoutSec 120 -LiveLogs $logs
+                                } else {
+                                    $tmpAgy = Join-Path $env:TEMP 'install_agy_cli.ps1'
+                                    try {
+                                        Invoke-WebRequest -Uri 'https://antigravity.google/cli/install.ps1' -OutFile $tmpAgy -TimeoutSec 20 -UseBasicParsing
+                                        $rAgyCli = Invoke-ProcessCapture -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $tmpAgy) -TimeoutSec 120 -LiveLogs $logs
+                                    } finally {
+                                        if (Test-Path -LiteralPath $tmpAgy) { Remove-Item -LiteralPath $tmpAgy -Force -ErrorAction SilentlyContinue }
+                                    }
+                                }
+                                Refresh-ProcessPath
+                                if ($null -eq $rAgyCli -or -not $rAgyCli.ok) {
+                                    $ok = $false; if ($null -ne $rAgyCli) { $exitCode = $rAgyCli.exit_code }
+                                    Add-JobLog -LogList $logs -Message 'AVVISO: installazione Antigravity CLI non riuscita — proseguo con i pacchetti successivi.'
+                                } else {
+                                    Add-JobLog -LogList $logs -Message 'OK: Antigravity CLI (agy.exe) installata correttamente.'
                                 }
                             }
                         } elseif (-not [string]::IsNullOrWhiteSpace($wid)) {
@@ -2310,6 +2377,21 @@ function Invoke-WizardStep {
             } else {
                 Start-Process -FilePath $gdExe
                 Add-JobLog -LogList $logs -Message "Google Drive for Desktop avviato: $gdExe"
+            }
+        }
+        'login-agy-cli' {
+            $agyCliExe = Resolve-ExePath -Names @('agy.exe', 'agy') -Candidates @(
+                (Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'),
+                (Join-Path $env:USERPROFILE '.gemini\bin\agy.exe'),
+                (Join-Path $env:USERPROFILE '.local\bin\agy.exe')
+            )
+            if (-not $agyCliExe) {
+                $ok = $false; $exitCode = 1; [void]$logs.Add('Antigravity CLI (agy.exe) non trovata. Esegui prima Installa (Auto).')
+            } elseif ($IsDryRun) {
+                [void]$logs.Add("[DRY-RUN] Avvio simulato login: $agyCliExe login")
+            } else {
+                Start-Process -FilePath $agyCliExe -ArgumentList @('login')
+                [void]$logs.Add('Aperto accesso Google per Antigravity CLI (agy). Completa il clic nel browser e poi clicca Aggiorna Stato.')
             }
         }
         'open-antigravity' {

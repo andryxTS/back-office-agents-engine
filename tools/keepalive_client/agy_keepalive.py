@@ -406,6 +406,13 @@ class _NativeConPtyProcess:
 
         resolved_exe = shutil.which(cmd[0])
         if not resolved_exe:
+            try:
+                from tools import agy_cli_setup  # noqa: E402
+
+                resolved_exe = agy_cli_setup.find_agy_binary(cmd[0])
+            except Exception:
+                resolved_exe = None
+        if not resolved_exe:
             raise FileNotFoundError(f"Executable not found: {cmd[0]}")
         resolved_cmd = [resolved_exe, *cmd[1:]]
         cmdline = subprocess.list2cmdline(resolved_cmd)

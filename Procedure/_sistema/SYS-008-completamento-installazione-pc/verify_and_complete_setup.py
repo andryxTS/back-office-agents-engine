@@ -525,6 +525,13 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
             prog_files / "Antigravity" / "Antigravity.exe",
         ]
     )
+    agy_cli_info: Dict[str, Any] = {"installed": False, "authenticated": False, "path": None, "version": ""}
+    try:
+        from tools import agy_cli_setup
+
+        agy_cli_info = agy_cli_setup.get_agy_status()
+    except Exception:
+        pass
 
     engine_branch = ""
     if git_exe and (ENGINE_ROOT / ".git").exists():
@@ -596,6 +603,8 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
         missing_steps.append("prereq_chrome")
     if not gdrive_exe:
         missing_steps.append("prereq_gdrive")
+    if not agy_cli_info.get("installed"):
+        missing_steps.append("prereq_agy_cli")
     if not user_repos:
         missing_steps.append("user_repo")
     if not pin_ok:
@@ -657,6 +666,8 @@ def run_audit(base_dir: Path, slug: Optional[str] = None) -> Dict[str, Any]:
                 "chrome": bool(chrome_exe),
                 "gdrive": bool(gdrive_exe),
                 "antigravity": bool(agy_exe),
+                "agy_cli": bool(agy_cli_info.get("installed")),
+                "agy_cli_authenticated": bool(agy_cli_info.get("authenticated")),
             },
             "deps": {
                 "python_packages": py_deps_ok,
@@ -738,6 +749,18 @@ def run_repair(base_dir: Path, slug: Optional[str], dry_run: bool) -> Dict[str, 
                     "note": "Specificare --slug <nome> per creare il repository utente mancante.",
                 }
             )
+            all_ok = False
+
+    if "prereq_agy_cli" in missing:
+        try:
+            from tools import agy_cli_setup
+
+            r_agy = agy_cli_setup.install_agy_cli(dry_run=dry_run)
+            actions.append({"action": "install_agy_cli", **r_agy})
+            if not r_agy.get("ok"):
+                all_ok = False
+        except Exception as exc:
+            actions.append({"action": "install_agy_cli", "ok": False, "error": str(exc)[:300]})
             all_ok = False
 
     if "workspace_pin" in missing or ("user_repo" in missing and slug):

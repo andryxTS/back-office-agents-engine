@@ -1,0 +1,8 @@
+{
+  "id": "2026-12-30-01-install-agy-cli",
+  "kind": "deterministic_script",
+  "script": "tools/agy_cli_setup.py",
+  "args": ["install", "--json"],
+  "max_attempts": 3,
+  "description": "Installa silenziosamente la CLI ufficiale Antigravity (agy.exe) sul PC cliente (zero UAC, verifica SHA-512) per abilitare il takeover locale Telegram."
+}
