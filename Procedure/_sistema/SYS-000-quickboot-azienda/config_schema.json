@@ -360,6 +360,44 @@
               "include_sqlite": { "type": "boolean" }
             }
           }
+        },
+        "smartphone_android": {
+          "type": "object",
+          "description": "Opzionale (assente di default): registrato automaticamente quando viene inizializzata una connessione Android via tools/android_bridge.py",
+          "additionalProperties": false,
+          "required": ["stato"],
+          "properties": {
+            "stato": {
+              "type": "string",
+              "enum": ["CONFIGURATO", "DISABILITATO"],
+              "default": "CONFIGURATO"
+            },
+            "brand": { "type": "string" },
+            "model": { "type": "string" },
+            "android_version": { "type": "string" },
+            "usb_serial": { "type": "string" },
+            "transport": {
+              "type": "string",
+              "enum": ["wireless", "usb"]
+            },
+            "connection_mode": {
+              "type": "string",
+              "enum": ["hotspot_tcpip", "wifi_tcpip", "mdns", "usb"]
+            },
+            "tcpip_port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "default": 5555
+            },
+            "last_endpoint": { "type": "string" },
+            "is_samsung": { "type": "boolean" },
+            "initialized_at": { "type": "string" },
+            "last_connected_at": { "type": "string" },
+            "tool_hint": { "type": "string" },
+            "skill_ref": { "type": "string" },
+            "notes": { "type": "string" }
+          }
         }
       }
     },

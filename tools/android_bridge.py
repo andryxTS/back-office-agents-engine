@@ -14,6 +14,7 @@ Guardrail Safe Drafts a 3 Tier:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -31,6 +32,29 @@ from typing import Any
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
+
+_ENGINE_ROOT = Path(__file__).resolve().parent.parent
+if str(_ENGINE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ENGINE_ROOT))
+
+from tools import workspace_paths as wp
+
+_QUICKBOOT_MODULE_CACHE: Any = None
+DEFAULT_ANDROID_TOOL_HINT = "python tools/android_bridge.py status --json"
+DEFAULT_ANDROID_SKILL_REF = "Skills/SKILL_ANDROID_COWORKING.md"
+_SUBSTANTIAL_PROFILE_KEYS = (
+    "stato",
+    "brand",
+    "model",
+    "android_version",
+    "usb_serial",
+    "transport",
+    "connection_mode",
+    "tcpip_port",
+    "last_endpoint",
+    "is_samsung",
+    "notes",
+)
 
 PLATFORM_TOOLS_URL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
 STATE_CACHE_FILE = Path(tempfile.gettempdir()) / "backoffice_android_last.json"
@@ -156,6 +180,205 @@ def save_cache(data: dict[str, Any]) -> None:
         pass
 
 
+def _resolve_effective_user_root(user_root: str | Path | None = None) -> Path:
+    if user_root is not None and str(user_root).strip():
+        return Path(user_root).expanduser().resolve()
+    return wp.get_user_root(engine_root=_ENGINE_ROOT)
+
+
+def _load_quickboot_module() -> Any:
+    """Carica dinamicamente `quickboot_manager.py` dall'Engine (stesso pattern di drive_mirror_setup.py)."""
+    global _QUICKBOOT_MODULE_CACHE
+    if _QUICKBOOT_MODULE_CACHE is not None:
+        return _QUICKBOOT_MODULE_CACHE
+
+    qm_path = (
+        wp.get_system_procedures_dir(engine_root=_ENGINE_ROOT)
+        / "SYS-000-quickboot-azienda"
+        / "quickboot_manager.py"
+    )
+    if not qm_path.is_file():
+        raise FileNotFoundError(f"quickboot_manager.py non trovato: {qm_path}")
+
+    spec = importlib.util.spec_from_file_location("bo_quickboot_manager_android", str(qm_path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Impossibile caricare modulo quickboot_manager da: {qm_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _QUICKBOOT_MODULE_CACHE = module
+    return module
+
+
+def _load_profile_android_cfg(user_root: str | Path | None = None) -> tuple[Path, dict[str, Any] | None]:
+    """Legge `archivi_e_integrazioni.smartphone_android` in sola lettura senza creare file."""
+    eff_root = _resolve_effective_user_root(user_root)
+    prof_path = wp.get_profilo_azienda_json(user_root=eff_root, engine_root=_ENGINE_ROOT)
+    if not prof_path.is_file():
+        return prof_path, None
+    try:
+        data = json.loads(prof_path.read_text(encoding="utf-8"))
+        archivi = data.get("archivi_e_integrazioni") if isinstance(data, dict) else None
+        cfg = archivi.get("smartphone_android") if isinstance(archivi, dict) else None
+        if isinstance(cfg, dict) and cfg:
+            return prof_path, cfg
+    except Exception:
+        pass
+    return prof_path, None
+
+
+def _parse_endpoint_port(endpoint: str | None, fallback: int = 5555) -> int:
+    if endpoint and ":" in endpoint:
+        _, port_str = endpoint.rsplit(":", 1)
+        if port_str.isdigit():
+            return int(port_str)
+    return int(fallback)
+
+
+def _infer_connection_mode(
+    serial: str,
+    transport: str,
+    tcpip_port: int | None = None,
+    gw_ip: str | None = None,
+) -> tuple[str, int]:
+    """Deduce `(connection_mode, tcpip_port)` da seriale/transport/gateway."""
+    if transport == "usb":
+        return "usb", int(tcpip_port or 5555)
+
+    host = serial
+    port = int(tcpip_port or 5555)
+    if ":" in serial:
+        h, p_str = serial.rsplit(":", 1)
+        host = h
+        if p_str.isdigit():
+            port = int(p_str)
+
+    if port != 5555 and (tcpip_port is None or port != int(tcpip_port)):
+        return "mdns", port
+    if gw_ip and host == gw_ip:
+        return "hotspot_tcpip", port
+    return "wifi_tcpip", port
+
+
+def _probe_device_identity(adb: Path, serial: str) -> dict[str, Any]:
+    """Legge brand/model/android_version con una singola shell_cmd leggera."""
+    cmd = (
+        "echo MFG=$(getprop ro.product.manufacturer); "
+        "echo MODEL=$(getprop ro.product.model); "
+        "echo ANDROID=$(getprop ro.build.version.release)"
+    )
+    raw = shell_cmd(adb, serial, cmd, timeout=10)
+    vals: dict[str, str] = {}
+    for line in raw.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            vals[k.strip().lower()] = v.strip()
+    brand = vals.get("mfg") or None
+    model = vals.get("model") or None
+    android_ver = vals.get("android") or None
+    out: dict[str, Any] = {}
+    if brand:
+        out["brand"] = brand
+        out["is_samsung"] = brand.strip().lower() == "samsung"
+    if model:
+        out["model"] = model
+    if android_ver:
+        out["android_version"] = android_ver
+    return out
+
+
+def _sync_profile_android(
+    *,
+    user_root: str | Path | None = None,
+    no_profile_sync: bool = False,
+    force: bool = False,
+    brand: str | None = None,
+    model: str | None = None,
+    android_version: str | None = None,
+    usb_serial: str | None = None,
+    transport: str | None = None,
+    connection_mode: str | None = None,
+    tcpip_port: int | None = None,
+    last_endpoint: str | None = None,
+    is_samsung: bool | None = None,
+    notes: str | None = None,
+    best_effort: bool = True,
+) -> dict[str, Any]:
+    """
+    Aggiorna `archivi_e_integrazioni.smartphone_android` nel profilo utente solo se assente
+    o se almeno un campo sostanziale è cambiato (zero churn su Git).
+    """
+    if no_profile_sync:
+        return {"synced": False, "skipped": "no_profile_sync"}
+
+    eff_root = _resolve_effective_user_root(user_root)
+    prof_path, existing = _load_profile_android_cfg(eff_root)
+    if not prof_path.is_file():
+        return {"synced": False, "skipped": "profile_missing", "profile_path": str(prof_path)}
+
+    md_path = wp.get_profilo_azienda_md(user_root=eff_root, engine_root=_ENGINE_ROOT)
+
+    eff_is_samsung = is_samsung
+    if eff_is_samsung is None and brand:
+        eff_is_samsung = brand.strip().lower() == "samsung"
+
+    desired: dict[str, Any] = {
+        "stato": "CONFIGURATO",
+        "brand": brand,
+        "model": model,
+        "android_version": android_version,
+        "usb_serial": usb_serial,
+        "transport": transport,
+        "connection_mode": connection_mode,
+        "tcpip_port": int(tcpip_port) if tcpip_port is not None else None,
+        "last_endpoint": last_endpoint,
+        "is_samsung": eff_is_samsung,
+        "notes": notes,
+    }
+
+    if not force and isinstance(existing, dict) and str(existing.get("stato") or "").upper() == "CONFIGURATO":
+        changed = False
+        for key in _SUBSTANTIAL_PROFILE_KEYS:
+            new_val = desired.get(key)
+            if new_val is None or new_val == "":
+                continue
+            if existing.get(key) != new_val:
+                changed = True
+                break
+        if not changed:
+            return {"synced": False, "unchanged": True, "profile_path": str(prof_path)}
+
+    try:
+        qm = _load_quickboot_module()
+        res = qm.set_android_device(
+            brand=brand,
+            model=model,
+            android_version=android_version,
+            usb_serial=usb_serial,
+            transport=transport,
+            connection_mode=connection_mode,
+            tcpip_port=tcpip_port,
+            last_endpoint=last_endpoint,
+            is_samsung=eff_is_samsung,
+            stato="CONFIGURATO",
+            notes=notes,
+            tool_hint=DEFAULT_ANDROID_TOOL_HINT,
+            skill_ref=DEFAULT_ANDROID_SKILL_REF,
+            profile_path=prof_path,
+            md_path=md_path,
+            user_root=eff_root,
+        )
+        return {
+            "synced": True,
+            "action": res.get("action"),
+            "profile_path": str(prof_path),
+            "smartphone_android": res.get("smartphone_android"),
+        }
+    except Exception as exc:
+        if best_effort:
+            return {"synced": False, "warning": str(exc), "profile_path": str(prof_path)}
+        raise
+
+
 def detect_wifi_gateway() -> str | None:
     try:
         out = subprocess.check_output(
@@ -192,7 +415,11 @@ def parse_devices(adb: Path) -> list[tuple[str, str]]:
         return []
 
 
-def resolve_device(adb: Path, explicit_serial: str | None = None) -> tuple[str | None, str, str, str]:
+def resolve_device(
+    adb: Path,
+    explicit_serial: str | None = None,
+    user_root: str | Path | None = None,
+) -> tuple[str | None, str, str, str]:
     """
     Returns (serial, transport, error_code, hint).
     transport is 'usb' or 'wireless'.
@@ -223,14 +450,27 @@ def resolve_device(adb: Path, explicit_serial: str | None = None) -> tuple[str |
         if ":" in s and st == "device":
             return s, "wireless", "", ""
 
-    # 3. Try cached endpoint + detected Wi-Fi/Hotspot gateway:5555
+    # 3. Try endpoint from user profile -> cached endpoint -> detected Wi-Fi/Hotspot gateway:<saved_port>
     candidates: list[str] = []
+    saved_port = 5555
+    _, prof_android = _load_profile_android_cfg(user_root)
+    if isinstance(prof_android, dict) and str(prof_android.get("stato") or "").upper() == "CONFIGURATO":
+        if prof_android.get("tcpip_port"):
+            try:
+                saved_port = int(prof_android["tcpip_port"])
+            except (TypeError, ValueError):
+                saved_port = 5555
+        prof_ep = str(prof_android.get("last_endpoint") or "").strip()
+        if prof_ep and prof_ep not in candidates:
+            candidates.append(prof_ep)
     cache = load_cache()
     if cache.get("last_endpoint"):
-        candidates.append(str(cache["last_endpoint"]))
+        cache_ep = str(cache["last_endpoint"]).strip()
+        if cache_ep and cache_ep not in candidates:
+            candidates.append(cache_ep)
     gw = detect_wifi_gateway()
     if gw:
-        gw_ep = f"{gw}:5555"
+        gw_ep = f"{gw}:{saved_port}"
         if gw_ep not in candidates:
             candidates.append(gw_ep)
 
@@ -294,7 +534,11 @@ def require_ready(args: argparse.Namespace) -> tuple[Path, str, str]:
             "Esegui 'python tools/android_bridge.py ensure-adb --json' per installare platform-tools in modo portabile.",
             as_json=args.json,
         )
-    serial, transport, err_code, hint = resolve_device(adb, args.serial)
+    serial, transport, err_code, hint = resolve_device(
+        adb,
+        args.serial,
+        user_root=getattr(args, "user_root", None),
+    )
     if not serial:
         fail(err_code, f"Impossibile connettersi allo smartphone ({err_code}).", hint, as_json=args.json)
     return adb, serial, transport
@@ -366,18 +610,49 @@ def cmd_connect(args: argparse.Namespace) -> None:
     adb = find_adb()
     if not adb:
         fail("adb_missing", "adb.exe non trovato.", "Esegui 'ensure-adb'.", as_json=args.json)
+    user_root = getattr(args, "user_root", None)
+    no_sync = bool(getattr(args, "no_profile_sync", False))
     if args.host:
         ep = args.host if ":" in args.host else f"{args.host}:5555"
         res = adb_run(adb, ["connect", ep], timeout=8)
         out = ((res.stdout or "") + " " + (res.stderr or "")).strip()
         if "connected to" in out.lower() or "already connected" in out.lower():
             save_cache({"last_endpoint": ep, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-            emit({"ok": True, "endpoint": ep, "output": out}, as_json=args.json)
+            _, prof_cfg = _load_profile_android_cfg(user_root)
+            ident = _probe_device_identity(adb, ep) if (not prof_cfg or not prof_cfg.get("model")) else {}
+            gw = detect_wifi_gateway()
+            saved_port = _parse_endpoint_port(ep, fallback=5555)
+            mode, port_val = _infer_connection_mode(ep, "wireless", tcpip_port=saved_port, gw_ip=gw)
+            sync_res = _sync_profile_android(
+                user_root=user_root,
+                no_profile_sync=no_sync,
+                transport="wireless",
+                connection_mode=mode,
+                tcpip_port=port_val,
+                last_endpoint=ep,
+                **ident,
+            )
+            emit({"ok": True, "endpoint": ep, "output": out, "profile_sync": sync_res}, as_json=args.json)
         fail("connect_failed", f"Connessione fallita verso {ep}: {out}", as_json=args.json)
-    serial, transport, err_code, hint = resolve_device(adb, args.serial)
+    serial, transport, err_code, hint = resolve_device(adb, args.serial, user_root=user_root)
     if not serial:
         fail(err_code, f"Connessione non riuscita ({err_code}).", hint, as_json=args.json)
-    emit({"ok": True, "serial": serial, "transport": transport}, as_json=args.json)
+    _, prof_cfg = _load_profile_android_cfg(user_root)
+    ident = _probe_device_identity(adb, serial) if (not prof_cfg or not prof_cfg.get("model")) else {}
+    gw = detect_wifi_gateway()
+    port_hint = (prof_cfg or {}).get("tcpip_port") if isinstance(prof_cfg, dict) else None
+    mode, port_val = _infer_connection_mode(serial, transport, tcpip_port=port_hint, gw_ip=gw)
+    sync_res = _sync_profile_android(
+        user_root=user_root,
+        no_profile_sync=no_sync,
+        usb_serial=serial if transport == "usb" else None,
+        transport=transport,
+        connection_mode=mode,
+        tcpip_port=port_val,
+        last_endpoint=serial if transport == "wireless" else None,
+        **ident,
+    )
+    emit({"ok": True, "serial": serial, "transport": transport, "profile_sync": sync_res}, as_json=args.json)
 
 
 def cmd_enable_tcpip(args: argparse.Namespace) -> None:
@@ -420,6 +695,22 @@ def cmd_enable_tcpip(args: argparse.Namespace) -> None:
             save_cache({"last_endpoint": ep, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
             break
 
+    target_serial = connected_ep or usb_serial
+    target_transport = "wireless" if connected_ep else "usb"
+    ident = _probe_device_identity(adb, target_serial)
+    mode, port_val = _infer_connection_mode(target_serial, target_transport, tcpip_port=port, gw_ip=gw)
+    sync_res = _sync_profile_android(
+        user_root=getattr(args, "user_root", None),
+        no_profile_sync=bool(getattr(args, "no_profile_sync", False)),
+        force=True,
+        usb_serial=usb_serial,
+        transport=target_transport,
+        connection_mode=mode,
+        tcpip_port=port_val,
+        last_endpoint=connected_ep,
+        **ident,
+    )
+
     emit({
         "ok": True,
         "usb_serial": usb_serial,
@@ -429,6 +720,7 @@ def cmd_enable_tcpip(args: argparse.Namespace) -> None:
         "wireless_connected": bool(connected_ep),
         "candidates_tried": candidates,
         "can_unplug_usb": bool(connected_ep),
+        "profile_sync": sync_res,
     }, as_json=args.json)
 
 
@@ -460,12 +752,124 @@ def cmd_status(args: argparse.Namespace) -> None:
     if batt.get("temperature", "").isdigit():
         batt["temperature_c"] = round(int(batt["temperature"]) / 10.0, 1)
 
+    user_root = getattr(args, "user_root", None)
+    _, prof_cfg = _load_profile_android_cfg(user_root)
+    gw = detect_wifi_gateway()
+    port_hint = (prof_cfg or {}).get("tcpip_port") if isinstance(prof_cfg, dict) else None
+    mode, port_val = _infer_connection_mode(serial, transport, tcpip_port=port_hint, gw_ip=gw)
+    sync_res = _sync_profile_android(
+        user_root=user_root,
+        no_profile_sync=bool(getattr(args, "no_profile_sync", False)),
+        brand=info.get("mfg") or None,
+        model=info.get("model") or None,
+        android_version=info.get("android") or None,
+        usb_serial=serial if transport == "usb" else None,
+        transport=transport,
+        connection_mode=mode,
+        tcpip_port=port_val,
+        last_endpoint=serial if transport == "wireless" else None,
+    )
+
     emit({
         "ok": True,
         "serial": serial,
         "transport": transport,
         "device": info,
         "battery": batt,
+        "profile_sync": sync_res,
+    }, as_json=args.json)
+
+
+def cmd_profile_status(args: argparse.Namespace) -> None:
+    """Tier 0: legge lo stato della connessione Android dal profilo utente senza chiamare ADB."""
+    prof_path, cfg = _load_profile_android_cfg(getattr(args, "user_root", None))
+    configured = bool(cfg and str(cfg.get("stato") or "").upper() == "CONFIGURATO")
+    if configured and cfg is not None:
+        reconnect_hint = (
+            "Se la connessione wireless rifiuta :5555, verifica che 'Blocco automatico' Samsung sia disattivato, "
+            "collega il cavo USB per 5-10s ed esegui enable-tcpip."
+            if cfg.get("is_samsung")
+            else "Se la connessione wireless non risponde, collega il cavo USB per 5-10s ed esegui enable-tcpip."
+        )
+        emit({
+            "ok": True,
+            "configured": True,
+            "profile_path": str(prof_path),
+            "smartphone_android": cfg,
+            "usage_hint": cfg.get("tool_hint", DEFAULT_ANDROID_TOOL_HINT),
+            "skill_ref": cfg.get("skill_ref", DEFAULT_ANDROID_SKILL_REF),
+            "reconnect_hint": reconnect_hint,
+        }, as_json=args.json)
+    emit({
+        "ok": True,
+        "configured": False,
+        "profile_path": str(prof_path),
+        "smartphone_android": cfg,
+        "onboarding_hint": (
+            "Nessuno smartphone Android inizializzato nel profilo. "
+            "Se l'utente desidera collegarlo, segui Skills/SKILL_ANDROID_COWORKING.md (cavo USB 5-10s + enable-tcpip)."
+        ),
+    }, as_json=args.json)
+
+
+def cmd_profile_sync(args: argparse.Namespace) -> None:
+    """Tier 1: legge il dispositivo connesso e forza l'aggiornamento nel profilo utente."""
+    adb, serial, transport = require_ready(args)
+    user_root = getattr(args, "user_root", None)
+    _, prof_cfg = _load_profile_android_cfg(user_root)
+    ident = _probe_device_identity(adb, serial)
+    gw = detect_wifi_gateway()
+    port_hint = (prof_cfg or {}).get("tcpip_port") if isinstance(prof_cfg, dict) else None
+    mode, port_val = _infer_connection_mode(serial, transport, tcpip_port=port_hint, gw_ip=gw)
+    sync_res = _sync_profile_android(
+        user_root=user_root,
+        no_profile_sync=False,
+        force=True,
+        usb_serial=serial if transport == "usb" else None,
+        transport=transport,
+        connection_mode=mode,
+        tcpip_port=port_val,
+        last_endpoint=serial if transport == "wireless" else None,
+        notes=getattr(args, "notes", None),
+        best_effort=False,
+        **ident,
+    )
+    if not sync_res.get("synced"):
+        fail(
+            "profile_sync_failed",
+            f"Impossibile sincronizzare il profilo ({sync_res.get('skipped', 'unknown')}).",
+            as_json=args.json,
+        )
+    emit({
+        "ok": True,
+        "serial": serial,
+        "transport": transport,
+        "profile_sync": sync_res,
+    }, as_json=args.json)
+
+
+def cmd_profile_forget(args: argparse.Namespace) -> None:
+    """Tier 1: rimuove la sezione smartphone_android dal profilo utente e pulisce la cache locale."""
+    eff_root = _resolve_effective_user_root(getattr(args, "user_root", None))
+    prof_path = wp.get_profilo_azienda_json(user_root=eff_root, engine_root=_ENGINE_ROOT)
+    md_path = wp.get_profilo_azienda_md(user_root=eff_root, engine_root=_ENGINE_ROOT)
+    removed = False
+    if prof_path.is_file():
+        qm = _load_quickboot_module()
+        res = qm.remove_android_device(profile_path=prof_path, md_path=md_path, user_root=eff_root)
+        removed = bool(res.get("removed"))
+    cache_cleared = False
+    if not getattr(args, "keep_cache", False) and STATE_CACHE_FILE.is_file():
+        try:
+            STATE_CACHE_FILE.unlink()
+            cache_cleared = True
+        except OSError:
+            cache_cleared = False
+    emit({
+        "ok": True,
+        "removed": removed,
+        "cache_cleared": cache_cleared,
+        "profile_path": str(prof_path),
     }, as_json=args.json)
 
 
@@ -898,12 +1302,27 @@ def cmd_install_apk(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--serial", default=argparse.SUPPRESS, help="Seriale USB o IP:porta esplicito")
+    common.add_argument("--user-root", default=argparse.SUPPRESS, help="Override cartella utente (<USER_ROOT>)")
+    common.add_argument("--no-profile-sync", action="store_true", default=argparse.SUPPRESS, help="Disabilita auto-sync su profilo_azienda.json")
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Output JSON (default)")
 
     p = argparse.ArgumentParser(description="Back-Office Android Bridge (ADB)")
     p.add_argument("--serial", default=None, help="Seriale USB o IP:porta esplicito")
+    p.add_argument("--user-root", default=None, help="Override cartella utente (<USER_ROOT>)")
+    p.add_argument("--no-profile-sync", action="store_true", default=False, help="Disabilita auto-sync su profilo_azienda.json")
     p.add_argument("--json", action="store_true", default=True, help="Output JSON (default)")
     sub = p.add_subparsers(dest="command", required=True)
+
+    sp = sub.add_parser("profile-status", parents=[common])
+    sp.set_defaults(func=cmd_profile_status)
+
+    sp = sub.add_parser("profile-sync", parents=[common])
+    sp.add_argument("--notes", default=None)
+    sp.set_defaults(func=cmd_profile_sync)
+
+    sp = sub.add_parser("profile-forget", parents=[common])
+    sp.add_argument("--keep-cache", action="store_true")
+    sp.set_defaults(func=cmd_profile_forget)
 
     sp = sub.add_parser("ensure-adb", parents=[common])
     sp.set_defaults(func=cmd_ensure_adb)

@@ -63,7 +63,29 @@ DEFAULT_SCHEMA_PATH = SCRIPT_DIR / "config_schema.json"
 
 SCHEMA_VERSION_CURRENT = "2.0"
 PLACEHOLDER = "[NON CONFIGURATO]"
-OPTIONAL_DOMAINS = ("nas", "scansioni")
+OPTIONAL_DOMAINS = ("nas", "scansioni", "smartphone_android")
+ALLOWED_ANDROID_KEYS = {
+    "stato",
+    "brand",
+    "model",
+    "android_version",
+    "usb_serial",
+    "transport",
+    "connection_mode",
+    "tcpip_port",
+    "last_endpoint",
+    "is_samsung",
+    "initialized_at",
+    "last_connected_at",
+    "tool_hint",
+    "skill_ref",
+    "notes",
+}
+ALLOWED_ANDROID_TRANSPORTS = {"wireless", "usb"}
+ALLOWED_ANDROID_MODES = {"hotspot_tcpip", "wifi_tcpip", "mdns", "usb"}
+ALLOWED_ANDROID_STATES = {"CONFIGURATO", "DISABILITATO"}
+DEFAULT_ANDROID_TOOL_HINT = "python tools/android_bridge.py status --json"
+DEFAULT_ANDROID_SKILL_REF = "Skills/SKILL_ANDROID_COWORKING.md"
 _WINDOWS_ABS_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[/\\]")
 _WINDOWS_ABS_PATH_IGNORE_FILE_URI_RE = re.compile(r"(?<!file:///)(?<![A-Za-z0-9_])[A-Za-z]:[/\\]")
 FASE2_LOCAL_PATHS_NOTE = (
@@ -754,6 +776,15 @@ def _extract_sqlite_info(profile: dict) -> tuple[str, bool]:
     return PLACEHOLDER, False
 
 
+def _extract_android_cfg(profile: dict) -> dict | None:
+    """Restituisce la configurazione smartphone Android se presente e valida, altrimenti None."""
+    archivi = profile.get("archivi_e_integrazioni") if isinstance(profile.get("archivi_e_integrazioni"), dict) else {}
+    cfg = archivi.get("smartphone_android")
+    if isinstance(cfg, dict) and cfg:
+        return cfg
+    return None
+
+
 # ============================================================================
 # GESTIONE CARICAMENTO, SALVATAGGIO ATOMICO E MARSHALLING PROFILO
 # ============================================================================
@@ -1162,6 +1193,47 @@ def generate_markdown(
             "(usa SYS-007 / drive_mirror_setup.py)\n"
         )
 
+    android_cfg = _extract_android_cfg(profile)
+    android_md = ""
+    if android_cfg:
+        a_brand = _sanitize_md_portable_value(android_cfg.get("brand"), fallback="")
+        a_model = _sanitize_md_portable_value(android_cfg.get("model"), fallback="")
+        a_ver = _sanitize_md_portable_value(android_cfg.get("android_version"), fallback="")
+        a_disp = " ".join(p for p in (a_brand, a_model) if p).strip() or "Smartphone Android"
+        if a_ver:
+            a_disp += f" *(Android `{a_ver}`)*"
+        a_stato_raw = str(android_cfg.get("stato") or "CONFIGURATO").upper()
+        a_stato_badge = "🟢 **CONFIGURATO**" if a_stato_raw == "CONFIGURATO" else "⚪ **DISABILITATO**"
+        a_mode = _sanitize_md_portable_value(android_cfg.get("connection_mode"), fallback="—")
+        a_trans = _sanitize_md_portable_value(android_cfg.get("transport"), fallback="—")
+        a_port = android_cfg.get("tcpip_port", 5555)
+        a_ep = _sanitize_md_portable_value(android_cfg.get("last_endpoint"), fallback="—")
+        a_usb = _sanitize_md_portable_value(android_cfg.get("usb_serial"), fallback="")
+        a_notes = _sanitize_md_portable_value(android_cfg.get("notes"), fallback="")
+        a_hint = _sanitize_md_portable_value(android_cfg.get("tool_hint"), fallback=DEFAULT_ANDROID_TOOL_HINT)
+        a_skill = _sanitize_md_portable_value(android_cfg.get("skill_ref"), fallback=DEFAULT_ANDROID_SKILL_REF)
+        a_rows = [
+            "",
+            "### 📱 Smartphone Android Collegato",
+            "",
+            "| Campo | Valore |",
+            "| :--- | :--- |",
+            f"| **Dispositivo** | {a_disp} |",
+            f"| **Stato** | {a_stato_badge} |",
+            f"| **Modalità / Trasporto** | `{a_mode}` · `{a_trans}` *(porta `{a_port}`)* |",
+            f"| **Ultimo Endpoint** | `{a_ep}` |",
+        ]
+        if a_usb:
+            a_rows.append(f"| **Seriale USB** | `{a_usb}` |")
+        if android_cfg.get("is_samsung"):
+            a_rows.append(
+                "| **Nota Samsung** | One UI: se la porta wireless rifiuta la connessione, verifica **Blocco automatico** disattivato e collega USB 5–10s (`enable-tcpip`) |"
+            )
+        if a_notes:
+            a_rows.append(f"| **Note** | {a_notes} |")
+        a_rows.append(f"| **Come utilizzarlo** | `{a_hint}` *(Skill: `{a_skill}`)* |")
+        android_md = "\n".join(a_rows) + "\n"
+
     # 6. Mount & Storage Portabili (mai scrivere path assoluti Windows nel Markdown)
     work_dir_resolved = get_work_dir(user_root=effective_user_root, engine_root=ENGINE_ROOT)
     work_configured = (work_dir_resolved is not None) or (_extract_cartella_lavoro(profile) != PLACEHOLDER)
@@ -1255,7 +1327,7 @@ def generate_markdown(
 | **Rubrica Contatti** | `{rubrica_path}` | Rubrica strutturata contatti | {rubrica_st} |
 | **Database SQLite Primario** | `{sql_path}` | Registro SQLite live | {sql_st} |
 | **Bacheca Agenti** | `{bacheca_backend}: {bacheca_target}` | Scambio messaggi/asset Locale ↔ Remoto | {bacheca_st} |
-{work_sources_md}
+{work_sources_md}{android_md}
 ---
 
 ## 6. 📁 Mount & Storage Portabili (Zero Path Assoluti di Macchina)
@@ -1388,6 +1460,9 @@ def analyze_profile_status(
     tg_cfg = _extract_telegram_cfg(profile)
     tg_ok = tg_cfg.get("stato") == "CONFIGURATO"
 
+    android_cfg = _extract_android_cfg(profile)
+    android_ok = bool(android_cfg and str(android_cfg.get("stato") or "").upper() == "CONFIGURATO")
+
     domain_checks = {
         "ragione_sociale": is_set(anagrafica.get("ragione_sociale")),
         "partita_iva": is_set(anagrafica.get("partita_iva")),
@@ -1415,6 +1490,7 @@ def analyze_profile_status(
         "sqlite_db": sqlite_ok,
         "bacheca_agenti": bacheca_ok,
         "gestionale": is_set(software.get("gestionale")) or is_set(software.get("software_fatturazione_gestionale")),
+        "smartphone_android": android_ok,
     }
 
     critical_keys = ["ragione_sociale", "partita_iva", "iban", "email_ordinaria"]
@@ -1545,6 +1621,13 @@ def format_status_report(analysis: dict) -> str:
     sec1.append(f"  • Cassetto Telegram: {'🟢 ATTIVO' if checks['telegram'] else '⚪ NON CONFIGURATO'}")
     sec1.append(f"  • Database SQLite : {'🟢 ATTIVO' if checks['sqlite_db'] else '⚪ NON CONFIGURATO'}")
     sec1.append(f"  • Bacheca Agenti  : {'🟢 ATTIVA' if checks['bacheca_agenti'] else '⚪ NON CONFIGURATA'}")
+    android_cfg = _extract_android_cfg(profile_ref)
+    if android_cfg:
+        a_label = " ".join(p for p in (android_cfg.get("brand"), android_cfg.get("model")) if p).strip() or "Android"
+        a_mode = android_cfg.get("connection_mode") or android_cfg.get("transport") or "—"
+        a_ep = f" ({android_cfg.get('last_endpoint')})" if android_cfg.get("last_endpoint") else ""
+        a_st_txt = "🟢 ATTIVO" if checks.get("smartphone_android") else "⚪ DISABILITATO"
+        sec1.append(f"  • Smartphone Android: {a_st_txt} ({a_label}, {a_mode}{a_ep})")
 
     consulenti = p.get("consulenti", {})
     comm = consulenti.get("commercialista", {}) if isinstance(consulenti, dict) else {}
@@ -1661,6 +1744,12 @@ def format_profile_show(
     lines.append(f"  Rubrica        : {rub_path}")
     lines.append(f"  SQLite DB      : {sql_path}")
     lines.append(f"  Bacheca Agenti : {bch.get('backend', 'gdrive')} / {bch.get('drive_folder_id') or bch.get('drive_folder_name') or bch.get('local_folder_path') or PLACEHOLDER} [{bch.get('stato', PLACEHOLDER)}]")
+    android_cfg = _extract_android_cfg(profile)
+    if android_cfg:
+        a_label = " ".join(p for p in (android_cfg.get("brand"), android_cfg.get("model")) if p).strip() or "Android"
+        a_mode = android_cfg.get("connection_mode") or android_cfg.get("transport") or "—"
+        a_ep = android_cfg.get("last_endpoint") or "—"
+        lines.append(f"  Smartphone Android: {a_label} | {a_mode} | {a_ep} [{android_cfg.get('stato', 'CONFIGURATO')}]")
 
     lines.append("")
     lines.append("[PERCORSI LOCALI]")
@@ -2218,6 +2307,8 @@ def migrate_profile_to_v2(
             "bacheca_agenti": bch_v2,
             "work_sources": work_sources_v2,
         }
+        if isinstance(raw_archivi_sec.get("smartphone_android"), dict):
+            archivi_v2["smartphone_android"] = copy.deepcopy(raw_archivi_sec["smartphone_android"])
 
         # 7. Percorsi locali
         cartella_lavoro = _clean_str_or_placeholder(storage_raw.get("cartella_documenti_lavoro"))
@@ -2700,6 +2791,11 @@ DOMAIN_MAP = {
     "work_dir": ("work_dir", "la Cartella Documenti di Lavoro locale (`work://`)"),
     "cartella_lavoro": ("work_dir", "la Cartella Documenti di Lavoro locale (`work://`)"),
     "cartella_documenti_lavoro": ("work_dir", "la Cartella Documenti di Lavoro locale (`work://`)"),
+    "android": ("smartphone_android", "lo smartphone Android (bridge USB/Wi-Fi)"),
+    "smartphone": ("smartphone_android", "lo smartphone Android (bridge USB/Wi-Fi)"),
+    "telefono": ("smartphone_android", "lo smartphone Android (bridge USB/Wi-Fi)"),
+    "cellulare": ("smartphone_android", "lo smartphone Android (bridge USB/Wi-Fi)"),
+    "smartphone_android": ("smartphone_android", "lo smartphone Android (bridge USB/Wi-Fi)"),
 }
 
 
@@ -2743,13 +2839,18 @@ def check_domain(
             "lazy_footer_note": footer_note,
             "quickboot_hint": "python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py set --field ... --value ...",
         }
-    return {
+    out = {
         "configured": True,
         "domain": q,
         "domain_key": key,
         "resource_name": res_name,
         "lazy_footer_note": None,
     }
+    if key == "smartphone_android":
+        android_cfg = _extract_android_cfg(profile) or {}
+        out["smartphone_android"] = android_cfg
+        out["usage_hint"] = android_cfg.get("tool_hint", DEFAULT_ANDROID_TOOL_HINT)
+    return out
 
 
 # ============================================================================
@@ -3064,6 +3165,193 @@ def _format_email_accounts_table(accounts: list) -> str:
 
 
 # ============================================================================
+# GESTIONE SMARTPHONE ANDROID OPZIONALE (archivi_e_integrazioni.smartphone_android)
+# ============================================================================
+
+def get_android_device(
+    profile_path: Path = DEFAULT_PROFILE_PATH,
+    template_path: Path = DEFAULT_TEMPLATE_PATH,
+    md_path: Path | None = None,
+    auto_init: bool = False,
+) -> dict | None:
+    """Restituisce la configurazione smartphone Android se presente nel profilo, altrimenti None."""
+    profile = load_profile(
+        profile_path,
+        template_path=template_path,
+        md_path=md_path,
+        auto_init=auto_init,
+    )
+    return _extract_android_cfg(profile)
+
+
+def set_android_device(
+    *,
+    brand: str | None = None,
+    model: str | None = None,
+    android_version: str | None = None,
+    usb_serial: str | None = None,
+    transport: str | None = None,
+    connection_mode: str | None = None,
+    tcpip_port: int | None = None,
+    last_endpoint: str | None = None,
+    is_samsung: bool | None = None,
+    stato: str = "CONFIGURATO",
+    notes: str | None = None,
+    tool_hint: str | None = None,
+    skill_ref: str | None = None,
+    profile_path: Path = DEFAULT_PROFILE_PATH,
+    md_path: Path = DEFAULT_MD_PATH,
+    template_path: Path = DEFAULT_TEMPLATE_PATH,
+    auto_init: bool = False,
+    user_root: Path | None = None,
+) -> dict:
+    """Registra o aggiorna (merge non distruttivo) archivi_e_integrazioni.smartphone_android."""
+    stato_norm = (stato or "CONFIGURATO").strip().upper()
+    if stato_norm not in ALLOWED_ANDROID_STATES:
+        raise ValueError(f"Stato smartphone_android non valido: '{stato}' (atteso CONFIGURATO|DISABILITATO).")
+
+    if transport is not None:
+        transport_norm = str(transport).strip().lower()
+        if transport_norm not in ALLOWED_ANDROID_TRANSPORTS:
+            raise ValueError(f"Trasporto non valido: '{transport}' (atteso wireless|usb).")
+    else:
+        transport_norm = None
+
+    if connection_mode is not None:
+        mode_norm = str(connection_mode).strip().lower()
+        if mode_norm not in ALLOWED_ANDROID_MODES:
+            raise ValueError(
+                f"connection_mode non valido: '{connection_mode}' (atteso hotspot_tcpip|wifi_tcpip|mdns|usb)."
+            )
+    else:
+        mode_norm = None
+
+    port_val: int | None = None
+    if tcpip_port is not None:
+        port_val = int(tcpip_port)
+        if port_val < 1 or port_val > 65535:
+            raise ValueError(f"Porta tcpip fuori range (1-65535): {port_val}")
+
+    # Guardia portabilità: nessun path assoluto Windows nel profilo tracciato su Git
+    for field_name, field_val in (
+        ("brand", brand),
+        ("model", model),
+        ("android_version", android_version),
+        ("usb_serial", usb_serial),
+        ("last_endpoint", last_endpoint),
+        ("notes", notes),
+        ("tool_hint", tool_hint),
+        ("skill_ref", skill_ref),
+    ):
+        if field_val is not None and _is_windows_abs_path(str(field_val)):
+            raise ValueError(
+                f"BLOCCO PORTABILITÀ: percorso assoluto Windows non consentito in smartphone_android.{field_name}."
+            )
+
+    profile_path = Path(profile_path)
+    md_path = Path(md_path)
+    eff_user_root = _resolve_effective_user_root(user_root=user_root, profile_path=profile_path)
+    profile = load_profile(
+        profile_path,
+        template_path=template_path,
+        md_path=md_path,
+        auto_init=auto_init,
+    )
+
+    archivi = profile.setdefault("archivi_e_integrazioni", {})
+    existing = archivi.get("smartphone_android") if isinstance(archivi.get("smartphone_android"), dict) else None
+    action = "updated" if existing is not None else "added"
+    entry: dict = copy.deepcopy(existing) if existing is not None else {}
+
+    now_iso = datetime.now().isoformat()[:19]
+    entry["stato"] = stato_norm
+    entry.setdefault("initialized_at", now_iso)
+    entry["last_connected_at"] = now_iso
+
+    updates = {
+        "brand": brand.strip() if isinstance(brand, str) else None,
+        "model": model.strip() if isinstance(model, str) else None,
+        "android_version": android_version.strip() if isinstance(android_version, str) else None,
+        "usb_serial": usb_serial.strip() if isinstance(usb_serial, str) else None,
+        "transport": transport_norm,
+        "connection_mode": mode_norm,
+        "tcpip_port": port_val,
+        "last_endpoint": last_endpoint.strip() if isinstance(last_endpoint, str) else None,
+        "notes": notes.strip() if isinstance(notes, str) else None,
+        "tool_hint": tool_hint.strip() if isinstance(tool_hint, str) else None,
+        "skill_ref": skill_ref.strip() if isinstance(skill_ref, str) else None,
+    }
+    for k, v in updates.items():
+        if v is not None and v != "":
+            entry[k] = v
+
+    if is_samsung is not None:
+        entry["is_samsung"] = bool(is_samsung)
+    elif entry.get("brand"):
+        entry["is_samsung"] = str(entry["brand"]).strip().lower() == "samsung"
+
+    entry.setdefault("tcpip_port", 5555)
+    entry.setdefault("tool_hint", DEFAULT_ANDROID_TOOL_HINT)
+    entry.setdefault("skill_ref", DEFAULT_ANDROID_SKILL_REF)
+
+    # Pulizia di eventuali chiavi nulle o fuori schema
+    entry = {k: v for k, v in entry.items() if k in ALLOWED_ANDROID_KEYS and v is not None}
+
+    archivi["smartphone_android"] = entry
+
+    analysis = analyze_profile_status(profile, user_root=eff_user_root, profile_path=profile_path)
+    updated_at = _set_profile_meta_timestamps(profile, analysis["overall_status"])
+
+    save_profile(profile, profile_path)
+    generate_markdown(profile, md_path, profile_path=profile_path, user_root=eff_user_root)
+
+    return {
+        "success": True,
+        "action": action,
+        "smartphone_android": entry,
+        "onboarding_status": _get_onboarding_status(profile),
+        "updated_at": updated_at,
+    }
+
+
+def remove_android_device(
+    profile_path: Path = DEFAULT_PROFILE_PATH,
+    md_path: Path = DEFAULT_MD_PATH,
+    template_path: Path = DEFAULT_TEMPLATE_PATH,
+    auto_init: bool = False,
+    user_root: Path | None = None,
+) -> dict:
+    """Rimuove archivi_e_integrazioni.smartphone_android dal profilo (idempotente)."""
+    profile_path = Path(profile_path)
+    md_path = Path(md_path)
+    eff_user_root = _resolve_effective_user_root(user_root=user_root, profile_path=profile_path)
+    profile = load_profile(
+        profile_path,
+        template_path=template_path,
+        md_path=md_path,
+        auto_init=auto_init,
+    )
+
+    archivi = profile.setdefault("archivi_e_integrazioni", {})
+    removed = "smartphone_android" in archivi
+    if removed:
+        del archivi["smartphone_android"]
+        analysis = analyze_profile_status(profile, user_root=eff_user_root, profile_path=profile_path)
+        updated_at = _set_profile_meta_timestamps(profile, analysis["overall_status"])
+        save_profile(profile, profile_path)
+        generate_markdown(profile, md_path, profile_path=profile_path, user_root=eff_user_root)
+    else:
+        updated_at = _get_updated_at(profile)
+
+    return {
+        "success": True,
+        "removed": removed,
+        "onboarding_status": _get_onboarding_status(profile),
+        "updated_at": updated_at,
+    }
+
+
+# ============================================================================
 # ENTRY POINT CLI
 # ============================================================================
 
@@ -3204,6 +3492,35 @@ def main():
     p_rm_email.add_argument("--alias", required=True, help="Slug dell'account da rimuovere")
     p_rm_email.add_argument("--json", action="store_true", help="Restituisce l'output in formato JSON")
     _add_common_path_args(p_rm_email, include_md=True)
+
+    # Comando set-android-device
+    p_set_and = subparsers.add_parser(
+        "set-android-device",
+        help="Registra o aggiorna la configurazione opzionale dello smartphone Android nel profilo",
+    )
+    p_set_and.add_argument("--brand", default=None)
+    p_set_and.add_argument("--model", default=None)
+    p_set_and.add_argument("--android-version", default=None)
+    p_set_and.add_argument("--usb-serial", default=None)
+    p_set_and.add_argument("--transport", choices=["wireless", "usb"], default=None)
+    p_set_and.add_argument("--connection-mode", choices=["hotspot_tcpip", "wifi_tcpip", "mdns", "usb"], default=None)
+    p_set_and.add_argument("--tcpip-port", type=int, default=None)
+    p_set_and.add_argument("--last-endpoint", default=None)
+    p_set_and.add_argument("--is-samsung", default=None, help="true|false (auto-rilevato dal brand se omesso)")
+    p_set_and.add_argument("--stato", choices=["CONFIGURATO", "DISABILITATO"], default="CONFIGURATO")
+    p_set_and.add_argument("--notes", default=None)
+    p_set_and.add_argument("--tool-hint", default=None)
+    p_set_and.add_argument("--skill-ref", default=None)
+    p_set_and.add_argument("--json", action="store_true", help="Restituisce l'output in formato JSON")
+    _add_common_path_args(p_set_and, include_md=True)
+
+    # Comando remove-android-device
+    p_rm_and = subparsers.add_parser(
+        "remove-android-device",
+        help="Rimuove la configurazione smartphone Android dal profilo (idempotente)",
+    )
+    p_rm_and.add_argument("--json", action="store_true", help="Restituisce l'output in formato JSON")
+    _add_common_path_args(p_rm_and, include_md=True)
 
     args = parser.parse_args()
 
@@ -3426,6 +3743,53 @@ def main():
                     f"Account '{res['alias']}' rimosso con successo "
                     f"(rimanenti={res['remaining_accounts']}). PROFILO_AZIENDA.md aggiornato."
                 )
+
+        elif args.command == "set-android-device":
+            is_samsung_val = (
+                _parse_optional_bool(args.is_samsung, default=False, flag_name="--is-samsung")
+                if args.is_samsung is not None
+                else None
+            )
+            res = set_android_device(
+                brand=args.brand,
+                model=args.model,
+                android_version=args.android_version,
+                usb_serial=args.usb_serial,
+                transport=args.transport,
+                connection_mode=args.connection_mode,
+                tcpip_port=args.tcpip_port,
+                last_endpoint=args.last_endpoint,
+                is_samsung=is_samsung_val,
+                stato=args.stato,
+                notes=args.notes,
+                tool_hint=args.tool_hint,
+                skill_ref=args.skill_ref,
+                profile_path=profile_path,
+                md_path=md_path,
+                template_path=template_path,
+                auto_init=auto_init,
+                user_root=effective_user_root,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            else:
+                dev = res["smartphone_android"]
+                label = " ".join(p for p in (dev.get("brand"), dev.get("model")) if p).strip() or "Android"
+                print(f"Smartphone Android '{label}' {res['action']} con successo. PROFILO_AZIENDA.md aggiornato.")
+
+        elif args.command == "remove-android-device":
+            res = remove_android_device(
+                profile_path=profile_path,
+                md_path=md_path,
+                template_path=template_path,
+                auto_init=auto_init,
+                user_root=effective_user_root,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            else:
+                msg = "rimosso dal profilo" if res["removed"] else "non presente nel profilo (nessuna modifica)"
+                print(f"Smartphone Android {msg}. PROFILO_AZIENDA.md sincronizzato.")
 
     except Exception as e:
         print(json.dumps({"success": False, "error": str(e)}, indent=2, ensure_ascii=False), file=sys.stderr)

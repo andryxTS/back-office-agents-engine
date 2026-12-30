@@ -11,6 +11,19 @@ description: Connessione e controllo sicuro di smartphone Android da PC via ADB 
 
 ---
 
+## 0. Verifica Rapida Profilo Utente (Zero-Guessing)
+La sezione `archivi_e_integrazioni.smartphone_android` nel profilo utente (`<USER_ROOT>/config/profilo_azienda.json` + specchio `PROFILO_AZIENDA.md`) è **assente di default e non va richiesta** agli utenti che non usano un telefono collegato.
+Prima di tentare una connessione o chiedere il cavo USB:
+1. Controlla istantaneamente il profilo (0 chiamate ADB):
+   ```powershell
+   python tools/android_bridge.py profile-status --json
+   ```
+   *(oppure leggi la sottosezione **Smartphone Android Collegato** in `PROFILO_AZIENDA.md`, se presente).*
+2. Se `configured: true`: conosci già modello, modalità (`hotspot_tcpip` / `wifi_tcpip` / `mdns` / `usb`), porta, ultimo endpoint e flag `is_samsung`. Procedi direttamente con `status --json` (l'endpoint nel profilo viene riusato automaticamente anche se la cache `%TEMP%` è vuota).
+3. Se `configured: false`: nessuna connessione è ancora stata inizializzata. Guida i 4 passi qui sotto solo se l'utente chiede di collegare il telefono. Al primo `enable-tcpip` / `connect` / `status` riuscito, i parametri vengono salvati e aggiornati automaticamente nel profilo (senza riscritture inutili se non cambiano).
+
+---
+
 ## 1. Guida Onboarding Prima Connessione (Pronta per l'Utente)
 Quando il telefono non è ancora connesso, guida l'utente con questi 4 passi semplici (senza gergo):
 1. **Attiva *Opzioni sviluppatore***: *Impostazioni → Info telefono → Informazioni software → tocca 7 volte **Numero build***.
@@ -31,8 +44,8 @@ Quando il telefono non è ancora connesso, guida l'utente con questi 4 passi sem
 - **L2 — Visione nativa (`read_file`) + Input**: `screenshot` (salvataggio binario safe in Python + rilevamento automatico `flag_secure_suspected`) + `input tap/swipe/keyevent`.
 
 **Policy di Sicurezza (`tools/android_bridge.py`)**:
-- **Tier 0 (`READ_ONLY`, liberi)**: `ensure-adb`, `status`, `connect`, `health-check`, `packages`, `settings-get`, `fs-ls`, `fs-du`, `list-media`, `pull`, `pull-latest`, `screenshot`, `ui-dump`.
-- **Tier 1 (`SAFE_WRITE`, su richiesta utente)**: `enable-tcpip`, `push`, `push-gallery`, `share-media`, `open-url`, `input`, `pkg-restore`.
+- **Tier 0 (`READ_ONLY`, liberi)**: `profile-status`, `ensure-adb`, `status`, `connect`, `health-check`, `packages`, `settings-get`, `fs-ls`, `fs-du`, `list-media`, `pull`, `pull-latest`, `screenshot`, `ui-dump`.
+- **Tier 1 (`SAFE_WRITE`, su richiesta utente)**: `enable-tcpip`, `profile-sync`, `profile-forget`, `push`, `push-gallery`, `share-media`, `open-url`, `input`, `pkg-restore`.
 - **Tier 2 (`CONFIRM_REQUIRED`, bloccati con exit `2` senza `--confirm`)**: `settings-put`, `pkg-uninstall-user` (reversibile con `pkg-restore`), `fs-rm` (protetto da guardrail su path critici), `install-apk`. Chiedi **sempre conferma esplicita** prima di passare `--confirm`.
 
 > **Tono Utilizzatore**: esegui sempre `health-check` (sola lettura) prima di proporre pulizie/ottimizzazioni e spiega ogni proposta in italiano semplice da ufficio (zero gergo come `ADB`, `UID 2000`, `FLAG_SECURE`, `JSON`, `tcpip`).
@@ -41,7 +54,10 @@ Quando il telefono non è ancora connesso, guida l'utente con questi 4 passi sem
 
 ## 3. Quick Reference CLI
 ```powershell
-# Setup & Stato (auto-discovery: USB -> mDNS Wi-Fi -> Gateway Hotspot:5555)
+# Profilo Utente (opzionale, assente di default) & Setup/Stato (auto-discovery: Profilo -> Cache -> Gateway:5555 -> mDNS)
+python tools/android_bridge.py profile-status --json
+python tools/android_bridge.py profile-sync [--notes "<nota>"] --json
+python tools/android_bridge.py profile-forget [--keep-cache] --json
 python tools/android_bridge.py ensure-adb --json
 python tools/android_bridge.py enable-tcpip [--port 5555] --json
 python tools/android_bridge.py status --json

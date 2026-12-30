@@ -1313,6 +1313,168 @@ class TestQuickbootAzienda(unittest.TestCase):
                 (user_root / "runtime" / "drive_mirror.log").resolve(),
             )
 
+    # --------------------------------------------------------------------------
+    # 8. TEST SMARTPHONE ANDROID OPZIONALE (ASSENTE DI DEFAULT)
+    # --------------------------------------------------------------------------
+    def test_21_smartphone_android_optional_profile_schema_and_md(self):
+        """Verifica che smartphone_android sia opzionale (assente di default) e si integri pulitamente in schema, MD, status, show e migrazioni."""
+        with tempfile.TemporaryDirectory(prefix="quickboot_android_") as tmp_user:
+            user_root = Path(tmp_user)
+            cfg_dir = user_root / "config"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            prof_path = cfg_dir / "profilo_azienda.json"
+            md_path = cfg_dir / "PROFILO_AZIENDA.md"
+            shutil.copy2(TEMPLATE_PATH, prof_path)
+
+            # 1. Default: smartphone_android assente da JSON, template, MD, status e missing_domains
+            tpl_obj = json.loads(TEMPLATE_PATH.read_text(encoding="utf-8"))
+            self.assertNotIn("smartphone_android", tpl_obj["archivi_e_integrazioni"])
+
+            res_st0 = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "status", "--user-root", str(user_root), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(res_st0.returncode, 0, f"status iniziale fallito: {res_st0.stderr}")
+            st0 = json.loads(res_st0.stdout)
+            self.assertNotIn("smartphone_android", st0["missing_domains"])
+            self.assertIn("smartphone_android", st0["optional_domains"])
+            self.assertFalse(st0["domain_checks"]["smartphone_android"])
+            pct_before = st0["completion_percentage"]
+
+            res_st0_txt = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "status", "--user-root", str(user_root)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertNotIn("Smartphone Android", res_st0_txt.stdout)
+
+            res_cd0 = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "check-domain", "android", "--user-root", str(user_root)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(res_cd0.returncode, 0)
+            self.assertFalse(json.loads(res_cd0.stdout)["configured"])
+
+            subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "regenerate-md", "--user-root", str(user_root)],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            self.assertNotIn("Smartphone Android Collegato", md_path.read_text(encoding="utf-8"))
+
+            # 2. Configurazione tramite set-android-device
+            res_set = subprocess.run(
+                [
+                    sys.executable, str(MANAGER_SCRIPT), "set-android-device",
+                    "--brand", "samsung",
+                    "--model", "SM-A256B",
+                    "--android-version", "16",
+                    "--usb-serial", "R58X123ABC",
+                    "--transport", "wireless",
+                    "--connection-mode", "hotspot_tcpip",
+                    "--tcpip-port", "5555",
+                    "--last-endpoint", "10.166.217.192:5555",
+                    "--notes", "Telefono principale",
+                    "--user-root", str(user_root),
+                    "--json",
+                ],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(res_set.returncode, 0, f"set-android-device fallito: {res_set.stderr}")
+            set_out = json.loads(res_set.stdout)
+            self.assertTrue(set_out["success"])
+            self.assertEqual(set_out["action"], "added")
+            self.assertTrue(set_out["smartphone_android"]["is_samsung"])
+
+            saved_obj = json.loads(prof_path.read_text(encoding="utf-8"))
+            and_cfg = saved_obj["archivi_e_integrazioni"]["smartphone_android"]
+            self.assertEqual(and_cfg["brand"], "samsung")
+            self.assertEqual(and_cfg["model"], "SM-A256B")
+            self.assertEqual(and_cfg["last_endpoint"], "10.166.217.192:5555")
+            self.assertEqual(and_cfg["connection_mode"], "hotspot_tcpip")
+
+            # Validazione JSON Schema Draft 7 (e rifiuto chiavi sconosciute)
+            try:
+                import jsonschema
+                schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+                jsonschema.validate(instance=saved_obj, schema=schema)
+                bad_obj = json.loads(json.dumps(saved_obj))
+                bad_obj["archivi_e_integrazioni"]["smartphone_android"]["adb_path"] = "C:\\adb.exe"
+                with self.assertRaises(jsonschema.ValidationError):
+                    jsonschema.validate(instance=bad_obj, schema=schema)
+            except ImportError:
+                pass
+
+            # Percentuale onboarding invariata
+            res_st1 = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "status", "--user-root", str(user_root), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            st1 = json.loads(res_st1.stdout)
+            self.assertTrue(st1["domain_checks"]["smartphone_android"])
+            self.assertEqual(st1["completion_percentage"], pct_before)
+
+            res_st1_txt = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "status", "--user-root", str(user_root)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertIn("Smartphone Android", res_st1_txt.stdout)
+            self.assertIn("SM-A256B", res_st1_txt.stdout)
+
+            res_show1 = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "show", "--user-root", str(user_root)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertIn("Smartphone Android", res_show1.stdout)
+            self.assertIn("10.166.217.192:5555", res_show1.stdout)
+
+            res_cd1 = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "check-domain", "android", "--user-root", str(user_root)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            cd1 = json.loads(res_cd1.stdout)
+            self.assertTrue(cd1["configured"])
+            self.assertIn("usage_hint", cd1)
+            self.assertEqual(cd1["smartphone_android"]["model"], "SM-A256B")
+
+            # Rendering Markdown portabile (zero path assoluti Windows)
+            md_text = md_path.read_text(encoding="utf-8")
+            self.assertIn("### 📱 Smartphone Android Collegato", md_text)
+            self.assertIn("SM-A256B", md_text)
+            self.assertIn("10.166.217.192:5555", md_text)
+            self.assertIn("Blocco automatico", md_text)
+            self.assertIsNone(re.search(r"(?<!file:///)(?<![A-Za-z0-9_])[A-Za-z]:[/\\]", md_text))
+
+            # Preservazione in migrate-v2 e migrate-local-paths
+            res_mv2 = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "migrate-v2", "--user-root", str(user_root), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(res_mv2.returncode, 0)
+            self.assertIn("smartphone_android", json.loads(prof_path.read_text(encoding="utf-8"))["archivi_e_integrazioni"])
+
+            res_mlp = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "migrate-local-paths", "--user-root", str(user_root), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(res_mlp.returncode, 0)
+            self.assertIn("smartphone_android", json.loads(prof_path.read_text(encoding="utf-8"))["archivi_e_integrazioni"])
+
+            # 3. Rimozione idempotente con remove-android-device
+            res_rm = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "remove-android-device", "--user-root", str(user_root), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(res_rm.returncode, 0)
+            self.assertTrue(json.loads(res_rm.stdout)["removed"])
+            self.assertNotIn("smartphone_android", json.loads(prof_path.read_text(encoding="utf-8"))["archivi_e_integrazioni"])
+            self.assertNotIn("Smartphone Android Collegato", md_path.read_text(encoding="utf-8"))
+
+            res_rm2 = subprocess.run(
+                [sys.executable, str(MANAGER_SCRIPT), "remove-android-device", "--user-root", str(user_root), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(res_rm2.returncode, 0)
+            self.assertFalse(json.loads(res_rm2.stdout)["removed"])
+
 
 def run_tests():
     """Esecutore test con exit code esplicito."""

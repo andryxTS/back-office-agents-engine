@@ -27,6 +27,10 @@ python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py regener
 
 # 4. OVERRIDE OPZIONALE USER_ROOT (Dual-Repo Fratelli / directory isolata; alternativo a BACKOFFICE_USER_DIR)
 python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py status --user-root "..\back-office-utente-demo"
+
+# 5. SMARTPHONE ANDROID (opzionale, assente di default — gestito automaticamente da tools/android_bridge.py)
+python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py set-android-device --brand samsung --model SM-A256B --transport wireless --connection-mode hotspot_tcpip --last-endpoint 10.166.217.192:5555 --json
+python Procedure/_sistema/SYS-000-quickboot-azienda/quickboot_manager.py remove-android-device --json
 ```
 
 ---
