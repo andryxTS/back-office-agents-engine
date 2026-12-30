@@ -271,6 +271,114 @@ class TestCloudAutomationsRefresher(unittest.TestCase):
             ev_after = store.get_event(ev_id)
             self.assertEqual(ev_after["status"], "read")
 
+    def test_default_browser_runner_uses_resolved_node_exe_and_python_env(self) -> None:
+        from unittest import mock
+
+        fake_node = r"C:\Users\Test\AppData\Roaming\fnm\aliases\default\node.exe"
+        fake_proc = mock.Mock(
+            stdout=json.dumps({"ok": True, "status": "dry_run_ready"}),
+            stderr="",
+            returncode=0,
+        )
+        with mock.patch.object(car.workspace_paths, "resolve_node_exe", return_value=fake_node) as mock_res, \
+             mock.patch.object(car.subprocess, "run", return_value=fake_proc) as mock_run:
+            res = car._default_browser_runner(url=car.AUTOMATIONS_URL, dry_run=True)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "dry_run_ready")
+        mock_res.assert_called_once_with("node")
+        mock_run.assert_called_once()
+        cmd = mock_run.call_args.args[0]
+        kwargs = mock_run.call_args.kwargs
+        self.assertEqual(cmd[0], fake_node)
+        self.assertIn("--dry-run", cmd)
+        self.assertIn("env", kwargs)
+        self.assertTrue(kwargs["env"].get("BACKOFFICE_PYTHON"))
+
+    def test_default_browser_runner_returns_node_missing_when_unresolved(self) -> None:
+        from unittest import mock
+
+        with mock.patch.object(car.workspace_paths, "resolve_node_exe", return_value=None) as mock_res, \
+             mock.patch.object(car.subprocess, "run") as mock_run:
+            res = car._default_browser_runner(url=car.AUTOMATIONS_URL, dry_run=False)
+
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "node_missing")
+        mock_res.assert_called_once_with("node")
+        mock_run.assert_not_called()
+
+    def test_notification_ui_single_chrome_backoffice_button(self) -> None:
+        ui_path = SUITE_ROOT / "tools" / "watcher" / "notifications_ui.py"
+        src = ui_path.read_text(encoding="utf-8")
+
+        start = src.index("function renderCloudAutomationsRefreshDetail(ev) {")
+        end = src.index("function renderDetail(ev, baseArchiveUrl) {", start)
+        fn_block = src[start:end]
+
+        self.assertEqual(fn_block.count("openInChromeBackOffice("), 1)
+        self.assertNotIn('target="_blank"', fn_block)
+        self.assertIn('class="btn-primary"', fn_block)
+        self.assertIn("data-cb-url=", fn_block)
+        self.assertNotIn("Apri nel browser dedicato", fn_block)
+        self.assertEqual(fn_block.count("copyActionLink("), 1)
+        self.assertIn("data-copy-url=", fn_block)
+        self.assertIn("svgIcon('copy')", fn_block)
+        self.assertIn("Copia link", fn_block)
+
+        hosts_start = src.index('"chrome_backoffice_hosts": sorted({')
+        hosts_end = src.index("})", hosts_start)
+        hosts_block = src[hosts_start:hosts_end]
+        self.assertIn('"antigravity.google.com"', hosts_block)
+
+    def test_resolve_node_exe_ignores_antigravity_electron_and_finds_portable(self) -> None:
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_engine = Path(td) / "engine"
+            portable_dir = fake_engine / "installer" / "packages" / "node_portable"
+            portable_dir.mkdir(parents=True, exist_ok=True)
+            portable_node = portable_dir / "node.exe"
+            portable_node.write_text("", encoding="utf-8")
+
+            fake_electron = Path(td) / "Antigravity.exe"
+            fake_electron.write_text("", encoding="utf-8")
+
+            clean_env = {
+                "PATH": "",
+                "BACKOFFICE_NODE_EXE": str(fake_electron),
+                "APPDATA": str(Path(td) / "empty_appdata"),
+                "LOCALAPPDATA": str(Path(td) / "empty_localappdata"),
+                "ProgramFiles": str(Path(td) / "empty_pf"),
+                "ProgramFiles(x86)": str(Path(td) / "empty_pfx86"),
+                "ProgramData": str(Path(td) / "empty_pd"),
+                "USERPROFILE": str(Path(td) / "empty_home"),
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=True), \
+                 mock.patch.object(car.workspace_paths.shutil, "which", return_value=None), \
+                 mock.patch.object(car.workspace_paths, "get_engine_root", return_value=fake_engine):
+                resolved = car.workspace_paths.resolve_node_exe("node")
+
+        self.assertIsNotNone(resolved)
+        self.assertNotEqual(Path(resolved or "").name.lower(), "antigravity.exe")
+        if sys.platform == "win32":
+            self.assertEqual(Path(resolved or ""), portable_node)
+
+    def test_watcher_launch_mjs_guards_process_execpath(self) -> None:
+        launch_path = (
+            SUITE_ROOT
+            / ".agents"
+            / "plugins"
+            / "backoffice-suite"
+            / "sidecars"
+            / "backoffice_watcher"
+            / "launch.mjs"
+        )
+        src = launch_path.read_text(encoding="utf-8")
+        self.assertIn("isRealNodeExec", src)
+        self.assertIn("execBase === 'node' || execBase === 'node.exe'", src)
+        self.assertNotIn("BACKOFFICE_NODE_EXE: (process.env.BACKOFFICE_NODE_EXE || '').trim() || process.execPath", src)
+
 
 if __name__ == "__main__":
     unittest.main()

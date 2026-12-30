@@ -1285,7 +1285,7 @@ class TestTelegramShiftRelay(unittest.TestCase):
         import importlib.util
         import re
 
-        ssot_prompt = tsr.build_shift_relay_prompt("8,12,16,20,23").replace("\r\n", "\n")
+        ssot_prompt = tsr.build_shift_relay_prompt("8,12,16,20,20:15").replace("\r\n", "\n")
 
         # 1. Match SKILL_TELEGRAM_BRIDGE.md using the exact installer regex
         skill_path = _REPO_ROOT / "Skills" / "SKILL_TELEGRAM_BRIDGE.md"
@@ -1305,7 +1305,7 @@ class TestTelegramShiftRelay(unittest.TestCase):
         assert spec is not None and spec.loader is not None
         sb_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sb_mod)
-        self.assertEqual(sb_mod._build_shift_relay_prompt("8,12,16,20,23").replace("\r\n", "\n"), ssot_prompt)
+        self.assertEqual(sb_mod._build_shift_relay_prompt("8,12,16,20,20:15").replace("\r\n", "\n"), ssot_prompt)
 
         # 3. Custom slot_hours propagation
         self.assertIn("--slot-hours 8,12,16,20,22", tsr.build_shift_relay_prompt("8,12,16,20,22"))
@@ -1321,6 +1321,7 @@ class TestTelegramShiftRelay(unittest.TestCase):
             "do_not_execute_cli: true",
             "payload_path",
             "network_egress_blocked",
+            "outside_daily_window",
             "api.telegram.org",
             "github.com",
             "googleapis.com",
@@ -1330,6 +1331,173 @@ class TestTelegramShiftRelay(unittest.TestCase):
         ):
             self.assertIn(marker, ssot_prompt)
         self.assertNotIn("ci sto lavorando", ssot_prompt.lower())
+
+    def test_parse_slot_times_supports_hhmm_and_int(self) -> None:
+        self.assertEqual(
+            tsr.parse_slot_times("8,12,16,20,20:15"),
+            [(8, 0), (12, 0), (16, 0), (20, 0), (20, 15)],
+        )
+        self.assertEqual(
+            tsr.parse_slot_times("9, 09:00, 21:15"),
+            [(9, 0), (21, 15)],
+        )
+        with self.assertRaises(ValueError):
+            tsr.parse_time_hhmm("24:00")
+        with self.assertRaises(ValueError):
+            tsr.parse_time_hhmm("20:60")
+
+    def test_acquire_clamps_legacy_prompt_to_daily_end_2015(self) -> None:
+        tz = tsr._resolve_timezone("Europe/Rome")
+        now_20 = datetime(2026, 12, 30, 20, 0, 5, tzinfo=tz).timestamp()
+        expected_end = datetime(2026, 12, 30, 20, 15, 0, tzinfo=tz).timestamp()
+
+        with (
+            mock.patch.object(tb, "load_telegram_profile_config", return_value={}),
+            mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "last_meta": {}}),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+            mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+            mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                slot_hours="8,12,16,20,23",
+                tz_name="Europe/Rome",
+                margin_seconds=120.0,
+                no_start_poller=True,
+                now_ts=now_20,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["acquired"])
+        self.assertAlmostEqual(payload["ends_at"], expected_end, places=1)
+        self.assertTrue(payload["daily_end_clamped"])
+        self.assertEqual(payload["daily_end_time"], "20:15")
+        self.assertEqual(payload["daily_end_source"], "engine_default")
+
+    def test_acquire_delayed_start_no_overnight_wrap(self) -> None:
+        tz = tsr._resolve_timezone("Europe/Rome")
+        now_2006 = datetime(2026, 12, 30, 20, 6, 0, tzinfo=tz).timestamp()
+        expected_end = datetime(2026, 12, 30, 20, 15, 0, tzinfo=tz).timestamp()
+
+        for slot_arg in ("8,12,16,20,23", "8,12,16,20,20:15"):
+            with (
+                mock.patch.object(tb, "load_telegram_profile_config", return_value={}),
+                mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "last_meta": {}}),
+                mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+                mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+                mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
+            ):
+                rc, payload = tsr.run_acquire(
+                    state_dir=self.state_dir,
+                    data_dir=self.data_dir,
+                    slot_hours=slot_arg,
+                    tz_name="Europe/Rome",
+                    margin_seconds=120.0,
+                    no_start_poller=True,
+                    now_ts=now_2006,
+                )
+            self.assertEqual(rc, 0, msg=f"slot_arg={slot_arg}")
+            self.assertAlmostEqual(payload["ends_at"], expected_end, places=1, msg=f"slot_arg={slot_arg}")
+            self.assertTrue(payload["daily_end_clamped"], msg=f"slot_arg={slot_arg}")
+
+    def test_acquire_post_cap_returns_exit_3_outside_daily_window(self) -> None:
+        tz = tsr._resolve_timezone("Europe/Rome")
+        now_2016 = datetime(2026, 12, 30, 20, 16, 0, tzinfo=tz).timestamp()
+        with (
+            mock.patch.object(tb, "load_telegram_profile_config", return_value={}),
+            mock.patch.object(tsr, "_cf_presence_status") as mock_cf,
+            mock.patch.object(tsr, "_run_bridge_subcommand") as mock_sub,
+            mock.patch.object(tsr, "_start_remote_watcher") as mock_w,
+        ):
+            rc, payload = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                slot_hours="8,12,16,20,23",
+                tz_name="Europe/Rome",
+                margin_seconds=120.0,
+                now_ts=now_2016,
+            )
+
+        self.assertEqual(rc, 3)
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["acquired"])
+        self.assertEqual(payload["reason"], "outside_daily_window")
+        self.assertEqual(payload["daily_end_time"], "20:15")
+        mock_cf.assert_not_called()
+        mock_sub.assert_not_called()
+        mock_w.assert_not_called()
+
+    def test_acquire_daytime_slots_unchanged_with_legacy_prompt(self) -> None:
+        tz = tsr._resolve_timezone("Europe/Rome")
+        cases = [
+            (datetime(2026, 12, 30, 8, 2, 0, tzinfo=tz).timestamp(), datetime(2026, 12, 30, 11, 58, 0, tzinfo=tz).timestamp()),
+            (datetime(2026, 12, 30, 12, 2, 0, tzinfo=tz).timestamp(), datetime(2026, 12, 30, 15, 58, 0, tzinfo=tz).timestamp()),
+            (datetime(2026, 12, 30, 16, 2, 0, tzinfo=tz).timestamp(), datetime(2026, 12, 30, 19, 58, 0, tzinfo=tz).timestamp()),
+        ]
+        for now_val, expected_end in cases:
+            with (
+                mock.patch.object(tb, "load_telegram_profile_config", return_value={}),
+                mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "last_meta": {}}),
+                mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+                mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+                mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
+            ):
+                rc, payload = tsr.run_acquire(
+                    state_dir=self.state_dir,
+                    data_dir=self.data_dir,
+                    slot_hours="8,12,16,20,23",
+                    tz_name="Europe/Rome",
+                    margin_seconds=120.0,
+                    no_start_poller=True,
+                    now_ts=now_val,
+                )
+            self.assertEqual(rc, 0)
+            self.assertAlmostEqual(payload["ends_at"], expected_end, places=1)
+            self.assertFalse(payload["daily_end_clamped"])
+
+    def test_acquire_profile_daily_end_time_override_and_disable(self) -> None:
+        tz = tsr._resolve_timezone("Europe/Rome")
+        now_2000 = datetime(2026, 12, 30, 20, 0, 5, tzinfo=tz).timestamp()
+
+        # Override to 20:00 -> rc=3 outside_daily_window
+        with mock.patch.object(tb, "load_telegram_profile_config", return_value={"shift_relay": {"daily_end_time": "20:00"}}):
+            rc_tight, p_tight = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                slot_hours="8,12,16,20,23",
+                tz_name="Europe/Rome",
+                margin_seconds=120.0,
+                no_start_poller=True,
+                now_ts=now_2000,
+            )
+        self.assertEqual(rc_tight, 3)
+        self.assertEqual(p_tight["reason"], "outside_daily_window")
+        self.assertEqual(p_tight["daily_end_source"], "profile")
+
+        # Override to "none" -> runs until 22:58
+        expected_2258 = datetime(2026, 12, 30, 22, 58, 0, tzinfo=tz).timestamp()
+        with (
+            mock.patch.object(tb, "load_telegram_profile_config", return_value={"shift_relay": {"daily_end_time": "none"}}),
+            mock.patch.object(tsr, "_cf_presence_status", return_value={"ok": True, "kv_configured": True, "active": False, "last_meta": {}}),
+            mock.patch.object(tsr, "_cf_presence_heartbeat", return_value={"ok": True, "kv_configured": True}),
+            mock.patch.object(tsr, "_cf_presence_release", return_value={"ok": True, "kv_configured": True, "released": True}),
+            mock.patch.object(tsr, "_cf_kv_get", return_value={"ok": True, "kv_configured": True, "found": False, "value": None}),
+        ):
+            rc_off, p_off = tsr.run_acquire(
+                state_dir=self.state_dir,
+                data_dir=self.data_dir,
+                slot_hours="8,12,16,20,23",
+                tz_name="Europe/Rome",
+                margin_seconds=120.0,
+                no_start_poller=True,
+                now_ts=now_2000,
+            )
+        self.assertEqual(rc_off, 0)
+        self.assertAlmostEqual(p_off["ends_at"], expected_2258, places=1)
+        self.assertIsNone(p_off["daily_end_time"])
+        self.assertEqual(p_off["daily_end_source"], "disabled")
+        self.assertFalse(p_off["daily_end_clamped"])
 
     def test_cmd_send_suppresses_legacy_placeholder_and_preserves_typing_session(self) -> None:
         tb.start_typing_session(self.data_dir, bot_role="assistant", chat_id="743500749", ttl_seconds=60.0)

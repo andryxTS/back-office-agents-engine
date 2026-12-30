@@ -153,12 +153,19 @@ if (!engineRoot) {
 const watcherScript = path.join(engineRoot, TARGET_RELATIVE_PATH);
 const { bin: pythonExe, prefix: pythonPrefix } = resolvePythonCommand();
 
+const execBase = path.basename(process.execPath || '').toLowerCase();
+const isRealNodeExec = execBase === 'node' || execBase === 'node.exe';
+const envNodeOverride = (process.env.BACKOFFICE_NODE_EXE || '').trim();
+const childEnv = { ...process.env };
+if (envNodeOverride) {
+  childEnv.BACKOFFICE_NODE_EXE = envNodeOverride;
+} else if (isRealNodeExec) {
+  childEnv.BACKOFFICE_NODE_EXE = process.execPath;
+}
+
 const child = spawn(pythonExe, [...pythonPrefix, '-u', watcherScript, 'run', '--sidecar', ...process.argv.slice(2)], {
   cwd: engineRoot,
-  env: {
-    ...process.env,
-    BACKOFFICE_NODE_EXE: (process.env.BACKOFFICE_NODE_EXE || '').trim() || process.execPath,
-  },
+  env: childEnv,
   stdio: 'inherit',
   windowsHide: true
 });

@@ -102,7 +102,9 @@ _NON_TRANSIENT_CF_ERRORS = frozenset({
     "kv_not_configured",
 })
 DEFAULT_TZ = "Europe/Rome"
-DEFAULT_SHIFT_SLOT_HOURS = "8,12,16,20,23"
+DEFAULT_SHIFT_SLOT_HOURS = "8,12,16,20,20:15"
+DEFAULT_DAILY_END_TIME = "20:15"
+DAILY_END_DISABLE_TOKENS = frozenset({"none", "off", "disabled", "false", "0"})
 
 SHIFT_STATE_FILENAME = "shift_relay_state.json"
 REMOTE_WATCHER_PID_FILENAME = "remote_watcher.pid"
@@ -122,7 +124,7 @@ def build_shift_relay_prompt(slot_hours: str = DEFAULT_SHIFT_SLOT_HOURS) -> str:
         "2. Acquisisci il turno ed avvia poller + watcher remoto (`--remote-telegram` gestito automaticamente da `acquire`/`release`):\n"
         f"   `cd <ENG_DIR> && python3 tools/telegram_shift_relay.py acquire --slot-hours {clean_slots} --tz Europe/Rome --margin-seconds 120`\n"
         "   - Salva mentalmente `recent_context` restituito nel JSON di `acquire` (ultimi messaggi e `recent_media` con `file_id` del turno precedente).\n"
-        "   - Se `acquire` esce con codice 3 (`previous_shift_still_active`), fermati e riporta l'esito.\n"
+        "   - Se `acquire` esce con codice 3 (`previous_shift_still_active` o `outside_daily_window`), fermati e riporta l'esito.\n"
         "   - Se `acquire` esce con codice 4 (`network_egress_blocked`), NON spawnare il Listener: fermati subito e segnala il blocco DNS/egress verso `api.telegram.org` (verificare `Settings → Permissions → Remote → Network access rules → Read URLs`: `api.telegram.org`, `github.com`, `googleapis.com`, `pypi.org`, `pythonhosted.org` + l'hostname esatto del Worker Cloudflare `mail-bridge-<slug>.<subdominio>.workers.dev`, non il generico `workers.dev`).\n"
         "3. Spawna il Subagente Listener Ultra-Snello con `invoke_subagent(TypeName=\"self\", Model=\"flash_lite\", Role=\"Telegram Shift Listener\")` passando questo micro-prompt inline (sostituendo `<PARENT_CONV_ID>` con il tuo conversation ID e `<ENG_DIR>` con la root Engine risolta al punto 1):\n"
         "   \"Sei il Subagente Listener Ultra-Snello del turno Telegram. Agente Padre: <PARENT_CONV_ID>. Root Engine (`cwd`): <ENG_DIR>.\n"
@@ -216,6 +218,49 @@ def _resolve_timezone(tz_name: str | None) -> tzinfo:
     return timezone.utc
 
 
+def parse_time_hhmm(raw: str | int | tuple[int, int] | None) -> tuple[int, int]:
+    """Parse `'H'`, `'HH'`, `'H:MM'`, `'HH:MM'`, int hour, or `(h, m)` tuple into `(hour, minute)`."""
+    if raw is None:
+        raise ValueError("Orario mancante.")
+    if isinstance(raw, tuple) and len(raw) == 2:
+        h, m = int(raw[0]), int(raw[1])
+    elif isinstance(raw, bool):
+        raise ValueError(f"Orario non valido: {raw!r}")
+    elif isinstance(raw, int):
+        h, m = raw, 0
+    else:
+        text = str(raw).strip()
+        if not text:
+            raise ValueError("Orario vuoto.")
+        if ":" in text:
+            parts = text.split(":", 1)
+            if not parts[0].strip().isdigit() or not parts[1].strip().isdigit():
+                raise ValueError(f"Orario non valido: {raw!r}")
+            h, m = int(parts[0].strip()), int(parts[1].strip())
+        else:
+            if not text.isdigit():
+                raise ValueError(f"Orario non valido: {raw!r}")
+            h, m = int(text), 0
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError(f"Orario fuori intervallo (00:00..23:59): {raw!r}")
+    return h, m
+
+
+def parse_slot_times(raw: str | list[Any] | tuple[Any, ...] | None) -> list[tuple[int, int]]:
+    """Parse comma-separated slots (e.g. `'8,12,16,20,20:15'`) into sorted unique `(hour, minute)` tuples."""
+    if raw is None:
+        return []
+    items: list[Any]
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        items = [p.strip() for p in str(raw).split(",") if p.strip()]
+    cleaned = sorted({parse_time_hhmm(item) for item in items})
+    if not cleaned:
+        raise ValueError("slot_hours deve contenere almeno un orario valido (00:00..23:59).")
+    return cleaned
+
+
 def parse_slot_hours(raw: str | list[int] | tuple[int, ...] | None) -> list[int]:
     if raw is None:
         return []
@@ -230,23 +275,59 @@ def parse_slot_hours(raw: str | list[int] | tuple[int, ...] | None) -> list[int]
     return cleaned
 
 
+def _resolve_effective_daily_end_time(
+    explicit_daily_end_time: str | None = None,
+) -> tuple[str | None, str]:
+    """Resolve effective daily end-time cap `(HH:MM | None, source)` with CLI > profile > engine default."""
+    if explicit_daily_end_time is not None and str(explicit_daily_end_time).strip() != "":
+        raw = str(explicit_daily_end_time).strip()
+        if raw.lower() in DAILY_END_DISABLE_TOKENS:
+            return None, "disabled"
+        h, m = parse_time_hhmm(raw)
+        return f"{h:02d}:{m:02d}", "cli"
+
+    try:
+        tg_cfg = tb.load_telegram_profile_config()
+        sr_cfg = tg_cfg.get("shift_relay") if isinstance(tg_cfg, dict) else None
+        if isinstance(sr_cfg, dict) and sr_cfg.get("daily_end_time") is not None:
+            raw_prof = str(sr_cfg.get("daily_end_time")).strip()
+            if raw_prof:
+                if raw_prof.lower() in DAILY_END_DISABLE_TOKENS:
+                    return None, "disabled"
+                h, m = parse_time_hhmm(raw_prof)
+                return f"{h:02d}:{m:02d}", "profile"
+    except Exception:
+        pass
+
+    h, m = parse_time_hhmm(DEFAULT_DAILY_END_TIME)
+    return f"{h:02d}:{m:02d}", "engine_default"
+
+
+def _compute_daily_cap_ts(now_ts: float, daily_end_time: str | int | tuple[int, int], tz: tzinfo) -> float:
+    cap_h, cap_m = parse_time_hhmm(daily_end_time)
+    now_local = datetime.fromtimestamp(now_ts, tz=tz)
+    cap_dt = datetime(now_local.year, now_local.month, now_local.day, cap_h, cap_m, 0, tzinfo=tz)
+    return cap_dt.timestamp()
+
+
 def compute_shift_ends_at(
     *,
     now_ts: float | None = None,
     duration_minutes: float | None = None,
-    slot_hours: str | list[int] | tuple[int, ...] | None = None,
+    slot_hours: str | list[Any] | tuple[Any, ...] | None = None,
     tz_name: str = DEFAULT_TZ,
     margin_seconds: float = DEFAULT_MARGIN_SECONDS,
     min_shift_minutes: float = DEFAULT_MIN_SHIFT_MINUTES,
+    daily_end_time: str | int | tuple[int, int] | None = None,
 ) -> float:
-    """Compute Unix timestamp for shift end (`duration_minutes` or aligned `slot_hours`)."""
+    """Compute Unix timestamp for shift end (`duration_minutes` or aligned `slot_hours`, optional `daily_end_time` cap)."""
     now = float(time.time() if now_ts is None else now_ts)
 
     if duration_minutes is not None:
         return now + max(1.0, float(duration_minutes) * 60.0)
 
-    hours = parse_slot_hours(slot_hours)
-    if not hours:
+    slots = parse_slot_times(slot_hours)
+    if not slots:
         return now + DEFAULT_DURATION_MINUTES * 60.0
 
     tz = _resolve_timezone(tz_name)
@@ -257,16 +338,22 @@ def compute_shift_ends_at(
     candidates: list[float] = []
     for day_offset in (0, 1, 2):
         day_date = (now_local + timedelta(days=day_offset)).date()
-        for hour in hours:
-            slot_dt = datetime(day_date.year, day_date.month, day_date.day, hour, 0, 0, tzinfo=tz)
+        for hour, minute in slots:
+            slot_dt = datetime(day_date.year, day_date.month, day_date.day, hour, minute, 0, tzinfo=tz)
             slot_ts = slot_dt.timestamp()
             if slot_ts >= min_target_ts:
                 candidates.append(slot_ts - margin)
 
     if not candidates:
-        return now + DEFAULT_DURATION_MINUTES * 60.0
+        target = now + DEFAULT_DURATION_MINUTES * 60.0
+    else:
+        target = min(candidates)
 
-    target = min(candidates)
+    if daily_end_time is not None:
+        cap_ts = _compute_daily_cap_ts(now, daily_end_time, tz)
+        if now < cap_ts and target > cap_ts:
+            target = cap_ts
+
     return max(target, now + 10.0)
 
 
@@ -1088,10 +1175,11 @@ def run_acquire(
     state_dir: Path,
     data_dir: Path,
     duration_minutes: float | None = None,
-    slot_hours: str | list[int] | tuple[int, ...] | None = None,
+    slot_hours: str | list[Any] | tuple[Any, ...] | None = None,
     tz_name: str = DEFAULT_TZ,
     margin_seconds: float = DEFAULT_MARGIN_SECONDS,
     min_shift_minutes: float = DEFAULT_MIN_SHIFT_MINUTES,
+    daily_end_time: str | None = None,
     acquire_timeout: float = DEFAULT_ACQUIRE_TIMEOUT,
     poll_interval: float = DEFAULT_ACQUIRE_POLL_INTERVAL,
     ttl_sec: int = DEFAULT_TTL_SEC,
@@ -1111,6 +1199,32 @@ def run_acquire(
     init_ts = float(time.time() if now_ts is None else now_ts)
     ts_tag = datetime.fromtimestamp(init_ts, tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
     shift_id = f"shift_{ts_tag}_{secrets.token_hex(2)}"
+
+    tz = _resolve_timezone(tz_name)
+    if (duration_minutes is None and slot_hours is not None) or (
+        daily_end_time is not None and str(daily_end_time).strip() != ""
+    ):
+        eff_daily_end_time, daily_end_source = _resolve_effective_daily_end_time(daily_end_time)
+    else:
+        eff_daily_end_time, daily_end_source = None, "not_applicable"
+
+    daily_cap_ts: float | None = None
+    if eff_daily_end_time is not None:
+        daily_cap_ts = _compute_daily_cap_ts(init_ts, eff_daily_end_time, tz)
+        if init_ts >= daily_cap_ts - 60.0:
+            return 3, {
+                "ok": False,
+                "acquired": False,
+                "reason": "outside_daily_window",
+                "daily_end_time": eff_daily_end_time,
+                "daily_end_source": daily_end_source,
+                "shift_id": shift_id,
+                "message": (
+                    f"Orario oltre il cap giornaliero ({eff_daily_end_time}): "
+                    "turno saltato per preservare la quota remota."
+                ),
+                "ts": time.time(),
+            }
 
     preflight_res: dict[str, Any] | None = None
     if not skip_net_check and not no_start_poller:
@@ -1207,7 +1321,21 @@ def run_acquire(
 
     # Compute effective shift start/end AFTER any handover wait so the acquired shift gets its full duration
     started_at = float(time.time() if now_ts is None else now_ts)
-    ends_at = compute_shift_ends_at(
+    if eff_daily_end_time is not None and daily_cap_ts is not None and started_at >= daily_cap_ts - 30.0:
+        return 3, {
+            "ok": False,
+            "acquired": False,
+            "reason": "outside_daily_window",
+            "daily_end_time": eff_daily_end_time,
+            "daily_end_source": daily_end_source,
+            "shift_id": shift_id,
+            "message": (
+                f"Orario oltre il cap giornaliero ({eff_daily_end_time}): "
+                "turno saltato per preservare la quota remota."
+            ),
+            "ts": time.time(),
+        }
+    unclamped_ends_at = compute_shift_ends_at(
         now_ts=started_at,
         duration_minutes=duration_minutes,
         slot_hours=slot_hours,
@@ -1215,6 +1343,16 @@ def run_acquire(
         margin_seconds=margin_seconds,
         min_shift_minutes=min_shift_minutes,
     )
+    ends_at = compute_shift_ends_at(
+        now_ts=started_at,
+        duration_minutes=duration_minutes,
+        slot_hours=slot_hours,
+        tz_name=tz_name,
+        margin_seconds=margin_seconds,
+        min_shift_minutes=min_shift_minutes,
+        daily_end_time=eff_daily_end_time,
+    )
+    daily_end_clamped = bool(eff_daily_end_time and ends_at < unclamped_ends_at - 1.0)
 
     if cf_mode == "active":
         # Clear any pending handoff signal and acquire primary shift lease
@@ -1249,6 +1387,9 @@ def run_acquire(
         "cf_retry_eligible": cf_retry_eligible if cf_mode == "fallback_timer_only" else False,
         "cf_warning": cf_warning,
         "cf_promote_attempts": 0,
+        "daily_end_time": eff_daily_end_time,
+        "daily_end_source": daily_end_source,
+        "daily_end_clamped": daily_end_clamped,
         "released": False,
         "updated_at": time.time(),
     }
@@ -1294,7 +1435,6 @@ def run_acquire(
 
     recent_context = _load_handover_from_cf(data_dir, use_cf=(cf_mode == "active"))
 
-    tz = _resolve_timezone(tz_name)
     payload: dict[str, Any] = {
         "ok": True,
         "acquired": True,
@@ -1304,6 +1444,9 @@ def run_acquire(
         "started_at_iso": datetime.fromtimestamp(started_at, tz=tz).isoformat(),
         "ends_at_iso": datetime.fromtimestamp(ends_at, tz=tz).isoformat(),
         "remaining_seconds": round(max(0.0, ends_at - time.time()), 1),
+        "daily_end_time": eff_daily_end_time,
+        "daily_end_source": daily_end_source,
+        "daily_end_clamped": daily_end_clamped,
         "cf_mode": cf_mode,
         "cf_warning": cf_warning,
         "handoff_requested": handoff_requested,
@@ -1844,7 +1987,8 @@ def build_parser() -> argparse.ArgumentParser:
     # acquire
     p_acq = sub.add_parser("acquire", help="Acquire shift lease via Cloudflare KV, seed offset, start poller.")
     p_acq.add_argument("--duration-minutes", type=float, default=None, help="Fixed shift duration in minutes (e.g. 5 or 238).")
-    p_acq.add_argument("--slot-hours", default=None, help="Comma-separated slot hours in --tz (e.g. '8,12,16,20').")
+    p_acq.add_argument("--slot-hours", default=None, help="Comma-separated slot times in --tz (e.g. '8,12,16,20,20:15').")
+    p_acq.add_argument("--daily-end-time", default=None, help=f"Daily end-time cap HH:MM in --tz (default: {DEFAULT_DAILY_END_TIME}; 'none' to disable).")
     p_acq.add_argument("--tz", default=DEFAULT_TZ, help=f"IANA timezone for --slot-hours (default: {DEFAULT_TZ}).")
     p_acq.add_argument("--margin-seconds", type=float, default=DEFAULT_MARGIN_SECONDS, help="Seconds before next slot to end shift (default: 120).")
     p_acq.add_argument("--min-shift-minutes", type=float, default=DEFAULT_MIN_SHIFT_MINUTES, help="Minimum minutes ahead when picking next slot (default: 10).")
@@ -1923,6 +2067,7 @@ def main(argv: list[str] | None = None) -> int:
             tz_name=args.tz,
             margin_seconds=args.margin_seconds,
             min_shift_minutes=args.min_shift_minutes,
+            daily_end_time=args.daily_end_time,
             acquire_timeout=args.acquire_timeout,
             poll_interval=args.poll_interval,
             ttl_sec=args.ttl_sec,

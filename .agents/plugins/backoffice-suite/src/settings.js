@@ -424,14 +424,14 @@ function renderTelegramSection(d) {
   const lastRelHHMM = formatTimeHHMM(sr.last_released_at);
 
   const presets = Array.isArray(sr.presets) && sr.presets.length ? sr.presets : [
-    { id: "08_23", label: "08:00 – 22:58 (4 turni, ~15h — consigliata)" },
-    { id: "08_22", label: "08:00 – 21:58 (4 turni, ~14h — margine extra)" },
-    { id: "09_23", label: "09:00 – 22:58 (4 turni, ~14h — allineata al reset 09:00)" },
+    { id: "08_2015", label: "08:00 – 20:15 (4 turni, ~12h15m — consigliata)" },
+    { id: "08_20", label: "08:00 – 19:58 (3 turni, ~12h — margine extra)" },
+    { id: "09_2115", label: "09:00 – 21:15 (4 turni, ~12h15m — allineata al reset 09:00)" },
   ];
-  const curPreset = String(sr.preset || "08_23");
+  const curPreset = String(sr.preset || "08_2015");
   const slotsDisplay = Array.isArray(sr.slots_display) && sr.slots_display.length
     ? sr.slots_display
-    : ["08:00 – 11:58", "12:00 – 15:58", "16:00 – 19:58", "20:00 – 22:58"];
+    : ["08:00 – 11:58", "12:00 – 15:58", "16:00 – 19:58", "20:00 – 20:15"];
   const autoHours = Array.isArray(sr.automation_hours) && sr.automation_hours.length
     ? sr.automation_hours.join(", ")
     : "08:00, 12:00, 16:00, 20:00";

@@ -196,11 +196,20 @@ def _default_browser_runner(
 ) -> Dict[str, Any]:
     if not BROWSER_SCRIPT.is_file():
         return {"ok": False, "status": "script_missing", "error": f"File non trovato: {BROWSER_SCRIPT}"}
-    cmd = ["node", str(BROWSER_SCRIPT), "--url", str(url), "--port", str(int(port))]
+    node_exe = workspace_paths.resolve_node_exe("node")
+    if not node_exe:
+        return {
+            "ok": False,
+            "status": "node_missing",
+            "error": "Eseguibile Node.js non trovato (verifica BACKOFFICE_NODE_EXE, PATH, fnm o installazione Node.js).",
+        }
+    cmd = [node_exe, str(BROWSER_SCRIPT), "--url", str(url), "--port", str(int(port))]
     if dry_run:
         cmd.append("--dry-run")
     if expected_email:
         cmd.extend(["--expected-email", str(expected_email)])
+    env = dict(os.environ)
+    env.setdefault("BACKOFFICE_PYTHON", sys.executable)
     try:
         proc = subprocess.run(
             cmd,
@@ -209,6 +218,7 @@ def _default_browser_runner(
             encoding="utf-8",
             errors="replace",
             timeout=timeout_s,
+            env=env,
             creationflags=NO_WINDOW_FLAGS,
         )
     except subprocess.TimeoutExpired:

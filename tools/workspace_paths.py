@@ -1178,11 +1178,11 @@ def resolve_node_exe(tool: str = "node") -> Optional[str]:
     else:
         filenames = (norm_tool,)
 
-    # 1. Override esplicito via BACKOFFICE_NODE_EXE (propagato anche dal launcher sidecar)
+    # 1. Override esplicito via BACKOFFICE_NODE_EXE (ignora wrapper Electron/Antigravity.exe)
     env_node = os.environ.get("BACKOFFICE_NODE_EXE", "").strip()
     if env_node:
         env_path = Path(env_node).expanduser()
-        if env_path.is_file():
+        if env_path.is_file() and env_path.name.lower() in ("node", "node.exe"):
             if norm_tool == "node":
                 return str(env_path)
             for fname in filenames:
@@ -1197,6 +1197,27 @@ def resolve_node_exe(tool: str = "node") -> Optional[str]:
             return found
 
     if sys.platform != "win32":
+        unix_static = [
+            Path("/opt/homebrew/bin"),
+            Path("/usr/local/bin"),
+            Path.home() / ".volta" / "bin",
+            Path.home() / ".local" / "share" / "fnm" / "aliases" / "default",
+        ]
+        for d in unix_static:
+            hit = _pick_in_dir(d)
+            if hit:
+                return hit
+        nvm_versions = Path.home() / ".nvm" / "versions" / "node"
+        if nvm_versions.is_dir():
+            try:
+                subdirs = [d for d in nvm_versions.iterdir() if d.is_dir() and not d.name.startswith(".")]
+                subdirs.sort(key=lambda d: _parse_semver_key(d.name), reverse=True)
+                for sub in subdirs:
+                    hit = _pick_in_dir(sub / "bin")
+                    if hit:
+                        return hit
+            except OSError:
+                pass
         return None
 
     def _pick_in_dir(directory: Path) -> Optional[str]:
@@ -1258,16 +1279,29 @@ def resolve_node_exe(tool: str = "node") -> Optional[str]:
             except OSError:
                 pass
 
-    # 3d. Installazioni standard MSI / winget / Volta / Scoop
+    # 3d. Installazioni standard MSI / winget / Volta / Scoop / Chocolatey / node_portable
     static_dirs = []
     if program_files:
         static_dirs.append(Path(program_files) / "nodejs")
+    default_pf_node = Path(r"C:\Program Files\nodejs")
+    if default_pf_node not in static_dirs:
+        static_dirs.append(default_pf_node)
+    program_files_x86 = os.environ.get("ProgramFiles(x86)", "").strip()
+    if program_files_x86:
+        static_dirs.append(Path(program_files_x86) / "nodejs")
     if local_appdata:
         static_dirs.append(Path(local_appdata) / "Programs" / "nodejs")
         static_dirs.append(Path(local_appdata) / "Volta" / "bin")
     if user_profile:
         static_dirs.append(Path(user_profile) / "scoop" / "apps" / "nodejs" / "current")
         static_dirs.append(Path(user_profile) / "scoop" / "apps" / "nodejs-lts" / "current")
+    program_data = os.environ.get("ProgramData", "").strip() or r"C:\ProgramData"
+    static_dirs.append(Path(program_data) / "chocolatey" / "bin")
+    if norm_tool == "node":
+        try:
+            static_dirs.append(get_engine_root() / "installer" / "packages" / "node_portable")
+        except Exception:
+            pass
 
     for d in static_dirs:
         hit = _pick_in_dir(d)

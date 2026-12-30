@@ -95,28 +95,31 @@ import agy_keepalive as ka  # noqa: E402
 # ------------------------------------------------------------------------------
 # Staffetta Cloud Automations Telegram (Opzione C) — Preset, Prompt & Stato Live
 # ------------------------------------------------------------------------------
-SHIFT_RELAY_DEFAULT_PRESET = "08_23"
+SHIFT_RELAY_DEFAULT_PRESET = "08_2015"
 SHIFT_RELAY_PRESETS: Dict[str, Dict[str, Any]] = {
-    "08_23": {
-        "label": "08:00 – 22:58 (4 turni, ~15h — consigliata)",
-        "coverage_label": "08:00 – 22:58",
-        "slot_hours": "8,12,16,20,23",
+    "08_2015": {
+        "label": "08:00 – 20:15 (4 turni, ~12h15m — consigliata)",
+        "coverage_label": "08:00 – 20:15",
+        "slot_hours": "8,12,16,20,20:15",
+        "daily_end_time": "20:15",
         "automation_hours": ["08:00", "12:00", "16:00", "20:00"],
-        "slots_display": ["08:00 – 11:58", "12:00 – 15:58", "16:00 – 19:58", "20:00 – 22:58"],
+        "slots_display": ["08:00 – 11:58", "12:00 – 15:58", "16:00 – 19:58", "20:00 – 20:15"],
     },
-    "08_22": {
-        "label": "08:00 – 21:58 (4 turni, ~14h — margine extra)",
-        "coverage_label": "08:00 – 21:58",
-        "slot_hours": "8,12,16,20,22",
-        "automation_hours": ["08:00", "12:00", "16:00", "20:00"],
-        "slots_display": ["08:00 – 11:58", "12:00 – 15:58", "16:00 – 19:58", "20:00 – 21:58"],
+    "08_20": {
+        "label": "08:00 – 19:58 (3 turni, ~12h — margine extra)",
+        "coverage_label": "08:00 – 19:58",
+        "slot_hours": "8,12,16,20",
+        "daily_end_time": "20:00",
+        "automation_hours": ["08:00", "12:00", "16:00"],
+        "slots_display": ["08:00 – 11:58", "12:00 – 15:58", "16:00 – 19:58"],
     },
-    "09_23": {
-        "label": "09:00 – 22:58 (4 turni, ~14h — allineata al reset 09:00)",
-        "coverage_label": "09:00 – 22:58",
-        "slot_hours": "9,13,17,21,23",
+    "09_2115": {
+        "label": "09:00 – 21:15 (4 turni, ~12h15m — allineata al reset 09:00)",
+        "coverage_label": "09:00 – 21:15",
+        "slot_hours": "9,13,17,21,21:15",
+        "daily_end_time": "21:15",
         "automation_hours": ["09:00", "13:00", "17:00", "21:00"],
-        "slots_display": ["09:00 – 12:58", "13:00 – 16:58", "17:00 – 20:58", "21:00 – 22:58"],
+        "slots_display": ["09:00 – 12:58", "13:00 – 16:58", "17:00 – 20:58", "21:00 – 21:15"],
     },
 }
 
@@ -879,6 +882,7 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
         "last_reason": str(last_meta.get("reason") or ""),
         "preset": preset_id,
         "slot_hours": preset_obj["slot_hours"],
+        "daily_end_time": preset_obj["daily_end_time"],
         "automation_hours": preset_obj["automation_hours"],
         "slots_display": preset_obj["slots_display"],
         "coverage_label": preset_obj["coverage_label"],
@@ -889,6 +893,7 @@ def action_load_all(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "label": v["label"],
                 "coverage_label": v["coverage_label"],
                 "slot_hours": v["slot_hours"],
+                "daily_end_time": v["daily_end_time"],
                 "automation_hours": v["automation_hours"],
                 "slots_display": v["slots_display"],
             }
@@ -1986,6 +1991,7 @@ def action_shift_relay(payload: Dict[str, Any]) -> Dict[str, Any]:
         tg_cfg["shift_relay"] = {
             "preset": preset,
             "slot_hours": p_obj["slot_hours"],
+            "daily_end_time": p_obj["daily_end_time"],
             "automation_hours": p_obj["automation_hours"],
             "updated_at": int(time.time()),
         }
@@ -1994,9 +2000,10 @@ def action_shift_relay(payload: Dict[str, Any]) -> Dict[str, Any]:
             "ok": True,
             "preset": preset,
             "slot_hours": p_obj["slot_hours"],
+            "daily_end_time": p_obj["daily_end_time"],
             "coverage_label": p_obj["coverage_label"],
             "prompt_template": _build_shift_relay_prompt(p_obj["slot_hours"]),
-            "message": f"Fascia oraria salvata ({p_obj['coverage_label']}). Ricorda di aggiornare il prompt nelle 4 automazioni Cloud.",
+            "message": f"Fascia oraria salvata ({p_obj['coverage_label']}). Ricorda di aggiornare il prompt nelle automazioni Cloud.",
         }
 
     if op == "cleanup_legacy":

@@ -2285,6 +2285,7 @@ function svgIcon(name) {
     table: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/>',
     split: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/>',
     shield_check: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>',
+    copy: '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
     external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'
   };
   return `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
@@ -2726,7 +2727,7 @@ async function launchAntigravityFromGuide() {
   if (dlg) dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 });
 
-let chromeBackOfficeHosts = ['web.whatsapp.com', 'api.whatsapp.com', 'wa.me', 'web.telegram.org', 'keep.google.com'];
+let chromeBackOfficeHosts = ['antigravity.google.com', 'web.whatsapp.com', 'api.whatsapp.com', 'wa.me', 'web.telegram.org', 'keep.google.com'];
 
 function isChromeBackOfficeUrl(rawUrl) {
   try {
@@ -2741,19 +2742,61 @@ function isChromeBackOfficeUrl(rawUrl) {
 
 async function openInChromeBackOffice(rawUrl, el) {
   const prevText = el ? el.textContent : '';
+  const notify = (typeof showMsg === 'function') ? showMsg : (typeof showToast === 'function' ? showToast : null);
   if (el) { el.style.opacity = '0.65'; el.style.pointerEvents = 'none'; }
   try {
     const res = await postJson('api/open-chrome-backoffice', { url: rawUrl });
     if (res && res.ok) {
-      if (typeof showToast === 'function') showToast(res.message || 'Aperto in Chrome Back-Office.');
+      if (notify) notify(res.message || 'Aperto in Chrome Back-Office.');
     } else {
       const errMsg = (res && (res.error || res.message)) || 'Impossibile aprire nel profilo Chrome dedicato.';
-      if (typeof showToast === 'function') showToast(errMsg);
+      if (notify) notify(errMsg);
     }
   } catch (_) {
-    if (typeof showToast === 'function') showToast('Errore di comunicazione con Chrome Back-Office.');
+    if (notify) notify('Errore di comunicazione con Chrome Back-Office.');
   } finally {
     if (el) { el.style.opacity = ''; el.style.pointerEvents = ''; if (prevText) el.textContent = prevText; }
+  }
+  return false;
+}
+
+async function copyActionLink(rawUrl, el) {
+  const url = String(rawUrl || '').trim();
+  const notify = (typeof showMsg === 'function') ? showMsg : (typeof showToast === 'function' ? showToast : null);
+  if (!url) return false;
+  let copied = false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    }
+  } catch (_) {}
+  if (!copied) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = Boolean(document.execCommand && document.execCommand('copy'));
+      document.body.removeChild(ta);
+    } catch (_) {}
+  }
+  if (copied) {
+    if (notify) notify('Link copiato negli appunti.');
+    if (el) {
+      const prevHtml = el.innerHTML;
+      el.innerHTML = `${svgIcon('check')}Copiato`;
+      el.disabled = true;
+      setTimeout(() => {
+        el.innerHTML = prevHtml;
+        el.disabled = false;
+      }, 1600);
+    }
+  } else if (notify) {
+    notify('Impossibile copiare automaticamente il link.');
   }
   return false;
 }
@@ -4140,8 +4183,8 @@ function renderCloudAutomationsRefreshDetail(ev) {
           </div>
         </div>
         <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <a href="${esc(actionUrl)}" target="_blank" rel="noopener" class="btn-doc btn-primary">Apri Automazioni Web ↗</a>
-          <button type="button" class="btn-secondary btn-sm" onclick="return openInChromeBackOffice('${esc(actionUrl)}', this)">Apri nel browser dedicato</button>
+          <button type="button" class="btn-primary" data-cb-url="${esc(actionUrl)}" onclick="return openInChromeBackOffice(this.dataset.cbUrl, this)" title="Apre nel browser Chrome Back-Office così l'accesso rimane salvato per i rinnovi automatici">Apri Automazioni Web ↗</button>
+          <button type="button" class="btn-secondary btn-sm" data-copy-url="${esc(actionUrl)}" onclick="return copyActionLink(this.dataset.copyUrl, this)" title="Copia il link negli appunti per aprirlo su un altro browser o account">${svgIcon('copy')}Copia link</button>
           ${ev.status === 'unread' ? `<button type="button" class="btn-ghost btn-sm" onclick="ackOne(${evId})">${svgIcon('check')}Segna come letto</button>` : ''}
           ${!payload.dismissed_at ? `<button type="button" class="btn-ghost btn-sm" onclick="dismissEvent(${evId})">${svgIcon('trash')}Archivia</button>` : ''}
         </div>
@@ -6535,6 +6578,7 @@ class NotificationsUIServer:
             "scadenziario": scad_state,
             "proactive": cfg.get("proactive") or {},
             "chrome_backoffice_hosts": sorted({
+                "antigravity.google.com",
                 "web.whatsapp.com",
                 "api.whatsapp.com",
                 "wa.me",

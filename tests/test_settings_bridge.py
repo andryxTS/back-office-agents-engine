@@ -273,21 +273,24 @@ class TestSettingsBridge(unittest.TestCase):
         loaded = sb.action_load_all(self._base_payload())
         self.assertIn("shift_relay", loaded)
         sr = loaded["shift_relay"]
-        self.assertEqual(sr["preset"], "08_23")
-        self.assertEqual(sr["slot_hours"], "8,12,16,20,23")
-        self.assertIn("--slot-hours 8,12,16,20,23", sr["prompt_template"])
+        self.assertEqual(sr["preset"], "08_2015")
+        self.assertEqual(sr["slot_hours"], "8,12,16,20,20:15")
+        self.assertEqual(sr["daily_end_time"], "20:15")
+        self.assertIn("--slot-hours 8,12,16,20,20:15", sr["prompt_template"])
         self.assertIn("SHIFT_QUOTA_EXHAUSTED", sr["prompt_template"])
 
-        # Salva fascia alternativa 08_22 e verifica persistenza in profilo_azienda.json
+        # Salva fascia alternativa 08_20 e verifica persistenza in profilo_azienda.json
         r_sched = sb.action_shift_relay(
-            self._base_payload({"action": "save_schedule", "preset": "08_22"})
+            self._base_payload({"action": "save_schedule", "preset": "08_20"})
         )
         self.assertTrue(r_sched["ok"])
-        self.assertEqual(r_sched["slot_hours"], "8,12,16,20,22")
+        self.assertEqual(r_sched["slot_hours"], "8,12,16,20")
+        self.assertEqual(r_sched["daily_end_time"], "20:00")
         reloaded = sb.action_load_all(self._base_payload())
-        self.assertEqual(reloaded["shift_relay"]["preset"], "08_22")
-        self.assertEqual(reloaded["shift_relay"]["slot_hours"], "8,12,16,20,22")
-        self.assertIn("--slot-hours 8,12,16,20,22", reloaded["shift_relay"]["prompt_template"])
+        self.assertEqual(reloaded["shift_relay"]["preset"], "08_20")
+        self.assertEqual(reloaded["shift_relay"]["slot_hours"], "8,12,16,20")
+        self.assertEqual(reloaded["shift_relay"]["daily_end_time"], "20:00")
+        self.assertIn("--slot-hours 8,12,16,20", reloaded["shift_relay"]["prompt_template"])
 
         # Cleanup legacy keepalive -> enabled=False
         self.ka_cfg.write_text(json.dumps({"enabled": True}), encoding="utf-8")
