@@ -239,6 +239,17 @@ def _is_ack_placeholder_message(text: str, media: list[dict[str, Any]] | None) -
 
 TYPING_ACTIVE_DIRNAME = "typing_active"
 DEFAULT_TYPING_MAX_TTL_SECONDS = 240.0
+KEEP_TYPING_MAX_TTL_SECONDS = 480.0
+DEFAULT_TYPING_FALLBACK_DELAY_SECONDS = 35.0
+DEFAULT_TYPING_FALLBACK_TEXT = "Sto completando la richiesta, ti scrivo appena pronto."
+LONG_TASK_ACK_HINT = (
+    "Se questa richiesta richiederà >30s (ricerche multi-file/Drive, generazione PDF/documenti, "
+    "procedure PROC-xxx, elaborazioni audio/video/MIDI o delega a Worker), prima di avviare i tool "
+    "pesanti invia subito 1 breve messaggio naturale e contestuale con "
+    "`telegram_bridge.py send --chat-id <id> --text \"...\" --keep-typing` annunciando su cosa "
+    "stai lavorando (mai frasi generiche tipo 'Ricevuto...'). Per risposte rapide (<30s) rispondi "
+    "direttamente senza preavviso."
+)
 TYPING_TELEGRAM_DURATION_SECONDS = 5.0
 TYPING_SHORT_ACK_TEXTS = frozenset({
     "ok",
@@ -279,6 +290,7 @@ def start_typing_session(
     chat_id: str,
     ttl_seconds: float = DEFAULT_TYPING_MAX_TTL_SECONDS,
     now_ts: float | None = None,
+    announced: bool = False,
 ) -> dict[str, Any]:
     """Create or refresh an active typing indicator marker on disk."""
     now = float(time.time() if now_ts is None else now_ts)
@@ -290,9 +302,35 @@ def start_typing_session(
         "started_at": now,
         "expires_at": now + ttl,
         "ttl_seconds": ttl,
+        "announced": bool(announced),
     }
     _atomic_write_json(_typing_session_path(data_dir, norm_role, str(chat_id)), payload)
     return payload
+
+
+def mark_typing_session_announced(
+    data_dir: Path,
+    *,
+    bot_role: str = "assistant",
+    chat_id: str,
+    now_ts: float | None = None,
+) -> bool:
+    """Mark an existing non-expired typing session as announced without creating a new one."""
+    now = float(time.time() if now_ts is None else now_ts)
+    path = _typing_session_path(data_dir, bot_role, str(chat_id))
+    data = _read_json(path, default=None)
+    if not isinstance(data, dict):
+        return False
+    try:
+        expires_at = float(data.get("expires_at") or 0.0)
+    except Exception:
+        expires_at = 0.0
+    if now >= expires_at:
+        return False
+    data["announced"] = True
+    data["announced_at"] = now
+    _atomic_write_json(path, data)
+    return True
 
 
 def stop_typing_session(
@@ -1666,7 +1704,7 @@ def _build_telegram_batch_payload(
             group_obj["bot_display_name"] = bot_display_name
         user_groups.append(group_obj)
 
-    return {
+    batch_payload: dict[str, Any] = {
         "event": "telegram_batch",
         "total_events": len(claimed_events),
         "event_ids": [ev["event_id"] for ev in claimed_events],
@@ -1674,6 +1712,13 @@ def _build_telegram_batch_payload(
         "other_events": other_events,
         "ts": time.time(),
     }
+    if any(
+        grp.get("auth_status") != "unknown_unverified"
+        and not is_short_ack_message(grp.get("combined_text", ""), grp.get("media"))
+        for grp in user_groups
+    ):
+        batch_payload["long_task_hint"] = LONG_TASK_ACK_HINT
+    return batch_payload
 
 
 def _event_matches_bot_profile(raw_event: Any, bot_profile: str) -> bool:
@@ -1744,6 +1789,8 @@ def _consume_pending_events(data_dir: Path, bot_profile: str = "all") -> dict[st
                     bot_role=ev.get("bot_role"),
                 )
                 ev["routing"] = routing
+                if is_authorized and not is_short_ack_message(ev.get("text", ""), ev.get("media")):
+                    ev["long_task_hint"] = LONG_TASK_ACK_HINT
             return ev
 
         return {
@@ -2237,7 +2284,19 @@ def cmd_send(args: argparse.Namespace) -> int:
             pass
         if keep_typing:
             try:
-                start_typing_session(dt_dir, bot_role=bot_role_for_log, chat_id=chat_id)
+                stop_role = _resolve_typing_stop_role(args)
+                if stop_role is None:
+                    stop_typing_session(dt_dir, bot_role=None, chat_id=chat_id)
+                    effective_keep_role = "assistant"
+                else:
+                    effective_keep_role = stop_role
+                start_typing_session(
+                    dt_dir,
+                    bot_role=effective_keep_role,
+                    chat_id=chat_id,
+                    ttl_seconds=KEEP_TYPING_MAX_TTL_SECONDS,
+                    announced=True,
+                )
             except Exception:
                 pass
 
@@ -2400,7 +2459,19 @@ def cmd_send_document(args: argparse.Namespace) -> int:
 
     if keep_typing:
         try:
-            start_typing_session(dt_dir, bot_role=bot_role_doc, chat_id=chat_id)
+            stop_role = _resolve_typing_stop_role(args)
+            if stop_role is None:
+                stop_typing_session(dt_dir, bot_role=None, chat_id=chat_id)
+                effective_keep_role = "assistant"
+            else:
+                effective_keep_role = stop_role
+            start_typing_session(
+                dt_dir,
+                bot_role=effective_keep_role,
+                chat_id=chat_id,
+                ttl_seconds=KEEP_TYPING_MAX_TTL_SECONDS,
+                announced=True,
+            )
         except Exception:
             pass
 

@@ -586,6 +586,7 @@ def _commit_offset(
 
 
 DEFAULT_TYPING_TTL_SECONDS = tb.DEFAULT_TYPING_MAX_TTL_SECONDS
+DEFAULT_TYPING_FALLBACK_DELAY_SECONDS = tb.DEFAULT_TYPING_FALLBACK_DELAY_SECONDS
 TYPING_TELEGRAM_DURATION_SECONDS = 5.0
 TYPING_BURST_INTERVAL_RANGE: tuple[float, float] = (3.8, 4.3)
 TYPING_PAUSE_RANGE: tuple[float, float] = (1.0, 3.0)
@@ -639,6 +640,40 @@ def _send_typing_action(token: str, chat_id: str) -> str:
         return "error"
 
 
+def _send_fallback_message(token: str, chat_id: str, text: str) -> str:
+    """Invia un breve avviso di fallback a 0 token se la lavorazione supera la soglia senza preavviso.
+
+    Returns one of: 'ok', 'stop' (HTTP 400/403), 'rate_limited:<sec>', or 'error'.
+    """
+    if not token or not chat_id or not text:
+        return "stop"
+    try:
+        tb.telegram_api_call(
+            token,
+            "sendMessage",
+            {"chat_id": chat_id, "text": text},
+            timeout=5,
+        )
+        return "ok"
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 403):
+            return "stop"
+        if exc.code == 429:
+            retry_after = 10.0
+            try:
+                _, parsed_body = _parse_http_error_body(exc)
+                if isinstance(parsed_body, dict):
+                    params_obj = parsed_body.get("parameters")
+                    if isinstance(params_obj, dict) and params_obj.get("retry_after") is not None:
+                        retry_after = max(1.0, float(params_obj["retry_after"]))
+            except Exception:
+                retry_after = 10.0
+            return f"rate_limited:{retry_after}"
+        return "error"
+    except Exception:
+        return "error"
+
+
 class TypingIndicatorManager:
     """Manages intermittent native 'typing' pulses driven by disk markers."""
 
@@ -651,6 +686,8 @@ class TypingIndicatorManager:
         logger: logging.Logger | None = None,
         ttl_seconds: float = DEFAULT_TYPING_TTL_SECONDS,
         sync_interval: float = TYPING_SYNC_INTERVAL_SECONDS,
+        fallback_delay_seconds: float | None = DEFAULT_TYPING_FALLBACK_DELAY_SECONDS,
+        fallback_text: str = tb.DEFAULT_TYPING_FALLBACK_TEXT,
         rng: random.Random | None = None,
     ) -> None:
         self.data_dir = data_dir
@@ -659,6 +696,11 @@ class TypingIndicatorManager:
         self.logger = logger
         self.ttl_seconds = max(5.0, float(ttl_seconds))
         self.sync_interval = max(0.05, float(sync_interval))
+        if fallback_delay_seconds is None or float(fallback_delay_seconds) <= 0:
+            self.fallback_delay_seconds = 0.0
+        else:
+            self.fallback_delay_seconds = float(fallback_delay_seconds)
+        self.fallback_text = str(fallback_text or tb.DEFAULT_TYPING_FALLBACK_TEXT)
         self._rng = rng if rng is not None else random.Random()
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -703,6 +745,7 @@ class TypingIndicatorManager:
                 "started_at": float(payload["started_at"]),
                 "next_pulse_mono": now_mono,
                 "burst_remaining": self._rng.choice((0, 1)),
+                "announced": False,
             }
         self._wake.set()
         return payload
@@ -712,7 +755,7 @@ class TypingIndicatorManager:
         now_mono: float | None = None,
         now_wall: float | None = None,
     ) -> float:
-        """Synchronize with disk markers, fire due typing pulses, and return wait duration."""
+        """Synchronize with disk markers, fire due fallback/typing actions, and return wait duration."""
         cur_mono = float(time.monotonic() if now_mono is None else now_mono)
         cur_wall = float(time.time() if now_wall is None else now_wall)
 
@@ -725,6 +768,7 @@ class TypingIndicatorManager:
                 disk_map[(r_role, r_chat)] = rec
 
         due_keys: list[tuple[str, str]] = []
+        fallback_due_keys: list[tuple[str, str]] = []
         with self._lock:
             for key in list(self._sessions.keys()):
                 if key not in disk_map:
@@ -735,20 +779,96 @@ class TypingIndicatorManager:
                     rec_started = float(rec.get("started_at") or 0.0)
                 except Exception:
                     rec_started = 0.0
+                rec_announced = bool(rec.get("announced", False))
                 existing = self._sessions.get(key)
                 if existing is None:
                     self._sessions[key] = {
                         "started_at": rec_started,
                         "next_pulse_mono": cur_mono,
                         "burst_remaining": self._rng.choice((0, 1)),
+                        "announced": rec_announced,
                     }
                 elif rec_started > float(existing.get("started_at") or 0.0):
                     existing["started_at"] = rec_started
+                    existing["announced"] = rec_announced
                     existing["next_pulse_mono"] = min(float(existing["next_pulse_mono"]), cur_mono)
+                elif rec_announced:
+                    existing["announced"] = True
 
             for key, entry in self._sessions.items():
+                if (
+                    self.fallback_delay_seconds > 0
+                    and not entry.get("announced", False)
+                    and (cur_wall - float(entry.get("started_at") or 0.0)) >= self.fallback_delay_seconds
+                ):
+                    fallback_due_keys.append(key)
                 if float(entry["next_pulse_mono"]) <= cur_mono:
                     due_keys.append(key)
+
+        for role, chat_id in fallback_due_keys:
+            if self.stop_event.is_set():
+                break
+            is_active, fresh_rec = tb.is_typing_session_active(
+                self.data_dir,
+                bot_role=role,
+                chat_id=chat_id,
+                now_ts=cur_wall,
+            )
+            if not is_active:
+                with self._lock:
+                    self._sessions.pop((role, chat_id), None)
+                due_keys = [k for k in due_keys if k != (role, chat_id)]
+                continue
+            fresh_announced = bool((fresh_rec or {}).get("announced", False))
+            try:
+                fresh_started = float((fresh_rec or {}).get("started_at") or 0.0)
+            except Exception:
+                fresh_started = 0.0
+            if fresh_announced:
+                with self._lock:
+                    entry = self._sessions.get((role, chat_id))
+                    if entry is not None:
+                        entry["announced"] = True
+                continue
+            if (cur_wall - fresh_started) < self.fallback_delay_seconds:
+                with self._lock:
+                    entry = self._sessions.get((role, chat_id))
+                    if entry is not None:
+                        entry["started_at"] = fresh_started
+                continue
+
+            token = self.tokens_by_role.get(role) or next(iter(self.tokens_by_role.values()), "")
+            fb_outcome = _send_fallback_message(token, chat_id, self.fallback_text)
+            if fb_outcome == "stop":
+                tb.stop_typing_session(self.data_dir, bot_role=role, chat_id=chat_id)
+                with self._lock:
+                    self._sessions.pop((role, chat_id), None)
+                due_keys = [k for k in due_keys if k != (role, chat_id)]
+                if self.logger is not None:
+                    self.logger.info("Stopped typing session on fallback for %s:%s (chat unavailable/blocked)", role, chat_id)
+                continue
+            if fb_outcome == "ok":
+                with self._lock:
+                    entry = self._sessions.get((role, chat_id))
+                    if entry is not None:
+                        entry["announced"] = True
+                tb.mark_typing_session_announced(
+                    self.data_dir,
+                    bot_role=role,
+                    chat_id=chat_id,
+                    now_ts=cur_wall,
+                )
+                if (role, chat_id) not in due_keys:
+                    due_keys.append((role, chat_id))
+                if self.logger is not None:
+                    self.logger.info("Sent 0-token fallback progress notice for %s:%s", role, chat_id)
+                continue
+            with self._lock:
+                entry = self._sessions.get((role, chat_id))
+                if entry is not None:
+                    entry["announced"] = True
+            if self.logger is not None:
+                self.logger.warning("Fallback progress notice failed (%s) for %s:%s", fb_outcome, role, chat_id)
 
         for role, chat_id in due_keys:
             if self.stop_event.is_set():
@@ -799,6 +919,10 @@ class TypingIndicatorManager:
                 delta = float(entry["next_pulse_mono"]) - cur_mono
                 if delta < min_delta:
                     min_delta = delta
+                if self.fallback_delay_seconds > 0 and not entry.get("announced", False):
+                    fb_delta = (float(entry.get("started_at") or 0.0) + self.fallback_delay_seconds) - cur_wall
+                    if fb_delta < min_delta:
+                        min_delta = fb_delta
         return max(0.05, min(self.sync_interval, min_delta))
 
     def _run_loop(self) -> None:
@@ -1408,6 +1532,9 @@ def run_poller(args: argparse.Namespace) -> int:
             tokens_by_role=tokens_by_role,
             stop_event=stop_event,
             logger=logger,
+            fallback_delay_seconds=getattr(
+                args, "typing_fallback_seconds", DEFAULT_TYPING_FALLBACK_DELAY_SECONDS
+            ),
         )
         typing_mgr.start()
 
@@ -1530,6 +1657,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--force-git-pull", action="store_true", help="Force git pull ignoring session cache")
     parser.add_argument("--force-unlock", action="store_true", help="Force-remove existing poller.lock")
     parser.add_argument("--asset-ttl-hours", type=float, default=DEFAULT_ASSET_TTL_HOURS, help="TTL in hours for cleaning expired assets/ directories (default: 24)")
+    parser.add_argument("--typing-fallback-seconds", type=float, default=DEFAULT_TYPING_FALLBACK_DELAY_SECONDS, help=f"Delay before 0-token fallback progress message when no agent reply/keep-typing arrived; 0 disables (default: {int(DEFAULT_TYPING_FALLBACK_DELAY_SECONDS)})")
     parser.add_argument("--bot-profile", choices=["all", "assistant", "manager"], default="all", help="Active bot profile(s) to poll (default: all)")
     parser.add_argument("--once", action="store_true", help="Run a single poll iteration and exit cleanly (useful for testing/debugging)")
     return parser

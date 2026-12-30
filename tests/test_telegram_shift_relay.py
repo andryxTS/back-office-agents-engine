@@ -1328,6 +1328,7 @@ class TestTelegramShiftRelay(unittest.TestCase):
             "pypi.org",
             "pythonhosted.org",
             "workers.dev",
+            "--keep-typing",
         ):
             self.assertIn(marker, ssot_prompt)
         self.assertNotIn("ci sto lavorando", ssot_prompt.lower())
@@ -1548,7 +1549,10 @@ class TestTelegramShiftRelay(unittest.TestCase):
             mock.patch.object(tb, "telegram_api_upload", return_value={"ok": True, "result": {"document": {"file_id": "FID_1"}}}),
         ):
             self.assertEqual(tb.cmd_send(args_keep), 0)
-            self.assertTrue(tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")[0])
+            active_keep, rec_keep = tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")
+            self.assertTrue(active_keep)
+            self.assertTrue(rec_keep.get("announced"))
+            self.assertEqual(rec_keep.get("ttl_seconds"), tb.KEEP_TYPING_MAX_TTL_SECONDS)
 
             self.assertEqual(tb.cmd_send(args_final), 0)
             self.assertFalse(tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")[0])
@@ -1556,6 +1560,125 @@ class TestTelegramShiftRelay(unittest.TestCase):
             tb.start_typing_session(self.data_dir, bot_role="assistant", chat_id="743500749", ttl_seconds=60.0)
             self.assertEqual(tb.cmd_send_document(args_doc), 0)
             self.assertFalse(tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")[0])
+
+            args_doc_keep = tb.build_parser().parse_args([
+                "--state-dir", str(self.state_dir),
+                "--data-dir", str(self.data_dir),
+                "send-document", "--chat-id", "743500749", "--file", str(sample_pdf), "--keep-typing",
+            ])
+            self.assertEqual(tb.cmd_send_document(args_doc_keep), 0)
+            active_dk, rec_dk = tb.is_typing_session_active(self.data_dir, bot_role="assistant", chat_id="743500749")
+            self.assertTrue(active_dk)
+            self.assertTrue(rec_dk.get("announced"))
+            self.assertEqual(rec_dk.get("ttl_seconds"), tb.KEEP_TYPING_MAX_TTL_SECONDS)
+
+    def test_long_task_hint_injected_only_for_authorized_non_short_ack(self) -> None:
+        pending_dir = self.data_dir / "events_pending"
+        pending_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Authorized normal message -> has long_task_hint
+        tb._atomic_write_json(pending_dir / "ev_1.json", {
+            "event_id": "ev_1",
+            "event": "telegram_message",
+            "bot_role": "assistant",
+            "chat_id": "743500749",
+            "user_id": "743500749",
+            "text": "Mi prepari il report fatture del trimestre?",
+            "media": [],
+            "auth": {"status": "authorized"},
+            "ts": time.time(),
+        })
+        ev1 = tb._consume_pending_events(self.data_dir)
+        self.assertIsNotNone(ev1)
+        self.assertEqual(ev1.get("long_task_hint"), tb.LONG_TASK_ACK_HINT)
+
+        # 2. Short ack without media -> NO long_task_hint
+        tb._atomic_write_json(pending_dir / "ev_2.json", {
+            "event_id": "ev_2",
+            "event": "telegram_message",
+            "bot_role": "assistant",
+            "chat_id": "743500749",
+            "user_id": "743500749",
+            "text": "ok",
+            "media": [],
+            "auth": {"status": "authorized"},
+            "ts": time.time(),
+        })
+        ev2 = tb._consume_pending_events(self.data_dir)
+        self.assertIsNotNone(ev2)
+        self.assertNotIn("long_task_hint", ev2)
+
+        # 3. Unknown unverified -> NO long_task_hint
+        tb._atomic_write_json(pending_dir / "ev_3.json", {
+            "event_id": "ev_3",
+            "event": "telegram_message",
+            "bot_role": "assistant",
+            "chat_id": "999999",
+            "user_id": "999999",
+            "text": "Fammi un report",
+            "media": [],
+            "auth": {"status": "unknown_unverified"},
+            "ts": time.time(),
+        })
+        ev3 = tb._consume_pending_events(self.data_dir)
+        self.assertIsNotNone(ev3)
+        self.assertNotIn("long_task_hint", ev3)
+
+        # 4. Diagnostic -> NO long_task_hint
+        tb._atomic_write_json(pending_dir / "ev_4.json", {
+            "event_id": "ev_4",
+            "event": "telegram_diagnostic",
+            "bot_role": "assistant",
+            "chat_id": "743500749",
+            "user_id": "743500749",
+            "text": "Test",
+            "media": [],
+            "ts": time.time(),
+        })
+        ev4 = tb._consume_pending_events(self.data_dir)
+        self.assertIsNotNone(ev4)
+        self.assertNotIn("long_task_hint", ev4)
+
+        # 5. Proactive watcher event -> NO long_task_hint
+        tb._atomic_write_json(pending_dir / "ev_5.json", {
+            "event_id": "ev_5",
+            "event": "proactive_email",
+            "source": "backoffice_watcher",
+            "summary": "Nuova email",
+            "ts": time.time(),
+        })
+        ev5 = tb._consume_pending_events(self.data_dir)
+        self.assertIsNotNone(ev5)
+        self.assertNotIn("long_task_hint", ev5)
+
+        # 6. Authorized batch with non-short-ack -> has long_task_hint
+        now = time.time()
+        tb._atomic_write_json(pending_dir / "ev_6a.json", {
+            "event_id": "ev_6a",
+            "event": "telegram_message",
+            "bot_role": "assistant",
+            "chat_id": "743500749",
+            "user_id": "743500749",
+            "text": "Controlla i preventivi",
+            "media": [],
+            "auth": {"status": "authorized"},
+            "ts": now,
+        })
+        tb._atomic_write_json(pending_dir / "ev_6b.json", {
+            "event_id": "ev_6b",
+            "event": "telegram_message",
+            "bot_role": "assistant",
+            "chat_id": "743500749",
+            "user_id": "743500749",
+            "text": "e mandami il PDF",
+            "media": [],
+            "auth": {"status": "authorized"},
+            "ts": now + 0.1,
+        })
+        ev6 = tb._consume_pending_events(self.data_dir)
+        self.assertIsNotNone(ev6)
+        self.assertEqual(ev6["event"], "telegram_batch")
+        self.assertEqual(ev6.get("long_task_hint"), tb.LONG_TASK_ACK_HINT)
 
     def test_cmd_typing_start_and_stop(self) -> None:
         args_start = tb.build_parser().parse_args([

@@ -1091,6 +1091,133 @@ class TestTypingIndicatorManager(unittest.TestCase):
             active, _ = tb.is_typing_session_active(data_dir, bot_role="assistant", chat_id="55501")
             self.assertFalse(active)
 
+    def test_fallback_message_sent_once_after_delay_and_restarts_typing(self) -> None:
+        import threading as _threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            mgr = tp.TypingIndicatorManager(
+                data_dir=data_dir,
+                tokens_by_role={"assistant": "111:AST"},
+                stop_event=_threading.Event(),
+                fallback_delay_seconds=35.0,
+            )
+            calls: list[tuple[str, dict]] = []
+
+            def fake_api(_tok, method, payload=None, timeout=5):
+                calls.append((method, dict(payload or {})))
+                return {"ok": True, "result": True}
+
+            with mock.patch.object(tb, "telegram_api_call", side_effect=fake_api):
+                now_wall = time.time()
+                base_mono = time.monotonic()
+                mgr.activate("assistant", "743500749", ttl_seconds=120.0)
+                # Ensure marker started_at matches now_wall for deterministic testing
+                tb.start_typing_session(
+                    data_dir,
+                    bot_role="assistant",
+                    chat_id="743500749",
+                    ttl_seconds=120.0,
+                    now_ts=now_wall,
+                    announced=False,
+                )
+
+                # t+10s -> typing only, NO sendMessage
+                mgr.step_once(now_mono=base_mono + 10.0, now_wall=now_wall + 10.0)
+                self.assertEqual([m for m, _ in calls if m == "sendMessage"], [])
+
+                # t+36s -> exactly 1 sendMessage + immediate sendChatAction restart
+                calls.clear()
+                mgr.step_once(now_mono=base_mono + 36.0, now_wall=now_wall + 36.0)
+                methods = [m for m, _ in calls]
+                self.assertEqual(methods.count("sendMessage"), 1)
+                self.assertIn("sendChatAction", methods)
+                self.assertLess(methods.index("sendMessage"), methods.index("sendChatAction"))
+                active, rec = tb.is_typing_session_active(
+                    data_dir,
+                    bot_role="assistant",
+                    chat_id="743500749",
+                    now_ts=now_wall + 36.0,
+                )
+                self.assertTrue(active)
+                self.assertTrue(rec.get("announced"))
+
+                # t+60s -> NO second sendMessage
+                calls.clear()
+                mgr.step_once(now_mono=base_mono + 60.0, now_wall=now_wall + 60.0)
+                self.assertEqual([m for m, _ in calls if m == "sendMessage"], [])
+
+    def test_fallback_suppressed_when_marked_announced_externally(self) -> None:
+        import threading as _threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            mgr = tp.TypingIndicatorManager(
+                data_dir=data_dir,
+                tokens_by_role={"assistant": "111:AST"},
+                stop_event=_threading.Event(),
+                fallback_delay_seconds=35.0,
+            )
+            calls: list[tuple[str, dict]] = []
+
+            def fake_api(_tok, method, payload=None, timeout=5):
+                calls.append((method, dict(payload or {})))
+                return {"ok": True, "result": True}
+
+            with mock.patch.object(tb, "telegram_api_call", side_effect=fake_api):
+                now_wall = time.time()
+                base_mono = time.monotonic()
+                # Simulate cmd_send --keep-typing before 35s
+                tb.start_typing_session(
+                    data_dir,
+                    bot_role="assistant",
+                    chat_id="743500749",
+                    ttl_seconds=tb.KEEP_TYPING_MAX_TTL_SECONDS,
+                    now_ts=now_wall,
+                    announced=True,
+                )
+                mgr.step_once(now_mono=base_mono + 45.0, now_wall=now_wall + 45.0)
+                methods = [m for m, _ in calls]
+                self.assertNotIn("sendMessage", methods)
+                self.assertIn("sendChatAction", methods)
+
+    def test_fallback_suppressed_when_stopped_before_delay(self) -> None:
+        import threading as _threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            mgr = tp.TypingIndicatorManager(
+                data_dir=data_dir,
+                tokens_by_role={"assistant": "111:AST"},
+                stop_event=_threading.Event(),
+                fallback_delay_seconds=35.0,
+            )
+            calls: list[tuple[str, dict]] = []
+
+            def fake_api(_tok, method, payload=None, timeout=5):
+                calls.append((method, dict(payload or {})))
+                return {"ok": True, "result": True}
+
+            with mock.patch.object(tb, "telegram_api_call", side_effect=fake_api):
+                now_wall = time.time()
+                base_mono = time.monotonic()
+                tb.start_typing_session(
+                    data_dir,
+                    bot_role="assistant",
+                    chat_id="743500749",
+                    ttl_seconds=120.0,
+                    now_ts=now_wall,
+                    announced=False,
+                )
+                mgr.step_once(now_mono=base_mono + 5.0, now_wall=now_wall + 5.0)
+                tb.stop_typing_session(data_dir, bot_role="assistant", chat_id="743500749")
+                calls.clear()
+                mgr.step_once(now_mono=base_mono + 40.0, now_wall=now_wall + 40.0)
+                self.assertEqual(calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
