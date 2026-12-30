@@ -147,7 +147,7 @@ class TestTelegramLocalTakeover(unittest.TestCase):
 
         fake_proc_1 = mock.Mock(
             returncode=0,
-            stdout=json.dumps({"type": "init", "session_id": "sess-abcd-1234"}) + "\n",
+            stdout=json.dumps({"event": "result", "result": {"conversation_id": "sess-abcd-1234", "status": "SUCCESS", "response": "ok"}}) + "\n",
             stderr="",
         )
         fake_proc_2 = mock.Mock(
@@ -164,6 +164,7 @@ class TestTelegramLocalTakeover(unittest.TestCase):
 
         self.assertTrue(r1["ok"])
         self.assertEqual(r1["conversation_id"], "sess-abcd-1234")
+        self.assertIn("--dangerously-skip-permissions", mock_run.call_args_list[0].args[0])
         self.assertTrue(r2["ok"])
         self.assertIn("--conversation=sess-abcd-1234", mock_run.call_args_list[1].args[0])
         self.assertEqual(mock_ack.call_count, 2)

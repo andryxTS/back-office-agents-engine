@@ -538,6 +538,7 @@ def _restart_services_if_needed(engine_root: Path, changed_files: Sequence[str])
     touched_watcher = any(
         f.startswith("tools/watcher/")
         or f.startswith(".agents/plugins/backoffice-suite/sidecars/backoffice_watcher/")
+        or f in ("tools/telegram_local_takeover.py", "tools/telegram_shift_relay.py")
         for f in changed_files
     )
     if touched_watcher:

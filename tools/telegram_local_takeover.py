@@ -19,6 +19,7 @@ Zero external dependencies (Python 3.11+ stdlib only).
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import logging
 import os
@@ -116,15 +117,22 @@ def _parse_stream_json_output(raw_stdout: str) -> dict[str, Any]:
             continue
         if not isinstance(obj, dict):
             continue
-        for key in ("conversation_id", "session_id", "conversationId", "sessionId"):
-            val = obj.get(key)
-            if isinstance(val, str) and len(val) >= 8 and not conv_id:
-                conv_id = val
-        if obj.get("type") == "result" or "status" in obj:
-            if isinstance(obj.get("status"), str):
-                status = obj["status"]
-        if isinstance(obj.get("response"), str) and obj["response"]:
-            response_text = obj["response"]
+        candidates: list[dict[str, Any]] = [obj]
+        for nested_key in ("result", "init", "step_update"):
+            nested = obj.get(nested_key)
+            if isinstance(nested, dict):
+                candidates.append(nested)
+        for cand in candidates:
+            for key in ("conversation_id", "session_id", "conversationId", "sessionId"):
+                val = cand.get(key)
+                if isinstance(val, str) and len(val) >= 8 and not conv_id:
+                    conv_id = val
+            if (cand.get("type") == "result" or obj.get("event") == "result" or "status" in cand) and isinstance(
+                cand.get("status"), str
+            ):
+                status = cand["status"]
+            if isinstance(cand.get("response"), str) and cand["response"]:
+                response_text = cand["response"]
     return {
         "conversation_id": conv_id,
         "status": status,
@@ -195,6 +203,17 @@ class TelegramLocalTakeoverController:
         self._auth_cache_ok: bool | None = None
         self._auth_cache_ts = 0.0
         self._chat_sessions: dict[str, tuple[str, float]] = {}
+
+    def _get_system_uptime_sec(self, now_ts: float) -> float:
+        """Return OS uptime on Windows (so watcher restarts resume promptly on warm PCs)."""
+        if sys.platform == "win32":
+            try:
+                tick_ms = ctypes.windll.kernel32.GetTickCount64()
+                if tick_ms >= 0:
+                    return float(tick_ms) / 1000.0
+            except Exception:
+                pass
+        return max(0.0, float(now_ts) - self.boot_wall_ts)
 
     def _is_within_active_hours(self, now_ts: float, *, margin_before_end_sec: float = 0.0) -> bool:
         tz = tsr._resolve_timezone(str(self.cfg.get("tz") or tsr.DEFAULT_TZ))
@@ -420,8 +439,10 @@ class TelegramLocalTakeoverController:
             "Messaggio Telegram in ingresso gestito sul PC locale (zero quota uVM remota). "
             f"Root Engine: `{self.engine_root}`. "
             "Segui `Skills/SKILL_TELEGRAM_BRIDGE.md` (Sez. 2.6, 6 e 7), elabora la richiesta "
-            "e rispondi direttamente su Telegram usando `python tools/telegram_bridge.py send --chat-id <id> --text ...` "
-            "(o `send-document` per file) e poi esegui `ack` sugli `event_id` gestiti. "
+            "e rispondi direttamente su Telegram usando "
+            "`python tools/telegram_bridge.py send --chat-id <id> --bot <assistant|manager> --text \"...\"` "
+            "(oppure `--text-file <file>` / `send-document` per file). "
+            "NON eseguire `ack` (gestito automaticamente dal controller al termine). "
             "Rispondi qui in modo sintetico con solo l'esito.\n\n"
             f"Payload JSON evento:\n```json\n{payload_json}\n```"
         )
@@ -450,6 +471,7 @@ class TelegramLocalTakeoverController:
             model,
             "--mode",
             "auto",
+            "--dangerously-skip-permissions",
             "--output-format",
             "stream-json",
             "--add-dir",
@@ -461,6 +483,13 @@ class TelegramLocalTakeoverController:
             cmd.append(f"--conversation={conv_to_resume}")
         cmd.extend(["-p", prompt])
 
+        started = time.monotonic()
+        self.logger.info(
+            "Dispatch Telegram locale avviato (event_ids=%s, chat_id=%s, resume_conv=%s).",
+            event_ids,
+            chat_id,
+            conv_to_resume,
+        )
         try:
             proc = subprocess.run(
                 cmd,
@@ -473,6 +502,7 @@ class TelegramLocalTakeoverController:
                 creationflags=_windows_creation_flags(),
                 check=False,
             )
+            elapsed = time.monotonic() - started
             parsed = _parse_stream_json_output(proc.stdout or "")
             new_cid = parsed.get("conversation_id") or conv_to_resume
             if chat_id and new_cid and proc.returncode == 0:
@@ -485,8 +515,31 @@ class TelegramLocalTakeoverController:
                 "status": parsed.get("status") or ("SUCCESS" if ok else "ERROR"),
                 "event_ids": event_ids,
             }
+            if ok:
+                self.logger.info(
+                    "Dispatch Telegram locale completato (ok=%s, rc=%s, conv=%s, status=%s, elapsed=%.1fs).",
+                    ok,
+                    proc.returncode,
+                    new_cid,
+                    out["status"],
+                    elapsed,
+                )
+            else:
+                self.logger.warning(
+                    "Dispatch Telegram locale fallito (rc=%s, elapsed=%.1fs, stderr=%s, response=%s).",
+                    proc.returncode,
+                    elapsed,
+                    (proc.stderr or "")[:300],
+                    (parsed.get("response") or "")[:200],
+                )
         except Exception as exc:
+            elapsed = time.monotonic() - started
             out = {"ok": False, "error": str(exc)[:240], "event_ids": event_ids}
+            self.logger.warning(
+                "Dispatch Telegram locale eccezione (elapsed=%.1fs, error=%s).",
+                elapsed,
+                str(exc)[:240],
+            )
 
         if event_ids:
             tsr._run_bridge_subcommand(
@@ -693,7 +746,7 @@ class TelegramLocalTakeoverController:
         if not bool(self.cfg.get("enabled", True)) or not is_local_leader:
             return {"ok": True, "state": "idle", "reason": "disabled_or_standby"}
 
-        uptime_sec = now_ts - self.boot_wall_ts
+        uptime_sec = self._get_system_uptime_sec(now_ts)
         if uptime_sec < float(self.cfg.get("min_uptime_sec", 900.0)):
             return {"ok": True, "state": "idle", "reason": "uptime_below_threshold"}
 
