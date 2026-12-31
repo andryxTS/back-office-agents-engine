@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.video._common import (  # noqa: E402
+    assert_safe_video_output_path,
     ensure_utf8_stdout,
     format_timestamp,
     get_ffmpeg,
@@ -48,6 +49,7 @@ def main() -> int:
     parser.add_argument("--prefix", default="", help="Prefisso nome file (default: stem del sorgente).")
     parser.add_argument("--reencode", action="store_true", help="Ricodifica H.264 per taglio al fotogramma esatto.")
     parser.add_argument("--crf", type=int, default=16, help="Qualita CRF se --reencode e attivo (default: 16).")
+    parser.add_argument("--allow-cloud", action="store_true", help="Consenti esplicitamente output in cartella sincronizzata cloud.")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Output riepilogo in JSON.")
     args = parser.parse_args()
 
@@ -56,7 +58,25 @@ def main() -> int:
         print(f"Errore: file non trovato: {src}", file=sys.stderr)
         return 1
 
-    out_dir = Path(args.out_dir) if args.out_dir else src.parent
+    if args.out_dir:
+        out_dir = Path(args.out_dir)
+    else:
+        out_dir = src.parent
+        try:
+            from tools import storage_guard
+            from tools.workspace_paths import get_video_dir
+
+            if not args.allow_cloud and storage_guard.is_cloud_synced_path(out_dir).get("is_cloud_synced"):
+                vdir = get_video_dir()
+                if vdir is not None:
+                    out_dir = Path(vdir)
+        except Exception:
+            pass
+    try:
+        assert_safe_video_output_path(str(out_dir / f"{args.prefix or src.stem}.mp4"), allow_cloud=args.allow_cloud)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     out_dir.mkdir(parents=True, exist_ok=True)
     prefix = args.prefix or src.stem
     ext = ".mp4" if args.reencode else src.suffix

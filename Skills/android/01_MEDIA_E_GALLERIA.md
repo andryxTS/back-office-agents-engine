@@ -15,10 +15,11 @@ description: Trasferimento rapido video/foto tra smartphone Android e PC (Camera
    python tools/android_bridge.py list-media --source camera --ext mp4 --limit 10 --json
    # Altre sorgenti: --source whatsapp | downloads | backoffice | all
    ```
-2. **Scarica l'ultimo video (o un file specifico) sul PC**:
+2. **Scarica l'ultimo video (o un file specifico) sul PC** *(mai dentro una cartella cloud/Drive!)*:
+   - Per i **video**, verifica prima `python tools/storage_guard.py video-dir status --json`: usa la `video_dir` locale non-cloud configurata (se `configured: false`, chiedi all'utente quale cartella Video locale usare proponendo `suggestions[]` e salvala con `video-dir set --path ... --create --json`).
    ```powershell
-   python tools/android_bridge.py pull-latest --source camera --ext mp4 --dest-dir "<cartella_lavoro>" --json
-   python tools/android_bridge.py pull --remote "/sdcard/DCIM/Camera/<file.mp4>" --local "<dest.mp4>" --json
+   python tools/android_bridge.py pull-latest --source camera --ext mp4 --dest-dir "<video_dir_locale_no_cloud>" --json
+   python tools/android_bridge.py pull --remote "/sdcard/DCIM/Camera/<file.mp4>" --local "<video_dir_locale_no_cloud>\<file.mp4>" --json
    ```
 3. **Editing su PC** *(opzionale)*: apri il file scaricato con **Video & Audio Studio** (`vs_open_studio`) e segui [`Skills/SKILL_VIDEO_COWORKING.md`](../SKILL_VIDEO_COWORKING.md).
 4. **Ricarica il file modificato direttamente nella Galleria del telefono**:

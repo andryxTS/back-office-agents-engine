@@ -683,6 +683,7 @@ def _default_local_machine_config() -> Dict[str, Any]:
         "os": "",
         "paths": {
             "cartella_documenti_lavoro": "",
+            "cartella_video": None,
             "archivio_nas": None,
             "scansioni_inbox": None,
         },
@@ -863,6 +864,38 @@ def get_work_dir(
     return None
 
 
+def get_video_dir(
+    user_root: Path | str | None = None,
+    engine_root: Path | str | None = None,
+) -> Optional[Path]:
+    """
+    Risolve la cartella locale dedicata ai video (`video://`, mai sincronizzata con cloud):
+    1. `BACKOFFICE_VIDEO_DIR`
+    2. `config/local_machine.json` -> `paths.cartella_video`
+    3. Fallback legacy `config/profilo_azienda.json` (`percorsi_locali` / `storage_e_percorsi`)
+    4. `None` (silenzioso).
+    """
+    env_val = _extract_mount_path_str(os.environ.get("BACKOFFICE_VIDEO_DIR"))
+    if env_val:
+        return Path(env_val).expanduser()
+
+    local_cfg = load_local_machine_config(user_root=user_root, engine_root=engine_root)
+    paths_sec = local_cfg.get("paths") if isinstance(local_cfg.get("paths"), dict) else {}
+    local_val = _extract_mount_path_str(paths_sec.get("cartella_video"))
+    if local_val:
+        return Path(local_val).expanduser()
+
+    profilo = _load_profilo_azienda_safe(user_root=user_root, engine_root=engine_root)
+    for section_key in ("percorsi_locali", "storage_e_percorsi"):
+        sec = profilo.get(section_key)
+        if isinstance(sec, dict):
+            legacy_val = _extract_mount_path_str(sec.get("cartella_video"))
+            if legacy_val:
+                return Path(legacy_val).expanduser()
+
+    return None
+
+
 def get_nas_dir(
     user_root: Path | str | None = None,
     engine_root: Path | str | None = None,
@@ -993,6 +1026,11 @@ def resolve_uri(
             if work_base is None:
                 raise LocalMountUnavailableError("work", uri_or_path)
             return _resolve_under_base("work", uri_or_path, work_base)
+        if uri_or_path.startswith("video://"):
+            video_base = get_video_dir(user_root=user_root, engine_root=engine_root)
+            if video_base is None:
+                raise LocalMountUnavailableError("video", uri_or_path)
+            return _resolve_under_base("video", uri_or_path, video_base)
         if uri_or_path.startswith("nas://"):
             nas_base = get_nas_dir(user_root=user_root, engine_root=engine_root)
             if nas_base is None:
@@ -1319,6 +1357,7 @@ def collect_resolved_paths(
     engine = _resolve_engine(engine_root)
     user = _resolve_user_base(user_root=user_root, engine_root=engine)
     work_dir = get_work_dir(user_root=user, engine_root=engine)
+    video_dir = get_video_dir(user_root=user, engine_root=engine)
     nas_dir = get_nas_dir(user_root=user, engine_root=engine)
     scansioni_dir = get_scansioni_dir(user_root=user, engine_root=engine)
     return {
@@ -1341,6 +1380,7 @@ def collect_resolved_paths(
         },
         "local_mounts": {
             "work_dir": str(work_dir) if work_dir is not None else None,
+            "video_dir": str(video_dir) if video_dir is not None else None,
             "nas_dir": str(nas_dir) if nas_dir is not None else None,
             "scansioni_dir": str(scansioni_dir) if scansioni_dir is not None else None,
         },

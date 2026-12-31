@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.video._common import (  # noqa: E402
     add_brand_args,
     add_preview_args,
+    assert_safe_video_output_path,
     ensure_utf8_stdout,
     get_ffmpeg,
     load_effective_profile,
@@ -214,6 +215,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     interp = cv2.INTER_LINEAR if is_preview else cv2.INTER_CUBIC
 
     out_p = Path(args.out)
+    assert_safe_video_output_path(str(out_p), allow_cloud=bool(getattr(args, "allow_cloud", False)))
     out_p.parent.mkdir(parents=True, exist_ok=True)
     ff = get_ffmpeg()
     audio_in_args = (
@@ -323,6 +325,7 @@ def main() -> int:
     p2.add_argument("--crf", type=int, default=14, help="Qualita H.264 CRF (default: 14, alto bitrate).")
     p2.add_argument("--out", required=True)
     p2.add_argument("--verify-out", default="")
+    p2.add_argument("--allow-cloud", action="store_true", help="Consenti esplicitamente output in cartella sincronizzata cloud.")
     add_preview_args(p2)
     p2.set_defaults(func=cmd_render)
 

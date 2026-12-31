@@ -44,6 +44,7 @@ from tools.workspace_paths import (
     load_local_machine_config,
     save_local_machine_config,
     get_work_dir,
+    get_video_dir,
     get_nas_dir,
     get_scansioni_dir,
     get_runtime_dir,
@@ -1239,6 +1240,9 @@ def generate_markdown(
     work_configured = (work_dir_resolved is not None) or (_extract_cartella_lavoro(profile) != PLACEHOLDER)
     work_st = "🟢 **CONFIGURATO** *(locale)*" if work_configured else "⚪ **Non configurato** *(`local-paths set`)*"
 
+    video_dir_resolved = get_video_dir(user_root=effective_user_root, engine_root=ENGINE_ROOT)
+    video_st = "🟢 **CONFIGURATO** *(locale, no cloud)*" if video_dir_resolved is not None else "⚪ **Non configurato** *(chiesto al 1° video)*"
+
     nas_dir_resolved = get_nas_dir(user_root=effective_user_root, engine_root=ENGINE_ROOT)
     nas_legacy = _extract_nas_cfg(profile)
     nas_legacy_path = _clean_str_or_placeholder(nas_legacy.get("percorso") or nas_legacy.get("percorso_radice"))
@@ -1332,11 +1336,12 @@ def generate_markdown(
 
 ## 6. 📁 Mount & Storage Portabili (Zero Path Assoluti di Macchina)
 
-> 🔒 I percorsi assoluti di macchina non sono mai memorizzati nel profilo tracciato su Git: vivono esclusivamente in `config/local_machine.json` (`gitignored`) o tramite variabili d'ambiente `BACKOFFICE_WORK_DIR` / `BACKOFFICE_NAS_DIR` / `BACKOFFICE_SCANSIONI_DIR`.
+> 🔒 I percorsi assoluti di macchina non sono mai memorizzati nel profilo tracciato su Git: vivono esclusivamente in `config/local_machine.json` (`gitignored`) o tramite variabili d'ambiente `BACKOFFICE_WORK_DIR` / `BACKOFFICE_VIDEO_DIR` / `BACKOFFICE_NAS_DIR` / `BACKOFFICE_SCANSIONI_DIR`.
 
 | Mount Logico | Gestione / Risoluzione | Note | Stato Operativo |
 | :--- | :--- | :--- | :--- |
 | **`work://`** | `config/local_machine.json` (`paths.cartella_documenti_lavoro`) | Gestito localmente (gitignored, portabile via `BACKOFFICE_WORK_DIR` / Drive Mirror) | {work_st} |
+| **`video://`** | `config/local_machine.json` (`paths.cartella_video`) | Cartella locale dedicata ai video (intermedi e definitivi), mai sincronizzata su Drive/cloud | {video_st} |
 | **`nas://`** | `config/local_machine.json` (`paths.archivio_nas`) | Opzionale, gestito in `config/local_machine.json` (non obbligatorio) | {nas_st} |
 | **`runtime://`** | `<USER_ROOT>/runtime/` (`bozze_email/`, `inbox_telegram/`) | Cartella runtime locale gitignored | 🟢 **ATTIVO** |
 {legacy_consulenti_md}
@@ -2409,6 +2414,8 @@ def migrate_profile_to_v2(
 _LOCAL_PATH_FIELDS_PATH = {
     "cartella_documenti_lavoro": "cartella_documenti_lavoro",
     "paths.cartella_documenti_lavoro": "cartella_documenti_lavoro",
+    "cartella_video": "cartella_video",
+    "paths.cartella_video": "cartella_video",
     "archivio_nas": "archivio_nas",
     "paths.archivio_nas": "archivio_nas",
     "scansioni_inbox": "scansioni_inbox",
@@ -2460,6 +2467,7 @@ def get_local_paths_status(
     cfg_path = get_local_machine_config_path(user_root=eff_user_root, engine_root=ENGINE_ROOT)
     cfg = load_local_machine_config(user_root=eff_user_root, engine_root=ENGINE_ROOT)
     work_dir = get_work_dir(user_root=eff_user_root, engine_root=ENGINE_ROOT)
+    video_dir = get_video_dir(user_root=eff_user_root, engine_root=ENGINE_ROOT)
     nas_dir = get_nas_dir(user_root=eff_user_root, engine_root=ENGINE_ROOT)
     scansioni_dir = get_scansioni_dir(user_root=eff_user_root, engine_root=ENGINE_ROOT)
     return {
@@ -2468,6 +2476,7 @@ def get_local_paths_status(
         "machine_name": cfg.get("machine_name", ""),
         "os": cfg.get("os", ""),
         "work_dir": str(work_dir) if work_dir is not None else None,
+        "video_dir": str(video_dir) if video_dir is not None else None,
         "nas_dir": str(nas_dir) if nas_dir is not None else None,
         "scansioni_dir": str(scansioni_dir) if scansioni_dir is not None else None,
         "paths": cfg.get("paths", {}),
@@ -2489,6 +2498,7 @@ def format_local_paths_show(status: dict) -> str:
         f"File Config     : {status['local_machine_path']} ({'esistente' if status['exists'] else 'non creato'})",
         f"Machine / OS    : {status.get('machine_name') or '—'} / {status.get('os') or '—'}",
         f"work://         : {status.get('work_dir') or '[NON CONFIGURATO]'}",
+        f"video://        : {status.get('video_dir') or '[NON CONFIGURATO] (locale, no cloud)'}",
         f"nas://          : {status.get('nas_dir') or 'null (opzionale)'}",
         f"scansioni       : {status.get('scansioni_dir') or 'null (opzionale)'}",
         f"runtime://      : {status.get('runtime_dir')}",
@@ -2516,6 +2526,20 @@ def set_local_path_field(
     if fld in _LOCAL_PATH_FIELDS_PATH:
         key = _LOCAL_PATH_FIELDS_PATH[fld]
         parsed_val = _parse_nullable_str(value)
+        if key == "cartella_video" and parsed_val is not None:
+            from tools import storage_guard
+
+            cloud_check = storage_guard.is_cloud_synced_path(
+                parsed_val,
+                user_root=eff_user_root,
+                engine_root=ENGINE_ROOT,
+            )
+            if cloud_check["is_cloud_synced"]:
+                raise ValueError(
+                    f"Impossibile impostare una cartella sincronizzata su cloud come cartella Video predefinita: "
+                    f"'{parsed_val}' ({cloud_check['provider']}: '{cloud_check['matched_root']}'). "
+                    f"Scegli una cartella locale fuori da Drive/OneDrive/Dropbox/iCloud."
+                )
         paths_sec[key] = parsed_val
         canonical_field = f"paths.{key}"
     elif fld in _LOCAL_PATH_FIELDS_TOP:
@@ -2536,6 +2560,7 @@ def set_local_path_field(
         supported = sorted(
             [
                 "cartella_documenti_lavoro",
+                "cartella_video",
                 "archivio_nas",
                 "scansioni_inbox",
                 "machine_name",
@@ -3429,7 +3454,7 @@ def main():
     p_lp_set.add_argument(
         "--field",
         required=True,
-        help="Campo (cartella_documenti_lavoro, archivio_nas, scansioni_inbox, machine_name, os, drive_mirror.*)",
+        help="Campo (cartella_documenti_lavoro, cartella_video, archivio_nas, scansioni_inbox, machine_name, os, drive_mirror.*)",
     )
     p_lp_set.add_argument("--value", required=True, help="Valore (supporta null/none e true/false)")
     _add_common_path_args(p_lp_set, include_md=False)

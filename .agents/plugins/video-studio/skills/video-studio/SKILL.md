@@ -19,9 +19,9 @@ description: Apri e leggi progetti di Video & Audio Studio (timeline frame-accur
 
 ## 2.1 Workflow "Bozza Modificabile in Timeline" + Anteprima Speculativa Parallela
 Quando l'utente chiede una **bozza di elementi grafici, testi o tempi da rifinire** in Video & Audio Studio (e **non** ancora il video finale renderizzato):
-1. **Ispezione 1-Shot (Zero Probing Manuale)**: se devi ascoltare l'audio o leggere dimensioni/frame del video, esegui in 1 comando:
+1. **Ispezione 1-Shot & Guardia Cartella Video (Zero Probing Manuale)**: esegui in 1 comando:
    `python tools/video/video_inspect.py --video "<path>" --out-dir "<scratch>" --frames 3 --json`
-   (restituisce metadati + `inspect_audio.mp3` per `read_file` multimodale + `inspect_frame_01..03.jpg`).
+   (restituisce metadati + `storageGuard` + `inspect_audio.mp3` `64k` per `read_file` multimodale + `inspect_frame_01..03.jpg` <=1280px). **Mai** `read_file` diretto su `.mp4` pesanti! Prima di salvare output/intermedi video, verifica `storageGuard.videoDirConfigured` (o `python tools/storage_guard.py video-dir status --json`): se `false`, chiedi all'utente la cartella Video locale non-cloud con i suggerimenti locali (`storage_guard.py video-dir set --path ... --create --json`). Usa sempre `edit_file` incrementale su `render_recipe.py` esistente e `-hide_banner -v error -nostats` su FFmpeg.
 2. **NON renderizzare subito un `.mp4` finale HD**: lavora sul **video sorgente originale pulito**.
 3. **Pre-popola l'EDL (Unico Punto in Timeline — Zero Duplicati)** tramite **`vs_save_project_artifacts`** (salvato nel layout v2 `<PLUGIN_DATA>/projects/<hash>/project.edl.json`):
    - **Schema JSON compatto `edl.annotations[]` (`textbox`)** (non serve ispezionare `src/app.js`):

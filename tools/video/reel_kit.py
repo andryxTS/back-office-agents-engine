@@ -32,6 +32,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.video._common import (  # noqa: E402
+    assert_safe_video_output_path,
     ensure_utf8_stdout,
     format_timestamp,
     get_ffmpeg,
@@ -1256,9 +1257,13 @@ def render_video_stream(
     range_end: Optional[float] = None,
     design_size: Optional[Tuple[int, int]] = None,
     audio_cached: bool = False,
+    allow_cloud: bool = False,
+    preset: Optional[str] = None,
+    crf: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Render full or ranged video in `preview` (ultra-fast 480p/20fps) or `final` (full-res slow crf 14)."""
     t0 = time.perf_counter()
+    assert_safe_video_output_path(out_path, allow_cloud=allow_cloud)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     meta = probe_video(src_video)
     src_w = int(meta["width"] or 1080)
@@ -1289,10 +1294,12 @@ def render_video_stream(
 
     # Writer FFmpeg process
     ff = get_ffmpeg()
+    final_preset = str(preset) if preset else "slow"
+    final_crf = str(crf if crf is not None else 14)
     enc_args = (
         ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-tune", "fastdecode", "-pix_fmt", "yuv420p"]
         if is_preview
-        else ["-c:v", "libx264", "-preset", "slow", "-crf", "14", "-pix_fmt", "yuv420p"]
+        else ["-c:v", "libx264", "-preset", final_preset, "-crf", final_crf, "-pix_fmt", "yuv420p"]
     )
     w_cmd = [
         ff, "-y", "-hide_banner", "-v", "error",
@@ -1433,6 +1440,8 @@ def render_qa_contact_sheet(
     cols: int = 4,
     rows: int = 2,
     cell_short_side: int = 420,
+    img_format: str = "jpg",
+    jpeg_quality: int = 82,
 ) -> List[str]:
     """Generate 1-2 high-readability 4x2 QA contact sheets with header labels ABOVE each frame.
 
@@ -1487,8 +1496,13 @@ def render_qa_contact_sheet(
             sheet.paste(im, (x0, y0 + header_h))
 
         num = (sheet_idx // per_sheet) + 1
-        out_p = os.path.join(out_dir, f"{prefix}_{num}.png")
-        sheet.save(out_p, "PNG")
+        fmt_norm = str(img_format or "jpg").strip().lower().lstrip(".")
+        if fmt_norm == "png":
+            out_p = os.path.join(out_dir, f"{prefix}_{num}.png")
+            sheet.save(out_p, "PNG")
+        else:
+            out_p = os.path.join(out_dir, f"{prefix}_{num}.jpg")
+            sheet.save(out_p, "JPEG", quality=int(jpeg_quality), optimize=True)
         saved_paths.append(str(Path(out_p).resolve()))
 
     return saved_paths

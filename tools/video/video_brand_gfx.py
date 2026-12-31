@@ -37,6 +37,7 @@ from tools.video._brand_store import (  # noqa: E402
 from tools.video._common import (  # noqa: E402
     add_brand_args,
     add_preview_args,
+    assert_safe_video_output_path,
     ensure_utf8_stdout,
     format_timestamp,
     get_ffmpeg,
@@ -1311,6 +1312,7 @@ def cmd_render_video(args: argparse.Namespace) -> int:
     )
     seg_dur = max(0.05, seg_end - seg_start) if is_sliced else vid_dur
     crf = 28 if is_preview else (12 if args.quality == "master" else 17)
+    assert_safe_video_output_path(str(out_p), allow_cloud=bool(getattr(args, "allow_cloud", False)))
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
     cmd: List[str] = [ff, "-y", "-hide_banner", "-v", "error"]
@@ -1496,6 +1498,7 @@ def build_parser() -> argparse.ArgumentParser:
     p5.add_argument("--out", required=True)
     p5.add_argument("--quality", choices=["standard", "master", "preview"], default="standard")
     p5.add_argument("--verify-dir", default="", help="Opzionale: cartella dove salvare frame Full-Res puliti di verifica.")
+    p5.add_argument("--allow-cloud", action="store_true", help="Consenti esplicitamente output in cartella sincronizzata cloud.")
     add_preview_args(p5)
     p5.add_argument("--json", action="store_true", dest="as_json")
     p5.set_defaults(func=cmd_render_video)

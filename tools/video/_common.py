@@ -206,6 +206,39 @@ def probe_video(video_path: str) -> Dict[str, float]:
     return res
 
 
+def assert_safe_video_output_path(
+    out_path: str,
+    allow_cloud: bool = False,
+    user_root: Optional[str] = None,
+) -> None:
+    """Block saving video files inside cloud-synced folders unless explicitly allowed."""
+    if allow_cloud or os.environ.get("BACKOFFICE_ALLOW_CLOUD_VIDEO") == "1":
+        return
+    from tools import storage_guard
+
+    res = storage_guard.check_large_file_destination(
+        out_path,
+        kind="video",
+        user_root=user_root,
+    )
+    if res.get("allowed", True):
+        return
+
+    hints = []
+    if res.get("configured_video_dir"):
+        hints.append(f"Cartella Video locale configurata: '{res['configured_video_dir']}'.")
+    else:
+        sugg = [str(s.get("path")) for s in (res.get("suggestions") or [])[:3] if s.get("path")]
+        if sugg:
+            hints.append(f"Cartelle locali suggerite (no cloud): {', '.join(sugg)}.")
+        hints.append("Esegui: python tools/storage_guard.py video-dir status --json")
+
+    raise RuntimeError(
+        f"[CLOUD_SYNCED_VIDEO_DEST] {res.get('reason', 'Destinazione sincronizzata con cloud.')} "
+        f"{' '.join(hints)} (Override esplicito: --allow-cloud o BACKOFFICE_ALLOW_CLOUD_VIDEO=1)"
+    )
+
+
 # Re-export brand & dual-workspace helpers for convenience across tools/video/*
 from tools.video._brand_store import (  # noqa: E402, F401
     atomic_write_json,

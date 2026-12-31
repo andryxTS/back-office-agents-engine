@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.video._common import (  # noqa: E402
     add_brand_args,
     add_preview_args,
+    assert_safe_video_output_path,
     ensure_utf8_stdout,
     get_ffmpeg,
     load_effective_profile,
@@ -170,6 +171,7 @@ def cmd_sync_render(args: argparse.Namespace) -> int:
 
     ff = get_ffmpeg()
     out_p = Path(args.out)
+    assert_safe_video_output_path(str(out_p), allow_cloud=bool(getattr(args, "allow_cloud", False)))
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
     if args.seg2_at is not None:
@@ -300,6 +302,7 @@ def main() -> int:
     p2.add_argument("--fade-out", type=float, default=None, help="Fade-out audio finale in secondi (default: 1.0 o Brand).")
     p2.add_argument("--seg2-at", type=float, default=None, help="Timestamp (s) inizio Clip B in montaggi a 2 clip.")
     p2.add_argument("--seg2-xfade", type=float, default=0.5, help="Durata crossfade audio tra Clip A e Clip B.")
+    p2.add_argument("--allow-cloud", action="store_true", help="Consenti esplicitamente output in cartella sincronizzata cloud.")
     add_preview_args(p2)
     add_brand_args(p2)
     p2.set_defaults(func=cmd_sync_render)

@@ -56,7 +56,7 @@ Usa **al massimo 2 font coordinati** per l'intero video (1 Display/Titolo + 1 Sa
 
 ### Fase 3 — Anteprima Statica, Contact Sheet QA & Validazione Copertina `3:4` (PRIMA del Render)
 1. **Libreria Engine `tools/video/reel_kit.py` (Zero Boilerplate)**: per script Python per-video importa sempre `tools/video/reel_kit.py` (`draw_outlined_multiline`, `render_text_layer`, `render_thought_bubble`, `ClockOverlay`, `SweatDropOverlay`, `alpha_blend_crop`, `apply_bw_glitch`, `apply_fast_forward`, `prepare_mixed_audio_cached`, `render_video_stream`) mantenendo `render_recipe.py` compatto (~80–120 righe) e persistendolo subito nel progetto via **`vs_save_project_artifacts`** (mai solo in `scratch/`).
-2. **Contact Sheet QA (`render_qa_contact_sheet`)**: invece di leggere 8–10 PNG separati nel contesto, genera **1–2 contact sheet ad alta leggibilità (griglia 4×2)** con banda titolo **sopra** ogni fotogramma (mai sovrapposta all'area grafica) e ispezionali con `read_file`. Per il singolo titolo complesso o Golden Reference di Brand usa comunque PNG Full-Res mirati.
+2. **Contact Sheet QA (`render_qa_contact_sheet`)**: invece di leggere 8–10 PNG separati nel contesto, genera **1–2 contact sheet JPG ad alta leggibilità (griglia 4×2, `q=82`, lato lungo max `1280px`)** con banda titolo **sopra** ogni fotogramma (mai sovrapposta all'area grafica) e ispezionali con `read_file` (`MediaResolution: "medium"`, `"high"` solo per micro-dettagli tipografici). Evita PNG full-res multi-MB in contesto.
 3. **Check Matematico Copertina `3:4` (`check_cover_headroom_3x4`)**: prima di consegnare qualsiasi bozza copertina, valida matematicamente e visivamente i margini dentro la griglia centrale `3:4` (`y=285..1635` su `1080×1920`, aria minima `4–6%`): se `ok == False`, correggi le coordinate **prima** di consegnare.
 4. Applica la **Checklist di Auto-Critica (5 Domande)**:
    - [ ] *Sembra un titolo da videoclip/reel professionale e NON un sottotitolo o un template amatoriale?*
@@ -71,7 +71,7 @@ Usa **al massimo 2 font coordinati** per l'intero video (1 Display/Titolo + 1 Sa
 - Dopo l'approvazione visiva della Fase 3, applica il workflow di [`SKILL_VIDEO_COWORKING.md` Sez. 2.1](../SKILL_VIDEO_COWORKING.md):
   1. Genera prima un'**anteprima veloce** (`--preview`, o solo dello spezzone modificato con `--preview --start <t1> --end <t2>`) e consegnala subito con `bo_file_card`.
   2. Avvia **automaticamente in background** il render completo definitivo (`standard` o `master`): se l'utente conferma è già pronto, altrimenti killa subito il task master (`manage_task`) e ripeti l'iterazione con anteprime veloci.
-- Sul render finale, estrai singoli fotogrammi **Full-Res puliti** (senza barre nere sopra i testi) nei momenti chiave (ogni titolo + picco effetti) e ispezionali con `read_file` prima di consegnare.
+- Sul render finale, estrai singoli fotogrammi **JPG leggeri** (`q=82`, lato lungo max `1280px`, `-hide_banner -v error -nostats`, senza barre nere sopra i testi) nei momenti chiave (ogni titolo + picco effetti) e ispezionali con `read_file` (`MediaResolution: "medium"`) prima di consegnare. **Mai** chiamare `read_file` direttamente sul master `.mp4` finale.
 - **Aggiornamento Ricetta Pipeline**: se è presente `_master/<nome>.pipeline.json` (o hai creato un `_master/`), aggiorna la sezione `phase2` con il percorso EDL, i parametri dei testi/overlay, l'eventuale curva Fast-Forward, l'anticipo audio e i punti di trim/fade, così eventuali ritocchi futuri ripartiranno subito dal `MASTER_CLEAN` con zero degrado.
 
 ---

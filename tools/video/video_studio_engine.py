@@ -737,17 +737,38 @@ def action_export_cut(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     src = Path(source_path)
     out_path_raw = str(payload.get("out_path") or "").strip()
+    is_audio_only = meta["mediaType"] == "audio"
     if out_path_raw:
         out_path = Path(out_path_raw)
     else:
-        if meta["mediaType"] == "audio":
+        if is_audio_only:
             out_ext = src.suffix.lower() if src.suffix.lower() in AUDIO_EXTS else ".mp3"
+            out_path = _next_non_destructive_path(src, out_ext)
         else:
             out_ext = src.suffix if (mode == "lossless" and len(kept) == 1 and not apply_crop) else ".mp4"
-        out_path = _next_non_destructive_path(src, out_ext)
+            out_path = _next_non_destructive_path(src, out_ext)
+            try:
+                from tools import storage_guard
+                from tools.workspace_paths import get_video_dir
+
+                if storage_guard.is_cloud_synced_path(out_path).get("is_cloud_synced"):
+                    vdir = get_video_dir()
+                    if vdir is not None:
+                        vdir_p = Path(vdir)
+                        vdir_p.mkdir(parents=True, exist_ok=True)
+                        out_path = _next_non_destructive_path(vdir_p / src.name, out_ext)
+            except Exception:
+                pass
 
     if out_path.resolve() == src.resolve():
         return {"ok": False, "error": "Rifiutata sovrascrittura del file sorgente."}
+    if not is_audio_only:
+        try:
+            from tools.video._common import assert_safe_video_output_path
+
+            assert_safe_video_output_path(str(out_path), allow_cloud=bool(payload.get("allow_cloud", False)))
+        except RuntimeError as exc:
+            return {"ok": False, "error": str(exc)}
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     ff = get_ffmpeg()
@@ -927,8 +948,16 @@ def action_list_media_files(payload: Dict[str, Any]) -> Dict[str, Any]:
     else:
         candidates = []
         try:
-            import workspace_paths as _wp
-            _wdir = _wp.get_work_dir()
+            from tools.workspace_paths import get_video_dir, get_work_dir
+            from tools import storage_guard
+
+            _vdir = get_video_dir()
+            if _vdir:
+                candidates.append(Path(_vdir))
+            for cand_info in storage_guard.discover_local_video_dir_candidates():
+                if cand_info.get("exists"):
+                    candidates.append(Path(cand_info["path"]))
+            _wdir = get_work_dir()
             if _wdir:
                 candidates.append(Path(_wdir))
         except Exception:
@@ -991,7 +1020,10 @@ def _resolve_initial_dialog_dir(initial_dir: str) -> str:
             return parent
     cands = []
     try:
-        from tools.workspace_paths import get_work_dir
+        from tools.workspace_paths import get_video_dir, get_work_dir
+        vd = get_video_dir()
+        if vd:
+            cands.append(Path(vd))
         wd = get_work_dir()
         if wd:
             cands.append(Path(wd))

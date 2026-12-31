@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.video._common import (  # noqa: E402
     add_brand_args,
     add_preview_args,
+    assert_safe_video_output_path,
     ensure_utf8_stdout,
     get_ffmpeg,
     load_effective_profile,
@@ -180,6 +181,7 @@ def cmd_compose_preview(args: argparse.Namespace) -> int:
         comp[y1 - f + i] = mid_arr[h_mid - f + i] * a_b + comp[y1 - f + i] * (1.0 - a_b)
 
     out_p = Path(args.out)
+    assert_safe_video_output_path(str(out_p), allow_cloud=bool(getattr(args, "allow_cloud", False)))
     out_p.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(np.clip(comp, 0, 255).astype(np.uint8)).save(out_p)
     print(f"[OK] Anteprima composta: {out_p}")
@@ -302,6 +304,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     )
 
     out_p = Path(args.out)
+    assert_safe_video_output_path(str(out_p), allow_cloud=bool(getattr(args, "allow_cloud", False)))
     out_p.parent.mkdir(parents=True, exist_ok=True)
     ff = get_ffmpeg()
     in0_args = ["-ss", f"{seg_start:.3f}", "-t", f"{seg_dur:.3f}", "-i", args.input] if is_sliced else ["-i", args.input]
@@ -415,6 +418,7 @@ def main() -> int:
     p5.add_argument("--quality", choices=["standard", "master", "preview"], default=None)
     p5.add_argument("--out", required=True)
     p5.add_argument("--verify-out", default="")
+    p5.add_argument("--allow-cloud", action="store_true", help="Consenti esplicitamente output in cartella sincronizzata cloud.")
     add_preview_args(p5)
     add_brand_args(p5)
     p5.set_defaults(func=cmd_render)

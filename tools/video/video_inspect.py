@@ -50,7 +50,8 @@ def main() -> None:
     parser.add_argument("--frames", type=int, default=3, help="Numero di frame chiave (default: 3).")
     parser.add_argument("--times", default="", help="Secondi esatti separati da virgola (es. 3,15,28).")
     parser.add_argument("--no-audio", action="store_true", help="Non estrarre la traccia audio.")
-    parser.add_argument("--contact-sheet", action="store_true", help="Genera anche un contact sheet PNG.")
+    parser.add_argument("--max-dim", type=int, default=1280, help="Lato lungo massimo dei frame estratti in px (default: 1280).")
+    parser.add_argument("--contact-sheet", action="store_true", help="Genera anche un contact sheet JPG.")
     parser.add_argument("--json", action="store_true", help="Output JSON compatto.")
     args = parser.parse_args()
 
@@ -72,9 +73,9 @@ def main() -> None:
     if not args.no_audio:
         target_mp3 = os.path.join(out_dir, "inspect_audio.mp3")
         cmd = [
-            ff, "-y", "-hide_banner", "-v", "error",
+            ff, "-y", "-hide_banner", "-v", "error", "-nostats",
             "-i", video_path,
-            "-vn", "-ac", "1", "-ar", "24000", "-b:a", "96k",
+            "-vn", "-ac", "1", "-ar", "24000", "-b:a", "64k",
             target_mp3,
         ]
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -85,15 +86,18 @@ def main() -> None:
     times = _parse_times(args.times, duration, args.frames)
     frame_paths: List[str] = []
     sheet_items = []
+    max_dim = max(0, int(args.max_dim))
     for idx, sec in enumerate(times, start=1):
         out_jpg = os.path.join(out_dir, f"inspect_frame_{idx:02d}.jpg")
         cmd = [
-            ff, "-y", "-hide_banner", "-v", "error",
+            ff, "-y", "-hide_banner", "-v", "error", "-nostats",
             "-ss", f"{sec:.3f}",
             "-i", video_path,
-            "-frames:v", "1", "-q:v", "2",
-            out_jpg,
+            "-frames:v", "1",
         ]
+        if max_dim > 0:
+            cmd += ["-vf", f"scale='min({max_dim},iw)':'min({max_dim},ih)':force_original_aspect_ratio=decrease"]
+        cmd += ["-q:v", "4", out_jpg]
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if proc.returncode == 0 and os.path.isfile(out_jpg):
             frame_paths.append(out_jpg)
@@ -110,6 +114,32 @@ def main() -> None:
             sheet_items, out_dir=out_dir, prefix="inspect_sheet", cols=cols, rows=rows
         )
 
+    storage_info = {
+        "sourceIsCloudSynced": False,
+        "sourceCloudProvider": "",
+        "videoDirConfigured": False,
+        "videoDir": None,
+        "suggestedVideoDirs": [],
+    }
+    try:
+        from tools import storage_guard
+
+        src_chk = storage_guard.is_cloud_synced_path(video_path)
+        vd_st = storage_guard.get_video_dir_status()
+        storage_info = {
+            "sourceIsCloudSynced": bool(src_chk.get("is_cloud_synced")),
+            "sourceCloudProvider": str(src_chk.get("provider") or ""),
+            "videoDirConfigured": bool(vd_st.get("configured")),
+            "videoDir": vd_st.get("video_dir"),
+            "suggestedVideoDirs": (
+                [str(s.get("path")) for s in (vd_st.get("suggestions") or [])[:2] if s.get("path")]
+                if not vd_st.get("configured")
+                else []
+            ),
+        }
+    except Exception:
+        pass
+
     payload = {
         "ok": True,
         "video": video_path,
@@ -122,6 +152,7 @@ def main() -> None:
             "sizeMb": size_mb,
             "hasAudio": has_audio,
         },
+        "storageGuard": storage_info,
         "audioPath": audio_path,
         "frameTimes": times,
         "framePaths": frame_paths,
