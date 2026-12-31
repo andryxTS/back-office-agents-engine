@@ -91,7 +91,8 @@ const state = {
   waveform: null,
   mediaUrl: "",
   viewTrack: "source", // "source" | "preview"
-  preview: null, // { previewUrl, previewUpdatedAt, previewVersion, previewDuration, previewHasCustomAudio, previewWaveform, timeMap, alignmentValid, alignmentReason }
+  preview: null, // { previewUrl, previewUpdatedAt, previewVersion, previewDuration, previewHasCustomAudio, previewWaveform, timeMap, alignmentValid, alignmentReason, previewBaseline }
+  previewBaselineFallback: null,
   projectManifest: null,
   recipePath: "",
   lastSent: null, // { version, sentAt, edl }
@@ -754,6 +755,7 @@ async function openMediaPath(filePath) {
     state.lastExportResult = null;
     clearTimelineSelection();
     initEdlForMeta(payload.meta, payload.edl);
+    state.previewBaselineFallback = buildFallbackPreviewBaseline(state.preview, state.lastSent, state.edl);
     state.edlUpdatedAt = payload.edlUpdatedAt || null;
     state.viewMode = "studio";
     state.loading = false;
@@ -1038,11 +1040,11 @@ function seekTo(sec) {
   if (openPop) {
     if (openPopKind === "marker") {
       const mk = openPopId ? state.edl.markers.find((m) => m.id === openPopId) : null;
-      stalePopup = !mk || !isOnMarkerTime(mk, target) || openPopId !== state.selectedMarkerId;
+      stalePopup = !mk || !isOnMarkerTime(mk, edlCheckTime) || openPopId !== state.selectedMarkerId;
     } else {
       const openPopAnn = openPopId ? state.edl.annotations.find((a) => a.id === openPopId) : null;
       const activeAnnId = state.selectedAnnotationId || state.drawingGroupAnnId;
-      stalePopup = !openPopAnn || !isOnAnnotationFrame(openPopAnn, target) || openPopId !== activeAnnId;
+      stalePopup = !openPopAnn || !isOnAnnotationFrame(openPopAnn, edlCheckTime) || openPopId !== activeAnnId;
     }
   }
   if (annChanged || stalePopup) {
@@ -1277,10 +1279,10 @@ function startPlaybackLoop() {
           const openPopId = openPop.dataset?.annPopId;
           if (popKind === "marker") {
             const mk = openPopId ? state.edl.markers.find((m) => m.id === openPopId) : null;
-            if (!mk || !isOnMarkerTime(mk, state.currentTime)) markerCleared = true;
+            if (!mk || !isOnMarkerTime(mk, edlCheckTime)) markerCleared = true;
           } else {
             const openPopAnn = openPopId ? state.edl.annotations.find((a) => a.id === openPopId) : null;
-            if (!openPopAnn || !isOnAnnotationFrame(openPopAnn, state.currentTime)) annCleared = true;
+            if (!openPopAnn || !isOnAnnotationFrame(openPopAnn, edlCheckTime)) annCleared = true;
           }
         }
         if (annCleared || markerCleared) {
@@ -1318,17 +1320,21 @@ function updateLiveTimeUI() {
   }
   const audioHud = document.getElementById("vs-audio-hud");
   if (audioHud && state.meta?.mediaType === "audio") {
-    const t = state.currentTime;
+    const previewMode = isPreviewActive();
+    const t = previewMode ? outToSrc(state.currentTime) : state.currentTime;
     const active = [];
-    for (const m of state.edl.markers || []) {
-      const elapsed = t - m.timeSec;
-      let alpha = 0;
-      if (state.isPlaying && elapsed >= 0 && elapsed <= 2.2) {
-        alpha = elapsed <= 0.9 ? 1 : clamp(1 - (elapsed - 0.9) / 1.3, 0, 1);
-      } else if (!state.isPlaying && Math.abs(elapsed) <= 0.12) {
-        alpha = 0.95;
+    if (!previewMode || isPreviewMappingEditable()) {
+      for (const m of state.edl.markers || []) {
+        if (previewMode && !isAddedAfterPreview("marker", m)) continue;
+        const elapsed = t - m.timeSec;
+        let alpha = 0;
+        if (state.isPlaying && elapsed >= 0 && elapsed <= 2.2) {
+          alpha = elapsed <= 0.9 ? 1 : clamp(1 - (elapsed - 0.9) / 1.3, 0, 1);
+        } else if (!state.isPlaying && Math.abs(elapsed) <= 0.12) {
+          alpha = 0.95;
+        }
+        if (alpha > 0.03) active.push({ m, alpha });
       }
-      if (alpha > 0.03) active.push({ m, alpha });
     }
     audioHud.innerHTML = active
       .map(
@@ -1391,15 +1397,22 @@ function toggleSegmentDelete(segIndex) {
   render();
 }
 
-function addTextMarker(sec = state.currentTime) {
-  const nextNum = state.edl.markers.reduce((mx, m) => Math.max(mx, parseInt(String(m.id || "").replace(/\D/g, ""), 10) || 0), 0) + 1;
+function addTextMarker(sec = getCurrentEdlTime()) {
+  if (isPreviewActive() && !isPreviewMappingEditable()) {
+    showToast("Passa a Originale per aggiungere marker su un'anteprima con cambi di ritmo.", "info");
+    return;
+  }
+  const dur = state.meta?.duration || sec;
+  const timeSec = Number(clamp(sec, 0, dur).toFixed(3));
+  const frame = state.meta?.mediaType === "video" && state.meta.fps ? Math.round(timeSec * state.meta.fps) : 0;
   const m = {
-    id: `M${nextNum}`,
-    timeSec: Number(sec.toFixed(3)),
-    frame: getCurrentFrameNumber(),
+    id: getNextMarkerId(),
+    timeSec,
+    frame,
     category: "Nota",
     title: "",
     text: "",
+    createdAt: new Date().toISOString(),
   };
   state.edl.markers.push(m);
   state.edl.markers.sort((a, b) => a.timeSec - b.timeSec);
@@ -1444,32 +1457,24 @@ function cloneAnnotationAt(srcAnn, targetSec) {
   const dur = state.meta?.duration || 0;
   const t = Number(clamp(targetSec, 0, dur).toFixed(3));
   const span = Math.max(0, (srcAnn.endSec ?? srcAnn.timeSec) - (srcAnn.startSec ?? srcAnn.timeSec));
-  const nextNum =
-    state.edl.annotations.reduce(
-      (mx, a) => Math.max(mx, parseInt(String(a.id || "").replace(/\D/g, ""), 10) || 0),
-      0
-    ) + 1;
   const copy = JSON.parse(JSON.stringify(srcAnn));
-  copy.id = `A${nextNum}`;
+  copy.id = getNextAnnotationId();
   copy.timeSec = t;
   copy.startSec = t;
   copy.endSec = Number(clamp(t + span, t, dur || t + span).toFixed(3));
   copy.frame = Math.round(t * (state.meta?.fps || 30));
+  copy.createdAt = new Date().toISOString();
   return copy;
 }
 
 function cloneMarkerAt(srcMarker, targetSec) {
   const dur = state.meta?.duration || 0;
   const t = Number(clamp(targetSec, 0, dur).toFixed(3));
-  const nextNum =
-    state.edl.markers.reduce(
-      (mx, m) => Math.max(mx, parseInt(String(m.id || "").replace(/\D/g, ""), 10) || 0),
-      0
-    ) + 1;
   const copy = JSON.parse(JSON.stringify(srcMarker));
-  copy.id = `M${nextNum}`;
+  copy.id = getNextMarkerId();
   copy.timeSec = t;
   copy.frame = Math.round(t * (state.meta?.fps || 30));
+  copy.createdAt = new Date().toISOString();
   return copy;
 }
 
@@ -1505,7 +1510,7 @@ function copySelectedTimelineItem() {
   return true;
 }
 
-function pasteTimelineItem(targetSec = state.currentTime) {
+function pasteTimelineItem(targetSec = getCurrentEdlTime()) {
   const clip = state.clipboardItem;
   if (!clip) return false;
   const dur = state.meta?.duration || 0;
@@ -1542,7 +1547,7 @@ function pasteTimelineItem(targetSec = state.currentTime) {
     syncPrimarySelectionFromSets();
     if (newAnnIds.length > 0) state.activeTab = "annotations";
     else if (newMarkerIds.length > 0) state.activeTab = "markers";
-    seekTo(baseSec);
+    seekTo(edlToViewTime(baseSec));
     markDirtyAndSync();
     render();
     showToast(`Incollati ${newAnnIds.length + newMarkerIds.length} elementi @${fmtTime(baseSec)}`, "success");
@@ -1556,7 +1561,7 @@ function pasteTimelineItem(targetSec = state.currentTime) {
     setSingleAnnotationSelection(cloned.id);
     state.drawingGroupAnnId = null;
     state.activeTab = "annotations";
-    seekTo(cloned.timeSec);
+    seekTo(edlToViewTime(cloned.timeSec));
     markDirtyAndSync();
     render();
     showToast(`Incollato ${cloned.id} @${fmtTime(cloned.timeSec)}`, "success");
@@ -1568,7 +1573,7 @@ function pasteTimelineItem(targetSec = state.currentTime) {
     state.edl.markers.sort((a, b) => a.timeSec - b.timeSec);
     setSingleMarkerSelection(cloned.id);
     state.activeTab = "markers";
-    seekTo(cloned.timeSec);
+    seekTo(edlToViewTime(cloned.timeSec));
     markDirtyAndSync();
     render();
     showToast(`Incollato ${cloned.id} @${fmtTime(cloned.timeSec)}`, "success");
@@ -1591,7 +1596,7 @@ function duplicateSelectedTimelineItem() {
       setSingleAnnotationSelection(cloned.id);
       state.drawingGroupAnnId = null;
       state.activeTab = "annotations";
-      seekTo(cloned.timeSec);
+      seekTo(edlToViewTime(cloned.timeSec));
       markDirtyAndSync();
       render();
       showToast(`Duplicato ${src.id} → ${cloned.id}`, "success");
@@ -1605,7 +1610,7 @@ function duplicateSelectedTimelineItem() {
       state.edl.markers.sort((a, b) => a.timeSec - b.timeSec);
       setSingleMarkerSelection(cloned.id);
       state.activeTab = "markers";
-      seekTo(cloned.timeSec);
+      seekTo(edlToViewTime(cloned.timeSec));
       markDirtyAndSync();
       render();
       showToast(`Duplicato ${src.id} → ${cloned.id}`, "success");
@@ -1642,7 +1647,7 @@ function duplicateSelectedTimelineItem() {
   syncPrimarySelectionFromSets();
   if (newAnnIds.length > 0) state.activeTab = "annotations";
   else if (newMarkerIds.length > 0) state.activeTab = "markers";
-  seekTo(clamp(minSec + shift, 0, dur));
+  seekTo(edlToViewTime(clamp(minSec + shift, 0, dur)));
   markDirtyAndSync();
   render();
   showToast(`Duplicati ${total} elementi`, "success");
@@ -1819,6 +1824,87 @@ function isPreviewMappingEditable() {
   return isPreviewActive() && state.preview?.alignmentValid !== false;
 }
 
+function getCurrentEdlTime() {
+  return isPreviewActive() ? outToSrc(state.currentTime) : state.currentTime;
+}
+
+function edlToViewTime(srcSec) {
+  return isPreviewActive() ? srcToOut(srcSec) : srcSec;
+}
+
+function buildFallbackPreviewBaseline(preview, lastSent, edl) {
+  if (!preview?.previewUrl) return null;
+  if (preview.previewBaseline && typeof preview.previewBaseline === "object") {
+    return null;
+  }
+  const baseEdl = lastSent?.edl && typeof lastSent.edl === "object" ? lastSent.edl : (edl && typeof edl === "object" ? edl : {});
+  const prevMs = preview.previewUpdatedAt ? Date.parse(preview.previewUpdatedAt) : NaN;
+  const keepIfNotNewer = (item) => {
+    if (!item?.id) return false;
+    if (Number.isFinite(prevMs) && item.createdAt) {
+      const cMs = Date.parse(item.createdAt);
+      if (Number.isFinite(cMs) && cMs > prevMs) return false;
+    }
+    return true;
+  };
+  return {
+    version: Number(preview.previewVersion || 1),
+    capturedAt: preview.previewUpdatedAt || null,
+    annotationIds: Array.isArray(baseEdl.annotations) ? baseEdl.annotations.filter(keepIfNotNewer).map((a) => a.id) : [],
+    markerIds: Array.isArray(baseEdl.markers) ? baseEdl.markers.filter(keepIfNotNewer).map((m) => m.id) : [],
+    mirrorLineY: baseEdl.mirrorLineY ?? null,
+  };
+}
+
+function getEffectivePreviewBaseline() {
+  if (!state.preview?.previewUrl) return null;
+  return state.preview?.previewBaseline || state.previewBaselineFallback || null;
+}
+
+function isAddedAfterPreview(kind, item) {
+  if (!isPreviewActive()) return true;
+  const base = getEffectivePreviewBaseline();
+  if (!base) return false;
+  if (kind === "mirror") {
+    if (state.edl.mirrorLineY == null) return false;
+    if (base.mirrorLineY == null) return true;
+    return Math.abs(Number(state.edl.mirrorLineY) - Number(base.mirrorLineY)) > 0.0005;
+  }
+  if (!item || !item.id) return false;
+  if (base.capturedAt && item.createdAt) {
+    const bMs = Date.parse(base.capturedAt);
+    const cMs = Date.parse(item.createdAt);
+    if (Number.isFinite(bMs) && Number.isFinite(cMs) && cMs > bMs) return true;
+  }
+  if (kind === "annotation") {
+    return !(Array.isArray(base.annotationIds) && base.annotationIds.includes(item.id));
+  }
+  if (kind === "marker") {
+    return !(Array.isArray(base.markerIds) && base.markerIds.includes(item.id));
+  }
+  return false;
+}
+
+function getNextAnnotationId() {
+  const numOf = (id) => parseInt(String(id || "").replace(/\D/g, ""), 10) || 0;
+  let mx = 0;
+  for (const a of state.edl.annotations || []) mx = Math.max(mx, numOf(a?.id));
+  const base = getEffectivePreviewBaseline();
+  for (const id of base?.annotationIds || []) mx = Math.max(mx, numOf(id));
+  for (const a of state.lastSent?.edl?.annotations || []) mx = Math.max(mx, numOf(a?.id));
+  return `A${mx + 1}`;
+}
+
+function getNextMarkerId() {
+  const numOf = (id) => parseInt(String(id || "").replace(/\D/g, ""), 10) || 0;
+  let mx = 0;
+  for (const m of state.edl.markers || []) mx = Math.max(mx, numOf(m?.id));
+  const base = getEffectivePreviewBaseline();
+  for (const id of base?.markerIds || []) mx = Math.max(mx, numOf(id));
+  for (const m of state.lastSent?.edl?.markers || []) mx = Math.max(mx, numOf(m?.id));
+  return `M${mx + 1}`;
+}
+
 function getActiveDuration() {
   if (isPreviewActive() && Number(state.preview?.previewDuration) > 0) {
     return Number(state.preview.previewDuration);
@@ -1891,6 +1977,9 @@ function switchViewTrack(nextTrack) {
   }
   state.viewTrack = nextTrack;
   state.currentTime = mappedTime;
+  if (nextTrack === "preview" && state.overlayTool === "crop") {
+    state.overlayTool = "select";
+  }
   const activeUrl = getActiveMediaUrl();
   mountedMediaUrl = activeUrl;
   if (mediaEl) {
@@ -2256,8 +2345,11 @@ function drawVideoOverlay() {
     ctx.restore();
   }
 
-  // 2. Mirror line Y
-  if (state.edl.mirrorLineY != null) {
+  const previewMode = isPreviewActive();
+  const previewEditable = isPreviewMappingEditable();
+
+  // 2. Mirror line Y (in Preview mode: hidden unless Crop tool is active or mirrorLineY changed after preview)
+  if (state.edl.mirrorLineY != null && (!previewMode || state.overlayTool === "crop" || isAddedAfterPreview("mirror"))) {
     const my = vr.y + state.edl.mirrorLineY * vr.h;
     ctx.save();
     ctx.strokeStyle = "#facc15";
@@ -2274,16 +2366,15 @@ function drawVideoOverlay() {
     ctx.restore();
   }
 
-  // 3. Graphic annotations (in Preview mode: hidden by default; show ONLY selected annotation if alignmentValid)
-  const previewMode = isPreviewActive();
-  if (previewMode && !isPreviewMappingEditable()) {
+  // 3. Graphic annotations (in Preview mode: hide items already rendered; show ONLY items added after preview)
+  if (previewMode && !previewEditable) {
     return;
   }
   const t = previewMode ? outToSrc(state.currentTime) : state.currentTime;
   const visibleAnns = [];
   for (const a of state.edl.annotations || []) {
-    if (previewMode && a.id !== state.selectedAnnotationId) continue;
-    if (state.showAllAnnotations || (previewMode && a.id === state.selectedAnnotationId)) {
+    if (previewMode && !isAddedAfterPreview("annotation", a)) continue;
+    if (state.showAllAnnotations) {
       visibleAnns.push({ ann: a, alpha: 1.0 });
     } else if (state.isPlaying) {
       const elapsed = t - a.timeSec;
@@ -2437,6 +2528,7 @@ function drawVideoOverlay() {
   // 4. Marker semi-transparent HUD badges (top-left of video frame, 2.2s smooth fade-out during playback)
   let hudY = vr.y + 12;
   for (const m of state.edl.markers || []) {
+    if (previewMode && !isAddedAfterPreview("marker", m)) continue;
     const elapsed = t - m.timeSec;
     let alpha = 0;
     if (state.isPlaying && elapsed >= 0 && elapsed <= 2.2) {
@@ -2499,7 +2591,11 @@ function attachVideoOverlayEvents() {
     canvas.setPointerCapture(ev.pointerId);
 
     // Check mirror line drag
-    if (state.edl.mirrorLineY != null && Math.abs(ny - state.edl.mirrorLineY) < 0.03) {
+    if (
+      state.edl.mirrorLineY != null &&
+      (!isPreviewActive() || state.overlayTool === "crop" || isAddedAfterPreview("mirror")) &&
+      Math.abs(ny - state.edl.mirrorLineY) < 0.03
+    ) {
       ovDrag = { kind: "mirror" };
       return;
     }
@@ -2523,6 +2619,10 @@ function attachVideoOverlayEvents() {
     }
 
     if (["textbox", "rect", "ellipse", "line", "arrow", "freehand"].includes(state.overlayTool)) {
+      if (isPreviewActive() && !isPreviewMappingEditable()) {
+        showToast("Passa a Originale per aggiungere annotazioni su un'anteprima con cambi di ritmo.", "info");
+        return;
+      }
       const base = {
         shape: state.overlayTool,
         color: state.drawColor,
@@ -2568,9 +2668,12 @@ function attachVideoOverlayEvents() {
       return false;
     };
 
+    const previewMode = isPreviewActive();
+    const edlT = getCurrentEdlTime();
     for (let i = state.edl.annotations.length - 1; i >= 0; i--) {
       const a = state.edl.annotations[i];
-      if (!state.showAllAnnotations && Math.abs(state.currentTime - a.timeSec) > 0.15) continue;
+      if (previewMode && (!isPreviewMappingEditable() || !isAddedAfterPreview("annotation", a))) continue;
+      if (!state.showAllAnnotations && Math.abs(edlT - a.timeSec) > 0.15) continue;
       if (getAnnotationShapes(a).some(hitShape)) {
         setSingleAnnotationSelection(a.id);
         ovDrag = { kind: "move_ann", ann: a, prevX: nx, prevY: ny };
@@ -2714,10 +2817,18 @@ function attachVideoOverlayEvents() {
             : { points: p.points }),
         };
 
-        const t = Number(state.currentTime.toFixed(3));
+        const rawEdlT = getCurrentEdlTime();
+        const dur = state.meta?.duration || rawEdlT + 2;
+        const t = Number(clamp(rawEdlT, 0, dur).toFixed(3));
+        const frame = state.meta?.mediaType === "video" && state.meta.fps ? Math.round(t * state.meta.fps) : 0;
         const activeGroup =
           p.shape !== "textbox" && state.drawingGroupAnnId
-            ? state.edl.annotations.find((a) => a.id === state.drawingGroupAnnId && !isTextBoxAnnotation(a))
+            ? state.edl.annotations.find(
+                (a) =>
+                  a.id === state.drawingGroupAnnId &&
+                  !isTextBoxAnnotation(a) &&
+                  (!isPreviewActive() || isAddedAfterPreview("annotation", a))
+              )
             : null;
 
         let createdTextBoxId = null;
@@ -2739,15 +2850,9 @@ function attachVideoOverlayEvents() {
           activeGroup.shape = existingShapes.length > 1 ? "multi" : existingShapes[0].shape;
           setSingleAnnotationSelection(activeGroup.id);
         } else {
-          const nextNum =
-            state.edl.annotations.reduce(
-              (mx, a) => Math.max(mx, parseInt(String(a.id || "").replace(/\D/g, ""), 10) || 0),
-              0
-            ) + 1;
-          const dur = state.meta?.duration || t + 2;
           const isTb = p.shape === "textbox";
           const ann = {
-            id: `A${nextNum}`,
+            id: getNextAnnotationId(),
             ...(isTb ? { kind: "textbox", textToInsert: "", agentNote: "" } : {}),
             shape: p.shape,
             color: p.color,
@@ -2755,9 +2860,10 @@ function attachVideoOverlayEvents() {
             timeSec: t,
             startSec: t,
             endSec: Number(Math.min(dur, t + 2.0).toFixed(3)),
-            frame: getCurrentFrameNumber(),
+            frame,
             label: "",
             shapes: [shapeItem],
+            createdAt: new Date().toISOString(),
           };
           state.edl.annotations.push(ann);
           setSingleAnnotationSelection(ann.id);
@@ -3089,7 +3195,7 @@ function drawTimeline() {
     ctx.stroke();
   }
 
-  const curT = state.currentTime;
+  const curT = getCurrentEdlTime();
   const isMultiSel = hasMultiSelection();
   const selCount = getMultiSelectionCount();
   let multiFirstX = null;
@@ -4408,8 +4514,10 @@ function buildStageAnnotationBarHtml() {
   if (state.meta?.mediaType !== "video") return "";
   const isDrawingTool = ["textbox", "rect", "ellipse", "line", "arrow", "freehand"].includes(state.overlayTool);
   const targetId = state.selectedAnnotationId || state.drawingGroupAnnId;
+  const previewMode = isPreviewActive();
+  const edlT = getCurrentEdlTime();
   const ann = targetId ? state.edl.annotations.find((a) => a.id === targetId) : null;
-  const isOnCurrentFrame = ann && isOnAnnotationFrame(ann);
+  const isOnCurrentFrame = ann && isOnAnnotationFrame(ann, edlT) && (!previewMode || isAddedAfterPreview("annotation", ann));
 
   if (ann && isOnCurrentFrame) {
     const col = ann.color || "#38bdf8";
@@ -4454,7 +4562,7 @@ function buildStageAnnotationBarHtml() {
   }
 
   const mk = state.selectedMarkerId ? state.edl.markers.find((m) => m.id === state.selectedMarkerId) : null;
-  if (mk && isOnMarkerTime(mk)) {
+  if (mk && isOnMarkerTime(mk, edlT) && (!previewMode || isAddedAfterPreview("marker", mk))) {
     const gripHtml = `<span class="vs-ann-pop-grip" title="Trascina per spostare · Doppio clic per riposizionare">${ico("grip")}</span>`;
     const railHtml = `<div class="vs-ann-pop-rail">
       <button type="button" class="vs-btn vs-ann-pop-btn" data-action="close-ann-popup" title="Chiudi (Esc)" aria-label="Chiudi">${ico("close")}</button>
@@ -4880,7 +4988,7 @@ rootEl.addEventListener("click", (ev) => {
     return updateStudioRegions();
   }
   if (action === "del-marker") return deleteMarker(btn.dataset.id);
-  if (action === "snap-now") return handleExtractSnapshot(state.currentTime);
+  if (action === "snap-now") return handleExtractSnapshot(getCurrentEdlTime());
   if (action === "snap-marker") return handleExtractSnapshot(parseFloat(btn.dataset.sec));
   if (action === "del-ann") return deleteAnnotation(btn.dataset.id);
   if (action === "close-ann-popup") {
@@ -4893,7 +5001,7 @@ rootEl.addEventListener("click", (ev) => {
       return updateStudioRegions();
     }
     setSingleMarkerSelection(btn.dataset.id);
-    seekTo(parseFloat(btn.dataset.sec));
+    seekTo(edlToViewTime(parseFloat(btn.dataset.sec)));
     return render();
   }
   if (action === "undo-ann-shape") return undoLastAnnotationShape(btn.dataset.id);
@@ -4909,7 +5017,7 @@ rootEl.addEventListener("click", (ev) => {
     }
     setSingleAnnotationSelection(btn.dataset.id);
     state.drawingGroupAnnId = null;
-    seekTo(parseFloat(btn.dataset.sec));
+    seekTo(edlToViewTime(parseFloat(btn.dataset.sec)));
     return render();
   }
   if (action === "tab") {
@@ -5411,7 +5519,7 @@ window.addEventListener("keydown", (ev) => {
     }
     if (k === "v" && state.clipboardItem) {
       ev.preventDefault();
-      pasteTimelineItem(state.currentTime);
+      pasteTimelineItem(getCurrentEdlTime());
       return;
     }
     if (k === "d" && hasAnyTimelineSelection()) {
@@ -5504,6 +5612,7 @@ app.ontoolresult = (result) => {
     state.lastExportResult = null;
     state.lastAgentResult = null;
     initEdlForMeta(payload.meta, payload.edl);
+    state.previewBaselineFallback = buildFallbackPreviewBaseline(state.preview, state.lastSent, state.edl);
     state.edlUpdatedAt = payload.edlUpdatedAt || null;
     if (payload.initialMode === "crop") {
       state.overlayTool = "crop";
@@ -5575,6 +5684,7 @@ async function syncEdlFromDisk({ force = false, silent = true } = {}) {
           showToast("Progetto già aggiornato", "info");
         }
       }
+      state.previewBaselineFallback = buildFallbackPreviewBaseline(state.preview, state.lastSent, state.edl);
     }
   } catch {
     if (!silent) showToast("Impossibile ricaricare il progetto", "error");

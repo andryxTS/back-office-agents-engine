@@ -501,6 +501,19 @@ function saveProjectManifest(filePath, patch = {}) {
       typeof patch.previewVersion === 'number' && patch.previewVersion > 0
         ? patch.previewVersion
         : Number(existing.previewVersion || 0) + 1;
+    const currentSaved = loadSavedProject(resolved);
+    const snapEdl = currentSaved?.edl && typeof currentSaved.edl === 'object' ? currentSaved.edl : {};
+    next.previewBaseline = {
+      version: next.previewVersion,
+      capturedAt: next.previewUpdatedAt,
+      annotationIds: Array.isArray(snapEdl.annotations)
+        ? snapEdl.annotations.map((a) => a?.id).filter(Boolean)
+        : [],
+      markerIds: Array.isArray(snapEdl.markers)
+        ? snapEdl.markers.map((m) => m?.id).filter(Boolean)
+        : [],
+      mirrorLineY: snapEdl.mirrorLineY ?? null,
+    };
     // Invalidate waveform cache for this preview path
     for (const k of PREVIEW_WAVEFORM_CACHE.keys()) {
       if (k.startsWith(`${resolvedPrev}|`)) PREVIEW_WAVEFORM_CACHE.delete(k);
@@ -555,6 +568,7 @@ async function buildPreviewPayload(sourcePath) {
     timeMap: Array.isArray(manifest.timeMap) ? manifest.timeMap : [],
     alignmentValid: manifest.alignmentValid !== false,
     alignmentReason: String(manifest.alignmentReason || ''),
+    previewBaseline: manifest.previewBaseline || null,
   };
 }
 
