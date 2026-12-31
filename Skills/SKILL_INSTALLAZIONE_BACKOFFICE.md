@@ -1933,7 +1933,7 @@ Per automatizzare portali web aziendali (gestionali cloud, portali fornitori, ba
 - **Profilo Chrome Isolato**: `%USERPROFILE%\BackOffice\ChromeBackOffice` (override via `BACKOFFICE_CHROME_PROFILE_DIR`) — completamente separato dal profilo personale dell'utente (`User Data`), così da non mescolare cronologia, segnalibri, cookie o finestre di lavoro.
 - **Porta CDP Dedicata**: **`9223`** (`http://127.0.0.1:9223`) — dedicata alle automazioni Back-Office (separata dalla porta personale dell'utente).
 - **Flag Anti-Throttling in Background**: all'avvio minimizzato il launcher imposta automaticamente `--disable-background-timer-throttling`, `--disable-backgrounding-occluded-windows` e `--disable-renderer-backgrounding`, garantendo che i portali SPA/JS continuino a eseguire timer, fetch e rendering anche a finestra ridotta a icona.
-- **Profilo Silenzioso & Ripristino Schede Automatico**: all'avvio viene sempre passato `--mute-audio` e `ensure_profile_defaults()` configura automaticamente in `Default/Preferences` (a Chrome fermo) `session.restore_on_startup = 1` (*"Continua dal punto in cui avevi interrotto"*) e il blocco notifiche Web/toast Windows (`profile.default_content_setting_values.notifications = 2`, forzando a `2` eventuali eccezioni pre-esistenti).
+- **Audio Intelligente & Ripristino Schede Automatico**: in modalità `--visible` (e nel collegamento Desktop `create-shortcut`) l'audio parte **attivo** di default; in background (`--hidden`, `--minimized`, `--headless`) parte silenzioso (`--mute-audio`). Con `--no-mute-audio` (o `muteAudio: false` in `cdp_helper.cjs`) si può pre-avviare in background con audio attivo per lavori multimediali/Safe Drafts (swap pulito se era attivo in modalità muta). `ensure_profile_defaults()` configura automaticamente in `Default/Preferences` (a Chrome fermo) `session.restore_on_startup = 1` (*"Continua dal punto in cui avevi interrotto"*) e il blocco notifiche Web/toast Windows (`profile.default_content_setting_values.notifications = 2`, forzando a `2` eventuali eccezioni pre-esistenti).
 
 ### 13.2 Launcher Standard (`tools/chrome_backoffice.py`)
 Il gestore deterministico [`tools/chrome_backoffice.py`](../tools/chrome_backoffice.py) controlla l'intero ciclo di vita dell'istanza:
@@ -1941,6 +1941,10 @@ Il gestore deterministico [`tools/chrome_backoffice.py`](../tools/chrome_backoff
 ```powershell
 # Avvio standard invisibile (default --hidden: SW_HIDE + WS_EX_TOOLWINDOW + anti-throttling + --mute-audio + CDP :9223)
 python tools/chrome_backoffice.py start
+
+# Avvio con audio attivo per lavori multimediali / revisione umana (Safe Drafts)
+python tools/chrome_backoffice.py start --hidden --no-mute-audio
+python tools/chrome_backoffice.py start --visible --url "https://www.instagram.com/"
 
 # Avvio minimizzato in taskbar (opt-in) e nascondimento a caldo
 python tools/chrome_backoffice.py start --minimized

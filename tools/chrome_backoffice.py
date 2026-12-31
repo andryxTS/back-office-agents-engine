@@ -3,9 +3,9 @@
 chrome_backoffice.py — Gestore istanza Chrome dedicata Back-Office (profilo isolato + CDP :9223).
 
 Comandi CLI:
-  start            Avvia (o riutilizza) Chrome Back-Office [--minimized | --hidden | --visible | --headless] [--dock | --no-dock]
+  start            Avvia (o riutilizza) Chrome Back-Office [--minimized | --hidden | --visible | --headless] [--mute-audio | --no-mute-audio] [--dock | --no-dock]
   status           Verifica stato CDP, tab aperte e timer inattività
-  show             De-minimizza e porta in primo piano la finestra di Chrome Back-Office (disarma idle-stop) [--dock | --no-dock]
+  show             De-minimizza e porta in primo piano la finestra di Chrome Back-Office (disarma idle-stop) [--mute-audio | --no-mute-audio] [--dock | --no-dock]
   hide             Nasconde (SW_HIDE) la finestra di Chrome Back-Office [--if-offscreen] [--idle-stop MIN]
   idle-stop        Arma/rinnova il timer esterno di chiusura automatica (default 10 min, solo se hidden)
   cancel-idle-stop Disarma/cancella il timer di chiusura automatica
@@ -275,20 +275,51 @@ def _runtime_mode_path(profile_dir: str) -> str:
     return os.path.join(os.path.abspath(profile_dir), RUNTIME_MODE_FILENAME)
 
 
-def _write_runtime_mode(profile_dir: str, port: int, mode: str, pid: Optional[int]) -> None:
+def resolve_mute_audio(mode: str, mute_audio: Optional[bool] = None) -> bool:
+    """
+    Determina se avviare ChromeBackOffice con `--mute-audio`.
+      - Override esplicito (`mute_audio=True|False`): ha sempre precedenza.
+      - Default automatico per modalità:
+          * `visible` -> audio attivo (`False`)
+          * `hidden` / `minimized` / `headless` -> silenzioso (`True`)
+    """
+    if mute_audio is not None:
+        return bool(mute_audio)
+    return str(mode or "hidden").lower() != "visible"
+
+
+def _write_runtime_mode(
+    profile_dir: str,
+    port: int,
+    mode: str,
+    pid: Optional[int],
+    muted: Optional[bool] = None,
+) -> None:
     try:
         os.makedirs(profile_dir, exist_ok=True)
         path = _runtime_mode_path(profile_dir)
         tmp = f"{path}.{os.getpid()}.tmp"
+        payload: Dict[str, Any] = {
+            "port": int(port),
+            "mode": str(mode),
+            "pid": pid,
+            "ts": time.time(),
+        }
+        if muted is not None:
+            payload["muted"] = bool(muted)
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(
-                {"port": int(port), "mode": str(mode), "pid": pid, "ts": time.time()},
-                fh,
-                ensure_ascii=False,
-            )
+            json.dump(payload, fh, ensure_ascii=False)
         os.replace(tmp, path)
     except OSError:
         pass
+
+
+def is_cdp_muted(port: int, profile_dir: Optional[str] = None) -> Optional[bool]:
+    """Restituisce True/False se lo stato audio dell'istanza attiva è noto da runtime_mode.json, altrimenti None."""
+    rt = _read_runtime_mode(profile_dir)
+    if isinstance(rt, dict) and int(rt.get("port", -1)) == int(port) and isinstance(rt.get("muted"), bool):
+        return bool(rt["muted"])
+    return None
 
 
 def _read_runtime_mode(profile_dir: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -379,17 +410,24 @@ def build_chrome_flags(
     url: Optional[str] = None,
     window_size: Optional[Tuple[int, int]] = None,
     chrome_exe: Optional[str] = None,
+    mute_audio: Optional[bool] = None,
 ) -> List[str]:
+    should_mute = resolve_mute_audio(mode, mute_audio)
     flags = [
         f"--remote-debugging-port={port}",
         f"--user-data-dir={profile_dir}",
         "--no-first-run",
         "--no-default-browser-check",
-        "--mute-audio",
-        "--disable-background-timer-throttling",
-        "--disable-backgrounding-occluded-windows",
-        "--disable-renderer-backgrounding",
     ]
+    if should_mute:
+        flags.append("--mute-audio")
+    flags.extend(
+        [
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+        ]
+    )
     if window_size and window_size[0] > 0 and window_size[1] > 0:
         flags.append(f"--window-size={int(window_size[0])},{int(window_size[1])}")
     elif mode == "headless":
@@ -1918,6 +1956,7 @@ def launch_chrome_detached(
     port: int = DEFAULT_PORT,
     profile_dir: Optional[str] = None,
     url: Optional[str] = None,
+    mute_audio: Optional[bool] = None,
 ) -> Optional[int]:
     """
     Avvia Chrome in modo completamente staccato dalla shell/Job Object corrente.
@@ -1957,6 +1996,8 @@ def launch_chrome_detached(
             "--mode",
             mode,
         ]
+        if mute_audio is not None:
+            sched_args_list.append("--mute-audio" if mute_audio else "--no-mute-audio")
         if url:
             sched_args_list.extend(["--url", url])
         sched_args_line = subprocess.list2cmdline(sched_args_list)
@@ -2067,6 +2108,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     idle_stop_min: Optional[float] = getattr(args, "idle_stop", None)
     armed_by: str = str(getattr(args, "armed_by", None) or "start")
     dock_enabled: bool = bool(getattr(args, "dock", True))
+    mute_arg: Optional[bool] = getattr(args, "mute_audio", None)
     if args.minimized:
         mode = "minimized"
     elif args.visible:
@@ -2075,24 +2117,33 @@ def cmd_start(args: argparse.Namespace) -> int:
         mode = "headless"
     else:
         mode = "hidden"
+    target_muted = resolve_mute_audio(mode, mute_arg)
 
     # Ogni start disarma eventuali timer di inattivita' precedenti
     cancel_idle_timer(profile_dir, port=port, remove_task=False)
 
     swapped_from_headless = False
+    swapped_for_audio = False
 
     # Verifica se già attivo
     existing = cdp_get_json(port, "/json/version", timeout=1.5)
     if existing:
         running_headless = is_cdp_headless(port, profile_dir=profile_dir, version_info=existing)
+        running_muted = is_cdp_muted(port, profile_dir=profile_dir)
         if running_headless and mode in ("hidden", "visible", "minimized"):
             # Upgrade sicuro da --headless a finestra reale PRIMA che inizino lavori HITL
             _stop_chrome_instance(port, profile_dir)
             swapped_from_headless = True
             existing = None
+        elif mute_arg is False and running_muted is not False:
+            # Swap pulito quando viene richiesto esplicitamente audio attivo su istanza muta
+            _stop_chrome_instance(port, profile_dir)
+            swapped_for_audio = True
+            existing = None
 
     if existing:
         running_headless = is_cdp_headless(port, profile_dir=profile_dir, version_info=existing)
+        running_muted = is_cdp_muted(port, profile_dir=profile_dir)
         url_opened = False
         if args.url and mode not in ("hidden", "headless"):
             url_opened, _ = cdp_open_url(port, args.url)
@@ -2114,6 +2165,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             "profile_dir": profile_dir,
             "mode": "headless" if running_headless else mode,
             "headless": running_headless,
+            "muted": running_muted,
             "browser": existing.get("Browser"),
             "ws_url": existing.get("webSocketDebuggerUrl"),
             "pid": pids[0] if pids else None,
@@ -2142,7 +2194,14 @@ def cmd_start(args: argparse.Namespace) -> int:
     os.makedirs(profile_dir, exist_ok=True)
     ensure_profile_defaults(profile_dir)
     sanitize_profile_window_placement(profile_dir)
-    chrome_args = build_chrome_flags(port, profile_dir, mode, args.url, chrome_exe=chrome_exe)
+    chrome_args = build_chrome_flags(
+        port,
+        profile_dir,
+        mode,
+        args.url,
+        chrome_exe=chrome_exe,
+        mute_audio=target_muted,
+    )
 
     pid = launch_chrome_detached(
         chrome_exe,
@@ -2151,6 +2210,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         port=port,
         profile_dir=profile_dir,
         url=args.url,
+        mute_audio=target_muted,
     )
 
     # Polling fino a 10 secondi (ogni 0.25s) su /json/version
@@ -2180,7 +2240,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     if pid is None:
         pid = pids_after[0] if pids_after else None
 
-    _write_runtime_mode(profile_dir, port, mode, pid)
+    _write_runtime_mode(profile_dir, port, mode, pid, muted=target_muted)
 
     if sys.platform == "win32" and mode == "hidden":
         if not _is_recent_hidden_ok(profile_dir, port, max_age_sec=8.0):
@@ -2213,6 +2273,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         "profile_dir": profile_dir,
         "mode": mode,
         "headless": mode == "headless",
+        "muted": target_muted,
         "browser": version_info.get("Browser"),
         "ws_url": version_info.get("webSocketDebuggerUrl"),
         "pid": pid,
@@ -2220,6 +2281,8 @@ def cmd_start(args: argparse.Namespace) -> int:
     }
     if swapped_from_headless:
         out_payload["swapped_from_headless"] = True
+    if swapped_for_audio:
+        out_payload["swapped_for_audio"] = True
     if timer_res is not None:
         out_payload["idle_timer"] = timer_res
     print_json(out_payload)
@@ -2264,6 +2327,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             "running": True,
             "port": port,
             "headless": is_cdp_headless(port, profile_dir=profile_dir, version_info=version_info),
+            "muted": is_cdp_muted(port, profile_dir=profile_dir),
             "browser": version_info.get("Browser"),
             "ws_url": version_info.get("webSocketDebuggerUrl"),
             "tabs_count": len(tabs),
@@ -2333,6 +2397,7 @@ def cmd_show(args: argparse.Namespace) -> int:
     target_id_arg: Optional[str] = getattr(args, "target_id", None)
     url_arg: Optional[str] = getattr(args, "url", None)
     dock_enabled: bool = bool(getattr(args, "dock", True))
+    mute_arg: Optional[bool] = getattr(args, "mute_audio", None)
 
     # Portare in primo piano per uso umano/HITL disarma SEMPRE il timer di auto-chiusura
     cancel_idle_timer(profile_dir, port=port, remove_task=False)
@@ -2349,6 +2414,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             headless=False,
             url=url_arg,
             dock=dock_enabled,
+            mute_audio=mute_arg,
             idle_stop=None,
             armed_by="show",
             timeout=getattr(args, "timeout", 15.0),
@@ -2356,8 +2422,11 @@ def cmd_show(args: argparse.Namespace) -> int:
         return cmd_start(start_args)
 
     # Se ChromeBackOffice è attivo in modalità --headless=new (es. avviato da Telegram/WhatsApp),
-    # esegui swap pulito a --visible conservando profilo/cookie/tab (restore_on_startup=1)
-    if ver_info and is_cdp_headless(port, profile_dir=profile_dir, version_info=ver_info):
+    # esegui swap pulito a --visible conservando profilo/cookie/tab (restore_on_startup=1).
+    # Se invece è attivo in GUI muta e l'utente richiede esplicitamente --no-mute-audio, esegui swap pulito con audio ON.
+    need_headless_swap = bool(ver_info and is_cdp_headless(port, profile_dir=profile_dir, version_info=ver_info))
+    need_audio_swap = bool(ver_info and mute_arg is False and is_cdp_muted(port, profile_dir=profile_dir) is not False)
+    if need_headless_swap or need_audio_swap:
         start_args = argparse.Namespace(
             port=port,
             profile_dir=profile_dir,
@@ -2367,6 +2436,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             headless=False,
             url=url_arg,
             dock=dock_enabled,
+            mute_audio=mute_arg,
             idle_stop=None,
             armed_by="show",
             timeout=getattr(args, "timeout", 15.0),
@@ -2423,6 +2493,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             "url_opened": url_opened if url_arg else False,
             "tab_activated": tab_activated,
             "activated_target_id": activated_target_id,
+            "muted": is_cdp_muted(port, profile_dir=profile_dir),
             "dock_triggered": dock_triggered,
         }
     )
@@ -2532,7 +2603,13 @@ def cmd_launch_interactive(args: argparse.Namespace) -> int:
     ensure_profile_defaults(profile_dir)
     sanitize_profile_window_placement(profile_dir, target_rect=smart["rect"])
     chrome_args = build_chrome_flags(
-        port, profile_dir, mode, url, window_size=(work_w, work_h), chrome_exe=chrome_exe
+        port,
+        profile_dir,
+        mode,
+        url,
+        window_size=(work_w, work_h),
+        chrome_exe=chrome_exe,
+        mute_audio=getattr(args, "mute_audio", None),
     )
     cmd = [chrome_exe] + chrome_args
     popen_kwargs: Dict[str, Any] = {
@@ -2914,12 +2991,13 @@ def cmd_create_shortcut(args: argparse.Namespace) -> int:
     lnk_name = name if name.lower().endswith(".lnk") else f"{name}.lnk"
     shortcut_path = os.path.join(dest_dir, lnk_name)
 
+    mute_flag = "--mute-audio " if bool(getattr(args, "mute_audio", False)) else ""
     arguments = (
         f'--user-data-dir="{profile_dir}" '
         f"--remote-debugging-port={port} "
         "--no-first-run "
         "--no-default-browser-check "
-        "--mute-audio "
+        f"{mute_flag}"
         "--disable-background-timer-throttling "
         "--disable-backgrounding-occluded-windows "
         "--disable-renderer-backgrounding"
@@ -3019,6 +3097,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
         help="Affianca automaticamente Antigravity Dock se avviato con --visible (default: attivo; disattiva con --no-dock).",
     )
+    p_start.add_argument(
+        "--mute-audio",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Forza --mute-audio o audio attivo (--no-mute-audio). Default: audio ON se --visible, muto in background.",
+    )
     p_start.add_argument("--armed-by", type=str, default="start", help=argparse.SUPPRESS)
     p_start.set_defaults(func=cmd_start)
 
@@ -3049,6 +3133,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Affianca automaticamente Antigravity Dock dopo il ripristino in primo piano (default: attivo; disattiva con --no-dock).",
+    )
+    p_show.add_argument(
+        "--mute-audio",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Forza --mute-audio o audio attivo (--no-mute-audio). Con --no-mute-audio riavvia pulitamente un'istanza muta.",
     )
     p_show.set_defaults(func=cmd_show)
 
@@ -3142,6 +3232,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Cartella profilo Chrome (default: {DEFAULT_PROFILE_DIR}).",
     )
     p_sc.add_argument("--dest", type=str, default=None, help="Cartella destinazione (default: Desktop utente).")
+    p_sc.add_argument(
+        "--mute-audio",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Include --mute-audio nel collegamento (default: audio attivo perché il collegamento è per uso umano).",
+    )
     p_sc.set_defaults(func=cmd_create_shortcut)
 
     # _win32-op (helper interno per esecuzione interattiva via Schedule.Service)
@@ -3175,6 +3271,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="hidden",
     )
     p_li.add_argument("--url", type=str, default=None)
+    p_li.add_argument(
+        "--mute-audio",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
     p_li.set_defaults(func=cmd_launch_interactive)
 
     return parser

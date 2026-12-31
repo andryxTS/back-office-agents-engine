@@ -84,8 +84,10 @@ function isCdpReachable(port = DEFAULT_PORT, timeoutMs = 1500) {
   });
 }
 
-function ensureChromeHidden({ port = DEFAULT_PORT, url = null } = {}) {
+function ensureChromeHidden({ port = DEFAULT_PORT, url = null, muteAudio = null } = {}) {
   const args = [CHROME_TOOL_PY, "start", "--hidden", "--port", String(port)];
+  if (muteAudio === false) args.push("--no-mute-audio");
+  else if (muteAudio === true) args.push("--mute-audio");
   if (url) args.push("--url", String(url));
   const res = spawnSync(resolvePythonExe(), args, {
     encoding: "utf-8",
@@ -140,13 +142,14 @@ async function connectHiddenPage(
     navTimeout = 20000,
     autoStart = true,
     navigateIfDifferent = false,
+    muteAudio = null,
   } = {}
 ) {
   const numPort = Number(port || DEFAULT_PORT);
   if (autoStart) {
     const up = await isCdpReachable(numPort);
-    if (!up) {
-      const started = ensureChromeHidden({ port: numPort, url: targetUrl });
+    if (!up || muteAudio === false) {
+      const started = ensureChromeHidden({ port: numPort, url: targetUrl, muteAudio });
       if (!started.ok) {
         throw new Error(`Impossibile avviare ChromeBackOffice --hidden su :${numPort}: ${started.stderr || started.stdout}`);
       }

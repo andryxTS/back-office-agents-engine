@@ -19,18 +19,31 @@ class TestChromeBackOffice(unittest.TestCase):
     def test_build_chrome_flags_modes(self) -> None:
         f_hidden = chrome_backoffice.build_chrome_flags(9223, "C:/tmp/prof", "hidden", "https://keep.google.com/")
         self.assertIn("--window-position=-32000,-32000", f_hidden)
+        self.assertIn("--mute-audio", f_hidden)
         self.assertNotIn("--headless=new", f_hidden)
         self.assertIn("https://keep.google.com/", f_hidden)
 
+        f_hidden_audio = chrome_backoffice.build_chrome_flags(
+            9223, "C:/tmp/prof", "hidden", "https://www.instagram.com/", mute_audio=False
+        )
+        self.assertIn("--window-position=-32000,-32000", f_hidden_audio)
+        self.assertNotIn("--mute-audio", f_hidden_audio)
+
         f_min = chrome_backoffice.build_chrome_flags(9223, "C:/tmp/prof", "minimized")
         self.assertIn("--window-position=-32000,-32000", f_min)
+        self.assertIn("--mute-audio", f_min)
 
         f_vis = chrome_backoffice.build_chrome_flags(9223, "C:/tmp/prof", "visible")
         self.assertNotIn("--window-position=-32000,-32000", f_vis)
         self.assertNotIn("--headless=new", f_vis)
+        self.assertNotIn("--mute-audio", f_vis)
+
+        f_vis_muted = chrome_backoffice.build_chrome_flags(9223, "C:/tmp/prof", "visible", mute_audio=True)
+        self.assertIn("--mute-audio", f_vis_muted)
 
         f_hl = chrome_backoffice.build_chrome_flags(9223, "C:/tmp/prof", "headless")
         self.assertIn("--headless=new", f_hl)
+        self.assertIn("--mute-audio", f_hl)
 
     def test_is_rect_offscreen(self) -> None:
         fake_u32 = MagicMock()
@@ -328,6 +341,94 @@ class TestChromeBackOffice(unittest.TestCase):
             self.assertTrue(payload["ok"])
             self.assertEqual(payload["windows_restored"], 1)
             self.assertTrue(payload["new_window_launched"])
+
+    def test_cmd_start_no_mute_audio_swaps_muted_instance(self) -> None:
+        parser = chrome_backoffice.build_parser()
+        args = parser.parse_args(["start", "--hidden", "--no-mute-audio", "--port", "9223"])
+        cdp_responses = [
+            {"Browser": "Chrome/159.0", "webSocketDebuggerUrl": "ws://old"},
+            {"Browser": "Chrome/159.0", "webSocketDebuggerUrl": "ws://new"},
+        ]
+        with patch.object(chrome_backoffice, "cancel_idle_timer"), patch.object(
+            chrome_backoffice, "cdp_get_json", side_effect=cdp_responses
+        ), patch.object(
+            chrome_backoffice, "is_cdp_headless", return_value=False
+        ), patch.object(
+            chrome_backoffice, "is_cdp_muted", return_value=True
+        ), patch.object(
+            chrome_backoffice, "_stop_chrome_instance"
+        ) as m_stop, patch.object(
+            chrome_backoffice, "find_chrome_executable", return_value=r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        ), patch.object(
+            chrome_backoffice, "ensure_profile_defaults"
+        ), patch.object(
+            chrome_backoffice, "sanitize_profile_window_placement"
+        ), patch.object(
+            chrome_backoffice, "launch_chrome_detached", return_value=4321
+        ) as m_launch, patch.object(
+            chrome_backoffice, "get_chrome_pids_for_port", return_value=[4321]
+        ), patch.object(
+            chrome_backoffice, "_write_runtime_mode"
+        ) as m_write_rt, patch.object(
+            chrome_backoffice, "_is_recent_hidden_ok", return_value=True
+        ), patch.object(
+            chrome_backoffice, "print_json"
+        ) as m_print:
+            rc = chrome_backoffice.cmd_start(args)
+            self.assertEqual(rc, 0)
+            m_stop.assert_called_once()
+            self.assertFalse(m_launch.call_args.kwargs["mute_audio"])
+            self.assertFalse(m_write_rt.call_args.kwargs["muted"])
+            payload = m_print.call_args[0][0]
+            self.assertTrue(payload["swapped_for_audio"])
+            self.assertFalse(payload["muted"])
+
+    def test_cmd_status_exposes_muted(self) -> None:
+        parser = chrome_backoffice.build_parser()
+        args = parser.parse_args(["status", "--port", "9223"])
+        with patch.object(
+            chrome_backoffice, "get_idle_timer_status", return_value={"armed": False}
+        ), patch.object(
+            chrome_backoffice,
+            "cdp_get_json",
+            side_effect=[{"Browser": "Chrome/159.0", "webSocketDebuggerUrl": "ws://ok"}, []],
+        ), patch.object(
+            chrome_backoffice, "is_cdp_headless", return_value=False
+        ), patch.object(
+            chrome_backoffice, "is_cdp_muted", return_value=False
+        ), patch.object(
+            chrome_backoffice, "print_json"
+        ) as m_print:
+            rc = chrome_backoffice.cmd_status(args)
+            self.assertEqual(rc, 0)
+            payload = m_print.call_args[0][0]
+            self.assertTrue(payload["running"])
+            self.assertFalse(payload["muted"])
+
+    def test_cmd_create_shortcut_audio_default_and_override(self) -> None:
+        parser = chrome_backoffice.build_parser()
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_lnk = Path(tmp) / "Chrome Back-Office.lnk"
+            def _fake_ps(*_a, **_kw):
+                fake_lnk.write_bytes(b"lnk")
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            with patch.object(
+                chrome_backoffice, "find_chrome_executable", return_value=r"C:\Chrome\chrome.exe"
+            ), patch.object(
+                chrome_backoffice, "cdp_get_json", return_value={"Browser": "Chrome/159.0"}
+            ), patch.object(
+                chrome_backoffice.subprocess, "run", side_effect=_fake_ps
+            ), patch.object(
+                chrome_backoffice, "print_json"
+            ) as m_print:
+                args_def = parser.parse_args(["create-shortcut", "--dest", tmp])
+                self.assertEqual(chrome_backoffice.cmd_create_shortcut(args_def), 0)
+                self.assertNotIn("--mute-audio", m_print.call_args[0][0]["arguments"])
+
+                args_mute = parser.parse_args(["create-shortcut", "--dest", tmp, "--mute-audio"])
+                self.assertEqual(chrome_backoffice.cmd_create_shortcut(args_mute), 0)
+                self.assertIn("--mute-audio", m_print.call_args[0][0]["arguments"])
 
 
 if __name__ == "__main__":
