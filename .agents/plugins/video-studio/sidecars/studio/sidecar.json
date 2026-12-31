@@ -1,0 +1,35 @@
+{
+  "command": "node",
+  "args": [
+    "launch.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Video & Audio Studio",
+  "description": "Editor interattivo frame-accurate per video e audio (timeline con forma d'onda, trim In/Out, tagli, crop, marker e annotazioni).",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Video & Audio Studio",
+    "views": [
+      {
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "path": "/",
+        "title": "Video & Audio Studio",
+        "file_extensions": [
+          ".mp4",
+          ".m4v",
+          ".mov",
+          ".webm",
+          ".mkv",
+          ".avi",
+          ".mp3",
+          ".wav",
+          ".m4a",
+          ".aac",
+          ".flac",
+          ".ogg",
+          ".opus"
+        ]
+      }
+    ]
+  }
+}

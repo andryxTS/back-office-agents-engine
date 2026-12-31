@@ -76,7 +76,11 @@ try {
         if (Test-Path $GlobalDir) {
             $SyncRelFiles = @(
                 "dist\studio.html",
+                "bin\studio-core.mjs",
                 "bin\mcp-server.mjs",
+                "bin\sidecar-server.mjs",
+                "sidecars\studio\sidecar.json",
+                "sidecars\studio\launch.mjs",
                 "assets\logo.svg",
                 "skills\video-studio\SKILL.md",
                 "src\app.js",

@@ -1571,7 +1571,11 @@ def sync_video_studio_plugin(
         "plugin.json": (src / "plugin.json").is_file(),
         "mcp_config.json": (src / "mcp_config.json").is_file(),
         "assets/logo.svg": (src / "assets" / "logo.svg").is_file(),
+        "bin/studio-core.mjs": (src / "bin" / "studio-core.mjs").is_file(),
         "bin/mcp-server.mjs": (src / "bin" / "mcp-server.mjs").is_file(),
+        "bin/sidecar-server.mjs": (src / "bin" / "sidecar-server.mjs").is_file(),
+        "sidecars/studio/sidecar.json": (src / "sidecars" / "studio" / "sidecar.json").is_file(),
+        "sidecars/studio/launch.mjs": (src / "sidecars" / "studio" / "launch.mjs").is_file(),
         "dist/studio.html": (src / "dist" / "studio.html").is_file(),
         "skills": (src / "skills").is_dir(),
     }
