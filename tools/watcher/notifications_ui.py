@@ -3033,9 +3033,6 @@ function humanStatus(ev) {
     if (ev.status === 'unread') return { text: 'Corsia Gialla · In attesa', cls: 'badge-warn', working: false };
     return { text: 'In attesa di decisione', cls: 'badge-warn', working: false };
   }
-  if (isAgyLoginGateEvent(ev)) {
-    return renderAgyLoginGateDetail(ev);
-  }
   if (isAntigravityUpdateEvent(ev)) {
     if (payload.dismissed_at) return { text: 'Archiviato', cls: 'badge-ok', working: false };
     if (ev.status === 'unread') return { text: 'Aggiornamento disponibile', cls: 'badge-warn', working: false };
@@ -4281,10 +4278,6 @@ function renderDetail(ev, baseArchiveUrl) {
   if (isAntigravityUpdateEvent(ev)) {
     return renderAntigravityUpdateDetail(ev);
   }
-  if (isAgyLoginGateEvent(ev)) {
-    if (ev.status === 'unread') return { text: 'OBBLIGATORIO · Login richiesto', cls: 'badge-warn', working: false };
-    return { text: 'Completato', cls: 'badge-ok', working: false };
-  }
   if (isCloudAutomationsRefreshEvent(ev)) {
     return renderCloudAutomationsRefreshDetail(ev);
   }
@@ -4814,7 +4807,7 @@ function render(data) {
                       ? 'Aggiornamento Antigravity'
                       : (isCloudRef
                           ? 'Assistente Telegram'
-                          : (isPro ? proactiveEyebrowLabel(ev) : (sig.sender_name || ev.sender || 'Mittente')))));
+                          : (isPro ? proactiveEyebrowLabel(ev) : (sig.sender_name || ev.sender || 'Mittente'))))));
             const subj = sig.subject || ev.title || 'Richiesta';
             const datePart = formatItalianShortTime(ev.created_at);
             return `

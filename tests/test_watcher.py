@@ -1953,6 +1953,27 @@ class TestWatcherSuite(unittest.TestCase):
         )
         self.assertEqual((pid3, pname3), ("main-id", "Back-Office agents suite"))
 
+    def test_notifications_ui_inline_js_syntax_valid(self) -> None:
+        import re as _re
+        import notifications_ui as _nui
+
+        html_page = _nui._HTML_PAGE
+        scripts = _re.findall(r"<script[^>]*>(.*?)</script>", html_page, _re.S)
+        self.assertGreaterEqual(len(scripts), 1)
+        if shutil.which("node"):
+            for idx, script in enumerate(scripts):
+                proc = subprocess.run(
+                    ["node", "--check"],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                    encoding="utf-8",
+                    timeout=15,
+                )
+                self.assertEqual(proc.returncode, 0, f"Script #{idx} JS syntax error: {proc.stderr}")
+        self.assertEqual(html_page.count("return renderAgyLoginGateDetail(ev);"), 1)
+        self.assertEqual(html_page.count("OBBLIGATORIO · Login richiesto"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
