@@ -33,7 +33,9 @@ trigger: always_on
      - `.eml`: `👉 **[Visualizza Email/PEC <nome.eml>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` *(usa `Visualizza Bozza Email` per bozze `X-Unsent: 1`)*
      - `.ics`: `👉 **[Visualizza Evento Calendario <nome.ics>](sidecar://backoffice-suite/docx_preview/?file=<path>)**`
      - `.vcf`: `👉 **[Esplora Rubrica <nome.vcf>](sidecar://backoffice-suite/docx_preview/?file=<path>)**`
+     - `.md` / `.markdown` / `.txt`: `👉 **[Visualizza ed Edita <nome.md> in Text & Markdown Studio](sidecar://backoffice-suite/docx_preview/?file=<path>)**`
      - `.html` / `.htm`: `👉 **[Visualizza <nome.html>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` *(per guide/presentazioni/report `.html` interattivi, abbina sempre anche `bo_file_card` così l'utente può aprirli con 1 clic anche nel browser esterno o in Esplora Risorse)*
+     - Video / Audio (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`, `.avi`, `.mp3`, `.wav`, `.m4a`, `.aac`, `.flac`, `.ogg`, `.opus`): `👉 **[Apri <nome.mp4> in Video & Audio Studio](sidecar://video-studio/studio/?file=<path>)**` *(vietati link `file:///` nudi per file video/audio; per 2+ file usa `sidecar://video-studio/studio/?file=...` solo sul principale e aggiungi `bo_file_card` per eventuali file creati/esportati)*
      - **2+ allegati insieme (multi-file)**: usa `sidecar://backoffice-suite/docx_preview/...` **solo per il file principale** e `http://127.0.0.1:3016/...` per tutti gli altri, così da evitare sovrascritture ripetute della Finestra di anteprima. Disponi **sempre** ogni link come **voce di elenco puntato** (`- 👉 **[...](...)**`) oppure separato da **una riga vuota** (mai due link su righe consecutive con singolo `\n`, altrimenti in Markdown vengono stampati inline sulla stessa riga).
   2. **Solo dopo** il link, se l'utente non ha scritto istruzioni, chiedi brevemente quale elaborazione desidera eseguire.
 

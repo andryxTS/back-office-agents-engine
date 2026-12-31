@@ -1,0 +1,1645 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Text &amp; Markdown Studio</title>
+  <!-- Iniezione dati iniziali per rendering a 0ms dal server :3016 -->
+  <script>
+    /*__TEXT_INLINE_DATA__*/
+  </script>
+  <script src="shared_nav.js"></script>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #4f46e5;
+      --accent-soft: #eef2ff;
+      --accent-hover: #4338ca;
+      --caret: #0f172a;
+      --ok: #059669;
+      --ok-bg: #d1fae5;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --danger: #dc2626;
+      --danger-bg: #fee2e2;
+      --code-bg: #eef2f6;
+      --find-bg: #fde04766;
+      --find-active: #f59e0b99;
+      /* Markdown syntax colors (IDE light) */
+      --md-punct: #94a3b8;
+      --md-h1: #1d4ed8;
+      --md-h2: #0f766e;
+      --md-h3: #7c3aed;
+      --md-h4: #4338ca;
+      --md-bold: #0f172a;
+      --md-italic: #334155;
+      --md-strike: #94a3b8;
+      --md-code: #be123c;
+      --md-code-bg: rgba(15, 23, 42, 0.06);
+      --md-fence: #64748b;
+      --md-codeblock: #0f766e;
+      --md-quote: #475569;
+      --md-list: #d97706;
+      --md-link-text: #2563eb;
+      --md-link-url: #64748b;
+      --md-hr: #94a3b8;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-alt: #162032;
+      --border: #334155;
+      --border-strong: #475569;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #818cf8;
+      --accent-soft: rgba(99, 102, 241, 0.18);
+      --accent-hover: #a5b4fc;
+      --caret: #f8fafc;
+      --ok: #34d399;
+      --ok-bg: rgba(16, 185, 129, 0.18);
+      --warn: #fbbf24;
+      --warn-bg: rgba(245, 158, 11, 0.18);
+      --danger: #f87171;
+      --danger-bg: rgba(239, 68, 68, 0.18);
+      --code-bg: #0b1120;
+      --find-bg: rgba(250, 204, 21, 0.25);
+      --find-active: rgba(245, 158, 11, 0.48);
+      /* Markdown syntax colors (IDE dark) */
+      --md-punct: #64748b;
+      --md-h1: #60a5fa;
+      --md-h2: #2dd4bf;
+      --md-h3: #c084fc;
+      --md-h4: #a5b4fc;
+      --md-bold: #f8fafc;
+      --md-italic: #cbd5e1;
+      --md-strike: #64748b;
+      --md-code: #fda4af;
+      --md-code-bg: rgba(255, 255, 255, 0.08);
+      --md-fence: #94a3b8;
+      --md-codeblock: #5eead4;
+      --md-quote: #94a3b8;
+      --md-list: #fbbf24;
+      --md-link-text: #7dd3fc;
+      --md-link-url: #94a3b8;
+      --md-hr: #64748b;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* 1. TOP TITLEBAR (34px) */
+    .titlebar {
+      flex-shrink: 0;
+      background: linear-gradient(135deg, #1e1b4b 0%, #312e81 100%);
+      color: #ffffff;
+      height: 34px;
+      min-height: 34px;
+      max-height: 34px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 100;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+
+    .tb-btn {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      border-radius: 4px;
+      height: 24px;
+      padding: 0 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .tb-btn:hover {
+      background: rgba(255, 255, 255, 0.22);
+      border-color: rgba(255, 255, 255, 0.4);
+    }
+
+    .tb-btn:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    .tb-btn.primary {
+      background: #4f46e5;
+      border-color: #818cf8;
+    }
+
+    .tb-btn.primary:hover {
+      background: #6366f1;
+    }
+
+    .tb-btn.icon-only {
+      padding: 0 6px;
+    }
+
+    .app-logo {
+      background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .app-logo.is-txt {
+      background: linear-gradient(135deg, #475569 0%, #64748b 100%);
+    }
+
+    .app-brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .title-sep {
+      color: rgba(255, 255, 255, 0.35);
+      flex-shrink: 0;
+    }
+
+    .doc-filename {
+      font-size: 12px;
+      font-weight: 500;
+      color: #e0e7ff;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .status-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      letter-spacing: 0.2px;
+    }
+
+    .status-pill.saved {
+      background: rgba(16, 185, 129, 0.25);
+      color: #a7f3d0;
+      border: 1px solid rgba(52, 211, 153, 0.45);
+    }
+
+    .status-pill.dirty {
+      background: rgba(245, 158, 11, 0.3);
+      color: #fde68a;
+      border: 1px solid rgba(251, 191, 36, 0.55);
+    }
+
+    .status-pill.saving {
+      background: rgba(99, 102, 241, 0.35);
+      color: #e0e7ff;
+      border: 1px solid rgba(165, 180, 252, 0.55);
+    }
+
+    .status-pill.error {
+      background: rgba(239, 68, 68, 0.35);
+      color: #fecaca;
+      border: 1px solid rgba(248, 113, 113, 0.55);
+    }
+
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    /* 2. COMPACT TOOLBAR */
+    .toolbar {
+      flex-shrink: 0;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 5px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      z-index: 90;
+    }
+
+    .toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: nowrap;
+    }
+
+    .toolbar-divider {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+      margin: 0 4px;
+      flex-shrink: 0;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      background: transparent;
+      border: 0;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .seg-btn:hover {
+      color: var(--text);
+    }
+
+    .seg-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .tool-btn {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      height: 25px;
+      min-width: 27px;
+      padding: 0 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+    }
+
+    .tool-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .tool-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .tool-btn.fmt-btn {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      padding: 0 7px;
+    }
+
+    /* 3. BANNERS (EXTERNAL CHANGE / FIND BAR) */
+    .ext-banner {
+      flex-shrink: 0;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 12px;
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-bottom: 1px solid var(--border-strong);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .ext-banner.visible {
+      display: flex;
+    }
+
+    .ext-banner-actions {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .find-bar {
+      flex-shrink: 0;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+      z-index: 85;
+    }
+
+    .find-bar.visible {
+      display: flex;
+    }
+
+    .find-input {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 4px 8px;
+      font-size: 12px;
+      width: 240px;
+      max-width: 45vw;
+      outline: none;
+    }
+
+    .find-input:focus {
+      border-color: var(--accent);
+    }
+
+    .find-count {
+      font-size: 11px;
+      color: var(--muted);
+      min-width: 58px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 4. MAIN WORKSPACE */
+    .workspace {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    .editor-pane {
+      flex: 1 1 50%;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+    }
+
+    .workspace.mode-edit .preview-pane {
+      display: none;
+    }
+
+    .workspace.mode-preview .editor-pane {
+      display: none;
+    }
+
+    .workspace.mode-split .editor-pane {
+      border-right: 1px solid var(--border-strong);
+    }
+
+    .editor-scroller {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      background: var(--surface);
+      cursor: text;
+    }
+
+    .editor-scroller.no-wrap {
+      overflow-x: auto;
+    }
+
+    /* CSS GRID 1/1 OVERLAY — ZERO CURSOR DRIFT */
+    .editor-stage {
+      display: grid;
+      min-height: 100%;
+      width: 100%;
+      position: relative;
+    }
+
+    .editor-layer {
+      grid-area: 1 / 1;
+      font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+      font-size: 14px;
+      line-height: 1.65;
+      tab-size: 4;
+      letter-spacing: 0;
+      font-variant-ligatures: none;
+      padding: 20px 24px 64px;
+      margin: 0;
+      border: 0;
+      box-sizing: border-box;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+      width: 100%;
+      min-height: 100%;
+    }
+
+    .editor-scroller.no-wrap .editor-layer {
+      white-space: pre;
+      word-wrap: normal;
+      overflow-wrap: normal;
+    }
+
+    .editor-highlight {
+      pointer-events: none;
+      color: var(--text);
+      background: transparent;
+      user-select: none;
+      z-index: 1;
+    }
+
+    .editor-textarea {
+      position: relative;
+      z-index: 2;
+      overflow: hidden;
+      resize: none;
+      outline: none;
+      background: transparent;
+      color: transparent;
+      caret-color: var(--caret);
+      -webkit-text-fill-color: transparent;
+    }
+
+    .editor-textarea::selection {
+      background: rgba(99, 102, 241, 0.28);
+      color: transparent;
+      -webkit-text-fill-color: transparent;
+    }
+
+    /* STRICT FONT-METRIC INVARIANT FOR ALL SYNTAX TOKENS (NO size/padding/margin/border!) */
+    .md-punct { color: var(--md-punct); }
+    .md-h { font-weight: 700; }
+    .md-h1 { color: var(--md-h1); }
+    .md-h2 { color: var(--md-h2); }
+    .md-h3 { color: var(--md-h3); }
+    .md-h4, .md-h5, .md-h6 { color: var(--md-h4); }
+    .md-bold { font-weight: 700; color: var(--md-bold); }
+    .md-italic { font-style: italic; color: var(--md-italic); }
+    .md-bold-italic { font-weight: 700; font-style: italic; color: var(--md-bold); }
+    .md-strike { text-decoration: line-through; color: var(--md-strike); }
+    .md-code { color: var(--md-code); background-color: var(--md-code-bg); border-radius: 3px; }
+    .md-fence { color: var(--md-fence); font-weight: 700; }
+    .md-codeblock { color: var(--md-codeblock); background-color: var(--md-code-bg); }
+    .md-quote { color: var(--md-quote); font-style: italic; }
+    .md-list-marker { color: var(--md-list); font-weight: 700; }
+    .md-link-text { color: var(--md-link-text); text-decoration: underline; }
+    .md-link-url { color: var(--md-link-url); }
+    .md-hr { color: var(--md-hr); font-weight: 700; }
+    .md-find-hit { background-color: var(--find-bg); border-radius: 2px; }
+    .md-find-hit-active { background-color: var(--find-active); border-radius: 2px; }
+
+    /* 5. PREVIEW PANE */
+    .preview-pane {
+      flex: 1 1 50%;
+      min-width: 0;
+      min-height: 0;
+      overflow-y: auto;
+      background: var(--bg);
+      padding: 20px 24px 48px;
+    }
+
+    .preview-card {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 28px 32px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      line-height: 1.65;
+      color: var(--text);
+      font-size: 14px;
+    }
+
+    .preview-card h1, .preview-card h2, .preview-card h3, .preview-card h4, .preview-card h5, .preview-card h6 {
+      margin: 1.15em 0 0.45em;
+      line-height: 1.3;
+      font-weight: 700;
+    }
+    .preview-card h1 { font-size: 1.55em; color: var(--md-h1); border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-top: 0; }
+    .preview-card h2 { font-size: 1.25em; color: var(--md-h2); }
+    .preview-card h3 { font-size: 1.06em; color: var(--md-h3); }
+    .preview-card h4, .preview-card h5, .preview-card h6 { font-size: 0.98em; color: var(--md-h4); }
+    .preview-card p { margin: 0.55em 0; }
+    .preview-card ul, .preview-card ol { margin: 0.5em 0 0.7em 1.5em; padding: 0; }
+    .preview-card li { margin: 0.25em 0; }
+    .preview-card blockquote {
+      margin: 0.8em 0;
+      padding: 8px 14px;
+      border-left: 3px solid var(--accent);
+      background: var(--surface-alt);
+      border-radius: 0 6px 6px 0;
+      color: var(--muted);
+    }
+    .preview-card pre {
+      background: var(--code-bg);
+      padding: 12px 14px;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 0.9em;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      margin: 0.8em 0;
+    }
+    .preview-card code {
+      background: var(--code-bg);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 0.9em;
+      font-family: Consolas, "Cascadia Mono", monospace;
+    }
+    .preview-card pre code { background: none; padding: 0; }
+    .preview-card table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.92em; }
+    .preview-card th, .preview-card td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
+    .preview-card th { background: var(--surface-alt); font-weight: 700; }
+    .preview-card hr { border: 0; border-top: 1px solid var(--border-strong); margin: 18px 0; }
+    .preview-card a { color: var(--md-link-text); text-decoration: underline; }
+    .preview-card img { max-width: 100%; border-radius: 6px; }
+    .preview-plain {
+      white-space: pre-wrap;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 13.5px;
+      line-height: 1.65;
+    }
+
+    /* 6. STATUS BAR (26px) */
+    .statusbar {
+      flex-shrink: 0;
+      height: 26px;
+      min-height: 26px;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      z-index: 80;
+    }
+
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 7. TOAST */
+    .toast {
+      position: fixed;
+      right: 16px;
+      bottom: 38px;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 8px 14px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      z-index: 300;
+    }
+
+    .toast.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .toast.error {
+      background: #b91c1c;
+    }
+
+    /* 8. RESPONSIVE */
+    @media (max-width: 720px) {
+      .app-brand, .title-sep { display: none; }
+      .editor-layer { padding: 14px 16px 48px; font-size: 13px; }
+      .preview-card { padding: 18px 20px; }
+    }
+
+    @media print {
+      .titlebar, .toolbar, .find-bar, .ext-banner, .statusbar, .toast, .editor-pane { display: none !important; }
+      .workspace, .preview-pane { display: block !important; overflow: visible !important; height: auto !important; padding: 0 !important; background: #fff !important; }
+      .preview-card { border: 0 !important; box-shadow: none !important; max-width: none !important; padding: 0 !important; }
+    }
+  </style>
+</head>
+<body>
+  <!-- 1. Titlebar -->
+  <header class="titlebar">
+    <div class="titlebar-left">
+      <button type="button" class="tb-btn icon-only" id="btnHome" title="Torna ai documenti">🏠</button>
+      <span class="app-logo" id="appLogo">MD</span>
+      <span class="app-brand">Text &amp; Markdown Studio</span>
+      <span class="title-sep">›</span>
+      <span class="doc-filename" id="docFilename">documento.md</span>
+      <span class="status-pill saved" id="saveStatus">✓ Salvato</span>
+    </div>
+    <div class="titlebar-right">
+      <button type="button" class="tb-btn primary" id="btnSave" title="Salva modifiche (Ctrl+S)">💾 Salva</button>
+      <button type="button" class="tb-btn icon-only" id="btnTheme" title="Cambia tema chiaro/scuro">🌙</button>
+      <button type="button" class="tb-btn icon-only" id="btnOpenNative" title="Apri con app predefinita">↗</button>
+      <button type="button" class="tb-btn icon-only" id="btnReveal" title="Mostra in Esplora Risorse">📁</button>
+      <button type="button" class="tb-btn icon-only" id="btnDownload" title="Scarica copia">⬇</button>
+    </div>
+  </header>
+
+  <!-- 2. Compact Toolbar -->
+  <div class="toolbar" id="editorToolbar">
+    <div class="toolbar-group" id="mdModeGroup">
+      <div class="segmented" role="tablist" aria-label="Modalità vista">
+        <button type="button" class="seg-btn active" data-mode="edit" id="modeEdit">Modifica</button>
+        <button type="button" class="seg-btn" data-mode="split" id="modeSplit">Diviso</button>
+        <button type="button" class="seg-btn" data-mode="preview" id="modePreview">Anteprima</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <button type="button" class="tool-btn fmt-btn" data-fmt="heading" title="Cicla titolo (# / ## / ###)">H</button>
+      <button type="button" class="tool-btn fmt-btn" data-fmt="bold" title="Grassetto (Ctrl+B)"><b>B</b></button>
+      <button type="button" class="tool-btn fmt-btn" data-fmt="italic" title="Corsivo (Ctrl+I)"><i>I</i></button>
+      <button type="button" class="tool-btn fmt-btn" data-fmt="quote" title="Citazione (>)">&gt;</button>
+      <button type="button" class="tool-btn fmt-btn" data-fmt="list" title="Elenco puntato (- )">•</button>
+      <button type="button" class="tool-btn fmt-btn" data-fmt="code" title="Codice inline (`)">`</button>
+      <button type="button" class="tool-btn fmt-btn" data-fmt="hr" title="Separatore (---)">—</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" class="tool-btn" id="btnFind" title="Trova nel testo (Ctrl+F)">🔍 Trova</button>
+      <button type="button" class="tool-btn active" id="btnWrap" title="Attiva/disattiva a capo automatico">↩ A capo</button>
+      <button type="button" class="tool-btn" id="btnPrint" title="Stampa">🖨 Stampa</button>
+    </div>
+  </div>
+
+  <!-- 3. External change banner -->
+  <div class="ext-banner" id="extBanner">
+    <span>Il file è stato modificato su disco da un altro programma.</span>
+    <div class="ext-banner-actions">
+      <button type="button" class="tool-btn" id="btnExtReload">Ricarica dal disco</button>
+      <button type="button" class="tool-btn" id="btnExtDismiss">Ignora</button>
+    </div>
+  </div>
+
+  <!-- 4. Inline Find Bar -->
+  <div class="find-bar" id="findBar">
+    <input type="text" class="find-input" id="findInput" placeholder="Cerca nel testo..." autocomplete="off">
+    <span class="find-count" id="findCount">0 / 0</span>
+    <button type="button" class="tool-btn" id="btnFindPrev" title="Precedente (Shift+Invio)">▲</button>
+    <button type="button" class="tool-btn" id="btnFindNext" title="Successivo (Invio)">▼</button>
+    <button type="button" class="tool-btn" id="btnFindCase" title="Maiuscole/minuscole">Aa</button>
+    <button type="button" class="tool-btn" id="btnFindClose" title="Chiudi (Esc)">✕</button>
+  </div>
+
+  <!-- 5. Main Workspace -->
+  <main class="workspace mode-edit" id="workspace">
+    <section class="editor-pane" aria-label="Editor testo">
+      <div class="editor-scroller" id="editorScroller">
+        <div class="editor-stage" id="editorStage">
+          <pre id="highlightLayer" class="editor-layer editor-highlight" aria-hidden="true"></pre>
+          <textarea id="editorInput" class="editor-layer editor-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="Contenuto del documento"></textarea>
+        </div>
+      </div>
+    </section>
+    <section class="preview-pane" id="previewPane" aria-label="Anteprima documento">
+      <article class="preview-card" id="previewBody"></article>
+    </section>
+  </main>
+
+  <!-- 6. Status bar -->
+  <footer class="statusbar">
+    <div class="status-group">
+      <span id="statCursor">Riga 1, Col 1</span>
+      <span>·</span>
+      <span id="statCounts">0 righe · 0 parole · 0 caratteri</span>
+    </div>
+    <div class="status-group">
+      <span id="statMode">Markdown</span>
+      <span>·</span>
+      <span>UTF-8</span>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var Nav = window.AntigravitySidecarNav || null;
+      var initData = window.INITIAL_TEXT_DATA || {};
+      var initFile = String(window.INITIAL_TEXT_FILENAME || initData.displayPath || '');
+      var urlParams = new URLSearchParams(window.location.search || '');
+      if (!initFile) initFile = urlParams.get('file') || urlParams.get('text') || '';
+
+      var fileExt = String(initData.ext || '').toLowerCase();
+      if (!fileExt && initFile) {
+        var dotIdx = initFile.lastIndexOf('.');
+        fileExt = dotIdx >= 0 ? initFile.slice(dotIdx).toLowerCase() : '.txt';
+      }
+      var isMarkdown = (fileExt === '.md' || fileExt === '.markdown');
+
+      var state = {
+        file: initFile,
+        fullPath: String(initData.fullPath || ''),
+        ext: fileExt || '.txt',
+        isMarkdown: isMarkdown,
+        isDirty: false,
+        isSaving: false,
+        mode: 'edit',
+        wordWrap: true,
+        lastSavedContent: typeof initData.content === 'string' ? initData.content : '',
+        findOpen: false,
+        findQuery: '',
+        findCase: false,
+        findMatches: [],
+        findIndex: -1,
+        previewTimer: null,
+        toastTimer: null
+      };
+
+      var els = {
+        appLogo: document.getElementById('appLogo'),
+        docFilename: document.getElementById('docFilename'),
+        saveStatus: document.getElementById('saveStatus'),
+        btnHome: document.getElementById('btnHome'),
+        btnSave: document.getElementById('btnSave'),
+        btnTheme: document.getElementById('btnTheme'),
+        btnOpenNative: document.getElementById('btnOpenNative'),
+        btnReveal: document.getElementById('btnReveal'),
+        btnDownload: document.getElementById('btnDownload'),
+        mdModeGroup: document.getElementById('mdModeGroup'),
+        modeEdit: document.getElementById('modeEdit'),
+        modeSplit: document.getElementById('modeSplit'),
+        modePreview: document.getElementById('modePreview'),
+        btnFind: document.getElementById('btnFind'),
+        btnWrap: document.getElementById('btnWrap'),
+        btnPrint: document.getElementById('btnPrint'),
+        extBanner: document.getElementById('extBanner'),
+        btnExtReload: document.getElementById('btnExtReload'),
+        btnExtDismiss: document.getElementById('btnExtDismiss'),
+        findBar: document.getElementById('findBar'),
+        findInput: document.getElementById('findInput'),
+        findCount: document.getElementById('findCount'),
+        btnFindPrev: document.getElementById('btnFindPrev'),
+        btnFindNext: document.getElementById('btnFindNext'),
+        btnFindCase: document.getElementById('btnFindCase'),
+        btnFindClose: document.getElementById('btnFindClose'),
+        workspace: document.getElementById('workspace'),
+        editorScroller: document.getElementById('editorScroller'),
+        highlightLayer: document.getElementById('highlightLayer'),
+        editorInput: document.getElementById('editorInput'),
+        previewPane: document.getElementById('previewPane'),
+        previewBody: document.getElementById('previewBody'),
+        statCursor: document.getElementById('statCursor'),
+        statCounts: document.getElementById('statCounts'),
+        statMode: document.getElementById('statMode'),
+        toast: document.getElementById('toast')
+      };
+
+      function getApiUrl(rel) {
+        if (Nav && typeof Nav.getApiUrl === 'function') return Nav.getApiUrl(rel);
+        return './' + String(rel || '').replace(/^\/+/, '');
+      }
+
+      function baseName(p) {
+        var s = String(p || '').replace(/\\/g, '/');
+        var i = s.lastIndexOf('/');
+        return i >= 0 ? s.slice(i + 1) : (s || 'documento.txt');
+      }
+
+      function escapeHtml(s) {
+        return String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
+
+      function escapeAttr(s) {
+        return escapeHtml(s).replace(/"/g, '&quot;');
+      }
+
+      function showToast(msg, isError) {
+        els.toast.textContent = msg;
+        els.toast.className = 'toast visible' + (isError ? ' error' : '');
+        clearTimeout(state.toastTimer);
+        state.toastTimer = setTimeout(function () {
+          els.toast.className = 'toast';
+        }, 2800);
+      }
+
+      // Theme persistence
+      function applyTheme(theme) {
+        document.documentElement.setAttribute('data-theme', theme);
+        els.btnTheme.textContent = theme === 'dark' ? '☀️' : '🌙';
+        try { localStorage.setItem('bo_text_editor_theme', theme); } catch (_) {}
+      }
+
+      (function initTheme() {
+        var saved = null;
+        try { saved = localStorage.getItem('bo_text_editor_theme'); } catch (_) {}
+        if (saved === 'dark' || saved === 'light') {
+          applyTheme(saved);
+        } else {
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          applyTheme(prefersDark ? 'dark' : 'light');
+        }
+      })();
+
+      // Header & UI init
+      var docTitle = baseName(state.file);
+      document.title = docTitle + ' — Text & Markdown Studio';
+      els.docFilename.textContent = docTitle;
+      els.docFilename.title = state.fullPath || state.file;
+      els.appLogo.textContent = state.isMarkdown ? 'MD' : 'TXT';
+      if (!state.isMarkdown) {
+        els.appLogo.classList.add('is-txt');
+        els.mdModeGroup.style.display = 'none';
+        els.statMode.textContent = 'Testo semplice';
+      } else {
+        els.statMode.textContent = 'Markdown';
+      }
+
+      // Save state sync
+      function updateSaveBadge(kind, label) {
+        els.saveStatus.className = 'status-pill ' + kind;
+        els.saveStatus.textContent = label;
+      }
+
+      function setDirty(flag) {
+        state.isDirty = Boolean(flag);
+        if (!state.isSaving) {
+          updateSaveBadge(state.isDirty ? 'dirty' : 'saved', state.isDirty ? '● Non salvato' : '✓ Salvato');
+        }
+        if (Nav && typeof Nav.setEditorState === 'function') {
+          Nav.setEditorState({ isDirty: state.isDirty });
+        }
+      }
+
+      // Single-pass Markdown inline syntax highlighter (exact 1:1 char fidelity!)
+      var INLINE_TOKEN_RE = /(`[^`\n]+`)|(!?\[[^\]\n]*\]\([^)\n]*\))|(\*\*\*[^*\n]+?\*\*\*|___[^_\n]+?___)|(\*\*[^*\n]+?\*\*|__[^_\n]+?__)|(~~[^~\n]+?~~)|(\*[^*\s][^*\n]*?\*|\*[^*\s]\*)|(_[^_\s][^_\n]*?_)/g;
+
+      function isWordChar(ch) {
+        if (!ch) return false;
+        return /[A-Za-z0-9À-ÖØ-öø-ÿ]/.test(ch);
+      }
+
+      function highlightInline(str) {
+        if (!str) return '';
+        var out = '';
+        var lastIdx = 0;
+        INLINE_TOKEN_RE.lastIndex = 0;
+        var m;
+        while ((m = INLINE_TOKEN_RE.exec(str)) !== null) {
+          var start = m.index;
+          var tok = m[0];
+          // Boundary guard for _italic_, __bold__, ___bold_italic___ so snake_case filenames stay plain
+          if (tok.charAt(0) === '_') {
+            var prev = start > 0 ? str.charAt(start - 1) : '';
+            var next = start + tok.length < str.length ? str.charAt(start + tok.length) : '';
+            if (isWordChar(prev) || isWordChar(next)) {
+              out += escapeHtml(str.slice(lastIdx, start + 1));
+              lastIdx = start + 1;
+              INLINE_TOKEN_RE.lastIndex = start + 1;
+              continue;
+            }
+          }
+          if (start > lastIdx) {
+            out += escapeHtml(str.slice(lastIdx, start));
+          }
+          if (m[1]) {
+            // Inline code `...`
+            out += '<span class="md-punct">`</span><span class="md-code">' + escapeHtml(tok.slice(1, -1)) + '</span><span class="md-punct">`</span>';
+          } else if (m[2]) {
+            // Link or image ![text](url)
+            var isImg = tok.charAt(0) === '!';
+            var closeBracket = tok.indexOf('](');
+            if (closeBracket > 0) {
+              var prefix = isImg ? '![' : '[';
+              var label = tok.slice(prefix.length, closeBracket);
+              var url = tok.slice(closeBracket + 2, -1);
+              out += '<span class="md-punct">' + escapeHtml(prefix) + '</span>' +
+                     '<span class="md-link-text">' + escapeHtml(label) + '</span>' +
+                     '<span class="md-punct">](</span>' +
+                     '<span class="md-link-url">' + escapeHtml(url) + '</span>' +
+                     '<span class="md-punct">)</span>';
+            } else {
+              out += escapeHtml(tok);
+            }
+          } else if (m[3]) {
+            // Bold + italic ***...*** or ___...___
+            var mk3 = tok.slice(0, 3);
+            out += '<span class="md-punct">' + escapeHtml(mk3) + '</span>' +
+                   '<span class="md-bold-italic">' + escapeHtml(tok.slice(3, -3)) + '</span>' +
+                   '<span class="md-punct">' + escapeHtml(mk3) + '</span>';
+          } else if (m[4]) {
+            // Bold **...** or __...__
+            var mk2 = tok.slice(0, 2);
+            out += '<span class="md-punct">' + escapeHtml(mk2) + '</span>' +
+                   '<span class="md-bold">' + escapeHtml(tok.slice(2, -2)) + '</span>' +
+                   '<span class="md-punct">' + escapeHtml(mk2) + '</span>';
+          } else if (m[5]) {
+            // Strikethrough ~~...~~
+            out += '<span class="md-punct">~~</span>' +
+                   '<span class="md-strike">' + escapeHtml(tok.slice(2, -2)) + '</span>' +
+                   '<span class="md-punct">~~</span>';
+          } else if (m[6] || m[7]) {
+            // Italic *...* or _..._
+            var mk1 = tok.charAt(0);
+            out += '<span class="md-punct">' + escapeHtml(mk1) + '</span>' +
+                   '<span class="md-italic">' + escapeHtml(tok.slice(1, -1)) + '</span>' +
+                   '<span class="md-punct">' + escapeHtml(mk1) + '</span>';
+          } else {
+            out += escapeHtml(tok);
+          }
+          lastIdx = start + tok.length;
+        }
+        if (lastIdx < str.length) {
+          out += escapeHtml(str.slice(lastIdx));
+        }
+        return out;
+      }
+
+      function highlightMarkdown(raw) {
+        if (!state.isMarkdown) {
+          return escapeHtml(raw);
+        }
+        var lines = raw.split('\n');
+        var inCode = false;
+        var out = new Array(lines.length);
+        for (var i = 0; i < lines.length; i++) {
+          var line = lines[i];
+          if (/^\s*```/.test(line)) {
+            inCode = !inCode;
+            out[i] = '<span class="md-fence">' + escapeHtml(line) + '</span>';
+            continue;
+          }
+          if (inCode) {
+            out[i] = '<span class="md-codeblock">' + escapeHtml(line) + '</span>';
+            continue;
+          }
+          // Headings # .. ######
+          var hm = line.match(/^(\s*)(#{1,6})(\s+)(.*)$/);
+          if (hm) {
+            var level = hm[2].length;
+            out[i] = escapeHtml(hm[1]) +
+                     '<span class="md-punct">' + escapeHtml(hm[2]) + '</span>' +
+                     escapeHtml(hm[3]) +
+                     '<span class="md-h md-h' + level + '">' + highlightInline(hm[4]) + '</span>';
+            continue;
+          }
+          // Horizontal rule
+          if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+            out[i] = '<span class="md-hr">' + escapeHtml(line) + '</span>';
+            continue;
+          }
+          // Blockquote
+          var qm = line.match(/^(\s*)(>+)(\s?)(.*)$/);
+          if (qm) {
+            out[i] = escapeHtml(qm[1]) +
+                     '<span class="md-punct">' + escapeHtml(qm[2]) + '</span>' +
+                     escapeHtml(qm[3]) +
+                     '<span class="md-quote">' + highlightInline(qm[4]) + '</span>';
+            continue;
+          }
+          // List item (unordered or ordered)
+          var lm = line.match(/^(\s*)([-*+]|\d+\.)(\s+)(.*)$/);
+          if (lm) {
+            out[i] = escapeHtml(lm[1]) +
+                     '<span class="md-list-marker">' + escapeHtml(lm[2]) + '</span>' +
+                     escapeHtml(lm[3]) +
+                     highlightInline(lm[4]);
+            continue;
+          }
+          // Markdown table row
+          if (/^\s*\|.*\|\s*$/.test(line)) {
+            var parts = line.split('|');
+            var rebuilt = '';
+            for (var p = 0; p < parts.length; p++) {
+              rebuilt += highlightInline(parts[p]);
+              if (p < parts.length - 1) {
+                rebuilt += '<span class="md-punct">|</span>';
+              }
+            }
+            out[i] = rebuilt;
+            continue;
+          }
+          // Plain line with inline formatting
+          out[i] = highlightInline(line);
+        }
+        return out.join('\n');
+      }
+
+      function applyFindHighlightsToHtml(raw) {
+        if (!state.findOpen || !state.findQuery || state.findMatches.length === 0) {
+          return highlightMarkdown(raw);
+        }
+        // Build plain escaped text with find match markers so 1:1 char fidelity stays exact
+        var len = state.findQuery.length;
+        var out = '';
+        var pos = 0;
+        for (var i = 0; i < state.findMatches.length; i++) {
+          var idx = state.findMatches[i];
+          if (idx > pos) out += escapeHtml(raw.slice(pos, idx));
+          var cls = (i === state.findIndex) ? 'md-find-hit-active' : 'md-find-hit';
+          out += '<span class="' + cls + '">' + escapeHtml(raw.slice(idx, idx + len)) + '</span>';
+          pos = idx + len;
+        }
+        if (pos < raw.length) out += escapeHtml(raw.slice(pos));
+        return out;
+      }
+
+      function renderHighlight() {
+        var raw = els.editorInput.value;
+        var html = (state.findOpen && state.findQuery && state.findMatches.length > 0)
+          ? applyFindHighlightsToHtml(raw)
+          : highlightMarkdown(raw);
+        // Trailing newline needs one space in <pre> so final empty line matches textarea height
+        if (raw.endsWith('\n')) {
+          html += ' ';
+        }
+        els.highlightLayer.innerHTML = html;
+      }
+
+      // Preview Markdown renderer (safe, supports TOC anchors, tables, lists, code, quotes)
+      function slugifyHeading(text) {
+        return String(text || '')
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s-]/gu, '')
+          .trim()
+          .replace(/\s+/g, '-');
+      }
+
+      function renderPreviewInline(str) {
+        var s = escapeHtml(str);
+        return s
+          .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+          .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+|#[^)\s]*)\)/g, function (_, label, href) {
+            if (href.charAt(0) === '#') {
+              return '<a href="' + escapeAttr(href) + '" data-anchor="1">' + label + '</a>';
+            }
+            return '<a href="' + escapeAttr(href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>';
+          })
+          .replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+          .replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+          .replace(/~~([^~\n]+?)~~/g, '<del>$1</del>')
+          .replace(/\*([^*\s][^*\n]*?)\*|\*([^*\s])\*/g, function (_, a, b) {
+            return '<em>' + (a || b) + '</em>';
+          });
+      }
+
+      function renderPreview() {
+        var raw = els.editorInput.value;
+        if (!state.isMarkdown) {
+          els.previewBody.innerHTML = '<div class="preview-plain">' + escapeHtml(raw) + '</div>';
+          return;
+        }
+        var lines = raw.replace(/\r\n/g, '\n').split('\n');
+        var out = '';
+        var inUl = false, inOl = false, inCode = false, inTable = false;
+        function closeBlocks() {
+          if (inUl) { out += '</ul>'; inUl = false; }
+          if (inOl) { out += '</ol>'; inOl = false; }
+          if (inTable) { out += '</tbody></table>'; inTable = false; }
+        }
+        for (var i = 0; i < lines.length; i++) {
+          var line = lines[i];
+          if (/^\s*```/.test(line)) {
+            closeBlocks();
+            if (!inCode) { out += '<pre><code>'; inCode = true; }
+            else { out += '</code></pre>'; inCode = false; }
+            continue;
+          }
+          if (inCode) {
+            out += escapeHtml(line) + '\n';
+            continue;
+          }
+          var t = line.trim();
+          if (!t) { closeBlocks(); continue; }
+          if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) { closeBlocks(); out += '<hr>'; continue; }
+          var h = t.match(/^(#{1,6})\s+(.*)$/);
+          if (h) {
+            closeBlocks();
+            var lv = h[1].length;
+            var id = slugifyHeading(h[2].replace(/[*_`~]/g, ''));
+            out += '<h' + lv + ' id="' + escapeAttr(id) + '">' + renderPreviewInline(h[2]) + '</h' + lv + '>';
+            continue;
+          }
+          if (/^>+\s?/.test(t)) {
+            closeBlocks();
+            out += '<blockquote>' + renderPreviewInline(t.replace(/^>+\s?/, '')) + '</blockquote>';
+            continue;
+          }
+          if (t.charAt(0) === '|' && t.charAt(t.length - 1) === '|') {
+            var cells = t.slice(1, -1).split('|').map(function (c) { return c.trim(); });
+            if (cells.every(function (c) { return /^:?-{2,}:?$/.test(c); })) continue;
+            if (!inTable) {
+              closeBlocks();
+              out += '<table><thead><tr>' + cells.map(function (c) { return '<th>' + renderPreviewInline(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
+              inTable = true;
+            } else {
+              out += '<tr>' + cells.map(function (c) { return '<td>' + renderPreviewInline(c) + '</td>'; }).join('') + '</tr>';
+            }
+            continue;
+          }
+          var ul = t.match(/^[-*+]\s+(.*)$/);
+          if (ul) {
+            if (inOl) { out += '</ol>'; inOl = false; }
+            if (inTable) { out += '</tbody></table>'; inTable = false; }
+            if (!inUl) { out += '<ul>'; inUl = true; }
+            out += '<li>' + renderPreviewInline(ul[1]) + '</li>';
+            continue;
+          }
+          var ol = t.match(/^\d+\.\s+(.*)$/);
+          if (ol) {
+            if (inUl) { out += '</ul>'; inUl = false; }
+            if (inTable) { out += '</tbody></table>'; inTable = false; }
+            if (!inOl) { out += '<ol>'; inOl = true; }
+            out += '<li>' + renderPreviewInline(ol[1]) + '</li>';
+            continue;
+          }
+          closeBlocks();
+          out += '<p>' + renderPreviewInline(t) + '</p>';
+        }
+        closeBlocks();
+        if (inCode) out += '</code></pre>';
+        els.previewBody.innerHTML = out;
+      }
+
+      function schedulePreview() {
+        if (state.mode === 'edit') return;
+        clearTimeout(state.previewTimer);
+        state.previewTimer = setTimeout(renderPreview, 80);
+      }
+
+      // Smooth scroll for TOC anchor links inside preview
+      els.previewBody.addEventListener('click', function (e) {
+        var a = e.target.closest('a[data-anchor]');
+        if (!a) return;
+        var href = a.getAttribute('href') || '';
+        if (href.charAt(0) === '#') {
+          e.preventDefault();
+          var targetId = decodeURIComponent(href.slice(1));
+          var targetEl = document.getElementById(targetId);
+          if (targetEl) {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }
+      });
+
+      // Cursor & counts status bar
+      function updateStatusBar() {
+        var val = els.editorInput.value;
+        var pos = els.editorInput.selectionStart || 0;
+        var before = val.slice(0, pos);
+        var nlCount = (before.match(/\n/g) || []).length;
+        var lastNl = before.lastIndexOf('\n');
+        var line = nlCount + 1;
+        var col = pos - lastNl;
+        els.statCursor.textContent = 'Riga ' + line + ', Col ' + col;
+
+        var totalLines = val.length === 0 ? 1 : (val.match(/\n/g) || []).length + 1;
+        var trimmed = val.trim();
+        var words = trimmed ? trimmed.split(/\s+/).length : 0;
+        els.statCounts.textContent = totalLines + ' righe · ' + words + ' parole · ' + val.length + ' caratteri';
+      }
+
+      // Mode switching
+      function setMode(mode) {
+        if (!state.isMarkdown && mode === 'split') mode = 'edit';
+        state.mode = mode;
+        els.workspace.className = 'workspace mode-' + mode;
+        els.modeEdit.classList.toggle('active', mode === 'edit');
+        els.modeSplit.classList.toggle('active', mode === 'split');
+        els.modePreview.classList.toggle('active', mode === 'preview');
+        if (mode === 'split' || mode === 'preview') {
+          renderPreview();
+        }
+        if (mode === 'edit' || mode === 'split') {
+          renderHighlight();
+        }
+      }
+
+      els.modeEdit.addEventListener('click', function () { setMode('edit'); });
+      els.modeSplit.addEventListener('click', function () { setMode('split'); });
+      els.modePreview.addEventListener('click', function () { setMode('preview'); });
+
+      // Text manipulation helpers (preserve undo history via execCommand when possible, fallback setRangeText)
+      function replaceSelection(text, selStartOffset, selEndOffset) {
+        var ta = els.editorInput;
+        var start = ta.selectionStart;
+        var end = ta.selectionEnd;
+        ta.focus();
+        var usedExec = false;
+        try {
+          usedExec = document.execCommand('insertText', false, text);
+        } catch (_) {}
+        if (!usedExec) {
+          ta.setRangeText(text, start, end, 'end');
+        }
+        if (typeof selStartOffset === 'number' && typeof selEndOffset === 'number') {
+          ta.setSelectionRange(start + selStartOffset, start + selEndOffset);
+        }
+        onEditorInput();
+      }
+
+      function applyFormat(fmt) {
+        if (!state.isMarkdown) return;
+        var ta = els.editorInput;
+        var val = ta.value;
+        var start = ta.selectionStart;
+        var end = ta.selectionEnd;
+        var sel = val.slice(start, end);
+
+        if (fmt === 'bold') {
+          if (sel) replaceSelection('**' + sel + '**', 2, 2 + sel.length);
+          else replaceSelection('****', 2, 2);
+        } else if (fmt === 'italic') {
+          if (sel) replaceSelection('*' + sel + '*', 1, 1 + sel.length);
+          else replaceSelection('**', 1, 1);
+        } else if (fmt === 'code') {
+          if (sel) replaceSelection('`' + sel + '`', 1, 1 + sel.length);
+          else replaceSelection('``', 1, 1);
+        } else if (fmt === 'hr') {
+          var prefix = (start > 0 && val.charAt(start - 1) !== '\n') ? '\n\n' : '';
+          replaceSelection(prefix + '---\n\n');
+        } else if (fmt === 'heading' || fmt === 'quote' || fmt === 'list') {
+          var lineStart = val.lastIndexOf('\n', start - 1) + 1;
+          var lineEndIdx = val.indexOf('\n', end);
+          if (lineEndIdx === -1) lineEndIdx = val.length;
+          var block = val.slice(lineStart, lineEndIdx);
+          var lines = block.split('\n');
+          var newLines = lines.map(function (ln) {
+            if (fmt === 'heading') {
+              var hm = ln.match(/^(#{1,6})\s+/);
+              if (!hm) return '# ' + ln;
+              if (hm[1].length >= 3) return ln.slice(hm[0].length);
+              return '#'.repeat(hm[1].length + 1) + ' ' + ln.slice(hm[0].length);
+            }
+            if (fmt === 'quote') {
+              return /^>\s?/.test(ln) ? ln.replace(/^>\s?/, '') : '> ' + ln;
+            }
+            if (fmt === 'list') {
+              return /^[-*+]\s+/.test(ln) ? ln.replace(/^[-*+]\s+/, '') : '- ' + ln;
+            }
+            return ln;
+          });
+          ta.focus();
+          ta.setSelectionRange(lineStart, lineEndIdx);
+          replaceSelection(newLines.join('\n'));
+        }
+      }
+
+      Array.prototype.forEach.call(document.querySelectorAll('[data-fmt]'), function (btn) {
+        btn.addEventListener('click', function () {
+          applyFormat(btn.getAttribute('data-fmt'));
+        });
+      });
+
+      // Save via POST api/save-text
+      function saveFile() {
+        if (!state.file || state.isSaving) return Promise.resolve(false);
+        state.isSaving = true;
+        els.btnSave.disabled = true;
+        updateSaveBadge('saving', 'Salvataggio...');
+        var content = els.editorInput.value;
+        return fetch(getApiUrl('api/save-text'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file: state.file,
+            content: content,
+            clientId: Nav ? Nav.clientId : null
+          })
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            state.isSaving = false;
+            els.btnSave.disabled = false;
+            if (res.ok && res.data && res.data.success) {
+              state.lastSavedContent = content;
+              setDirty(false);
+              els.extBanner.classList.remove('visible');
+              showToast('File salvato correttamente', false);
+              return true;
+            }
+            var errMsg = (res.data && res.data.error) || 'Errore durante il salvataggio';
+            updateSaveBadge('error', 'Errore');
+            showToast(errMsg, true);
+            return false;
+          })
+          .catch(function (err) {
+            state.isSaving = false;
+            els.btnSave.disabled = false;
+            updateSaveBadge('error', 'Errore');
+            showToast('Errore di rete: ' + err.message, true);
+            return false;
+          });
+      }
+
+      // Reload from disk via GET api/text-data
+      function reloadFromDisk(silent) {
+        if (!state.file) return;
+        fetch(getApiUrl('api/text-data?file=' + encodeURIComponent(state.file)), { cache: 'no-store' })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (!d || !d.success) return;
+            var scrollTop = els.editorScroller.scrollTop;
+            var selStart = els.editorInput.selectionStart;
+            els.editorInput.value = d.content || '';
+            state.lastSavedContent = els.editorInput.value;
+            setDirty(false);
+            els.extBanner.classList.remove('visible');
+            renderHighlight();
+            schedulePreview();
+            updateStatusBar();
+            try { els.editorInput.setSelectionRange(Math.min(selStart, els.editorInput.value.length), Math.min(selStart, els.editorInput.value.length)); } catch (_) {}
+            els.editorScroller.scrollTop = scrollTop;
+            if (!silent) showToast('Ricaricato dal disco', false);
+          })
+          .catch(function () {});
+      }
+
+      // Find bar logic
+      function recomputeFind(jumpToFirst) {
+        var q = els.findInput.value;
+        state.findQuery = q;
+        state.findMatches = [];
+        state.findIndex = -1;
+        if (!q) {
+          els.findCount.textContent = '0 / 0';
+          renderHighlight();
+          return;
+        }
+        var hay = state.findCase ? els.editorInput.value : els.editorInput.value.toLowerCase();
+        var needle = state.findCase ? q : q.toLowerCase();
+        var idx = 0;
+        while ((idx = hay.indexOf(needle, idx)) !== -1) {
+          state.findMatches.push(idx);
+          idx += Math.max(1, needle.length);
+          if (state.findMatches.length >= 2000) break;
+        }
+        if (state.findMatches.length > 0) {
+          state.findIndex = jumpToFirst ? 0 : Math.min(Math.max(state.findIndex, 0), state.findMatches.length - 1);
+          els.findCount.textContent = (state.findIndex + 1) + ' / ' + state.findMatches.length;
+          if (jumpToFirst) scrollToMatch(state.findIndex, false);
+        } else {
+          els.findCount.textContent = '0 / 0';
+        }
+        renderHighlight();
+      }
+
+      function scrollToMatch(index, focusTextarea) {
+        if (state.findMatches.length === 0) return;
+        state.findIndex = (index + state.findMatches.length) % state.findMatches.length;
+        var pos = state.findMatches[state.findIndex];
+        els.findCount.textContent = (state.findIndex + 1) + ' / ' + state.findMatches.length;
+        renderHighlight();
+        var hit = els.highlightLayer.querySelector('.md-find-hit-active');
+        if (hit) {
+          var hitTop = hit.offsetTop;
+          els.editorScroller.scrollTop = Math.max(0, hitTop - els.editorScroller.clientHeight / 3);
+        }
+        if (focusTextarea) {
+          els.editorInput.focus();
+          els.editorInput.setSelectionRange(pos, pos + state.findQuery.length);
+        }
+      }
+
+      function openFindBar() {
+        state.findOpen = true;
+        els.findBar.classList.add('visible');
+        var sel = els.editorInput.value.slice(els.editorInput.selectionStart, els.editorInput.selectionEnd);
+        if (sel && sel.indexOf('\n') === -1 && sel.length < 80) {
+          els.findInput.value = sel;
+        }
+        els.findInput.focus();
+        els.findInput.select();
+        recomputeFind(true);
+      }
+
+      function closeFindBar() {
+        state.findOpen = false;
+        els.findBar.classList.remove('visible');
+        renderHighlight();
+        els.editorInput.focus();
+      }
+
+      els.btnFind.addEventListener('click', openFindBar);
+      els.btnFindClose.addEventListener('click', closeFindBar);
+      els.findInput.addEventListener('input', function () { recomputeFind(true); });
+      els.btnFindNext.addEventListener('click', function () { scrollToMatch(state.findIndex + 1, false); });
+      els.btnFindPrev.addEventListener('click', function () { scrollToMatch(state.findIndex - 1, false); });
+      els.btnFindCase.addEventListener('click', function () {
+        state.findCase = !state.findCase;
+        els.btnFindCase.classList.toggle('active', state.findCase);
+        recomputeFind(true);
+      });
+      els.findInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          scrollToMatch(state.findIndex + (e.shiftKey ? -1 : 1), false);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closeFindBar();
+        }
+      });
+
+      // Editor events
+      function onEditorInput() {
+        var val = els.editorInput.value;
+        setDirty(val !== state.lastSavedContent);
+        if (state.findOpen && state.findQuery) {
+          recomputeFind(false);
+        } else {
+          renderHighlight();
+        }
+        schedulePreview();
+        updateStatusBar();
+      }
+
+      els.editorInput.addEventListener('input', onEditorInput);
+      els.editorInput.addEventListener('click', updateStatusBar);
+      els.editorInput.addEventListener('keyup', updateStatusBar);
+      els.editorInput.addEventListener('select', updateStatusBar);
+
+      // Keyboard shortcuts (Ctrl+S, Ctrl+F, Ctrl+B, Ctrl+I, Tab/Shift+Tab)
+      document.addEventListener('keydown', function (e) {
+        var ctrl = e.ctrlKey || e.metaKey;
+        var k = e.key.toLowerCase();
+        if (ctrl && k === 's') {
+          e.preventDefault();
+          saveFile();
+        } else if (ctrl && k === 'f') {
+          e.preventDefault();
+          openFindBar();
+        } else if (ctrl && k === 'b' && state.isMarkdown && document.activeElement === els.editorInput) {
+          e.preventDefault();
+          applyFormat('bold');
+        } else if (ctrl && k === 'i' && state.isMarkdown && document.activeElement === els.editorInput) {
+          e.preventDefault();
+          applyFormat('italic');
+        } else if (e.key === 'Escape' && state.findOpen) {
+          closeFindBar();
+        }
+      });
+
+      els.editorInput.addEventListener('keydown', function (e) {
+        if (e.key !== 'Tab') return;
+        e.preventDefault();
+        var ta = els.editorInput;
+        var val = ta.value;
+        var start = ta.selectionStart;
+        var end = ta.selectionEnd;
+        var hasMultiLine = val.slice(start, end).indexOf('\n') !== -1;
+
+        if (!hasMultiLine && !e.shiftKey) {
+          replaceSelection('  ');
+          return;
+        }
+        var lineStart = val.lastIndexOf('\n', start - 1) + 1;
+        var lineEndIdx = val.indexOf('\n', end);
+        if (lineEndIdx === -1) lineEndIdx = val.length;
+        var block = val.slice(lineStart, lineEndIdx);
+        var lines = block.split('\n');
+        var newLines = lines.map(function (ln) {
+          if (e.shiftKey) {
+            if (ln.startsWith('  ')) return ln.slice(2);
+            if (ln.startsWith('\t')) return ln.slice(1);
+            return ln.replace(/^ /, '');
+          }
+          return '  ' + ln;
+        });
+        ta.setSelectionRange(lineStart, lineEndIdx);
+        replaceSelection(newLines.join('\n'));
+      });
+
+      // Buttons
+      els.btnSave.addEventListener('click', saveFile);
+      els.btnTheme.addEventListener('click', function () {
+        var cur = document.documentElement.getAttribute('data-theme') || 'light';
+        applyTheme(cur === 'dark' ? 'light' : 'dark');
+      });
+      els.btnWrap.addEventListener('click', function () {
+        state.wordWrap = !state.wordWrap;
+        els.btnWrap.classList.toggle('active', state.wordWrap);
+        els.editorScroller.classList.toggle('no-wrap', !state.wordWrap);
+      });
+      els.btnPrint.addEventListener('click', function () {
+        renderPreview();
+        window.print();
+      });
+      els.btnHome.addEventListener('click', function () {
+        if (Nav && typeof Nav.goHome === 'function') Nav.goHome();
+        else window.location.href = getApiUrl('launcher.html');
+      });
+      els.btnOpenNative.addEventListener('click', function () {
+        if (Nav && typeof Nav.openNativeFile === 'function') Nav.openNativeFile(state.file);
+      });
+      els.btnReveal.addEventListener('click', function () {
+        if (Nav && typeof Nav.revealFileInExplorer === 'function') Nav.revealFileInExplorer(state.file);
+      });
+      els.btnDownload.addEventListener('click', function () {
+        if (Nav && typeof Nav.downloadFile === 'function') Nav.downloadFile(state.file);
+      });
+      els.btnExtReload.addEventListener('click', function () { reloadFromDisk(false); });
+      els.btnExtDismiss.addEventListener('click', function () { els.extBanner.classList.remove('visible'); });
+
+      // Warn before unload if unsaved
+      window.addEventListener('beforeunload', function (e) {
+        if (state.isDirty) {
+          e.preventDefault();
+          e.returnValue = '';
+        }
+      });
+
+      // SSE external file_changed listener
+      function normalizePathKey(p) {
+        return String(p || '').replace(/\\/g, '/').toLowerCase();
+      }
+      if (Nav && typeof Nav.onSse === 'function') {
+        Nav.onSse('file_changed', function (ev) {
+          try {
+            var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev;
+            if (!d || (d.originClientId && d.originClientId === Nav.clientId)) return;
+            var changed = normalizePathKey(d.fullPath || d.file);
+            var curFull = normalizePathKey(state.fullPath);
+            var curRel = normalizePathKey(state.file);
+            if (!changed || (changed !== curFull && changed !== curRel && !changed.endsWith('/' + curRel))) return;
+            if (state.isDirty) {
+              els.extBanner.classList.add('visible');
+            } else {
+              reloadFromDisk(true);
+            }
+          } catch (_) {}
+        });
+      }
+
+      // Initial render (0ms from inline data)
+      els.editorInput.value = state.lastSavedContent;
+      renderHighlight();
+      updateStatusBar();
+      if (typeof initData.content !== 'string' && state.file) {
+        reloadFromDisk(true);
+      }
+    })();
+  </script>
+</body>
+</html>

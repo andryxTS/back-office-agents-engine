@@ -79,7 +79,7 @@ const WORKSPACE_DIR = process.env.BACKOFFICE_DOCS_DIR
 const TOOLS_DIR = path.join(WORKSPACE_DIR, 'tools');
 
 // Estensioni supportate nella suite universale
-const SUPPORTED_EXTS = ['.docx', '.xlsx', '.csv', '.pdf', '.xml', '.p7m', '.sqlite', '.db', '.eml', '.ics', '.vcf'];
+const SUPPORTED_EXTS = ['.docx', '.xlsx', '.csv', '.pdf', '.xml', '.p7m', '.sqlite', '.db', '.eml', '.ics', '.vcf', '.md', '.markdown', '.txt'];
 const IGNORED_DIRS = new Set([
     'node_modules', '.git', '.gemini', '.vscode', '.venv', 'venv', '__pycache__', 'vendor',
     '.antigravity', '.system_generated', 'dist', 'build', '_legacy_archive', 'scratch'
@@ -107,7 +107,8 @@ const INTERNAL_IGNORED_DIRS = new Set([
     'tests',
     '__tests__',
     'notifiche',
-    'memory'
+    'memory',
+    'procedure'
 ]);
 
 const INTERNAL_SYSTEM_FILENAMES = new Set([
@@ -115,7 +116,18 @@ const INTERNAL_SYSTEM_FILENAMES = new Set([
     'nas_search_index.sqlite',
     'watcher_state.sqlite',
     'archivio_backoffice.sqlite',
-    'appxmanifest.xml'
+    'appxmanifest.xml',
+    'agents.md',
+    'gemini.md',
+    'readme.md',
+    'requirements.txt',
+    'memo.md',
+    'profilo_azienda.md',
+    'business_plan_agevolatore.md',
+    'note_manutentore.md',
+    'indice.md',
+    'procedura.md',
+    'skill.md'
 ]);
 
 const INTERNAL_RUNTIME_PATH_RES = [
@@ -932,6 +944,11 @@ const VCF_HTML_PATH = resolveFirstExisting([
     path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'vcf_viewer.html')
 ]);
 
+const TEXT_HTML_PATH = resolveFirstExisting([
+    path.join(__dirname, 'text_editor.html'),
+    path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'text_editor.html')
+]);
+
 const SPLIT_HTML_PATH = resolveFirstExisting([
     path.join(__dirname, 'split_viewer.html'),
     path.join(WORKSPACE_DIR, 'docx_preview_sidecar', 'split_viewer.html')
@@ -1154,6 +1171,7 @@ console.log('[BACKOFFICE SUITE SERVER] Viewer SQLite:', SQLITE_HTML_PATH);
 console.log('[BACKOFFICE SUITE SERVER] Viewer EML & PEC:', EML_HTML_PATH);
 console.log('[BACKOFFICE SUITE SERVER] Viewer iCalendar ICS:', ICS_HTML_PATH);
 console.log('[BACKOFFICE SUITE SERVER] Viewer vCard VCF:', VCF_HTML_PATH);
+console.log('[BACKOFFICE SUITE SERVER] Editor Testo & Markdown:', TEXT_HTML_PATH);
 console.log('[BACKOFFICE SUITE SERVER] Viewer Split:', SPLIT_HTML_PATH);
 
 let PORT = parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT, 10) || 3016;
@@ -4704,7 +4722,7 @@ const server = http.createServer(async (req, res) => {
                 "$dlg = New-Object System.Windows.Forms.OpenFileDialog",
                 "$dlg.Title = 'Seleziona documento Back-Office'",
                 `$dlg.InitialDirectory = '${safeInitialDir}'`,
-                "$dlg.Filter = 'Documenti Office & Back-Office (*.docx;*.xlsx;*.csv;*.pdf;*.eml;*.xml;*.p7m;*.sqlite;*.db;*.ics;*.vcf)|*.docx;*.xlsx;*.csv;*.pdf;*.eml;*.xml;*.p7m;*.sqlite;*.db;*.ics;*.vcf|Documenti Word (*.docx)|*.docx|Fogli Excel e CSV (*.xlsx;*.csv)|*.xlsx;*.csv|Tutti i file (*.*)|*.*'",
+                "$dlg.Filter = 'Documenti Office & Back-Office (*.docx;*.xlsx;*.csv;*.pdf;*.eml;*.xml;*.p7m;*.sqlite;*.db;*.ics;*.vcf;*.md;*.txt)|*.docx;*.xlsx;*.csv;*.pdf;*.eml;*.xml;*.p7m;*.sqlite;*.db;*.ics;*.vcf;*.md;*.txt|Documenti Word (*.docx)|*.docx|Fogli Excel e CSV (*.xlsx;*.csv)|*.xlsx;*.csv|Testo e Markdown (*.md;*.txt)|*.md;*.txt|Tutti i file (*.*)|*.*'",
                 "$dlg.FilterIndex = 1",
                 "$dlg.RestoreDirectory = $true",
                 "$res = $dlg.ShowDialog($owner)",
@@ -7048,7 +7066,7 @@ const server = http.createServer(async (req, res) => {
     ]);
     const SIDECAR_PREVIEW_EXTS = new Set([
         '.html', '.htm', '.docx', '.xlsx', '.csv', '.pdf',
-        '.xml', '.p7m', '.sqlite', '.db', '.eml', '.ics', '.vcf', '.md'
+        '.xml', '.p7m', '.sqlite', '.db', '.eml', '.ics', '.vcf', '.md', '.markdown', '.txt'
     ]);
 
     if (pathname.endsWith('/api/copy-downloads')) {
@@ -8948,6 +8966,106 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
+    // 8b. API TESTO & MARKDOWN: LETTURA E SALVATAGGIO ATOMICO (.md, .markdown, .txt)
+    const TEXT_EDITABLE_EXTS = new Set(['.md', '.markdown', '.txt']);
+
+    if (pathname.endsWith('/api/text-data') && req.method === 'GET') {
+        try {
+            const fileParam = (parsedUrl.searchParams.get('file') || '').trim();
+            if (!fileParam) {
+                sendJson(res, 400, { success: false, error: 'Parametro file mancante' });
+                return;
+            }
+            const targetPath = resolveWorkspaceFile(fileParam);
+            if (!targetPath || !isPathWithinAllowedRoots(targetPath) || isSensitiveDownloadTarget(targetPath)) {
+                sendJson(res, 403, { success: false, error: 'Percorso file non autorizzato' });
+                return;
+            }
+            const ext = path.extname(targetPath).toLowerCase();
+            if (!TEXT_EDITABLE_EXTS.has(ext)) {
+                sendJson(res, 400, { success: false, error: `Estensione non supportata dall'editor testo: ${ext}` });
+                return;
+            }
+            if (!fs.existsSync(targetPath)) {
+                sendJson(res, 404, { success: false, error: `File non trovato: ${fileParam}` });
+                return;
+            }
+            const content = fs.readFileSync(targetPath, 'utf-8');
+            const stat = fs.statSync(targetPath);
+            sendJson(res, 200, {
+                success: true,
+                file: toDisplayPath(targetPath),
+                fullPath: targetPath.replace(/\\/g, '/'),
+                ext,
+                content,
+                size: stat.size,
+                mtime: stat.mtimeMs
+            });
+        } catch (err) {
+            sendJson(res, 500, { success: false, error: err.message });
+        }
+        return;
+    }
+
+    if (pathname.endsWith('/api/save-text') && req.method === 'POST') {
+        try {
+            const body = await readBody();
+            const payload = JSON.parse(body);
+            const targetFilename = (payload.file || '').trim();
+            if (!targetFilename || typeof payload.content !== 'string') {
+                sendJson(res, 400, { success: false, error: 'Parametri file o content non validi' });
+                return;
+            }
+            const targetPath = resolveWorkspaceFile(targetFilename);
+            if (!targetPath || !isPathWithinAllowedRoots(targetPath) || isSensitiveDownloadTarget(targetPath)) {
+                sendJson(res, 403, { success: false, error: 'Percorso file non autorizzato o non valido' });
+                return;
+            }
+            const ext = path.extname(targetPath).toLowerCase();
+            if (!TEXT_EDITABLE_EXTS.has(ext)) {
+                sendJson(res, 400, { success: false, error: `Estensione non supportata per il salvataggio testo: ${ext}` });
+                return;
+            }
+
+            const tmpPath = `${targetPath}.tmp.${Date.now()}.${process.pid}`;
+            try {
+                fs.writeFileSync(tmpPath, payload.content, 'utf-8');
+                fs.renameSync(tmpPath, targetPath);
+            } catch (writeErr) {
+                try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+                throw writeErr;
+            }
+
+            markSelfSaved(targetPath);
+            markSelfSavedFingerprint(targetPath);
+            const matchedClient = resolveMatchingClientForFile(targetPath, payload.clientId || null);
+            if (matchedClient) {
+                matchedClient.isDirty = false;
+            }
+            const stat = fs.statSync(targetPath);
+            const displayFile = toDisplayPath(targetPath);
+            const originClientId = (typeof payload.clientId === 'string' && payload.clientId.trim()) ? payload.clientId.trim() : null;
+            console.log(`[TEXT SAVE] Salvato con successo: ${targetPath} (${stat.size} bytes)`);
+            notifySSEClients({
+                event: 'file_changed',
+                file: displayFile,
+                fullPath: targetPath.replace(/\\/g, '/'),
+                ext,
+                originClientId,
+                timestamp: Date.now()
+            });
+            sendJson(res, 200, {
+                success: true,
+                file: displayFile,
+                size: stat.size,
+                mtime: stat.mtimeMs
+            });
+        } catch (err) {
+            sendJson(res, 400, { success: false, error: err.message });
+        }
+        return;
+    }
+
     // 9. API FATTURAPA: ISPEZIONE E QUADRATURA (.xml, .p7m)
     if ((pathname.endsWith('/api/fatturapa-data') || pathname.endsWith('/api/fatturapa/inspect')) && req.method === 'GET') {
         const fileParam = parsedUrl.searchParams.get('file');
@@ -9549,6 +9667,7 @@ const server = http.createServer(async (req, res) => {
         pathname === '/eml' || pathname === '/eml_viewer.html' ||
         pathname === '/ics' || pathname === '/ics_viewer.html' ||
         pathname === '/vcf' || pathname === '/vcf_viewer.html' ||
+        pathname === '/text' || pathname === '/text_editor.html' ||
         pathname === '/sqlite' || pathname === '/sqlite_viewer.html' ||
         pathname === '/excel' || pathname === '/excel_editor.html' ||
         pathname === '/pdf' || pathname === '/pdf_editor.html' ||
@@ -9562,6 +9681,7 @@ const server = http.createServer(async (req, res) => {
                             parsedUrl.searchParams.get('eml') ||
                             parsedUrl.searchParams.get('ics') ||
                             parsedUrl.searchParams.get('vcf') ||
+                            parsedUrl.searchParams.get('text') ||
                             parsedUrl.searchParams.get('sqlite') ||
                             parsedUrl.searchParams.get('db') ||
                             parsedUrl.searchParams.get('xlsx') ||
@@ -9577,6 +9697,8 @@ const server = http.createServer(async (req, res) => {
                 requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.ics')) || 'evento.ics';
             } else if (pathname === '/vcf' || pathname === '/vcf_viewer.html') {
                 requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.vcf')) || 'rubrica.vcf';
+            } else if (pathname === '/text' || pathname === '/text_editor.html') {
+                requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.md') || f.toLowerCase().endsWith('.txt')) || 'documento.md';
             } else if (pathname === '/sqlite' || pathname === '/sqlite_viewer.html') {
                 requestedFile = availableDocs.find(f => f.toLowerCase().endsWith('.sqlite') || f.toLowerCase().endsWith('.db')) || 'archivio_backoffice.sqlite';
             } else if (pathname === '/excel' || pathname === '/excel_editor.html') {
@@ -9600,6 +9722,7 @@ const server = http.createServer(async (req, res) => {
             if (pathname.includes('eml')) docExt = '.eml';
             else if (pathname.includes('ics')) docExt = '.ics';
             else if (pathname.includes('vcf')) docExt = '.vcf';
+            else if (pathname.includes('text')) docExt = '.md';
             else if (pathname.includes('sqlite')) docExt = '.sqlite';
         }
 
@@ -9636,144 +9759,40 @@ const server = http.createServer(async (req, res) => {
             return ctx;
         }
 
-        // 0. CASO MARKDOWN / TESTO (.md, .markdown, .txt) — reader sicuro senza JSZip
-        if (docExt === '.md' || docExt === '.markdown' || docExt === '.txt') {
+        // 0. CASO MARKDOWN / TESTO (.md, .markdown, .txt) — Text & Markdown Studio
+        if (docExt === '.md' || docExt === '.markdown' || docExt === '.txt' || pathname === '/text' || pathname === '/text_editor.html') {
             try {
-                const rawTitle = displayPath ? path.basename(displayPath) : 'Documento di testo';
+                let html = fs.readFileSync(TEXT_HTML_PATH, 'utf-8');
+                const exists = Boolean(docPath && fs.existsSync(docPath));
                 let rawContent = '';
-                if (docPath && fs.existsSync(docPath)) {
+                let size = 0;
+                let mtime = 0;
+                if (exists) {
                     rawContent = fs.readFileSync(docPath, 'utf-8');
-                } else {
-                    rawContent = 'File non trovato.';
+                    const stat = fs.statSync(docPath);
+                    size = stat.size;
+                    mtime = stat.mtimeMs;
                 }
-                const titleJson = escapeInlineJsonForScript(JSON.stringify(rawTitle));
-                const contentJson = escapeInlineJsonForScript(JSON.stringify(rawContent));
-                const isPlainTxt = docExt === '.txt';
-                const mdReaderHtml = `<!DOCTYPE html>
-<html lang="it">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${rawTitle.replace(/[<>&"]/g, '')}</title>
-<style>
-  :root { color-scheme: light dark; --bg: #f6f7f9; --card: #ffffff; --text: #1c1e21; --muted: #606770; --border: #dce0e6; --accent: #2563eb; --code-bg: #f0f2f5; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #121417; --card: #1b1f24; --text: #e6edf3; --muted: #8b949e; --border: #30363d; --accent: #58a6ff; --code-bg: #24292f; }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
-  .topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--border); }
-  .topbar-title { font-weight: 600; font-size: 0.96rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .btn { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; font-size: 0.84rem; }
-  .btn:hover { border-color: var(--accent); color: var(--accent); }
-  main { max-width: 820px; margin: 24px auto; padding: 28px 32px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; }
-  h1, h2, h3, h4 { margin: 1.1em 0 0.45em; line-height: 1.3; }
-  h1 { font-size: 1.45rem; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-top: 0; }
-  h2 { font-size: 1.18rem; }
-  h3 { font-size: 1.02rem; }
-  p { margin: 0.55em 0; }
-  ul, ol { margin: 0.5em 0 0.7em 1.4em; padding: 0; }
-  li { margin: 0.25em 0; }
-  blockquote { margin: 0.8em 0; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--code-bg); border-radius: 0 8px 8px 0; color: var(--muted); }
-  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 0.86rem; }
-  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 0.88em; }
-  pre code { background: none; padding: 0; }
-  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.9rem; }
-  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
-  th { background: var(--code-bg); }
-  hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
-  a { color: var(--accent); }
-  @media print { .topbar { display: none; } body { background: #fff; } main { border: 0; margin: 0; padding: 0; max-width: none; } }
-</style>
-</head>
-<body>
-  <div class="topbar">
-    <div class="topbar-title" id="docTitle"></div>
-    <button class="btn" type="button" onclick="window.print()">Stampa</button>
-  </div>
-  <main id="docBody"></main>
-  <script>
-    const DOC_TITLE = ${titleJson};
-    const DOC_RAW = ${contentJson};
-    const IS_PLAIN = ${isPlainTxt ? 'true' : 'false'};
-    document.getElementById('docTitle').textContent = DOC_TITLE;
-    function esc(s) {
-      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    }
-    function inlineFmt(s) {
-      return s
-        .replace(/\\\`([^\\\`]+)\\\`/g, '<code>$1</code>')
-        .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
-        .replace(/\\*([^*]+)\\*/g, '<em>$1</em>')
-        .replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^)\\s]+)\\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-    }
-    function renderMd(md) {
-      if (IS_PLAIN) return '<pre>' + esc(md) + '</pre>';
-      const lines = String(md || '').replace(/\\r\\n/g, '\\n').split('\\n');
-      let out = '', inUl = false, inOl = false, inCode = false, inTable = false;
-      const closeLists = () => {
-        if (inUl) { out += '</ul>'; inUl = false; }
-        if (inOl) { out += '</ol>'; inOl = false; }
-        if (inTable) { out += '</tbody></table>'; inTable = false; }
-      };
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (line.trim().startsWith('\`\`\`')) {
-          closeLists();
-          if (!inCode) { out += '<pre><code>'; inCode = true; } else { out += '</code></pre>'; inCode = false; }
-          continue;
-        }
-        if (inCode) { out += esc(line) + '\\n'; continue; }
-        const t = line.trim();
-        if (!t) { closeLists(); continue; }
-        if (/^---+$/.test(t)) { closeLists(); out += '<hr>'; continue; }
-        const h = t.match(/^(#{1,4})\\s+(.*)$/);
-        if (h) { closeLists(); out += '<h' + h[1].length + '>' + inlineFmt(esc(h[2])) + '</h' + h[1].length + '>'; continue; }
-        if (t.startsWith('> ')) { closeLists(); out += '<blockquote>' + inlineFmt(esc(t.slice(2))) + '</blockquote>'; continue; }
-        if (t.startsWith('|') && t.endsWith('|')) {
-          const cells = t.slice(1, -1).split('|').map(c => c.trim());
-          if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
-          if (!inTable) {
-            closeLists();
-            out += '<table><thead><tr>' + cells.map(c => '<th>' + inlineFmt(esc(c)) + '</th>').join('') + '</tr></thead><tbody>';
-            inTable = true;
-          } else {
-            out += '<tr>' + cells.map(c => '<td>' + inlineFmt(esc(c)) + '</td>').join('') + '</tr>';
-          }
-          continue;
-        }
-        const ul = t.match(/^[-*+]\\s+(.*)$/);
-        if (ul) {
-          if (inOl) { out += '</ol>'; inOl = false; }
-          if (inTable) { out += '</tbody></table>'; inTable = false; }
-          if (!inUl) { out += '<ul>'; inUl = true; }
-          out += '<li>' + inlineFmt(esc(ul[1])) + '</li>';
-          continue;
-        }
-        const ol = t.match(/^\\d+\\.\\s+(.*)$/);
-        if (ol) {
-          if (inUl) { out += '</ul>'; inUl = false; }
-          if (inTable) { out += '</tbody></table>'; inTable = false; }
-          if (!inOl) { out += '<ol>'; inOl = true; }
-          out += '<li>' + inlineFmt(esc(ol[1])) + '</li>';
-          continue;
-        }
-        closeLists();
-        out += '<p>' + inlineFmt(esc(t)) + '</p>';
-      }
-      closeLists();
-      if (inCode) out += '</code></pre>';
-      return out;
-    }
-    document.getElementById('docBody').innerHTML = renderMd(DOC_RAW);
-  </script>
-</body>
-</html>`;
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-                res.end(mdReaderHtml);
+                const initPayload = {
+                    content: rawContent,
+                    ext: docExt || '.txt',
+                    size,
+                    mtime,
+                    exists,
+                    displayPath,
+                    fullPath: viewerFullPath || ''
+                };
+                const inlineDataScript = `window.INITIAL_TEXT_FILENAME = ${escapeInlineJsonForScript(JSON.stringify(displayPath))}; window.INITIAL_TEXT_DATA = ${escapeInlineJsonForScript(JSON.stringify(initPayload))};`;
+                html = safeTemplateReplace(html, '/*__TEXT_INLINE_DATA__*/', inlineDataScript);
+                html = injectInitialContext(html, makeViewerContext('text'));
+                res.writeHead(200, {
+                    'Content-Type': 'text/html; charset=utf-8',
+                    'Cache-Control': 'no-store'
+                });
+                res.end(html);
             } catch (err) {
                 res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-                res.end(`Errore caricamento Markdown Viewer: ${err.message}`);
+                res.end(`Errore caricamento Text & Markdown Studio: ${err.message}`);
             }
             return;
         }

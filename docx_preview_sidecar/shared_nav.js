@@ -6,8 +6,8 @@
 (function (global) {
   'use strict';
 
-  var GATEWAY_SIDECAR_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/(?:[^\/]+%2f[^\/]+|[^\/]+(?:\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|split)(?:\/|$))[^\/.]+(?=\/|$))?))(?=\/|$)/i;
-  var KNOWN_ROUTE_SUFFIX_RE = /\/(?:(?:api|assets|static|vendor)(?:\/.*)?|index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i;
+  var GATEWAY_SIDECAR_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/(?:[^\/]+%2f[^\/]+|[^\/]+(?:\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|text|split)(?:\/|$))[^\/.]+(?=\/|$))?))(?=\/|$)/i;
+  var KNOWN_ROUTE_SUFFIX_RE = /\/(?:(?:api|assets|static|vendor)(?:\/.*)?|index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|text_editor\.html|text|split_viewer\.html|split|shared_nav\.js)\/?$/i;
 
   // 1. UNIQUE CLIENT ID (per page/frame load in memory - no shared sessionStorage)
   function generateClientId() {
@@ -128,6 +128,7 @@
       params.get('eml') ||
       params.get('ics') ||
       params.get('vcf') ||
+      params.get('text') ||
       '';
 
     if (!file) {
@@ -140,6 +141,7 @@
              global.INITIAL_EML_FILENAME ||
              global.INITIAL_ICS_FILENAME ||
              global.INITIAL_VCF_FILENAME ||
+             global.INITIAL_TEXT_FILENAME ||
              '';
     }
 
@@ -223,6 +225,8 @@
           view = 'ics';
         } else if (testFile.endsWith('.vcf') || pathname.indexOf('vcf') !== -1) {
           view = 'vcf';
+        } else if (testFile.endsWith('.md') || testFile.endsWith('.markdown') || testFile.endsWith('.txt') || pathname.indexOf('text_editor') !== -1 || pathname.endsWith('/text')) {
+          view = 'text';
         } else if (global.INITIAL_DOCX_FILENAME) {
           view = 'docx';
         } else if (global.INITIAL_XLSX_FILENAME) {
@@ -241,6 +245,8 @@
           view = 'ics';
         } else if (global.INITIAL_VCF_FILENAME) {
           view = 'vcf';
+        } else if (global.INITIAL_TEXT_FILENAME) {
+          view = 'text';
         } else if (pathname === '/' || pathname.endsWith('/')) {
           view = file ? 'docx' : 'launcher';
         }
@@ -2839,7 +2845,7 @@
       if (!global.history || typeof global.history.replaceState !== 'function' || !global.location) return;
       var params = getSearchParams();
       var explicitKeys = [
-        'file', 'docx', 'xlsx', 'pdf', 'eml', 'ics', 'vcf',
+        'file', 'docx', 'xlsx', 'pdf', 'eml', 'ics', 'vcf', 'text',
         'sqlite', 'db', 'xml', 'html', 'gdoc', 'doc', 'gsheet', 'sheet',
         'left', 'right', 'view'
       ];

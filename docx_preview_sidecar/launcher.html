@@ -82,6 +82,14 @@
       --ft-cal-fg: #0284c7;
       --ft-cal-bd: #bae6fd;
 
+      --ft-md-bg: #eef2ff;
+      --ft-md-fg: #4f46e5;
+      --ft-md-bd: #c7d2fe;
+
+      --ft-txt-bg: #f1f5f9;
+      --ft-txt-fg: #334155;
+      --ft-txt-bd: #cbd5e1;
+
       --ft-default-bg: #f1f5f9;
       --ft-default-fg: #475569;
       --ft-default-bd: #e2e8f0;
@@ -165,6 +173,14 @@
         --ft-cal-fg: #7dd3fc;
         --ft-cal-bd: rgba(56, 189, 248, 0.28);
 
+        --ft-md-bg: rgba(99, 102, 241, 0.16);
+        --ft-md-fg: #a5b4fc;
+        --ft-md-bd: rgba(99, 102, 241, 0.32);
+
+        --ft-txt-bg: rgba(148, 163, 184, 0.16);
+        --ft-txt-fg: #cbd5e1;
+        --ft-txt-bd: rgba(148, 163, 184, 0.28);
+
         --ft-default-bg: rgba(148, 163, 184, 0.12);
         --ft-default-fg: #9aa3b2;
         --ft-default-bd: rgba(148, 163, 184, 0.20);
@@ -228,6 +244,12 @@
       --ft-cal-bg: rgba(56, 189, 248, 0.15);
       --ft-cal-fg: #7dd3fc;
       --ft-cal-bd: rgba(56, 189, 248, 0.28);
+      --ft-md-bg: rgba(99, 102, 241, 0.16);
+      --ft-md-fg: #a5b4fc;
+      --ft-md-bd: rgba(99, 102, 241, 0.32);
+      --ft-txt-bg: rgba(148, 163, 184, 0.16);
+      --ft-txt-fg: #cbd5e1;
+      --ft-txt-bd: rgba(148, 163, 184, 0.28);
       --ft-default-bg: rgba(148, 163, 184, 0.12);
       --ft-default-fg: #9aa3b2;
       --ft-default-bd: rgba(148, 163, 184, 0.20);
@@ -737,6 +759,8 @@
     .ext-eml     { background: var(--ft-eml-bg);     color: var(--ft-eml-fg);     border-color: var(--ft-eml-bd); }
     .ext-db      { background: var(--ft-db-bg);      color: var(--ft-db-fg);      border-color: var(--ft-db-bd); }
     .ext-cal     { background: var(--ft-cal-bg);     color: var(--ft-cal-fg);     border-color: var(--ft-cal-bd); }
+    .ext-md      { background: var(--ft-md-bg);      color: var(--ft-md-fg);      border-color: var(--ft-md-bd); }
+    .ext-txt     { background: var(--ft-txt-bg);     color: var(--ft-txt-fg);     border-color: var(--ft-txt-bd); }
     .ext-default { background: var(--ft-default-bg); color: var(--ft-default-fg); border-color: var(--ft-default-bd); }
 
     .file-info {
@@ -1299,7 +1323,7 @@
       'use strict';
 
       var Nav = window.AntigravitySidecarNav || (function () {
-        var KNOWN_ROUTE_RE = /\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|split_viewer\.html|split|shared_nav\.js)\/?$/i;
+        var KNOWN_ROUTE_RE = /\/(?:index\.html|launcher\.html|launcher|excel_editor\.html|excel|pdf_editor\.html|pdf|fatturapa_viewer\.html|fatturapa|sepa_viewer\.html|sepa|sqlite_viewer\.html|sqlite|eml_viewer\.html|eml|ics_viewer\.html|ics|vcf_viewer\.html|vcf|text_editor\.html|text|split_viewer\.html|split|shared_nav\.js)\/?$/i;
 
         function getBasePath() {
           var pathname = (window.location && window.location.pathname) ? window.location.pathname : '/';
@@ -1524,6 +1548,11 @@
             return { label: 'ICS', cls: 'ext-cal' };
           case '.vcf':
             return { label: 'VCF', cls: 'ext-cal' };
+          case '.md':
+          case '.markdown':
+            return { label: 'MD', cls: 'ext-md' };
+          case '.txt':
+            return { label: 'TXT', cls: 'ext-txt' };
           default:
             return { label: ext ? ext.slice(1, 5).toUpperCase() : 'FILE', cls: 'ext-default' };
         }
@@ -2029,7 +2058,7 @@
         var sheetMatch = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/i) || s.match(/[?&](?:gsheet|sheet)=([a-zA-Z0-9_-]+)/i);
         if (sheetMatch) return { type: 'gsheet', id: sheetMatch[1] };
 
-        if (/^[a-zA-Z0-9_-]{25,}$/.test(s) && !/\.(docx|xlsx|pdf|xml|p7m|sqlite|db|eml|ics|vcf)$/i.test(s) && s.indexOf('/') === -1 && s.indexOf('\\') === -1) {
+        if (/^[a-zA-Z0-9_-]{25,}$/.test(s) && !/\.(docx|xlsx|pdf|xml|p7m|sqlite|db|eml|ics|vcf|md|markdown|txt)$/i.test(s) && s.indexOf('/') === -1 && s.indexOf('\\') === -1) {
           return { type: 'gdoc', id: s };
         }
         return null;

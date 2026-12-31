@@ -199,7 +199,7 @@ function setCorsHeaders(res) {
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Cache-Control, Last-Event-ID');
 }
 
-const GATEWAY_SIDECAR_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/(?:[^\/]+%2f[^\/]+|[^\/]+(?:\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|split)(?:\/|$))[^\/.]+(?=\/|$))?)|\/[^\/]+_aux_[^\/]+|\/docx_preview|\/docx_aux_test)(?=\/|$)/i;
+const GATEWAY_SIDECAR_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/(?:[^\/]+%2f[^\/]+|[^\/]+(?:\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|text|split)(?:\/|$))[^\/.]+(?=\/|$))?)|\/[^\/]+_aux_[^\/]+|\/docx_preview|\/docx_aux_test)(?=\/|$)/i;
 
 function normalizeUpstreamUrl(rawUrl) {
     const input = rawUrl || '/';
