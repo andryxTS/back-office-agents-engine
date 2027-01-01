@@ -24,8 +24,8 @@
 | Voce | Importo / Requisito | Note |
 | :--- | :--- | :--- |
 | **Google AI Pro** *(pagato a Google)* | **21,99 €/mese** *(talvolta in promo)* | Piano necessario per lavorare a regime. Include Antigravity avanzato, **5 TB di Google Drive/One** e altri servizi Google. |
-| **Account accessori** *(intestati a te)* | **0 €/mese** | Google Cloud gratuito (anteprime Docs/Sheets e calendario permanenti), GitHub privato (backup e cassaforte cifrata), eventuale Cloudflare/Bot Telegram. |
-| **Installazione & Formazione iniziale** | **Gratuita in fase di lancio (Beta-Tester)** | Richiesti solo feedback reali d'uso. Durata sessione: **circa 2,5 ore**. |
+| **Account accessori** *(intestati a te)* | **0 €/mese** | Google Cloud gratuito (anteprime Docs/Sheets e calendario permanenti), GitHub privato (backup e cassaforte cifrata), eventuale Cloudflare/Bot Telegram **(tutto configurato da me insieme a te: zero competenze tecniche richieste)**. |
+| **Installazione & Formazione iniziale** | **0 € in fase lancio Beta** | In cambio di feedback reali d'uso, breve testimonianza se soddisfatto e disponibilità a segnalarlo a colleghi. Durata sessione: **circa 2,5 ore**. |
 | **Manutenzione, Affiancamento & Procedure** | **Da definire (fase beta)** | Nessun prezzo né formula fissa al momento: il sistema è progettato per la massima autonomia (l'agente guida l'utente) e stiamo verificando sul campo quanto supporto serva davvero, soprattutto all'inizio. |
 | **Requisiti postazione** | **PC Windows 10/11** | **1 account Google = 1 utilizzatore** (ok più PC tuoi, es. ufficio + casa; per più dipendenti servono account separati). |
 | **Opzionali** | **Telegram** / **Android** | Telegram per l'assistente mobile; Android per il recupero automatico di foto, video e file dal telefono. |
@@ -48,6 +48,10 @@
 | **Proprietà e revoca 100% tua** | Documenti e archivi restano sul tuo PC/NAS; tutti gli account sono intestati a te e ogni accesso è revocabile in qualsiasi momento. |
 | **Limiti da sapere subito** | Solo Windows · 1 utente per account · Bot Telegram sperimentale · siti ad alta sicurezza (**banche, SPID/CIE, AdE, INPS**) esclusi dal browser dell'assistente (sempre solo con te presente). |
 | **Tecnologia pionieristica** | Sistema testato e affidabile ma innovativo e in rapida evoluzione (può richiedere adeguamenti nel tempo): comporta l'accettazione consapevole di un **rischio residuo** in cambio di un forte vantaggio competitivo. |
+
+---
+
+> **Contatti**: **Andrea Sergon** · Consulenza AI applicata al lavoro · **Tel / WhatsApp**: +39 340 938 2750 · **Email**: sergon.andrea@gmail.com · **Web**: [AndreaSergon.it/agents](https://andreasergon.it/agents)
 
 ---
 

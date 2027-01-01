@@ -15,7 +15,7 @@
 | **Licenza software** | **Gratuita**, senza canoni di licenza software e con codice sorgente trasparente/visibile. Non esiste una distribuzione commerciale "fai-da-te" con installazione automatica: l'installazione e la messa a punto richiedono l'intervento del consulente. |
 | **Cosa offro io** | **Consulenza sulla tecnologia AI applicata al lavoro**: installazione, formazione iniziale, affiancamento operativo, creazione di procedure su misura, manutenzione e assistenza. |
 | **Costo fisso esterno** | **Google AI Pro: 21,99 €/mese** (talvolta in promozione), pagato **direttamente a Google** (non al consulente). Include Antigravity a regime, **5 TB di Google Drive/One** e altri servizi Google. |
-| **Costo del mio servizio** | **Fase attuale di lancio / Beta-Tester**: installazione e formazione iniziale **gratuite** in cambio di feedback reali. Per eventuali interventi successivi di manutenzione, formazione o assistenza al momento non c'è ancora un prezzo né una formula definita: il sistema è progettato per la massima autonomia e stiamo verificando sul campo quanto supporto serva davvero. |
+| **Costo del mio servizio** | **Fase attuale di lancio / Beta-Tester**: installazione e formazione iniziale **0 € in fase di lancio Beta** (in cambio di feedback reali d'uso, breve testimonianza se soddisfatto e disponibilità a segnalarlo a colleghi). Per eventuali interventi successivi di manutenzione, formazione o assistenza al momento non c'è ancora un prezzo né una formula definita: il sistema è progettato per la massima autonomia e stiamo verificando sul campo quanto supporto serva davvero. |
 | **Tempi di installazione** | Circa **2,5 ore** (prerequisiti, configurazione della suite, collegamento canali/permessi e formazione iniziale). |
 | **Requisiti principali** | Postazione **Windows 10/11** (1 account Google = 1 utilizzatore, anche su più PC). Opzionali: **Telegram** (assistente mobile/aziendale) e smartphone **Android** (collegamento file multimediali). |
 | **Obiettivo concreto** | Automatizzare e snellire il lavoro informatico per **dimezzare almeno il tempo** su amministrazione, segreteria e back-office (es. da 4 ore/giorno a 2 o meno), mantenendo o aumentando qualità e produttività. |
@@ -72,9 +72,9 @@ Questi moduli possono essere abilitati in base alle reali esigenze di ogni azien
 | Voce di spesa | A chi si paga | Importo | Note e cosa include |
 | :--- | :--- | :--- | :--- |
 | **Abbonamento Google AI Pro** *(obbligatorio per lavorare a regime)* | Direttamente a **Google** | **21,99 €/mese** *(talvolta in promozione)* | È l'unico piano consigliato per utilizzare la suite a pieno regime. Include l'accesso ad Antigravity con i modelli avanzati, **5 TB di spazio su Google Drive/One** e altri servizi aggiuntivi di Google. |
-| **Account e servizi accessori** *(intestati al cliente)* | Nessuno (piani gratuiti) | **0 €/mese** | Progetto Google Cloud gratuito (anteprime live Google Docs/Sheets e sensore calendario permanente), account GitHub privato (backup e cassaforte cifrata delle configurazioni), eventuale account Cloudflare gratuito e Bot Telegram (solo se si attiva il mobile/remoto). |
+| **Account e servizi accessori** *(intestati al cliente)* | Nessuno (piani gratuiti) | **0 €/mese** | Progetto Google Cloud gratuito (anteprime live Google Docs/Sheets e sensore calendario permanente), account GitHub privato (backup e cassaforte cifrata delle configurazioni), eventuale account Cloudflare gratuito e Bot Telegram (solo se si attiva il mobile/remoto) — **tutto configurato da me insieme a te: zero competenze tecniche richieste**. |
 | **Licenza Back-Office Agents Suite** | Nessuno | **0 €** | Nessun costo di licenza per l'estensione. |
-| **Installazione, configurazione e formazione iniziale** | Consulente | **Gratuita (fase di lancio / Beta-Tester)** | Attualmente gratuita per il lancio del servizio e la raccolta di feedback reali utili ad affinare il sistema. |
+| **Installazione, configurazione e formazione iniziale** | Consulente | **0 € in fase di lancio Beta** | **0 € in fase di lancio Beta** (in cambio di feedback reali d'uso, breve testimonianza se soddisfatto e disponibilità a segnalarlo a colleghi). |
 | **Manutenzione, formazione, affiancamento e assistenza** *(successivi, facoltativi)* | Consulente | **Da definire (nessun listino in fase beta)** | Essendo il prodotto ancora in fase di lancio / beta-test, **al momento non è ancora possibile indicare un prezzo né una formula definita**. Il sistema è stato costruito per essere **il più autonomo possibile**, istruendo l'agente stesso a guidare l'utente per ridurre al minimo la necessità di interventi esterni. Un affiancamento resta comunque auspicabile (almeno all'inizio), ma dovrò verificare sul campo quanto sia effettivamente richiesto prima di definire formule e tariffe. |
 
 ---
@@ -93,7 +93,7 @@ Questi moduli possono essere abilitati in base alle reali esigenze di ogni azien
 
 ### 4.2 Account e permessi richiesti durante l'installazione
 
-Tutti gli account vengono creati o attivati **a nome del cliente**, che ne resta l'unico proprietario:
+Tutti gli account vengono creati o attivati **a nome del cliente**, che ne resta l'unico proprietario (**tutto configurato da me insieme a te: zero competenze tecniche richieste**):
 
 | Account / Permesso | Obbligatorio? | A cosa serve |
 | :--- | :--- | :--- |
@@ -155,6 +155,10 @@ Installare la suite **non basta da solo** a dimezzare le ore di lavoro. Va vissu
 - Il sistema è stato **testato a lungo**, utilizza modelli AI potenti e affidabili e adotta protezioni rigorose (*Safe Drafts*, backup locali, browser isolato, proprietà totale degli account).
 - Tuttavia, si tratta di una **tecnologia innovativa e assolutamente pionieristica**, non di un software gestionale tradizionale rodato da vent'anni.
 - Affidare a un sistema informatico di intelligenza artificiale l'accesso operativo ai propri strumenti di lavoro comporta un **rischio residuo** che il cliente deve conoscere e accettare consapevolmente — con il supporto di un consulente che lo accompagna nell'adozione sicura e graduale.
+
+---
+
+> **Contatti**: **Andrea Sergon** · Consulenza AI applicata al lavoro · **Tel / WhatsApp**: +39 340 938 2750 · **Email**: sergon.andrea@gmail.com · **Web**: [AndreaSergon.it/agents](https://andreasergon.it/agents)
 
 ---
 
