@@ -2191,7 +2191,7 @@ container holding the app. Specify either width or maxWidth, and either height o
         </div>
       </div>
     </div>
-  `}var bC={pending_review:"In attesa conferma",approved_queued:"In coda",in_progress:"Verifica manuale",manual_check:"Verifica manuale",unsubscribed_grace:"Disiscritta (verifica)",unsubscribed:"Disiscritta",whitelisted:"Approvata",abandoned_persistent:"Irriducibile (ignorata)",ignored_suspicious:"Sospetta / Ignorata",requires_login:"Richiede accesso manuale",captcha_blocked:"Bloccata da verifica anti-bot"},_C={ai_auto:"Bloccato dall'assistente",ai_triage:"Bloccato dalla cernita periodica",manual:"Bloccato manualmente",deterministic_spam:"Filtro automatico",blacklist:"Blacklist"};function yC(e){let t=e.antispam||{},r=t.settings||{},i=Array.isArray(t.entries)?t.entries:[],n=Array.isArray(t.whitelist)?t.whitelist:[],o=Array.isArray(t.quarantine)?t.quarantine:[],a=r.enabled!==!1,s=r.auto_move_blacklisted_to_spam!==!1,c=r.auto_move_ai_spam_to_spam!==!1,l=r.auto_move_deterministic_spam_to_spam!==!1,u=r.block_domain_for_corporate!==!1;return`
+  `}var bC={pending_review:"In attesa conferma",deferred:"Rimandata (prossima email)",approved_queued:"In coda",in_progress:"Verifica manuale",manual_check:"Verifica manuale",unsubscribed_grace:"Disiscritta (verifica)",unsubscribed:"Disiscritta",whitelisted:"Approvata",abandoned_persistent:"Irriducibile (ignorata)",ignored_suspicious:"Sospetta / Ignorata",requires_login:"Richiede accesso manuale",captcha_blocked:"Bloccata da verifica anti-bot"},_C={ai_auto:"Bloccato dall'assistente",ai_triage:"Bloccato dalla cernita periodica",manual:"Bloccato manualmente",deterministic_spam:"Filtro automatico",blacklist:"Blacklist"};function yC(e){let t=e.antispam||{},r=t.settings||{},i=Array.isArray(t.entries)?t.entries:[],n=Array.isArray(t.whitelist)?t.whitelist:[],o=Array.isArray(t.quarantine)?t.quarantine:[],a=r.enabled!==!1,s=r.auto_move_blacklisted_to_spam!==!1,c=r.auto_move_ai_spam_to_spam!==!1,l=r.auto_move_deterministic_spam_to_spam!==!1,u=r.block_domain_for_corporate!==!1;return`
     <div class="sec-block">
       <div class="sec-head">Protezione automatica &amp; spostamento in Spam</div>
       <div class="settings-card">
@@ -2426,7 +2426,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       <div class="sec-head">Registro disiscrizioni (${g.length} liste \xB7 ${Number(i.total_attempts||0)} tentativi totali)</div>
       <div class="settings-card">
         <div class="s-row" style="gap:6px;flex-wrap:wrap;justify-content:flex-start;">
-          ${[["all","Tutte"],["pending_review","In attesa"],["unsubscribed_grace","Disiscritte"],["ignored_suspicious","Sospette"],["manual_action","Verifica manuale"]].map(([z,A])=>`<button type="button" class="btn ${_===z?"btn-primary":"btn-ghost"} btn-sm" data-action="ml-filter" data-val="${z}">${A}</button>`).join("")}
+          ${[["all","Tutte"],["pending_review","In attesa"],["deferred","Rimandate"],["unsubscribed_grace","Disiscritte"],["ignored_suspicious","Sospette"],["manual_action","Verifica manuale"]].map(([z,A])=>`<button type="button" class="btn ${_===z?"btn-primary":"btn-ghost"} btn-sm" data-action="ml-filter" data-val="${z}">${A}</button>`).join("")}
         </div>
         ${C.length===0?'<div class="s-row"><span class="setting-desc">Nessuna voce nel registro per questo filtro.</span></div>':C.slice(0,40).map(z=>{let A=$.has(String(z.status||"")),O=z.safety_level!=="suspicious"&&/^https?:\/\//i.test(String(z.unsubscribe_url||"").trim());return`
           <div class="s-row">
@@ -2437,6 +2437,7 @@ container holding the app. Specify either width or maxWidth, and either height o
             <div class="inline-controls">
               ${A&&O?`<button type="button" class="btn btn-secondary btn-sm" data-action="ml-open-unsub" data-id="${Number(z.id)}">Apri pagina</button>`:""}
               ${A?`<button type="button" class="btn btn-secondary btn-sm" data-action="ml-mark-unsubscribed" data-id="${Number(z.id)}">Segna disiscritta</button>`:""}
+              ${z.status==="deferred"?`<button type="button" class="btn btn-secondary btn-sm" data-action="ml-retry-list" data-id="${Number(z.id)}">Rimetti in attesa</button>`:""}
               ${z.status!=="whitelisted"?`<button type="button" class="btn btn-ghost btn-sm" data-action="ml-whitelist-from-row" data-id="${Number(z.id)}">Approva</button>`:""}
             </div>
           </div>

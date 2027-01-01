@@ -8294,6 +8294,7 @@ def cmd_run(
                 decisions_map: Dict[str, str] = {}
                 whitelisted_cnt = 0
                 ignored_cnt = 0
+                deferred_cnt = 0
 
                 for dec in decisions:
                     if not isinstance(dec, dict):
@@ -8321,6 +8322,10 @@ def cmd_run(
                         ml_store.set_status(lid, "ignored_suspicious", auto_spam_move=True, result_note="Segnata come sospetta/ignorata dall'utente.")
                         decisions_map[str(lid)] = "ignore_spam"
                         ignored_cnt += 1
+                    elif choice == "defer":
+                        ml_store.set_status(lid, "deferred", result_note="Rimandata dall'utente: verrà riproposta alla prossima email.")
+                        decisions_map[str(lid)] = "defer"
+                        deferred_cnt += 1
                     elif choice == "unsubscribe":
                         ml_store.set_status(lid, "approved_queued")
                         decisions_map[str(lid)] = "unsubscribe"
@@ -8336,6 +8341,8 @@ def cmd_run(
                     extra_parts.append(f"{whitelisted_cnt} approvata" if whitelisted_cnt == 1 else f"{whitelisted_cnt} approvate")
                 if ignored_cnt:
                     extra_parts.append(f"{ignored_cnt} ignorata" if ignored_cnt == 1 else f"{ignored_cnt} ignorate")
+                if deferred_cnt:
+                    extra_parts.append(f"{deferred_cnt} rimandata" if deferred_cnt == 1 else f"{deferred_cnt} rimandate")
                 extra_suffix = f" ({', '.join(extra_parts)})" if extra_parts else ""
 
                 if has_bg:
@@ -8360,6 +8367,7 @@ def cmd_run(
                     "approved_count": len(approved_ids),
                     "whitelisted_count": whitelisted_cnt,
                     "ignored_count": ignored_cnt,
+                    "deferred_count": deferred_cnt,
                     "processed": 0 if has_bg else len(approved_ids),
                     "succeeded": 0,
                     "failed": 0,
@@ -8433,6 +8441,7 @@ def cmd_run(
                     "approved_count": len(approved_ids),
                     "whitelisted_count": whitelisted_cnt,
                     "ignored_count": ignored_cnt,
+                    "deferred_count": deferred_cnt,
                     "ml_execution": ml_exec,
                     "message": init_msg,
                 }

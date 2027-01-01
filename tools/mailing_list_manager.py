@@ -813,6 +813,7 @@ class MailingListStore:
         safety_reasons: Sequence[str],
         max_attempts: int = 3,
         now_dt: Optional[datetime.datetime] = None,
+        retroactive_scan: bool = False,
     ) -> Tuple[Dict[str, Any], str]:
         """Inserisce o aggiorna una mailing list applicando periodo di grazia e limite tentativi."""
         now_d = now_dt or _now_dt()
@@ -869,6 +870,21 @@ class MailingListStore:
 
         if cur_status in ("whitelisted", "abandoned_persistent", "ignored_suspicious"):
             transition = f"kept_{cur_status}"
+        elif cur_status == "deferred":
+            prev_mid = str(existing.get("last_message_id") or "").strip()
+            prev_uid = str(existing.get("last_uid") or "").strip()
+            cur_mid = str(message_id or "").strip()
+            cur_uid = str(uid or "").strip()
+            is_same_msg = bool(
+                (prev_mid and cur_mid and prev_mid == cur_mid)
+                or (prev_uid and cur_uid and prev_uid == cur_uid)
+            )
+            if is_same_msg or retroactive_scan:
+                transition = "kept_deferred"
+            else:
+                new_status = "pending_review"
+                new_result = "Nuova email ricevuta dopo il rinvio: pronta per nuova valutazione."
+                transition = "reopened_from_deferred"
         elif cur_status == "unsubscribed_grace":
             grace_dt = _parse_iso(existing.get("grace_until"))
             if grace_dt is not None and now_d <= grace_dt:
@@ -1096,6 +1112,7 @@ class MailingListStore:
             return {
                 "total": total,
                 "pending_review": by_status.get("pending_review", 0),
+                "deferred": by_status.get("deferred", 0),
                 "approved_queued": by_status.get("approved_queued", 0),
                 "unsubscribed_grace": by_status.get("unsubscribed_grace", 0),
                 "unsubscribed": by_status.get("unsubscribed", 0),
@@ -1120,6 +1137,7 @@ def ingest_signal(
     skip_online: bool = False,
     dry_run: bool = False,
     now_dt: Optional[datetime.datetime] = None,
+    retroactive_scan: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Analizza un RawSignal email a 0 token; se è una mailing list lo registra nel DB."""
     ur = _resolve_user_root(user_root)
@@ -1232,6 +1250,7 @@ def ingest_signal(
         safety_reasons=safety_reasons,
         max_attempts=int(cfg.get("max_attempts") or 3),
         now_dt=now_dt,
+        retroactive_scan=retroactive_scan,
     )
 
     should_move_folder: Optional[str] = None
@@ -1752,7 +1771,7 @@ def scan_recent_emails(
                 rubrica=rubrica,
                 replied_ids=set(),
             )
-            res = ingest_signal(ur, sig, skip_online=False, dry_run=False)
+            res = ingest_signal(ur, sig, skip_online=False, dry_run=False, retroactive_scan=True)
             if res:
                 detected += 1
                 if res.get("transition") == "inserted":

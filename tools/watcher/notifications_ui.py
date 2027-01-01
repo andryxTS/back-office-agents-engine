@@ -3688,6 +3688,8 @@ function renderMailingListDigestDetail(ev) {
             badgeHtml = '<span class="pill" style="background:rgba(22,163,74,0.14);color:#16a34a;">✓ Mantenuta</span>';
           } else if (savedChoice === 'ignore_spam') {
             badgeHtml = '<span class="pill" style="background:rgba(100,116,139,0.14);color:var(--muted);">Ignorata / Spam</span>';
+          } else if (savedChoice === 'defer') {
+            badgeHtml = '<span class="pill" style="background:rgba(100,116,139,0.14);color:var(--muted);">Nessuna azione</span>';
           } else if (savedChoice === 'unsubscribe') {
             if (isRunning) {
               badgeHtml = '<span class="pill" style="background:rgba(37,99,235,0.14);color:#2563eb;">In corso...</span>';
@@ -3759,8 +3761,9 @@ function renderMailingListDigestDetail(ev) {
             </div>
             <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:0.84rem;">
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="unsubscribe" ${defChoice === 'unsubscribe' ? 'checked' : ''} ${disAttr} onchange="setMlDraftDecision(${evId}, ${lid}, this.value)" /> Disiscrivimi</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="whitelist" ${defChoice === 'whitelist' ? 'checked' : ''} ${disAttr} onchange="setMlDraftDecision(${evId}, ${lid}, this.value)" /> Mantieni (Approvata)</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};"><input type="radio" name="ml_dec_${evId}_${lid}" value="ignore_spam" ${defChoice === 'ignore_spam' ? 'checked' : ''} ${disAttr} onchange="setMlDraftDecision(${evId}, ${lid}, this.value)" /> Ignora / Spam</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};" title="Approva questa newsletter per riceverla sempre"><input type="radio" name="ml_dec_${evId}_${lid}" value="whitelist" ${defChoice === 'whitelist' ? 'checked' : ''} ${disAttr} onchange="setMlDraftDecision(${evId}, ${lid}, this.value)" /> Mantieni</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};" title="Ignora e sposta in Spam senza cliccare il link"><input type="radio" name="ml_dec_${evId}_${lid}" value="ignore_spam" ${defChoice === 'ignore_spam' ? 'checked' : ''} ${disAttr} onchange="setMlDraftDecision(${evId}, ${lid}, this.value)" /> Spam</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:${isLocked ? 'default' : 'pointer'};" title="Non fare nulla ora: verrà riproposta alla prossima email"><input type="radio" name="ml_dec_${evId}_${lid}" value="defer" ${defChoice === 'defer' ? 'checked' : ''} ${disAttr} onchange="setMlDraftDecision(${evId}, ${lid}, this.value)" /> Nessuna azione</label>
             </div>
           </div>
         `;
@@ -8771,6 +8774,7 @@ class NotificationsUIServer:
                                     res_list = [r_item for r_item in res_list if int(r_item.get("id") or 0) != list_id]
                                 whitelisted_cnt = sum(1 for v in decs.values() if v == "whitelist")
                                 ignored_cnt = sum(1 for v in decs.values() if v == "ignore_spam")
+                                deferred_cnt = sum(1 for v in decs.values() if v == "defer")
                                 ok_n = sum(1 for r_item in res_list if r_item.get("outcome") == "success")
                                 tot_n = len(res_list)
                                 failed_n = max(0, tot_n - ok_n)
@@ -8779,6 +8783,8 @@ class NotificationsUIServer:
                                     extra_parts.append(f"{whitelisted_cnt} approvata" if whitelisted_cnt == 1 else f"{whitelisted_cnt} approvate")
                                 if ignored_cnt:
                                     extra_parts.append(f"{ignored_cnt} ignorata" if ignored_cnt == 1 else f"{ignored_cnt} ignorate")
+                                if deferred_cnt:
+                                    extra_parts.append(f"{deferred_cnt} rimandata" if deferred_cnt == 1 else f"{deferred_cnt} rimandate")
                                 extra_suffix = f" ({', '.join(extra_parts)})" if extra_parts else ""
                                 cleaned_n = int(ml_exec.get("cleaned_old_emails") or 0)
                                 done_msg = f"Completato: disiscrizione riuscita su {ok_n} di {tot_n} newsletter{extra_suffix}."
@@ -8789,6 +8795,7 @@ class NotificationsUIServer:
                                     "decisions": decs,
                                     "whitelisted_count": whitelisted_cnt,
                                     "ignored_count": ignored_cnt,
+                                    "deferred_count": deferred_cnt,
                                     "processed": tot_n,
                                     "succeeded": ok_n,
                                     "failed": failed_n,

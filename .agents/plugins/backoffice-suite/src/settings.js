@@ -1180,6 +1180,7 @@ function renderProactiveSection(d) {
 
 const ML_STATUS_LABELS = {
   pending_review: "In attesa conferma",
+  deferred: "Rimandata (prossima email)",
   approved_queued: "In coda",
   in_progress: "Verifica manuale",
   manual_check: "Verifica manuale",
@@ -1477,6 +1478,7 @@ function renderMailingListsSection(d) {
           ${[
             ["all", "Tutte"],
             ["pending_review", "In attesa"],
+            ["deferred", "Rimandate"],
             ["unsubscribed_grace", "Disiscritte"],
             ["ignored_suspicious", "Sospette"],
             ["manual_action", "Verifica manuale"],
@@ -1494,6 +1496,7 @@ function renderMailingListsSection(d) {
             <div class="inline-controls">
               ${isManual && hasSafeUrl ? `<button type="button" class="btn btn-secondary btn-sm" data-action="ml-open-unsub" data-id="${Number(it.id)}">Apri pagina</button>` : ""}
               ${isManual ? `<button type="button" class="btn btn-secondary btn-sm" data-action="ml-mark-unsubscribed" data-id="${Number(it.id)}">Segna disiscritta</button>` : ""}
+              ${it.status === "deferred" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="ml-retry-list" data-id="${Number(it.id)}">Rimetti in attesa</button>` : ""}
               ${it.status !== "whitelisted" ? `<button type="button" class="btn btn-ghost btn-sm" data-action="ml-whitelist-from-row" data-id="${Number(it.id)}">Approva</button>` : ""}
             </div>
           </div>

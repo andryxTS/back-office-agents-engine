@@ -1112,6 +1112,125 @@ console.log('OK');
         self.assertEqual(rec_after["status"], "unsubscribed_grace")
         self.assertEqual(rec_after["last_attempt_method"], "manual_browser")
 
+    def test_deferred_status_excluded_from_digest_and_reopened_only_on_new_email(self) -> None:
+        sig1 = _build_eml_signal(
+            sender="News <news@wait-list.it>",
+            subject="Edizione 1",
+            headers={"List-Unsubscribe": "<https://wait-list.it/unsubscribe>"},
+        )
+        sig1.message_id = "<msg-1@wait-list.it>"
+        sig1.uid = "101"
+
+        res1 = mlm.ingest_signal(self.ur, sig1, skip_online=True)
+        self.assertIsNotNone(res1)
+        lid = int(res1["record"]["id"])
+        store = mlm.MailingListStore(workspace_paths.get_mailing_lists_db(user_root=self.ur))
+
+        store.set_status(lid, "deferred", result_note="Rimandata dall'utente.")
+        self.assertEqual(store.get_by_id(lid)["status"], "deferred")
+        self.assertEqual(store.get_pending_for_digest(), [])
+        self.assertEqual(store.get_stats()["deferred"], 1)
+
+        # Stesso message_id / uid -> resta deferred
+        res_same = mlm.ingest_signal(self.ur, sig1, skip_online=True)
+        self.assertEqual(res_same["transition"], "kept_deferred")
+        self.assertEqual(res_same["record"]["status"], "deferred")
+
+        # Scansione retroattiva anche con nuovo messaggio -> resta deferred
+        sig2 = _build_eml_signal(
+            sender="News <news@wait-list.it>",
+            subject="Edizione 2",
+            headers={"List-Unsubscribe": "<https://wait-list.it/unsubscribe>"},
+        )
+        sig2.message_id = "<msg-2@wait-list.it>"
+        sig2.uid = "102"
+        res_retro = mlm.ingest_signal(self.ur, sig2, skip_online=True, retroactive_scan=True)
+        self.assertEqual(res_retro["transition"], "kept_deferred")
+        self.assertEqual(res_retro["record"]["status"], "deferred")
+
+        # Nuova email reale -> riapre in pending_review e torna nel digest
+        sig3 = _build_eml_signal(
+            sender="News <news@wait-list.it>",
+            subject="Edizione 3",
+            headers={"List-Unsubscribe": "<https://wait-list.it/unsubscribe>"},
+        )
+        sig3.message_id = "<msg-3@wait-list.it>"
+        sig3.uid = "103"
+        res_new = mlm.ingest_signal(self.ur, sig3, skip_online=True)
+        self.assertEqual(res_new["transition"], "reopened_from_deferred")
+        self.assertEqual(res_new["record"]["status"], "pending_review")
+        self.assertEqual(store.get_stats()["deferred"], 0)
+        self.assertEqual([int(r["id"]) for r in store.get_pending_for_digest()], [lid])
+
+    def test_notifications_ui_defer_radio_default_draft_and_badge(self) -> None:
+        import re
+        import shutil
+        import subprocess
+        import notifications_ui
+
+        node_exe = shutil.which("node") or workspace_paths.resolve_node_exe("node")
+        if not node_exe:
+            self.skipTest("node non disponibile per verifica JS")
+
+        m_script = re.search(r"<script[^>]*>(.*)</script>", notifications_ui._HTML_PAGE, re.S)
+        self.assertIsNotNone(m_script)
+        js_src = m_script.group(1)
+        m_fn = re.search(
+            r"(function setMlDraftDecision\(.*?\nfunction renderMailingListDigestDetail\(ev\)\s*\{.*?\n\})",
+            js_src,
+            re.S,
+        )
+        self.assertIsNotNone(m_fn)
+
+        with tempfile.TemporaryDirectory() as td:
+            harness = (
+                "const assert = require('assert');\n"
+                "function esc(s) { return String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c])); }\n"
+                "function svgIcon() { return ''; }\n"
+                "function apiUrl(p) { return '/' + p; }\n"
+                "const mlDraftDecisions = {};\n"
+                "const mlDraftCleanup = {};\n"
+                + m_fn.group(1)
+                + """
+const ev = {
+  id: 55,
+  title: 'Newsletter',
+  payload: {
+    signal: {
+      metadata: {
+        items: [
+          { id: 1, sender_name: 'Safe', sender_email: 'a@safe.it', last_subject: 'S', seen_count: 1, safety_level: 'safe' },
+          { id: 2, sender_name: 'Susp', sender_email: 'b@susp.xyz', last_subject: 'X', seen_count: 1, safety_level: 'suspicious' }
+        ]
+      }
+    },
+    ml_execution: null
+  }
+};
+const initialHtml = renderMailingListDigestDetail(ev);
+assert.ok(initialHtml.includes('value="defer"'), '4° radio defer deve essere presente');
+assert.ok(initialHtml.includes('Nessuna azione'), 'etichetta Nessuna azione deve essere presente');
+assert.ok(/name="ml_dec_55_1" value="unsubscribe"\\s+checked/.test(initialHtml), 'default safe deve restare unsubscribe');
+assert.ok(/name="ml_dec_55_2" value="ignore_spam"\\s+checked/.test(initialHtml), 'default suspicious deve restare ignore_spam');
+
+setMlDraftDecision(55, 1, 'defer');
+const draftHtml = renderMailingListDigestDetail(ev);
+assert.ok(/name="ml_dec_55_1" value="defer"\\s+checked/.test(draftHtml), 'defer deve restare checked in draft');
+
+const lockedEv = JSON.parse(JSON.stringify(ev));
+lockedEv.payload.ml_execution = { status: 'completed', decisions: { '1': 'defer', '2': 'ignore_spam' }, results: [] };
+const lockedHtml = renderMailingListDigestDetail(lockedEv);
+assert.ok(lockedHtml.includes('>Nessuna azione<'), 'con ml_execution completed e decision defer deve mostrare badge Nessuna azione');
+assert.ok(/name="ml_dec_55_1" value="defer"\\s+checked/.test(lockedHtml), 'defer deve restare checked a stato bloccato');
+console.log('OK');
+"""
+            )
+            harness_file = Path(td) / "test_ml_defer.js"
+            harness_file.write_text(harness, encoding="utf-8")
+            run_res = subprocess.run([str(node_exe), str(harness_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run_res.returncode, 0, f"Test JS defer fallito:\n{run_res.stderr}\n{run_res.stdout}")
+            self.assertIn("OK", run_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
