@@ -44,10 +44,15 @@
 
 ## 3. Pubblicazione & Programmazione Browser (YouTube Studio & Instagram Web — `ChromeBackOffice :9223`)
 
-1. **Regola Auth & Upload `> 50 MB` (`tools/cdp_helper.cjs`)**:
-   - Per **qualsiasi** caricamento su YouTube Studio o Instagram Web usa **sempre** `ChromeBackOffice :9223` via `connectHiddenPage(targetUrl, { urlMatch, deescalate: true })` (Regola 14; supporta anche l'oggetto `{ url, ... }`, vietato il subagent `browser` per siti autenticati).
-   - Per allegare file video `> 50 MB` usa **`setFileInputFilesLarge(page, selector, filePath)`** (da `tools/cdp_helper.cjs`: `Runtime.evaluate` -> `DOM.setFileInputFiles({ objectId })`). **VIETATO** `locator.setInputFiles()` (fallisce oltre 50 MB via CDP) e **VIETATO** `DOM.getDocument({ depth: -1, pierce: true })` (congela il Polymer Shadow DOM di YouTube Studio).
-   - Se una modale pesante (es. upload/editor sottotitoli YouTube) dovesse rendere non responsivo il tab, evita `connectOverCDP` ripetuti: riavvia `chrome_backoffice.py stop && start --hidden --no-mute-audio` (YouTube salva automaticamente il video caricato come `Bozza`).
+1. **Tool Deterministico YouTube Studio (`tools/video/youtube_studio_upload.cjs`) & Regola Auth (`ChromeBackOffice :9223`)**:
+   - Per **YouTube Studio** usa il one-liner Engine pronto (zero script JS improvvisati, zero screenshot di default; salva uno screenshot in `%TEMP%` solo su errore imprevisto):
+     ```powershell
+     node tools/video/youtube_studio_upload.cjs list-recent --limit 5 --json
+     node tools/video/youtube_studio_upload.cjs upload --file "<video.mp4>" --title "<titolo>" --description "<desc>" --schedule-date "YYYY-MM-DD" --schedule-time "18:00" --category "Musica" --lang "Italiano" --disable-auto-captions --json
+     node tools/video/youtube_studio_upload.cjs clean-captions --video-id "<VIDEO_ID>" --json
+     ```
+   - Per **UI sconosciute, fortemente dinamiche o recovery su selettore fallito** (YouTube Studio o Instagram Web): assicurati che `:9223` sia attivo in `--hidden` e usa direttamente **`chrome-devtools-mcp`** (`list_pages`, `navigate_page`, `take_snapshot`, `click`, `fill`, `evaluate_script`, già collegato a `ChromeBackOffice :9223`) per navigare "a vista" sull'Accessibility Tree in background senza scrivere script diagnostici né fare screenshot; a fine lavoro esegui `python tools/chrome_backoffice.py hide --if-offscreen --idle-stop 10`.
+   - Per upload custom `> 50 MB` usa **`connectHiddenPage(targetUrl, { urlMatch, deescalate: true })`** + **`setFileInputFilesLarge(page, selector, filePath)`** (da `tools/cdp_helper.cjs`, con auto-recovery su timeout CDP e protezione `safeGoto`). **VIETATO** `locator.setInputFiles()` (> 50 MB), **VIETATO** `DOM.getDocument({ depth: -1, pierce: true })` e **VIETATO** il subagent `browser` per siti autenticati.
    - Quando l'utente chiede di copiare i parametri da un video/post già programmato, **non eliminare mai** il contenuto vecchio: lascialo intatto per la rimozione manuale dell'utente.
 
 2. **YouTube Studio — Campi Standard Contenuti Musicali & Disattivazione Sottotitoli Automatici**:

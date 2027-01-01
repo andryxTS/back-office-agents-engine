@@ -97,6 +97,28 @@ function ensureChromeHidden({ port = DEFAULT_PORT, url = null, muteAudio = null 
   return { ok: res.status === 0, status: res.status, stdout: res.stdout, stderr: res.stderr };
 }
 
+function stopChrome({ port = DEFAULT_PORT } = {}) {
+  const res = spawnSync(resolvePythonExe(), [CHROME_TOOL_PY, "stop", "--port", String(port)], {
+    encoding: "utf-8",
+    timeout: 15000,
+    windowsHide: true,
+  });
+  return { ok: res.status === 0, status: res.status, stdout: res.stdout, stderr: res.stderr };
+}
+
+async function safeGoto(page, url, navTimeout = 20000) {
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: navTimeout });
+  } catch (err) {
+    const msg = String((err && err.message) || err || "");
+    if (msg.includes("is interrupted by another navigation")) {
+      await page.waitForLoadState("domcontentloaded", { timeout: navTimeout }).catch(() => {});
+      return;
+    }
+    throw err;
+  }
+}
+
 function hideChromeIfOffscreen({ port = DEFAULT_PORT, idleStopMinutes = 10, armedBy = "cdp_helper" } = {}) {
   const args = [CHROME_TOOL_PY, "hide", "--port", String(port), "--if-offscreen"];
   if (idleStopMinutes && Number(idleStopMinutes) > 0) {
@@ -173,6 +195,8 @@ async function connectHiddenPage(
     navigateIfDifferent = false,
     muteAudio = null,
     deescalate = false,
+    retryOnCdpTimeout = true,
+    cdpTimeoutMs = 20000,
   } = opts;
   const numPort = Number(port || DEFAULT_PORT);
   if (deescalate) {
@@ -189,20 +213,36 @@ async function connectHiddenPage(
   }
 
   const { chromium } = loadPlaywright();
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${numPort}`);
+  let browser;
+  try {
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${numPort}`, { timeout: cdpTimeoutMs });
+  } catch (err) {
+    const msg = String((err && err.message) || err || "");
+    const isRetryable = /timeout|ECONNREFUSED|socket hang up/i.test(msg);
+    if (!retryOnCdpTimeout || !autoStart || !isRetryable) {
+      throw err;
+    }
+    stopChrome({ port: numPort });
+    await new Promise((r) => setTimeout(r, 1500));
+    const restarted = ensureChromeHidden({ port: numPort, url: resolvedUrl, muteAudio });
+    if (!restarted.ok) {
+      throw new Error(`Auto-recovery ChromeBackOffice fallito su :${numPort}: ${restarted.stderr || restarted.stdout}`);
+    }
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${numPort}`, { timeout: cdpTimeoutMs });
+  }
   const contexts = browser.contexts();
   const context = contexts[0] || (await browser.newContext());
 
   let page = context.pages().find((p) => _matchesUrl(p.url(), resolvedUrl, urlMatch));
   if (page) {
     if (navigateIfDifferent && resolvedUrl && !page.url().startsWith(resolvedUrl)) {
-      await page.goto(resolvedUrl, { waitUntil: "domcontentloaded", timeout: navTimeout });
+      await safeGoto(page, resolvedUrl, navTimeout);
     }
   } else {
     const blankPage = context.pages().find((p) => _isBlankOrNewTab(p.url()));
     if (blankPage) {
       page = blankPage;
-      await page.goto(resolvedUrl, { waitUntil: "domcontentloaded", timeout: navTimeout });
+      await safeGoto(page, resolvedUrl, navTimeout);
     } else {
       const cdp = await browser.newBrowserCDPSession();
       try {
@@ -271,6 +311,8 @@ module.exports = {
   resolvePythonExe,
   isCdpReachable,
   ensureChromeHidden,
+  stopChrome,
+  safeGoto,
   hideChromeIfOffscreen,
   deescalateChromeIfNotForeground,
   connectHiddenPage,
