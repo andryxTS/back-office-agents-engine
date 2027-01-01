@@ -1510,7 +1510,12 @@ async function handleToolCall(name, rawArgs) {
       return {
         isError: true,
         content: [{ type: 'text', text: `File non trovato: ${resolved}` }],
-        structuredContent: { ok: false, error: 'File non trovato su disco.' },
+        structuredContent: {
+          ok: false,
+          not_found: true,
+          code: 'FILE_NOT_FOUND',
+          error: 'File non trovato (potrebbe essere stato spostato o eliminato).',
+        },
       };
     }
     const structured = buildFileCardPayload(resolved);
@@ -1528,7 +1533,16 @@ async function handleToolCall(name, rawArgs) {
     }
     const resolved = path.resolve(rawPath);
     if (!fs.existsSync(resolved)) {
-      return { isError: true, content: [{ type: 'text', text: `File non trovato: ${resolved}` }] };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `File non trovato: ${resolved}` }],
+        structuredContent: {
+          ok: false,
+          not_found: true,
+          code: 'FILE_NOT_FOUND',
+          error: 'File non trovato (potrebbe essere stato spostato o eliminato).',
+        },
+      };
     }
     const action = name === 'bo_app_reveal_file' ? 'reveal' : 'open';
     return await new Promise((resolvePromise) => {
@@ -1557,7 +1571,16 @@ async function handleToolCall(name, rawArgs) {
     }
     const resolved = path.resolve(rawPath);
     if (!fs.existsSync(resolved)) {
-      return { isError: true, content: [{ type: 'text', text: `File non trovato: ${resolved}` }] };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `File non trovato: ${resolved}` }],
+        structuredContent: {
+          ok: false,
+          not_found: true,
+          code: 'FILE_NOT_FOUND',
+          error: 'File non trovato (potrebbe essere stato spostato o eliminato).',
+        },
+      };
     }
     return await new Promise((resolvePromise) => {
       execFile('python', [REVEAL_PY_PATH, 'copy-downloads', resolved], { windowsHide: true, timeout: 60000 }, (err, stdout, stderr) => {

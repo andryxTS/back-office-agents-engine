@@ -21,10 +21,12 @@ const state = {
   videoStarted: false,
   videoEnded: false,
   videoFailed: false,
+  videoFailReason: "", // "" | "missing" | "unsupported"
   videoMetaLabel: "",
   imageExpanded: false,
   imageMetaLabel: "",
   imageFailed: false,
+  fileMissing: false,
   healedOnce: false,
 };
 
@@ -92,6 +94,7 @@ function svgIcon(name) {
     archive: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>`,
     text: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5"/><path d="M8.5 13h7"/><path d="M8.5 16.5h4.5"/></svg>`,
     file: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5"/></svg>`,
+    missing: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5"/><path d="M12 11v4"/><path d="M12 18h.01"/></svg>`,
   };
   return icons[name] || icons.file;
 }
@@ -182,27 +185,42 @@ function setBusyButtons(busy) {
 }
 
 async function trySelfHealPreview() {
-  if (state.healedOnce || !state.file?.path) return false;
-  state.healedOnce = true;
+  if (!state.file?.path) return { healed: false, missing: state.fileMissing };
   try {
     const res = await app.callServerTool({
       name: "bo_app_get_file_preview",
       arguments: { path: state.file.path },
     });
     const payload = extractPayload(res);
+    const errText = `${payload?.error || ""} ${res?.content?.[0]?.text || ""}`;
+    const isNotFound =
+      payload?.not_found === true ||
+      payload?.code === "FILE_NOT_FOUND" ||
+      Boolean(res?.isError && /non trovato/i.test(errText));
+    if (isNotFound) {
+      state.fileMissing = true;
+      return { healed: false, missing: true };
+    }
     if (payload && payload.ok && (payload.media_url || payload.thumb_url)) {
-      state.file = {
-        ...state.file,
-        ...payload,
-        title: state.file.title || payload.title,
-        subtitle: state.file.subtitle || payload.subtitle,
-      };
-      return true;
+      const urlChanged =
+        (payload.media_url && payload.media_url !== state.file.media_url) ||
+        (payload.thumb_url && payload.thumb_url !== state.file.thumb_url);
+      if (!state.healedOnce && urlChanged) {
+        state.healedOnce = true;
+        state.file = {
+          ...state.file,
+          ...payload,
+          title: state.file.title || payload.title,
+          subtitle: state.file.subtitle || payload.subtitle,
+        };
+        return { healed: true, missing: false };
+      }
+      return { healed: false, missing: false };
     }
   } catch {
     // ignore
   }
-  return false;
+  return { healed: false, missing: false };
 }
 
 async function runAction(toolName, successMsg, overridePath = "") {
@@ -216,6 +234,18 @@ async function runAction(toolName, successMsg, overridePath = "") {
     });
     const payload = extractPayload(res);
     if (res?.isError || payload?.ok === false) {
+      if (payload?.not_found === true || payload?.code === "FILE_NOT_FOUND") {
+        state.fileMissing = true;
+        const kind = state.file?.preview_kind || "other";
+        if (kind === "video") {
+          state.videoFailed = true;
+          state.videoFailReason = "missing";
+          render();
+        } else if (kind === "image") {
+          state.imageFailed = true;
+          render();
+        }
+      }
       setStatus(payload?.error || "Operazione non riuscita", "err");
     } else if (toolName === "bo_app_copy_to_downloads" && (payload?.dest_path || payload?.dest_name)) {
       setStatus(`Salvato in Download: ${payload.dest_name || payload.dest_path}`, "ok", {
@@ -238,6 +268,17 @@ function renderPreviewStage(f) {
 
   if (kind === "video" && f.media_url) {
     if (state.videoFailed) {
+      if (state.videoFailReason === "missing" || state.fileMissing) {
+        return `
+          <div class="fc-stage fc-stage-video">
+            <div class="fc-video-fallback is-missing">
+              <div class="fc-video-fallback-icon">${svgIcon("missing")}</div>
+              <div class="fc-video-fallback-title">File non trovato</div>
+              <div class="fc-video-fallback-text">Il file potrebbe essere stato spostato, rinominato o eliminato dalla cartella originale.</div>
+            </div>
+          </div>
+        `;
+      }
       return `
         <div class="fc-stage fc-stage-video">
           <div class="fc-video-fallback">
@@ -274,7 +315,21 @@ function renderPreviewStage(f) {
     `;
   }
 
-  if (kind === "image" && f.media_url && !state.imageFailed) {
+  if (kind === "image" && f.media_url) {
+    if (state.imageFailed) {
+      if (state.fileMissing) {
+        return `
+          <div class="fc-stage fc-stage-video fc-stage-missing">
+            <div class="fc-video-fallback is-missing">
+              <div class="fc-video-fallback-icon">${svgIcon("missing")}</div>
+              <div class="fc-video-fallback-title">File non trovato</div>
+              <div class="fc-video-fallback-text">Il file potrebbe essere stato spostato, rinominato o eliminato dalla cartella originale.</div>
+            </div>
+          </div>
+        `;
+      }
+      return "";
+    }
     return `
       <div class="fc-stage fc-stage-image ${state.imageExpanded ? "is-expanded" : ""}" id="fcImageStage" title="Clicca per ingrandire o ridurre">
         ${state.imageMetaLabel ? `<span class="fc-pill fc-pill-br" id="fcImgMetaPill">${esc(state.imageMetaLabel)}</span>` : `<span class="fc-pill fc-pill-br" id="fcImgMetaPill" style="display:none"></span>`}
@@ -321,12 +376,13 @@ function bindPreviewEvents() {
       render();
     });
     videoEl.addEventListener("error", async () => {
-      const healed = await trySelfHealPreview();
-      if (healed) {
+      const probe = await trySelfHealPreview();
+      if (probe.healed) {
         render();
         return;
       }
       state.videoFailed = true;
+      state.videoFailReason = probe.missing ? "missing" : "unsupported";
       render();
     });
   }
@@ -360,8 +416,8 @@ function bindPreviewEvents() {
       }
     });
     imgEl.addEventListener("error", async () => {
-      const healed = await trySelfHealPreview();
-      if (healed) {
+      const probe = await trySelfHealPreview();
+      if (probe.healed) {
         render();
         return;
       }
@@ -472,10 +528,12 @@ app.ontoolresult = (result) => {
     state.videoStarted = false;
     state.videoEnded = false;
     state.videoFailed = false;
+    state.videoFailReason = "";
     state.videoMetaLabel = "";
     state.imageExpanded = false;
     state.imageMetaLabel = "";
     state.imageFailed = false;
+    state.fileMissing = false;
     state.healedOnce = false;
     render();
   }
