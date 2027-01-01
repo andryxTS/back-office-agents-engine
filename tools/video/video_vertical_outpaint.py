@@ -124,7 +124,8 @@ def cmd_prep_template(args: argparse.Namespace) -> int:
     h_mid = _even(int(round(tw * vid_h / args.crop_w)))
     if h_mid >= th:
         raise ValueError(f"Altezza centrale ({h_mid}) >= altezza target ({th}): nulla da estendere.")
-    y0 = (th - h_mid) // 2
+    center_y_norm = float(getattr(args, "center_y_norm", 0.50))
+    y0 = _even(max(0, min(th - h_mid, int(round(center_y_norm * th - h_mid * 0.5)))))
     y1 = y0 + h_mid
 
     mid_scaled = Image.open(raw_crop).convert("RGB").resize((tw, h_mid), Image.Resampling.LANCZOS)
@@ -149,6 +150,9 @@ def cmd_prep_template(args: argparse.Namespace) -> int:
         "y1": y1,
         "top_band_h": y0,
         "bottom_band_h": th - y1,
+        "center_y_norm": round(center_y_norm, 3),
+        "safe_zone_9x16_y_range": [int(round(0.075 * th)), int(round(0.65 * th))],
+        "subject_safe_y_range": [int(round(0.075 * th)), int(round(0.72 * th))],
         "mid_scaled_path": str(mid_scaled_path),
         "canvas_template_path": str(canvas_path),
     }
@@ -193,12 +197,17 @@ def cmd_build_overlay(args: argparse.Namespace) -> int:
     tw, th = parse_aspect(args.aspect)
     gen = Image.open(args.outpaint).convert("RGB").resize((tw, th), Image.Resampling.LANCZOS)
 
+    center_y_norm = float(getattr(args, "center_y_norm", 0.50))
+    h_mid = _even(int(round(tw * args.video_h / args.new_crop_w)))
+    y0 = _even(max(0, min(th - h_mid, int(round(center_y_norm * th - h_mid * 0.5)))))
+    y1 = y0 + h_mid
+
     # Exact geometric remap from (old_crop_x, old_crop_w) to (new_crop_x, new_crop_w)
     scale_old = tw / float(args.old_crop_w)
     left_px = (args.new_crop_x - args.old_crop_x) * scale_old
     crop_w = args.new_crop_w * scale_old
     crop_h = crop_w * (th / float(tw))
-    top_px = (th / 2.0) - (crop_h / 2.0)
+    top_px = (y0 + h_mid * 0.5) - (crop_h / 2.0)
 
     remapped = gen.transform(
         (tw, th),
@@ -207,9 +216,6 @@ def cmd_build_overlay(args: argparse.Namespace) -> int:
         resample=Image.Resampling.BICUBIC,
     )
 
-    h_mid = _even(int(round(tw * args.video_h / args.new_crop_w)))
-    y0 = (th - h_mid) // 2
-    y1 = y0 + h_mid
     f = max(0, int(args.feather))
 
     alpha = np.zeros((th, tw), dtype=np.uint8)
@@ -254,8 +260,9 @@ def cmd_render(args: argparse.Namespace) -> int:
     dur = meta["duration"] or 32.0
     tw, th = parse_aspect(args.aspect)
 
+    center_y_norm = float(getattr(args, "center_y_norm", 0.50))
     h_mid = _even(int(round(tw * vid_h / args.crop_w)))
-    y0 = (th - h_mid) // 2
+    y0 = _even(max(0, min(th - h_mid, int(round(center_y_norm * th - h_mid * 0.5)))))
     bot_h = th - (y0 + h_mid)
     bot_crop_y = h_mid - bot_h
     is_preview = bool(getattr(args, "preview", False) or args.quality == "preview")
@@ -374,6 +381,7 @@ def main() -> int:
     p2.add_argument("--crop-x", type=int, required=True)
     p2.add_argument("--crop-w", type=int, required=True)
     p2.add_argument("--aspect", default=None)
+    p2.add_argument("--center-y-norm", type=float, default=0.50, help="Posizione verticale normalizzata del centro (0.50 default; es. 0.44 per liberare fascia bassa social).")
     p2.add_argument("--out-dir", required=True)
     add_brand_args(p2)
     p2.set_defaults(func=cmd_prep_template)
@@ -396,6 +404,7 @@ def main() -> int:
     p4.add_argument("--new-crop-w", type=int, required=True)
     p4.add_argument("--video-h", type=int, default=1080)
     p4.add_argument("--aspect", default=None)
+    p4.add_argument("--center-y-norm", type=float, default=0.50, help="Posizione verticale normalizzata del centro (default: 0.50).")
     p4.add_argument("--feather", type=int, default=10)
     p4.add_argument("--out", required=True)
     p4.add_argument("--video", default="", help="Opzionale: video sorgente per generare anteprima zoomata.")
@@ -410,6 +419,7 @@ def main() -> int:
     p5.add_argument("--crop-x", type=int, required=True)
     p5.add_argument("--crop-w", type=int, required=True)
     p5.add_argument("--aspect", default=None)
+    p5.add_argument("--center-y-norm", type=float, default=0.50, help="Posizione verticale normalizzata del centro (default: 0.50).")
     p5.add_argument("--fade-in", type=float, default=None, help="Secondi inizio fade-in bande AI (es. 3.0).")
     p5.add_argument("--fade-in-dur", type=float, default=None)
     p5.add_argument("--fade-out", type=float, default=None, help="Secondi inizio fade-out bande AI (es. 26.8).")

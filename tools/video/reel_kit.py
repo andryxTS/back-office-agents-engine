@@ -36,6 +36,7 @@ from tools.video._common import (  # noqa: E402
     ensure_utf8_stdout,
     format_timestamp,
     get_ffmpeg,
+    load_safe_zones,
     parse_timestamp,
     preview_dims,
     probe_video,
@@ -242,6 +243,168 @@ def render_gradient_text_2x(
         canvas.alpha_composite(out_img)
     canvas.alpha_composite(grad_img)
     return canvas, float(center_x), float(center_y)
+
+
+def render_lyric_cue_2x(
+    lines: Sequence[str],
+    anchor_x: float,
+    anchor_y: float,
+    *,
+    align: str = "right",
+    max_width: float = 340.0,
+    base_font_size: int = 54,
+    font_path: str = r"C:\Windows\Fonts\AGaramondPro-Italic.otf",
+    fill: Tuple[int, int, int, int] = (250, 246, 240, 244),
+    scrim_alpha: int = 55,
+    scrim_rgb: Tuple[int, int, int] = (18, 12, 8),
+    shadow_rgb: Tuple[int, int, int] = (14, 10, 7),
+    line_gap_factor: float = 1.16,
+    design_w: int = 720,
+    out_w: Optional[int] = None,
+    zoom_check: float = 1.22,
+    supersample: int = 2,
+) -> Dict[str, Any]:
+    """Render an editorial song-lyric cue at 2x SSAA with optional smoothstep radial scrim.
+
+    Returns a dict with:
+      - `image_2x`: tight local RGBA PIL Image (pass directly to `make_lyric_overlay`)
+      - `center_x`, `center_y`: placement center in 1x design/output coords
+      - `bbox_1x`: tight text bbox at 1.0x
+      - `bbox_zoomed`: expanded bbox at `zoom_check` (default 1.22x) for `check_boxes_in_safe_zone`
+      - `zoom_check`: float
+    """
+    ss = max(1, int(supersample))
+    scale = (float(out_w) / float(design_w)) if out_w else 1.0
+    ax = float(anchor_x) * scale
+    ay = float(anchor_y) * scale
+    max_w_s = float(max_width) * scale * ss
+    fp = _resolve_font_path([
+        font_path,
+        r"C:\Windows\Fonts\ACaslonPro-SemiboldItalic.otf",
+        r"C:\Windows\Fonts\georgiai.ttf",
+    ])
+    tmp_draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+
+    fs = max(16, int(round(float(base_font_size) * scale * ss)))
+    font = ImageFont.truetype(fp, fs)
+    longest = max((tmp_draw.textlength(ln, font=font) for ln in lines), default=0.0)
+    if longest > max_w_s and longest > 0:
+        fs = max(16, int(round(fs * (max_w_s / longest))))
+        font = ImageFont.truetype(fp, fs)
+
+    line_widths: List[float] = []
+    line_bboxes: List[Tuple[int, int, int, int]] = []
+    for ln in lines:
+        bb = tmp_draw.textbbox((0, 0), ln, font=font)
+        line_widths.append(tmp_draw.textlength(ln, font=font))
+        line_bboxes.append(bb)
+
+    block_w = max(line_widths, default=1.0)
+    line_step = int(round(fs * float(line_gap_factor)))
+    asc_top = -min((bb[1] for bb in line_bboxes), default=-fs)
+    last_desc = max(0, line_bboxes[-1][3]) if line_bboxes else 0
+    block_h = max(1, (len(lines) - 1) * line_step + asc_top + last_desc)
+
+    pad_x = int(round(56 * scale * ss))
+    pad_y = int(round(44 * scale * ss))
+    cw = int(math.ceil(block_w)) + 2 * pad_x
+    ch = int(math.ceil(block_h)) + 2 * pad_y
+
+    block_x0_1x = ax if align == "left" else (ax - block_w / ss)
+    block_y0_1x = ay - (block_h / ss) * 0.5
+    center_x = block_x0_1x + (block_w / ss) * 0.5
+    center_y = block_y0_1x + (block_h / ss) * 0.5
+
+    canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    if scrim_alpha > 0:
+        yy, xx = np.mgrid[0:ch, 0:cw].astype(np.float32)
+        ecx, ecy = cw * 0.5, ch * 0.5
+        rx = max(1.0, block_w * 0.5 + pad_x * 0.88)
+        ry = max(1.0, block_h * 0.5 + pad_y * 0.88)
+        d = np.sqrt(((xx - ecx) / rx) ** 2 + ((yy - ecy) / ry) ** 2)
+        t = np.clip(1.0 - d, 0.0, 1.0)
+        smooth = t * t * (3.0 - 2.0 * t)
+        scrim_arr = np.zeros((ch, cw, 4), dtype=np.uint8)
+        scrim_arr[:, :, 0] = scrim_rgb[0]
+        scrim_arr[:, :, 1] = scrim_rgb[1]
+        scrim_arr[:, :, 2] = scrim_rgb[2]
+        scrim_arr[:, :, 3] = np.clip(float(scrim_alpha) * smooth, 0, 255).astype(np.uint8)
+        canvas.alpha_composite(Image.fromarray(scrim_arr, mode="RGBA"))
+
+    sh = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sh)
+    fg = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    fd = ImageDraw.Draw(fg)
+    sh_dy = 2.0 * scale * ss
+    sh_blur = max(2.0, 8.0 * scale * ss)
+    for i, (ln, lw) in enumerate(zip(lines, line_widths)):
+        lx = pad_x if align == "left" else (pad_x + block_w - lw)
+        baseline_y = pad_y + asc_top + i * line_step
+        sd.text((lx, baseline_y + sh_dy), ln, font=font, fill=(*shadow_rgb, 120), anchor="ls")
+        fd.text((lx, baseline_y), ln, font=font, fill=fill, anchor="ls")
+    canvas.alpha_composite(sh.filter(ImageFilter.GaussianBlur(radius=sh_blur)))
+    canvas.alpha_composite(fg)
+
+    half_w = (block_w / ss) * 0.5
+    half_h = (block_h / ss) * 0.5
+    zc = float(zoom_check)
+    bbox_1x = (
+        int(round(center_x - half_w)),
+        int(round(center_y - half_h)),
+        int(round(center_x + half_w)),
+        int(round(center_y + half_h)),
+    )
+    bbox_zoomed = (
+        int(round(center_x - half_w * zc)),
+        int(round(center_y - half_h * zc)),
+        int(round(center_x + half_w * zc)),
+        int(round(center_y + half_h * zc)),
+    )
+    return {
+        "image_2x": canvas,
+        "center_x": float(center_x),
+        "center_y": float(center_y),
+        "bbox_1x": bbox_1x,
+        "bbox_zoomed": bbox_zoomed,
+        "zoom_check": zc,
+    }
+
+
+def make_lyric_overlay(
+    start: float,
+    end: float,
+    lyric_spec: Dict[str, Any],
+    *,
+    is_last: bool = False,
+    fade_in: float = 0.45,
+    fade_out: Optional[float] = None,
+    zoom_enter: float = 0.90,
+    zoom_start: float = 0.98,
+    zoom_end: float = 1.24,
+    zoom_exit: float = 1.32,
+    slide_in_px: float = 8.0,
+    blur_out: float = 1.8,
+) -> MotionOverlay:
+    """Build the default song-lyric MotionOverlay (continuous zoom + soft-focus fade out)."""
+    return MotionOverlay(
+        start=float(start),
+        end=float(end),
+        image_2x=lyric_spec["image_2x"],
+        center_x=float(lyric_spec["center_x"]),
+        center_y=float(lyric_spec["center_y"]),
+        fade_in=float(fade_in),
+        fade_out=float((1.35 if is_last else 0.78) if fade_out is None else fade_out),
+        zoom_enter=float(zoom_enter),
+        zoom_start=float(zoom_start),
+        zoom_end=float(zoom_end),
+        zoom_exit=float(zoom_exit),
+        slide_in_px=float(slide_in_px),
+        slide_out_px=0.0,
+        float_amp_px=0.0,
+        blur_in=0.0,
+        blur_out=float(blur_out),
+        supersample=2,
+    )
 
 
 def render_editorial_credit(
@@ -1431,6 +1594,200 @@ def render_video_stream(
 
 
 # ---------------------------------------------------------------------------
+# Social Platform Safe Zones (9:16 Reels/TikTok/Shorts & 16:9 YouTube)
+# ---------------------------------------------------------------------------
+_SAFE_ZONES_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _get_safe_zones_profiles() -> Dict[str, Any]:
+    global _SAFE_ZONES_CACHE
+    if _SAFE_ZONES_CACHE is None:
+        try:
+            _SAFE_ZONES_CACHE = (load_safe_zones() or {}).get("profiles") or {}
+        except Exception:
+            _SAFE_ZONES_CACHE = {}
+    return _SAFE_ZONES_CACHE
+
+
+def resolve_default_safe_zone(
+    width: int,
+    height: int,
+    profile_name: Optional[str] = "auto",
+) -> Tuple[str, Dict[str, Any]]:
+    """Resolve safe-zone profile name and definition from dimensions or explicit name.
+
+    When `profile_name == "auto"` (default):
+      - vertical (`h > w * 1.25`)  -> `social_vertical_9x16`
+      - portrait (`h > w * 1.05`)  -> `instagram_feed_4x5`
+      - horizontal (`w > h * 1.25`) -> `youtube_16x9`
+      - square otherwise            -> `generic_1x1`
+    """
+    req = str(profile_name or "").strip().lower()
+    if not req or req == "none":
+        return ("none", {})
+
+    w = max(1, int(width))
+    h = max(1, int(height))
+    if req == "auto":
+        if h > w * 1.25:
+            resolved = "social_vertical_9x16"
+        elif h > w * 1.05:
+            resolved = "instagram_feed_4x5"
+        elif w > h * 1.25:
+            resolved = "youtube_16x9"
+        else:
+            resolved = "generic_1x1"
+    else:
+        resolved = req
+
+    profiles = _get_safe_zones_profiles()
+    prof = profiles.get(resolved) or {}
+    if not prof and req == "auto" and resolved == "social_vertical_9x16":
+        resolved = "instagram_reels_9x16"
+        prof = profiles.get(resolved) or {}
+    return (resolved, prof)
+
+
+def get_safe_box_px(
+    width: int,
+    height: int,
+    profile_name: Optional[str] = "auto",
+    for_subject: bool = False,
+) -> Tuple[int, int, int, int]:
+    """Return `(x0, y0, x1, y1)` pixel bounds of `safeBox` (or `subjectSafeBox`)."""
+    W, H = int(width), int(height)
+    _, prof = resolve_default_safe_zone(W, H, profile_name)
+    if not prof:
+        return (0, 0, W, H)
+    sb = (prof.get("subjectSafeBox") if for_subject else None) or prof.get("safeBox") or {}
+    x0 = int(round(float(sb.get("left", 0.0)) * W))
+    y0 = int(round(float(sb.get("top", 0.0)) * H))
+    x1 = int(round((1.0 - float(sb.get("right", 0.0))) * W))
+    y1 = int(round((1.0 - float(sb.get("bottom", 0.0))) * H))
+    return (x0, y0, x1, y1)
+
+
+def check_boxes_in_safe_zone(
+    width: int,
+    height: int,
+    boxes: Sequence[Tuple[str, Tuple[int, int, int, int]]],
+    profile_name: Optional[str] = "auto",
+    for_subject: bool = False,
+) -> Dict[str, Any]:
+    """Check whether `(label, (x0, y0, x1, y1))` boxes stay inside the platform safe zone."""
+    W, H = int(width), int(height)
+    resolved_name, prof = resolve_default_safe_zone(W, H, profile_name)
+    if not prof:
+        return {
+            "ok": True,
+            "profile": "none",
+            "safeBoxPx": [0, 0, W, H],
+            "warnings": [],
+            "details": [],
+        }
+
+    sx0, sy0, sx1, sy1 = get_safe_box_px(W, H, resolved_name, for_subject=for_subject)
+    ui_zones = prof.get("uiZones") or []
+
+    warnings: List[str] = []
+    details: List[Dict[str, Any]] = []
+    all_ok = True
+
+    for label, bbox in boxes:
+        x0, y0, x1, y1 = (int(round(v)) for v in bbox)
+        item_warns: List[str] = []
+        if x0 < sx0:
+            item_warns.append(f"sx fuori di {sx0 - x0}px (x0={x0} < {sx0})")
+        if x1 > sx1:
+            item_warns.append(f"dx fuori di {x1 - sx1}px (x1={x1} > {sx1})")
+        if y0 < sy0:
+            item_warns.append(f"alto fuori di {sy0 - y0}px (y0={y0} < {sy0})")
+        if y1 > sy1:
+            item_warns.append(f"basso fuori di {y1 - sy1}px (y1={y1} > {sy1})")
+
+        overlapped_zones: List[str] = []
+        if not for_subject:
+            for uz in ui_zones:
+                r = uz.get("rect") or {}
+                ux0 = int(round(float(r.get("x", 0.0)) * W))
+                uy0 = int(round(float(r.get("y", 0.0)) * H))
+                ux1 = int(round((float(r.get("x", 0.0)) + float(r.get("w", 0.0))) * W))
+                uy1 = int(round((float(r.get("y", 0.0)) + float(r.get("h", 0.0))) * H))
+                if x0 < ux1 and x1 > ux0 and y0 < uy1 and y1 > uy0:
+                    zname = str(uz.get("name") or uz.get("label") or "ui_zone")
+                    overlapped_zones.append(zname)
+
+        ok = len(item_warns) == 0
+        if not ok:
+            all_ok = False
+            warnings.append(f"[{label}] " + "; ".join(item_warns))
+
+        details.append({
+            "label": label,
+            "bbox": [x0, y0, x1, y1],
+            "ok": ok,
+            "warnings": item_warns,
+            "overlappedUiZones": overlapped_zones,
+        })
+
+    return {
+        "ok": all_ok,
+        "profile": resolved_name,
+        "safeBoxPx": [sx0, sy0, sx1, sy1],
+        "warnings": warnings,
+        "details": details,
+    }
+
+
+def draw_safe_zone_overlay(
+    frame: Union[np.ndarray, Image.Image],
+    profile_name: Optional[str] = "auto",
+    *,
+    for_subject: bool = False,
+    show_labels: bool = True,
+) -> Union[np.ndarray, Image.Image]:
+    """Draw semi-transparent red UI zones and green safe box on a BGR ndarray or PIL Image."""
+    is_np = isinstance(frame, np.ndarray)
+    base = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).convert("RGBA") if is_np else frame.convert("RGBA")
+    W, H = base.size
+    resolved_name, prof = resolve_default_safe_zone(W, H, profile_name)
+    if not prof:
+        return frame.copy() if is_np else frame
+
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov, "RGBA")
+    lw = max(2, int(round(min(W, H) * 0.004)))
+
+    for uz in prof.get("uiZones") or []:
+        r = uz.get("rect") or {}
+        ux0 = int(round(float(r.get("x", 0.0)) * W))
+        uy0 = int(round(float(r.get("y", 0.0)) * H))
+        ux1 = int(round((float(r.get("x", 0.0)) + float(r.get("w", 0.0))) * W))
+        uy1 = int(round((float(r.get("y", 0.0)) + float(r.get("h", 0.0))) * H))
+        draw.rectangle([ux0, uy0, ux1, uy1], fill=(239, 68, 68, 44), outline=(239, 68, 68, 150), width=max(1, lw // 2))
+
+    sx0, sy0, sx1, sy1 = get_safe_box_px(W, H, resolved_name, for_subject=for_subject)
+    draw.rectangle([sx0, sy0, sx1, sy1], outline=(34, 197, 94, 210), width=lw)
+
+    if show_labels:
+        try:
+            fs = max(12, int(round(min(W, H) * 0.024)))
+            font = ImageFont.truetype(r"C:\Windows\Fonts\Rubik-Bold.ttf", fs)
+        except Exception:
+            font = ImageFont.load_default()
+        tag = f"SAFE {'SUBJ ' if for_subject else ''}{resolved_name}"
+        tb = draw.textbbox((0, 0), tag, font=font)
+        tw, th = tb[2] - tb[0], tb[3] - tb[1]
+        draw.rectangle([sx0, max(0, sy0 - th - 10), sx0 + tw + 14, sy0], fill=(22, 163, 74, 215))
+        draw.text((sx0 + 7, max(0, sy0 - th - 6) - tb[1]), tag, fill=(255, 255, 255, 255), font=font)
+
+    comp = Image.alpha_composite(base, ov).convert("RGB")
+    if is_np:
+        return cv2.cvtColor(np.array(comp), cv2.COLOR_RGB2BGR)
+    return comp
+
+
+# ---------------------------------------------------------------------------
 # QA Contact Sheet & 3:4 Cover Headroom Validator
 # ---------------------------------------------------------------------------
 def render_qa_contact_sheet(
@@ -1442,10 +1799,12 @@ def render_qa_contact_sheet(
     cell_short_side: int = 420,
     img_format: str = "jpg",
     jpeg_quality: int = 82,
+    safe_zone: Optional[str] = "auto",
 ) -> List[str]:
     """Generate 1-2 high-readability 4x2 QA contact sheets with header labels ABOVE each frame.
 
     Never overlaps any label onto the frame itself (respects Sotto-Skill 05 Anti-Pattern #6).
+    When `safe_zone` is not None/"none", draws platform UI danger zones & green safe box on each tile.
     """
     os.makedirs(out_dir, exist_ok=True)
     if not frames:
@@ -1472,6 +1831,8 @@ def render_qa_contact_sheet(
                 im = Image.fromarray(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB))
             else:
                 im = fr.convert("RGB")
+            if safe_zone and str(safe_zone).strip().lower() != "none":
+                im = draw_safe_zone_overlay(im, profile_name=safe_zone, show_labels=False)
             cw, ch = preview_dims(im.width, im.height, short_side=cell_short_side)
             if (cw, ch) != im.size:
                 im = im.resize((cw, ch), Image.Resampling.LANCZOS)

@@ -21,11 +21,24 @@
    - Nei titoli editoriali usa virgolette tipografiche curve `“...”` e apostrofo tipografico `’` al posto di `"..."` e `'`.
 5. **NO flash lavati con `eq=brightness` alto**: **VIETATO** simulare un lampo/glow con `eq=brightness=+0.4` (ingrigisce i neri e dà effetto video bruciato amatoriale). Usa modulazione di `gamma`/esposizione (`eq=gamma=...`) con eventuale micro-boost di `brightness` (<= `0.10`) e tinta calda/saturazione controllata che preservano la profondità dei neri.
 6. **NO QA grafico su miniature o griglie coperte**: **VIETATO** valutare la qualità estetica di un titolo su una griglia ridotta `4-up` o con barre di etichetta sovrapposte sopra l'area grafica.
-7. **NO crediti piatti uniformi, testi filiformi o posizionamento in basso su player web**:
+7. **NO crediti piatti uniformi, testi filiformi o fuori Safe Zone social**:
    - **Gerarchia Lockup a 2 Livelli**: crediti/etichette con prefisso (*"Tratto da:"*, *"Cover di:"*, *"Regia:"*) vanno **sempre** impaginati in **2 livelli** (`rk.render_editorial_credit`: occhiello piccolo maiuscoletto tracciato sopra + soggetto principale più grande con contrasto Roman/Italic sotto), **mai** su una singola riga piatta tutta uguale.
    - **Spessore Minimo Anti-Sparizione (Mobile / Non Full-Screen)**: **VIETATO** usare font `Regular`/`Light` sotto i `36px` (su `1920×1080`). Per occhielli/crediti piccoli usa sempre almeno **`Semibold`/`Medium`/`Bold`** e dimensione **`>= 26–28px`** su 1080p (aste `>= 2.5–3px`), così il testo non sparisce mai quando il video è ridotto in finestra o su smartphone (`25–30%`).
-   - **YouTube/Player Bottom-Bar Safe Rule**: crediti e titoli fissi persistenti vanno di default in **alto a sinistra o in alto a destra**, **mai** in basso dove YouTube e i player web sovrappongono la barra di scorrimento e i controlli.
+   - **Safe Zone di Default (`social_vertical_9x16` & `youtube_16x9`)**: **VIETATO** posizionare testi/crediti dentro la barra superiore Reels (`0–7.5%`), la colonna reaction destra (`81–100%`), la fascia inferiore Reels/TikTok/Shorts (`65–100%`, incl. pallini Repost/condivisioni) oppure su YouTube `16:9` dentro titolo top (`0–10%`), barra player/CC (`83–100%`) e watermark basso-destra (`88–100% × 76–100%`). Sui player web, i crediti persistenti stanno appena sotto il margine sicuro alto (`y >= 10%` su 16:9, `y >= 7.5%` su 9:16).
    - **Dimensioni Minime Leggibili**: su `1080p`, crediti/sottotitoli secondari **`>= 4.5–5%`** dell'altezza frame (`>= 48–52px` per nome/titolo), testi/versi principali **`>= 8–10%`** (`~96–112px`, con auto-fit `max_width`).
+
+---
+
+## 2.1 Safe Zones Social di Default (Source of Truth: `tools/video/presets/safe_zones.json`)
+
+| Formato Default | Zona Sicura Testi/Grafiche (`safeBox`) | Zona Sicura Soggetto (`subjectSafeBox`) | Pixel `1080×1920` / `1920×1080` | Pixel `720×1280` |
+| :--- | :--- | :--- | :--- | :--- |
+| **`social_vertical_9x16`** *(IG Reels / TikTok / Shorts)* | `x: 6%..81%`, `y: 7.5%..65%` | `x: 5%..84%`, `y: 7.5%..72%` | `x: 65..875`, `y: 144..1248` | `x: 43..583`, `y: 96..832` |
+| **`youtube_16x9`** *(YouTube / Player Web)* | `x: 5%..92%`, `y: 10%..83%` | `x: 5%..93%`, `y: 9%..85%` | `x: 96..1766`, `y: 108..896` | *(scala proporzionale)* |
+
+> **Zone UI da evitare**:
+> - **Verticale `9:16`**: barra top `0–7.5%` (Reels/profilo/camera/tab), colonna destra `81–100% × 38–85%` (like, commenti, condividi, ripubblica, salva), fascia bassa `65–100%` (account, caption, audio, pallini repost/mi piace).
+> - **Orizzontale `16:9`**: titolo top `0–10%`, barra player/scorrimento/CC `83–100%`, watermark canale `88–100% × 76–100%`.
 8. **NO zoom/motion animati con `cv2.resize` a dimensioni intere**: **VIETATO** animare zoom lenti o galleggiamenti ridimensionando e incollando su coordinate intere (`int(round(...))`), perché provoca scatti di `1px` e tremolio sui corsivi. Usa **sempre** `rk.render_gradient_text_2x` + `rk.MotionOverlay` (**2× SSAA + `cv2.warpAffine` sub-pixel su BGRA premoltiplicato**).
 
 ---
@@ -64,6 +77,7 @@ Usa **al massimo 2 font coordinati** per l'intero video (1 Display/Titolo + 1 Sa
    - [ ] *I colori dialogano in modo naturale con la luce e la palette della scena?*
    - [ ] *Dimensione, peso, tracking, gerarchia, allineamento e distanza da bordi/volti sono equilibrati?*
    - [ ] ***Headroom, Volti & Subject Clearance (Copertine e Titoli)***: *tra le scritte/icone e i **volti, sorrisi, mani in primo piano, teste/capelli o piedi** dei soggetti c'è sempre aria pulita visibile (minimo `4–6%` dell'altezza, mai testo sopra i visi o a sfioro)? Sugli hook ravvicinati posiziona il titolo nella fascia centro-bassa sotto i volti (entro safe area Reels `y <= 1480`). Se lo spazio nativo non basta, alza/scala leggermente il testo oppure estendi lo sfondo con AI outpaint (`image-generator`).*
+   - [ ] *Zero overlap con Safe Zone UI (`rk.check_boxes_in_safe_zone` OK)*: *ogni testo, titolo o elemento grafico ricade interamente dentro la cornice verde dei contact sheet QA (`social_vertical_9x16` su `9:16`, `youtube_16x9` su `16:9`), lontano da barra superiore, colonna reaction destra, fascia inferiore/pallini repost e watermark?*
    - [ ] *C'è anche un solo elemento decorativo superfluo (linea, bordino, cornice, ombra dura) che posso rimuovere per renderlo più pulito?*
 4. Se anche **una sola** risposta è negativa, ritocca lo script, rigenera il PNG Full-Res e ri-ispezionalo prima di passare al render.
 
@@ -210,7 +224,11 @@ img_2x, cx, cy = rk.render_gradient_text_2x(
 img = rk.render_text_layer(lines=[("TESTO", r"C:\Windows\Fonts\Rubik-Bold.ttf", 72)], center_x=540, center_y=960, canvas_size=(1080, 1920), line_gaps=None, stroke_w=5)
 bub = rk.render_thought_bubble(text="Woh...", box_cx=780, box_cy=260, box_w=260, box_h=120, tail_target=(660, 420), font_size=34, canvas_size=(1080, 1920))
 
+# 1b. Standard Versi di Brani / Lyrics (zoom continuo 0.90->0.98->1.24->1.32 + dissolvenza soft-focus)
+lyr = rk.render_lyric_cue_2x(["The autumn", "leaves"], anchor_x=548, anchor_y=185, align="right", max_width=240, scrim_alpha=55, design_w=720)
+sz_lyr = rk.check_boxes_in_safe_zone(720, 1280, [("M1", lyr["bbox_zoomed"])], profile_name="auto")
 overlays = [
+    rk.make_lyric_overlay(start=1.77, end=6.60, lyric_spec=lyr, is_last=False),
     rk.StaticOverlay(start=0.0, end=37.18, image=credit, anim="fade", fade_in=0.6, fade_out=0.7),
     rk.MotionOverlay(start=0.8, end=4.2, image_2x=img_2x, center_x=cx, center_y=cy, fade_in=0.5, fade_out=0.5),
     rk.ClockOverlay(start=20.2, end=22.2, cx=895, cy=310, radius=62),
@@ -227,7 +245,8 @@ audio_path, audio_cached = rk.prepare_mixed_audio_cached(src_video, cache_dir, t
 
 # 3. Render (preview 480p@15fps ~4-6s, --range ~2s, standard = finale) + QA contact sheet + 3:4 headroom
 res = rk.render_video_stream(src_video, out_path, overlays, mode="preview", audio_path=audio_path, segments=segs, range_start=None, range_end=None, design_size=(1920, 1080), audio_cached=audio_cached)
-sheets = rk.render_qa_contact_sheet([("00:01 Hook", frame_bgr), ...], out_dir=scratch_dir, prefix="qa_sheet")
+sz_chk = rk.check_boxes_in_safe_zone(width, height, [("Titolo", (x0, y0, x1, y1))], profile_name="auto")
+sheets = rk.render_qa_contact_sheet([("00:01 Hook", frame_bgr), ...], out_dir=scratch_dir, prefix="qa_sheet", safe_zone="auto")
 chk = rk.check_cover_headroom_3x4(image_size=(1080, 1920), text_boxes=[("Titolo", (x0, y0, x1, y1))])
 ```
 > Quando salvi con `vs_save_project_artifacts`, passa sempre `previewHasCustomAudio: true` in `manifest_patch` se l'anteprima usa audio remixato/drop (così Studio ricarica la waveform audio dell'anteprima).

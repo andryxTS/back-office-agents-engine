@@ -22,7 +22,7 @@ Quando l'utente chiede una **bozza di elementi grafici, testi o tempi da rifinir
 1. **Ispezione 1-Shot & Guardia Cartella Video (Zero Probing Manuale)**: esegui in 1 comando:
    `python tools/video/video_inspect.py --video "<path>" --out-dir "<scratch>" --frames 3 --json`
    (restituisce metadati + `storageGuard` + `inspect_audio.mp3` `64k` per `read_file` multimodale + `inspect_frame_01..03.jpg` <=1280px). **Mai** `read_file` diretto su `.mp4` pesanti! Prima di salvare output/intermedi video, verifica `storageGuard.videoDirConfigured` (o `python tools/storage_guard.py video-dir status --json`): se `false`, chiedi all'utente la cartella Video locale non-cloud con i suggerimenti locali (`storage_guard.py video-dir set --path ... --create --json`). Usa sempre `edit_file` incrementale su `render_recipe.py` esistente e `-hide_banner -v error -nostats` su FFmpeg.
-2. **NON renderizzare subito un `.mp4` finale HD**: lavora sul **video sorgente originale pulito**.
+2. **NON renderizzare subito un `.mp4` finale HD** *(SOLO per questa prima bozza iniziale di pin/annotazioni pre-popolati in `mode=annotate`; in tutte le iterazioni di render successive v2+ si applica sempre `SKILL_VIDEO_COWORKING.md` Sez. 2.1: anteprima veloce sincrona + master speculativo automatico in background su staging)*: lavora sul **video sorgente originale pulito**.
 3. **Pre-popola l'EDL (Unico Punto in Timeline — Zero Duplicati)** tramite **`vs_save_project_artifacts`** (salvato nel layout v2 `<PLUGIN_DATA>/projects/<hash>/project.edl.json`):
    - **Schema JSON compatto `edl.annotations[]` (`textbox`)** (non serve ispezionare `src/app.js`):
      ```json
@@ -38,6 +38,7 @@ Quando l'utente chiede una **bozza di elementi grafici, testi o tempi da rifinir
      }
      ```
    - **Obbligo Unico Punto**: per ogni scritta o elemento grafico visivo crea **SOLO un'Annotazione (`A1..An`)**, **MAI** aggiungere anche un Marker duplicato per lo stesso elemento.
+   - **Safe Zone di Default**: posiziona sempre le annotazioni `textbox` dentro `x: 0.06..0.81, y: 0.075..0.65` sui verticali `9:16` (Reels/TikTok/Shorts) o `x: 0.05..0.92, y: 0.10..0.83` sugli orizzontali `16:9` (YouTube). In toolbar Studio è disponibile il pulsante **Guide Safe Zone Social** (attivo su **Originale** e **Anteprima vN**).
    - **Marker (`M1..Mn`)**: usali **solo** per eventi temporali puntuali senza area grafica (es. `Fade-In` / `Fade-Out` audio, `Copertina HQ`).
    - **Etichette naturali (Zero-Tech)**: sempre italiano chiaro; **vietati** prefissi tecnici come `[CALLOUT]`, `[TITLE]`, `[LT]`.
 4. Emetti in testa alla risposta il link **`👉 **[Apri <nome.mp4> in Video & Audio Studio](sidecar://video-studio/studio/?file=<path>&mode=annotate)**`** così il pannello laterale si apre automaticamente direttamente con tutti i marker (`M1..Mn`) e le annotazioni (`A1..An`) pronti da trascinare con **Click & Drag** (`ESC` per annullare).

@@ -22,6 +22,7 @@ from PIL import Image
 from scipy.ndimage import gaussian_filter1d, maximum_filter1d, minimum_filter1d
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.video import reel_kit as rk  # noqa: E402
 from tools.video._common import (  # noqa: E402
     add_brand_args,
     add_preview_args,
@@ -140,9 +141,31 @@ def cmd_track(args: argparse.Namespace) -> int:
     y_max_env = maximum_filter1d(y_maxs, size=env_win, mode="nearest")
 
     min_w = float(W) / max(1.0, args.max_zoom)
-    w_target = np.clip((x_max_env - x_min_env) * args.margin, min_w, float(W))
-    cx_target = (x_min_env + x_max_env) * 0.5
-    cy_target = (roi_y0 + (y_min_env + y_max_env) * 0.5) * 0.7 + (H * 0.5) * 0.3
+    sz_name, sz_prof = rk.resolve_default_safe_zone(W, H, getattr(args, "safe_zone", "auto"))
+    subj_box = (sz_prof.get("subjectSafeBox") or sz_prof.get("safeBox")) if sz_prof else None
+    if subj_box:
+        s_left = float(subj_box.get("left", 0.0))
+        s_right = float(subj_box.get("right", 0.0))
+        s_top = float(subj_box.get("top", 0.0))
+        s_bottom = float(subj_box.get("bottom", 0.0))
+        safe_cx_norm = 0.5 * (s_left + (1.0 - s_right))
+        safe_cy_norm = 0.5 * (s_top + (1.0 - s_bottom))
+        safe_w_frac = max(0.45, 1.0 - s_left - s_right)
+        safe_h_frac = max(0.45, 1.0 - s_top - s_bottom)
+        subj_w = np.maximum(1.0, x_max_env - x_min_env)
+        subj_h = np.maximum(1.0, y_max_env - y_min_env)
+        w_from_x = (subj_w * args.margin) / safe_w_frac
+        w_from_y = ((subj_h * args.margin) / safe_h_frac) * (float(W) / float(H))
+        w_target = np.clip(np.maximum(w_from_x, w_from_y * 0.85), min_w, float(W))
+        h_target = w_target * (float(H) / float(W))
+        subj_cx = (x_min_env + x_max_env) * 0.5
+        subj_cy = roi_y0 + (y_min_env + y_max_env) * 0.5
+        cx_target = subj_cx + (0.5 - safe_cx_norm) * w_target
+        cy_target = (subj_cy + (0.5 - safe_cy_norm) * h_target) * 0.75 + (H * 0.5) * 0.25
+    else:
+        w_target = np.clip((x_max_env - x_min_env) * args.margin, min_w, float(W))
+        cx_target = (x_min_env + x_max_env) * 0.5
+        cy_target = (roi_y0 + (y_min_env + y_max_env) * 0.5) * 0.7 + (H * 0.5) * 0.3
 
     sigma = max(1.0, args.smooth_sec * sample_fps)
     w_sm = gaussian_filter1d(w_target, sigma=sigma, mode="nearest")
@@ -157,10 +180,10 @@ def cmd_track(args: argparse.Namespace) -> int:
 
     out_npz = Path(args.out_path)
     out_npz.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(out_npz, w=w_all, h=h_all, cx=cx_all, cy=cy_all, W=W, H=H, fps=fps)
+    np.savez(out_npz, w=w_all, h=h_all, cx=cx_all, cy=cy_all, W=W, H=H, fps=fps, safe_zone=sz_name)
 
     zoom_all = float(W) / w_all
-    print(f"[OK] Tracked {total_frames} frames -> {out_npz}")
+    print(f"[OK] Tracked {total_frames} frames -> {out_npz} (safe_zone={sz_name})")
     print(f"     Zoom range: min={zoom_all.min():.2f}x, max={zoom_all.max():.2f}x, mean={zoom_all.mean():.2f}x")
 
     if args.debug_out:
@@ -180,6 +203,16 @@ def cmd_track(args: argparse.Namespace) -> int:
             rx0, ry0 = int(round(cx_all[fi] - w_all[fi] / 2)), int(round(cy_all[fi] - h_all[fi] / 2))
             rx1, ry1 = int(round(cx_all[fi] + w_all[fi] / 2)), int(round(cy_all[fi] + h_all[fi] / 2))
             cv2.rectangle(vis, (rx0, ry0), (rx1, ry1), (0, 0, 255), 8)
+            if sz_name != "none":
+                # Preview subject safe box mapped into the crop window
+                sx0, sy0, sx1, sy1 = rk.get_safe_box_px(W, H, sz_name, for_subject=True)
+                win_w = max(1.0, float(rx1 - rx0))
+                win_h = max(1.0, float(ry1 - ry0))
+                mapped_x0 = int(round(rx0 + (sx0 / W) * win_w))
+                mapped_y0 = int(round(ry0 + (sy0 / H) * win_h))
+                mapped_x1 = int(round(rx0 + (sx1 / W) * win_w))
+                mapped_y1 = int(round(ry0 + (sy1 / H) * win_h))
+                cv2.rectangle(vis, (mapped_x0, mapped_y0), (mapped_x1, mapped_y1), (34, 197, 94), 4)
             cv2.putText(vis, f"t={t:.0f}s z={zoom_all[fi]:.2f}x", (30, 80), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (0, 0, 255), 5)
             thumbs.append(cv2.resize(vis, (270, int(round(270 * H / W))), interpolation=cv2.INTER_AREA))
         cap.release()
@@ -192,8 +225,9 @@ def cmd_track(args: argparse.Namespace) -> int:
 
 
 def cmd_render(args: argparse.Namespace) -> int:
-    data = np.load(args.camera_path)
+    data = np.load(args.camera_path, allow_pickle=True)
     w_all, h_all, cx_all, cy_all = data["w"], data["h"], data["cx"], data["cy"]
+    sz_name = str(data["safe_zone"].item()) if "safe_zone" in data.files else "auto"
 
     cap = cv2.VideoCapture(args.input)
     if not cap.isOpened():
@@ -288,7 +322,10 @@ def cmd_render(args: argparse.Namespace) -> int:
                 [ff, "-y", "-ss", f"{t:.2f}", "-i", str(out_p), "-vf", "scale=270:-2", "-frames:v", "1", str(tp)],
                 check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            thumbs.append(Image.open(tp).convert("RGB"))
+            im_v = Image.open(tp).convert("RGB")
+            if sz_name and sz_name != "none":
+                im_v = rk.draw_safe_zone_overlay(im_v, profile_name=sz_name, for_subject=True, show_labels=False)
+            thumbs.append(im_v)
             tp.unlink(missing_ok=True)
         strip = Image.new("RGB", (270 * len(thumbs), thumbs[0].height))
         for i, im in enumerate(thumbs):
@@ -312,6 +349,7 @@ def main() -> int:
     p1.add_argument("--margin", type=float, default=None, help="Moltiplicatore respiro laterale (default: 1.24 o Brand).")
     p1.add_argument("--env-sec", type=float, default=None, help="Finestra anticipo rolling in secondi (default: 0.6 o Brand).")
     p1.add_argument("--smooth-sec", type=float, default=None, help="Sigma smoothing gaussiano in secondi (default: 0.95 o Brand).")
+    p1.add_argument("--safe-zone", default="auto", help="Profilo safe zone soggetto: auto (default), none, o chiave in safe_zones.json.")
     p1.add_argument("--diff-thresh", type=int, default=26, help="Soglia differenza RGB vs sfondo (default: 26).")
     p1.add_argument("--min-area", type=int, default=6000, help="Area minima componente valida in px full-res.")
     p1.add_argument("--out-path", required=True, help="File output .npz traiettoria camera.")

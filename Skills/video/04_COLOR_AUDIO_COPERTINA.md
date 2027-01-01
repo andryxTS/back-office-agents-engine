@@ -23,7 +23,7 @@ Migliora l'esposizione di riprese in sala (apre ombre/mezzitoni senza bruciare i
    python tools/video/video_cover_candidates.py --input "<video_FINAL.mp4>" --out-dir "<scratch>\covers" --count 5 --skip-start 4.5 --skip-end 3.5
    ```
    - Lo script seleziona automaticamente **5 momenti diversi e distanziati** privilegiando i fotogrammi in cui **entrambi i volti sono rivolti verso la camera e più nitidi** (Haar face detection + varianza Laplaciano) e genera una griglia numerata `1..5` (`candidates_5up.jpg`).
-2. **Presentazione all'utente**: mostra la griglia numerata `1..5` (o salvala nella cartella video) così l'utente può scegliere il momento migliore.
+2. **Presentazione all'utente**: salva la griglia numerata `1..5` in `<cartella_video>\_intermedi\` (o in `scratch/`) e mostrala così l'utente può scegliere il momento migliore senza sporcare la cartella principale.
 3. **Generazione Copertina HQ via `invoke_subagent` (`TypeName: "image-generator"`)**:
    - Passa il PNG full-res scelto (`cover_cand_<N>_*.png`) con questo **Prompt Template**:
      > Professional DSLR photo enhancement and high-resolution upscaling of this 9:16 dance reel still (`<path>`). CRITICAL: Preserve 100% of both dancers' exact facial features, expressions, hairstyles, outfits, poses, and the dance studio background identically — do NOT alter faces or invent details. Upgrade only optical sharpness, natural skin texture, clean low-noise clarity, balanced soft studio lighting, and rich natural colors so it looks like a crisp full-frame DSLR cover photo.

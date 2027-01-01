@@ -97,6 +97,7 @@ const SVG_ICONS = {
   mirror: '<path d="M2 8h12" stroke-dasharray="2.5 2"/><path d="M8 2.5v3M6.2 4.3L8 2.5l1.8 1.8M8 13.5v-3M6.2 11.7L8 13.5l1.8-1.8"/>',
   grip: '<circle cx="5.5" cy="4.5" r="0.9" fill="currentColor" stroke="none"/><circle cx="10.5" cy="4.5" r="0.9" fill="currentColor" stroke="none"/><circle cx="5.5" cy="8" r="0.9" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="0.9" fill="currentColor" stroke="none"/><circle cx="5.5" cy="11.5" r="0.9" fill="currentColor" stroke="none"/><circle cx="10.5" cy="11.5" r="0.9" fill="currentColor" stroke="none"/>',
   magnet: '<path d="M4.5 3v5a3.5 3.5 0 0 0 7 0V3"/><path d="M3.2 3h2.6M10.2 3h2.6M4.5 6h2M9.5 6h2"/>',
+  safeZone: '<rect x="2" y="2" width="12" height="12" rx="1.5"/><rect x="4.5" y="4.5" width="7" height="7" stroke-dasharray="2 1.5"/>',
 };
 
 function ico(name) {
@@ -173,6 +174,7 @@ const state = {
   drawColor: "#ef4444",
   strokeWidth: 2,
   showAllAnnotations: false,
+  showSafeZones: false,
   selectedMarkerId: null,
   selectedAnnotationId: null,
   selectedMarkerIds: [],
@@ -2696,6 +2698,68 @@ function drawVideoOverlay() {
     ctx.restore();
   }
 
+  // 1b. Social Safe Zones overlay (works on both Source and Preview tracks)
+  if (state.showSafeZones && vr.w > 10 && vr.h > 10) {
+    const isVert = vr.h > vr.w * 1.15;
+    const isHoriz = vr.w > vr.h * 1.15;
+    const sz = isVert
+      ? {
+          label: "SAFE ZONE IG/TikTok 9:16",
+          safe: { top: 0.075, bottom: 0.35, left: 0.06, right: 0.19 },
+          zones: [
+            { x: 0.0, y: 0.0, w: 1.0, h: 0.075 },
+            { x: 0.81, y: 0.38, w: 0.19, h: 0.47 },
+            { x: 0.0, y: 0.65, w: 1.0, h: 0.35 },
+          ],
+        }
+      : isHoriz
+        ? {
+            label: "SAFE ZONE YouTube 16:9",
+            safe: { top: 0.10, bottom: 0.17, left: 0.05, right: 0.08 },
+            zones: [
+              { x: 0.0, y: 0.0, w: 1.0, h: 0.10 },
+              { x: 0.0, y: 0.83, w: 1.0, h: 0.17 },
+              { x: 0.88, y: 0.76, w: 0.12, h: 0.24 },
+            ],
+          }
+        : {
+            label: "SAFE ZONE 1:1 / 4:5",
+            safe: { top: 0.07, bottom: 0.08, left: 0.06, right: 0.06 },
+            zones: [],
+          };
+
+    ctx.save();
+    for (const uz of sz.zones) {
+      const ux = vr.x + uz.x * vr.w;
+      const uy = vr.y + uz.y * vr.h;
+      const uw = uz.w * vr.w;
+      const uh = uz.h * vr.h;
+      ctx.fillStyle = "rgba(239, 68, 68, 0.24)";
+      ctx.fillRect(ux, uy, uw, uh);
+      ctx.strokeStyle = "rgba(239, 68, 68, 0.55)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ux, uy, uw, uh);
+    }
+    const sx = vr.x + sz.safe.left * vr.w;
+    const sy = vr.y + sz.safe.top * vr.h;
+    const sw = (1 - sz.safe.left - sz.safe.right) * vr.w;
+    const sh = (1 - sz.safe.top - sz.safe.bottom) * vr.h;
+    ctx.strokeStyle = "rgba(34, 197, 94, 0.90)";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(sx, sy, sw, sh);
+    ctx.setLineDash([]);
+    ctx.font = "bold 10px system-ui";
+    const tw = ctx.measureText(sz.label).width;
+    const bx = sx + 4;
+    const by = sy + 4;
+    ctx.fillStyle = "rgba(22, 163, 74, 0.88)";
+    ctx.fillRect(bx, by, tw + 10, 16);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(sz.label, bx + 5, by + 11.5);
+    ctx.restore();
+  }
+
   const previewMode = isPreviewActive();
   const previewEditable = isPreviewMappingEditable();
 
@@ -4852,6 +4916,7 @@ function buildOverlayToolbarHtml() {
             .join("")}
         </div>
         <button type="button" class="vs-btn vs-btn-icon ${state.showAllAnnotations ? "vs-btn-active" : ""}" data-action="toggle-show-all-ann" aria-pressed="${state.showAllAnnotations}" title="Mostra sempre tutte le annotazioni su tutti i fotogrammi" aria-label="Mostra tutte le annotazioni">${ico("eye")}</button>
+        <button type="button" class="vs-btn vs-btn-icon ${state.showSafeZones ? "vs-btn-active" : ""}" data-action="toggle-safe-zones" aria-pressed="${state.showSafeZones}" title="Guide Safe Zone Social (IG/TikTok 9:16 · YouTube 16:9)" aria-label="Guide Safe Zone Social">${ico("safeZone")}</button>
       </div>
     </div>
     ${
@@ -5527,6 +5592,11 @@ rootEl.addEventListener("click", (ev) => {
   if (action === "toggle-mirror") {
     state.edl.mirrorLineY = state.edl.mirrorLineY == null ? 0.62 : null;
     markDirtyAndSync();
+    return render();
+  }
+  if (action === "toggle-safe-zones") {
+    state.showSafeZones = !state.showSafeZones;
+    drawOverlayCanvas();
     return render();
   }
   if (action === "export-direct") return handleDirectExport();

@@ -7,7 +7,16 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Union
+
+
+def get_video_intermediates_dir(base_dir: Union[str, Path], create: bool = False) -> Path:
+    """Return the `_intermedi` subfolder for temporary/intermediate video steps."""
+    p = Path(base_dir) / "_intermedi"
+    if create:
+        p.mkdir(parents=True, exist_ok=True)
+    return p
 
 
 def ensure_utf8_stdout() -> None:
