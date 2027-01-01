@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Back-Office Agents Suite — Scheda Informativa Demo</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --indigo: #4f46e5;
+      --ok: #16a34a;
+      --ok-soft: #dcfce7;
+      --ok-text: #166534;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --amber-text: #92400e;
+      --slate-soft: #f1f5f9;
+      --radius: 16px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.58;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top bar (nascosta in stampa) */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1020px;
+      margin: 0 auto;
+      padding: 11px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 800;
+      font-size: 15px;
+      color: var(--text);
+      letter-spacing: -0.02em;
+      text-decoration: none;
+    }
+    .brand span { color: var(--accent); }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .topbar-actions a {
+      text-decoration: none;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      transition: color 0.15s;
+    }
+    .topbar-actions a:hover { color: var(--accent); }
+    .btn-print {
+      appearance: none;
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 7px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.15s;
+    }
+    .btn-print:hover {
+      background: #1d4ed8;
+      transform: translateY(-1px);
+    }
+
+    /* Hero */
+    .hero {
+      background: radial-gradient(circle at 82% 18%, #1d4ed8 0%, #1e293b 52%, #0f172a 100%);
+      color: #ffffff;
+      padding: 48px 20px 44px;
+      border-bottom: 4px solid var(--accent);
+    }
+    .hero-inner {
+      max-width: 1020px;
+      margin: 0 auto;
+    }
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      padding: 5px 13px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: #dbeafe;
+      margin-bottom: 14px;
+    }
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: clamp(28px, 4vw, 40px);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+    }
+    .hero-lead {
+      margin: 0 0 26px;
+      font-size: clamp(15px, 2vw, 17px);
+      color: #cbd5e1;
+      max-width: 720px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      background: rgba(255, 255, 255, 0.09);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 12px;
+      padding: 13px 14px;
+    }
+    .kpi-card strong {
+      display: block;
+      font-size: 17px;
+      color: #ffffff;
+      margin-bottom: 2px;
+    }
+    .kpi-card span {
+      display: block;
+      font-size: 12px;
+      color: #cbd5e1;
+      line-height: 1.35;
+    }
+
+    /* Container */
+    main {
+      max-width: 1020px;
+      margin: 0 auto;
+      padding: 28px 20px 52px;
+    }
+
+    /* Intro box */
+    .intro-card {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-left: 4px solid var(--accent);
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin-bottom: 26px;
+      font-size: 14.5px;
+      color: #1e293b;
+    }
+    .intro-card p {
+      margin: 0 0 6px;
+    }
+    .intro-card p:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Sections */
+    .sheet-section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 26px;
+      margin-bottom: 22px;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+    }
+    .section-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0 0 16px;
+      padding-bottom: 10px;
+      border-bottom: 2px solid #eff6ff;
+    }
+    .section-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 800;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+    .section-head h2 {
+      margin: 0;
+      font-size: 19px;
+      line-height: 1.25;
+      color: var(--text);
+      letter-spacing: -0.01em;
+    }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      text-align: left;
+    }
+    thead th {
+      background: #1e293b;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      padding: 11px 14px;
+      border-bottom: 1px solid #0f172a;
+    }
+    tbody td {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      color: #334155;
+      line-height: 1.5;
+    }
+    tbody tr:nth-child(even) td {
+      background: #f8fafc;
+    }
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+    td.col-label {
+      width: 28%;
+      font-weight: 700;
+      color: var(--text);
+    }
+    td.col-label small {
+      display: block;
+      font-weight: 500;
+      color: #64748b;
+      font-size: 12px;
+      margin-top: 2px;
+    }
+    td.col-price {
+      width: 22%;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    code {
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 12.5px;
+      background: #e2e8f0;
+      color: #0f172a;
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    /* Pills / badges */
+    .badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+    .badge-ok { background: var(--ok-soft); color: var(--ok-text); }
+    .badge-blue { background: #dbeafe; color: #1e40af; }
+    .badge-amber { background: #fef3c7; color: var(--amber-text); }
+    .badge-slate { background: #e2e8f0; color: #334155; }
+
+    /* Callouts */
+    .callout {
+      margin-top: 14px;
+      padding: 13px 16px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      line-height: 1.5;
+    }
+    .callout-amber {
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      border-left: 4px solid var(--amber);
+      color: #78350f;
+    }
+    .callout-blue {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-left: 4px solid var(--accent);
+      color: #1e3a8a;
+    }
+
+    /* Method 3 cards */
+    .method-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .method-card {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-top: 4px solid var(--accent);
+      border-radius: 12px;
+      padding: 16px 16px;
+    }
+    .method-card.indigo { border-top-color: var(--indigo); }
+    .method-card.green { border-top-color: var(--ok); }
+    .method-card h3 {
+      margin: 0 0 7px;
+      font-size: 15px;
+      color: var(--text);
+    }
+    .method-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: #334155;
+      line-height: 1.5;
+    }
+
+    /* Footer */
+    footer {
+      background: #0f172a;
+      color: #94a3b8;
+      padding: 28px 20px;
+      text-align: center;
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+    footer strong {
+      color: #f8fafc;
+    }
+
+    /* Responsive */
+    @media (max-width: 760px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .method-grid { grid-template-columns: 1fr; }
+      .sheet-section { padding: 18px 16px; }
+      .topbar-actions a { display: none; }
+      td.col-price { white-space: normal; }
+    }
+
+    /* Print (filigrana leggera: tinte pastello chiare, zero blocchi scuri) */
+    @media print {
+      body { background: #fff !important; color: #0f172a !important; font-size: 11.5px; }
+      .topbar { display: none !important; }
+      .hero {
+        background: #eff6ff !important;
+        color: #0f172a !important;
+        border-left: 4px solid #2563eb;
+        border-bottom: 2px solid #1e3a8a;
+        padding: 18px 18px 16px;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .hero-badge {
+        background: #fff !important;
+        border: 1px solid #bfdbfe !important;
+        color: #1d4ed8 !important;
+      }
+      .hero-lead { color: #334155 !important; }
+      .kpi-card {
+        background: #f8fafc !important;
+        border: 1px solid #cbd5e1 !important;
+        border-top: 2.5px solid #2563eb !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .kpi-card strong { color: #0f172a !important; }
+      .kpi-card span { color: #475569 !important; }
+      main { padding: 14px 10px 10px; }
+      .sheet-section {
+        background: #fff !important;
+        box-shadow: none;
+        break-inside: avoid;
+        page-break-inside: avoid;
+        margin-bottom: 14px;
+        padding: 14px 16px;
+      }
+      .section-num {
+        background: #eff6ff !important;
+        color: #2563eb !important;
+        border: 1.5px solid #2563eb !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      thead th {
+        background: #e8eef8 !important;
+        color: #0f172a !important;
+        border-bottom: 2px solid #1e3a8a !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      tbody tr:nth-child(even) td,
+      .method-card {
+        background: #f8fafc !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .intro-card,
+      .callout-blue {
+        background: #eff6ff !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .callout-amber {
+        background: #fffbeb !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .badge-ok { background: #f0fdf4 !important; color: #166534 !important; border: 1px solid #86efac !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .badge-blue { background: #eff6ff !important; color: #1e40af !important; border: 1px solid #93c5fd !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .badge-amber { background: #fffbeb !important; color: #92400e !important; border: 1px solid #fcd34d !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .badge-slate { background: #f1f5f9 !important; color: #334155 !important; border: 1px solid #cbd5e1 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      footer {
+        background: #eef2f7 !important;
+        color: #334155 !important;
+        border-top: 2px solid #2563eb !important;
+        padding: 14px 12px !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      footer strong { color: #0f172a !important; }
+      .table-wrap { overflow: visible; }
+    }
+  </style>
+</head>
+<body>
+
+  <nav class="topbar" aria-label="Navigazione scheda">
+    <div class="topbar-inner">
+      <a href="#top" class="brand">Back-Office <span>Agents Suite</span></a>
+      <div class="topbar-actions">
+        <a href="#potenzialita">Potenzialità</a>
+        <a href="#oneri">Oneri &amp; Costi</a>
+        <a href="#metodo">Metodo</a>
+        <a href="#sicurezza">Sicurezza &amp; Limiti</a>
+        <button type="button" class="btn-print" onclick="window.print()">Stampa / Salva PDF</button>
+      </div>
+    </div>
+  </nav>
+
+  <header class="hero" id="top">
+    <div class="hero-inner">
+      <div class="hero-badge">Scheda Informativa Demo &middot; Fase Lancio Beta-Tester</div>
+      <h1>Back-Office Agents Suite</h1>
+      <p class="hero-lead">Il tuo co-worker digitale per documenti, email, agenda, gestionali e lavoro d’ufficio — potenzialità, oneri, metodo e garanzie spiegati con chiarezza fin dal primo incontro.</p>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <strong>21,99 €/mese</strong>
+          <span>Google AI Pro (pagato a Google)<br />include 5 TB Google Drive/One</span>
+        </div>
+        <div class="kpi-card">
+          <strong>0 €</strong>
+          <span>Installazione e formazione<br />in fase di lancio (Beta-Tester)</span>
+        </div>
+        <div class="kpi-card">
+          <strong>~2,5 ore</strong>
+          <span>Setup guidato, collegamenti<br />e formazione iniziale</span>
+        </div>
+        <div class="kpi-card">
+          <strong>Safe Drafts</strong>
+          <span>Bozze sicure: nessun invio<br />senza la tua conferma</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="intro-card">
+      <p><strong>Cos’è:</strong> un’estensione <strong>gratuita</strong> di <strong>Google Antigravity</strong> (codice trasparente, nessun canone di licenza software), non distribuita in modalità “fai-da-te” ma installata e configurata dal consulente.</p>
+      <p><strong>Il mio servizio:</strong> <strong>consulenza AI applicata al lavoro</strong> — installazione, formazione iniziale, affiancamento operativo, procedure su misura e manutenzione.</p>
+    </div>
+
+    <!-- SEZIONE 1 -->
+    <section class="sheet-section" id="potenzialita">
+      <div class="section-head">
+        <span class="section-num">1</span>
+        <h2>Potenzialità — Cosa può fare subito per il tuo ufficio</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Ambito</th>
+              <th>Cosa fa concretamente</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-label">Documenti a 4 mani</td>
+              <td>Redige, compila e modifica direttamente nell’interfaccia: <strong>Word</strong>, <strong>Excel/CSV</strong>, <strong>PDF</strong>, fatture elettroniche (<code>.xml</code> / <code>.p7m</code>), distinte <strong>SEPA</strong>, <strong>Google Docs / Sheets / Slides</strong>, archivi PC e NAS.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Email, PEC, Agenda &amp; Chat</td>
+              <td>Collegata a <strong>email aziendali/PEC</strong>, <strong>Gmail</strong>, <strong>Google Calendar</strong>, rubrica, <strong>WhatsApp Web</strong> e <strong>Telegram Web</strong> (lettura, ricerca, trascrizione messaggi vocali e preparazione risposte in bozza).</td>
+            </tr>
+            <tr>
+              <td class="col-label">Gestionali Web &amp; Controllo PC <small>(Computer Use)</small></td>
+              <td>Opera sui gestionali web nel proprio <strong>browser dedicato</strong> (in background, senza disturbarti) e può controllare fisicamente mouse e tastiera anche su <strong>vecchi programmi Windows</strong> privi di integrazioni moderne.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Notifiche &amp; Memoria</td>
+              <td>Vigila su email, PEC e scadenze, invia promemoria proattivi e mantiene una <strong>memoria operativa</strong> delle regole e abitudini del tuo ufficio.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Plugin opzionali <small>(attivabili su misura)</small></td>
+              <td>
+                <strong>Preventivi Automatici</strong> (bozze di risposta email) &middot;
+                <strong>Scadenze &amp; Ordini</strong> (riconciliazione fatture/pagamenti, falsi insoluti, previsione cassa, SEPA) &middot;
+                <strong>Video &amp; Audio Studio</strong> (montaggio di precisione, utile anche per contenuti social) &middot;
+                Extra su richiesta: <strong>Android</strong> (media dal telefono) e <strong>Salute &amp; Ottimizzazione PC</strong>.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout callout-amber">
+        <strong>Extra sperimentale — Assistente Mobile via Bot Telegram:</strong> comodo fuori ufficio dal telefono e condivisibile con più collaboratori autorizzati (<em>whitelist</em>). Non è un servizio ufficiale Google, è <strong>sperimentale e non garantito</strong>, e richiede interventi periodici di manutenzione.
+      </div>
+    </section>
+
+    <!-- SEZIONE 2 -->
+    <section class="sheet-section" id="oneri">
+      <div class="section-head">
+        <span class="section-num">2</span>
+        <h2>Oneri, Costi e Requisiti — Tutto chiaro fin da subito</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Voce</th>
+              <th>Importo / Requisito</th>
+              <th>Note e cosa include</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-label">Google AI Pro <small>(pagato direttamente a Google)</small></td>
+              <td class="col-price"><span class="badge badge-blue">21,99 €/mese</span><br /><small style="font-weight:500;color:#64748b;">talvolta in promozione</small></td>
+              <td>Piano necessario per lavorare a regime. Include Antigravity avanzato, <strong>5 TB di spazio Google Drive/One</strong> e altri servizi Google.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Account accessori <small>(intestati al cliente)</small></td>
+              <td class="col-price"><span class="badge badge-ok">0 €/mese</span></td>
+              <td>Google Cloud gratuito (anteprime Docs/Sheets e calendario permanenti), GitHub privato (backup e cassaforte cifrata), eventuale Cloudflare/Bot Telegram.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Licenza della Suite</td>
+              <td class="col-price"><span class="badge badge-ok">0 €</span></td>
+              <td>Nessun costo di licenza per l’estensione Back-Office Agents.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Installazione &amp; Formazione iniziale</td>
+              <td class="col-price"><span class="badge badge-ok">Gratuita (Beta)</span></td>
+              <td>Gratuita in fase di lancio (Beta-Tester) in cambio di feedback reali d’uso. Durata sessione: <strong>circa 2,5 ore</strong>.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Manutenzione, Affiancamento &amp; Assistenza</td>
+              <td class="col-price"><span class="badge badge-slate">Da definire (Beta)</span></td>
+              <td>Nessun prezzo né formula fissa al momento: il sistema è progettato per la <strong>massima autonomia</strong> (l’agente guida l’utente) e stiamo verificando sul campo quanto supporto serva davvero, soprattutto all’inizio.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Requisiti postazione</td>
+              <td class="col-price">PC Windows 10/11</td>
+              <td><strong>1 account Google = 1 utilizzatore</strong> (ok più PC tuoi, es. ufficio + casa; per più dipendenti servono account separati).</td>
+            </tr>
+            <tr>
+              <td class="col-label">Opzionali</td>
+              <td class="col-price">Telegram / Android</td>
+              <td>Telegram per l’assistente mobile; Android per il recupero automatico di foto, video e file dal telefono.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SEZIONE 3 -->
+    <section class="sheet-section" id="metodo">
+      <div class="section-head">
+        <span class="section-num">3</span>
+        <h2>Obiettivo e Metodo — Come si dimezzano davvero le ore</h2>
+      </div>
+      <div class="method-grid">
+        <div class="method-card">
+          <h3>1. Obiettivo concreto</h3>
+          <p>Ridurre <strong>almeno della metà</strong> il tempo di lavoro informatico ripetitivo (es. da 4 ore/giorno a 2 o meno), mantenendo o aumentando qualità, precisione e produttività.</p>
+        </div>
+        <div class="method-card indigo">
+          <h3>2. Come un nuovo collega</h3>
+          <p>Non basta installarlo: nei primi giorni va <strong>usato con costanza e istruito</strong> perché impari le tue abitudini, si annoti le procedure e migliori esecuzione dopo esecuzione.</p>
+        </div>
+        <div class="method-card green">
+          <h3>3. Formazione + Affiancamento</h3>
+          <p>La formazione iniziale insegna a usarlo bene; l’affiancamento trasforma i lavori ripetitivi in <strong>procedure su misura</strong> eseguibili con un solo comando.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SEZIONE 4 -->
+    <section class="sheet-section" id="sicurezza">
+      <div class="section-head">
+        <span class="section-num">4</span>
+        <h2>Sicurezza, Permessi e Limiti — Trasparenza Totale</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Aspetto</th>
+              <th>Garanzia / Limite operativo</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-label">Permessi tecnici vs <em>Safe Drafts</em></td>
+              <td>Accesso tecnico in lettura e scrittura per preparare file e bozze, ma modalità operativa <strong>Bozze Sicure</strong>: nessun invio email, PEC, WhatsApp o Telegram senza la tua conferma esplicita. Backup locali sui file modificati.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Proprietà e revoca 100% tua</td>
+              <td>Documenti e archivi restano sul <strong>tuo PC/NAS</strong>; tutti gli account sono intestati a te e ogni accesso è <strong>revocabile in qualsiasi momento</strong> (disconnessione QR, revoca autorizzazioni o password app).</td>
+            </tr>
+            <tr>
+              <td class="col-label">Portali ad alta sicurezza</td>
+              <td>I siti con verifica a due fattori obbligatoria a ogni accesso (<strong>home banking, SPID/CIE, Agenzia delle Entrate, INPS</strong>) sono esclusi dal browser dedicato dell’assistente: restano sempre sul tuo browser personale con te presente.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Limiti tecnici da sapere subito</td>
+              <td>Solo <strong>Windows 10/11</strong> &middot; <strong>1 utente per account Google</strong> &middot; <strong>Bot Telegram sperimentale</strong> (non ufficiale Google, non garantito) &middot; possibili adeguamenti periodici per evoluzione di piattaforme e policy.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout callout-blue">
+        <strong>Approccio pionieristico e rischio residuo:</strong> sistema testato e affidabile con protezioni rigorose (<em>Safe Drafts</em>, backup locali, browser isolato), ma pur sempre una <strong>tecnologia innovativa e pionieristica</strong>. Affidare a un’AI l’accesso operativo ai propri strumenti comporta l’accettazione consapevole di un <strong>rischio residuo</strong> in cambio di un forte vantaggio competitivo.
+      </div>
+    </section>
+
+    <!-- SEZIONE 5 -->
+    <section class="sheet-section" id="installazione">
+      <div class="section-head">
+        <span class="section-num">5</span>
+        <h2>Come funziona il giorno dell’installazione (~2,5 ore)</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Fase</th>
+              <th>Cosa facciamo insieme</th>
+              <th>Risultato sulla tua postazione</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-label">Fase 1 — Account</td>
+              <td>Prerequisiti e sicurezza</td>
+              <td>Attivazione Google AI Pro, progetto Google Cloud gratuito (“In Produzione”), repository privato GitHub con cassaforte cifrata (la chiave resta solo a te).</td>
+            </tr>
+            <tr>
+              <td class="col-label">Fase 2 — Canali</td>
+              <td>Installazione e collegamenti</td>
+              <td>Configurazione della suite su Windows, cartelle/NAS, Email/PEC, Calendario ed eventuali QR di WhatsApp/Telegram sul browser dedicato.</td>
+            </tr>
+            <tr>
+              <td class="col-label">Fase 3 — Uso reale</td>
+              <td>Formazione iniziale</td>
+              <td>Esempi pratici sui tuoi veri file quotidiani: come delegare, approvare le bozze sicure e ottenere subito risultati concreti.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <strong>Back-Office Agents Suite</strong> — Consulenza AI applicata al lavoro<br />
+    Un nuovo modo di lavorare, non un semplice programma: massima trasparenza su costi, permessi e limiti.
+  </footer>
+
+</body>
+</html>

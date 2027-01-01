@@ -42,7 +42,7 @@ DEFAULT_PDF_CSS = """
   margin: 0;
 }
 body {
-  font-family: sans-serif;
+  font-family: SuiteSans, sans-serif;
   font-size: 9.8pt;
   line-height: 1.48;
   color: #1E293B;
@@ -402,6 +402,117 @@ def build_html_document(raw_html: str, title: Optional[str] = None) -> str:
     )
 
 
+def _detect_system_sans_fonts() -> Optional[Tuple[Path, Dict[str, str]]]:
+    """Individua una famiglia sans-serif TrueType completa (regular + bold, opz. italic)."""
+    candidates: List[Tuple[str, Dict[str, str]]] = [
+        (
+            r"C:\Windows\Fonts",
+            {
+                "regular": "segoeui.ttf",
+                "bold": "segoeuib.ttf",
+                "italic": "segoeuii.ttf",
+                "bold_italic": "segoeuiz.ttf",
+            },
+        ),
+        (
+            r"C:\Windows\Fonts",
+            {
+                "regular": "calibri.ttf",
+                "bold": "calibrib.ttf",
+                "italic": "calibrii.ttf",
+                "bold_italic": "calibriz.ttf",
+            },
+        ),
+        (
+            r"C:\Windows\Fonts",
+            {
+                "regular": "arial.ttf",
+                "bold": "arialbd.ttf",
+                "italic": "ariali.ttf",
+                "bold_italic": "arialbi.ttf",
+            },
+        ),
+        (
+            "/usr/share/fonts/truetype/dejavu",
+            {
+                "regular": "DejaVuSans.ttf",
+                "bold": "DejaVuSans-Bold.ttf",
+                "italic": "DejaVuSans-Oblique.ttf",
+                "bold_italic": "DejaVuSans-BoldOblique.ttf",
+            },
+        ),
+        (
+            "/usr/share/fonts/truetype/liberation",
+            {
+                "regular": "LiberationSans-Regular.ttf",
+                "bold": "LiberationSans-Bold.ttf",
+                "italic": "LiberationSans-Italic.ttf",
+                "bold_italic": "LiberationSans-BoldItalic.ttf",
+            },
+        ),
+        (
+            "/usr/share/fonts/truetype/noto",
+            {
+                "regular": "NotoSans-Regular.ttf",
+                "bold": "NotoSans-Bold.ttf",
+                "italic": "NotoSans-Italic.ttf",
+                "bold_italic": "NotoSans-BoldItalic.ttf",
+            },
+        ),
+    ]
+    for dir_str, mapping in candidates:
+        font_dir = Path(dir_str)
+        if not font_dir.is_dir():
+            continue
+        reg = font_dir / mapping["regular"]
+        bold = font_dir / mapping["bold"]
+        if reg.is_file() and bold.is_file():
+            found: Dict[str, str] = {
+                "regular": mapping["regular"],
+                "bold": mapping["bold"],
+            }
+            if (font_dir / mapping["italic"]).is_file():
+                found["italic"] = mapping["italic"]
+            if (font_dir / mapping["bold_italic"]).is_file():
+                found["bold_italic"] = mapping["bold_italic"]
+            return font_dir, found
+    return None
+
+
+def _build_font_archive_and_css(
+    fitz_mod: Any,
+    base_dir: Optional[Path] = None,
+) -> Tuple[Any, str]:
+    """Costruisce Archive PyMuPDF e regole @font-face per la famiglia coerente SuiteSans."""
+    archive = None
+    if base_dir is not None and base_dir.is_dir():
+        archive = fitz_mod.Archive(str(base_dir.resolve()))
+
+    detected = _detect_system_sans_fonts()
+    if detected is None:
+        return archive, ""
+
+    font_dir, files = detected
+    if archive is None:
+        archive = fitz_mod.Archive(str(font_dir))
+    else:
+        archive.add(str(font_dir))
+
+    rules: List[str] = [
+        f'@font-face {{ font-family: SuiteSans; src: url({files["regular"]}); font-weight: normal; font-style: normal; }}',
+        f'@font-face {{ font-family: SuiteSans; src: url({files["bold"]}); font-weight: bold; font-style: normal; }}',
+    ]
+    if "italic" in files:
+        rules.append(
+            f'@font-face {{ font-family: SuiteSans; src: url({files["italic"]}); font-weight: normal; font-style: italic; }}'
+        )
+    if "bold_italic" in files:
+        rules.append(
+            f'@font-face {{ font-family: SuiteSans; src: url({files["bold_italic"]}); font-weight: bold; font-style: italic; }}'
+        )
+    return archive, "\n".join(rules)
+
+
 def _apply_margin_chrome(
     doc: Any,
     fitz_mod: Any,
@@ -411,6 +522,8 @@ def _apply_margin_chrome(
     footer: Optional[str] = None,
     page_numbers: bool = False,
     title: Optional[str] = None,
+    archive: Any = None,
+    font_css: str = "",
 ) -> None:
     if title:
         meta = dict(doc.metadata or {})
@@ -422,6 +535,7 @@ def _apply_margin_chrome(
 
     top_m, right_m, bottom_m, left_m = margins
     total_pages = len(doc)
+    font_family_css = "SuiteSans,sans-serif" if font_css else "sans-serif"
 
     for idx in range(total_pages):
         page = doc[idx]
@@ -435,11 +549,11 @@ def _apply_margin_chrome(
             hdr_top = max(6.0, hdr_bottom - 16.0)
             hdr_rect = fitz_mod.Rect(x0, hdr_top, x1, hdr_bottom)
             hdr_html = (
-                '<div style="font-family:sans-serif;font-size:7.6pt;color:#64748B;'
+                f'<div style="font-family:{font_family_css};font-size:7.6pt;color:#64748B;'
                 'border-bottom:0.5pt solid #E2E8F0;padding-bottom:2pt;">'
                 f"{html_lib.escape(header)}</div>"
             )
-            page.insert_htmlbox(hdr_rect, hdr_html)
+            page.insert_htmlbox(hdr_rect, hdr_html, archive=archive, css=font_css or None)
 
         if footer or page_numbers:
             ftr_top = min(h - 18.0, h - max(18.0, bottom_m - 6.0))
@@ -448,14 +562,14 @@ def _apply_margin_chrome(
             left_txt = html_lib.escape(footer) if footer else ""
             right_txt = f"Pagina {idx + 1} di {total_pages}" if page_numbers else ""
             ftr_html = (
-                '<div style="font-family:sans-serif;font-size:7.6pt;color:#64748B;'
+                f'<div style="font-family:{font_family_css};font-size:7.6pt;color:#64748B;'
                 'border-top:0.5pt solid #E2E8F0;padding-top:2pt;">'
                 '<table style="width:100%;border-collapse:collapse;margin:0;padding:0;"><tr>'
-                f'<td style="border:none;padding:0;text-align:left;color:#64748B;font-size:7.6pt;">{left_txt}</td>'
-                f'<td style="border:none;padding:0;text-align:right;color:#64748B;font-size:7.6pt;">{right_txt}</td>'
+                f'<td style="border:none;padding:0;text-align:left;color:#64748B;font-size:7.6pt;font-family:{font_family_css};">{left_txt}</td>'
+                f'<td style="border:none;padding:0;text-align:right;color:#64748B;font-size:7.6pt;font-family:{font_family_css};">{right_txt}</td>'
                 "</tr></table></div>"
             )
-            page.insert_htmlbox(ftr_rect, ftr_html)
+            page.insert_htmlbox(ftr_rect, ftr_html, archive=archive, css=font_css or None)
 
 
 def render_pdf(
@@ -510,16 +624,16 @@ def render_pdf(
     if where.width <= 20 or where.height <= 20:
         raise ValueError("I margini specificati sono troppo ampi per il formato pagina selezionato.")
 
+    archive, font_css = _build_font_archive_and_css(fitz_mod, base_dir)
+
     user_css_parts: List[str] = []
+    if font_css:
+        user_css_parts.append(font_css)
     if use_default_css:
         user_css_parts.append(DEFAULT_PDF_CSS)
     if css_extra:
         user_css_parts.append(css_extra)
     user_css = "\n".join(user_css_parts)
-
-    archive = None
-    if base_dir is not None and base_dir.is_dir():
-        archive = fitz_mod.Archive(str(base_dir.resolve()))
 
     full_html = build_html_document(html_src, title=title)
     story = fitz_mod.Story(html=full_html, user_css=user_css, archive=archive)
@@ -559,6 +673,8 @@ def render_pdf(
                     footer=footer,
                     page_numbers=page_numbers,
                     title=title,
+                    archive=archive,
+                    font_css=font_css,
                 )
                 doc.save(str(tmp_final), deflate=True)
                 page_count = len(doc)
