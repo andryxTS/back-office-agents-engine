@@ -26,12 +26,14 @@ import {
   handleKvPut,
   BridgeStateSqlCore,
   resolveStateBackend,
+  MAIL_ACTIONS,
+  shouldRouteMailViaEuDo,
   utf8Enc,
   utf8Dec,
 } from "./bridge_core.js";
 
 const SERVICE_NAME = "ag-cf-mail-bridge";
-const SERVICE_VERSION = "2.5.0";
+const SERVICE_VERSION = "2.6.0";
 
 const SEARCH_HEADER_FIELDS =
   "FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO CONTENT-TYPE X-RICEVUTA X-TRASPORTO";
@@ -95,6 +97,11 @@ export default {
             smtp_enabled: smtpEnabled,
             kv_configured: stateBackend.configured,
             storage_backend: stateBackend.backend,
+            colo: request.cf?.colo || null,
+            country: request.cf?.country || null,
+            continent: request.cf?.continent || null,
+            eu_relay_available: Boolean(env.BRIDGE_STATE_DO),
+            mail_egress_mode: String(env.MAIL_EGRESS_MODE || "eu_auto").trim().toLowerCase(),
             ts: new Date().toISOString(),
           });
         }
@@ -110,24 +117,11 @@ export default {
           return jsonResponse(await handleKvGet(body, env));
         case "kv_put":
           return jsonResponse(await handleKvPut(body, env));
-        case "imap_folders":
-          return jsonResponse(await handleImapFolders(body, env));
-        case "imap_search":
-          return jsonResponse(await handleImapSearch(body, env));
-        case "imap_bodystructure":
-          return jsonResponse(await handleImapBodyStructure(body, env));
-        case "imap_fetch_part":
-          return jsonResponse(await handleImapFetchPart(body, env));
-        case "imap_read":
-          return jsonResponse(await handleImapRead(body, env));
-        case "imap_append":
-          return jsonResponse(await handleImapAppend(body, env));
-        case "imap_store_flags":
-          return jsonResponse(await handleImapStoreFlags(body, env));
-        case "imap_delete":
-          return jsonResponse(await handleImapDelete(body, env));
-        case "smtp_send":
-          if (!smtpEnabled) {
+        default: {
+          if (!MAIL_ACTIONS.has(action)) {
+            return jsonResponse({ ok: false, error: `Azione sconosciuta: ${String(action)}` }, 400);
+          }
+          if (action === "smtp_send" && !smtpEnabled) {
             return jsonResponse(
               {
                 ok: false,
@@ -137,9 +131,29 @@ export default {
               403
             );
           }
-          return jsonResponse(await handleSmtpSend(body, env));
-        default:
-          return jsonResponse({ ok: false, error: `Azione sconosciuta: ${String(action)}` }, 400);
+          if (shouldRouteMailViaEuDo({ action, body, requestCf: request.cf, env })) {
+            const euNs =
+              typeof env.BRIDGE_STATE_DO.jurisdiction === "function"
+                ? env.BRIDGE_STATE_DO.jurisdiction("eu")
+                : env.BRIDGE_STATE_DO;
+            const doId = euNs.idFromName("mail-egress-eu");
+            const stub = euNs.get(doId, { locationHint: "weur" });
+            const doResp = await stub.fetch("https://bridge-state.internal/__mail_exec", {
+              method: "POST",
+              headers: { "Content-Type": "application/json; charset=utf-8" },
+              body: JSON.stringify({ action, body }),
+            });
+            return new Response(doResp.body, {
+              status: doResp.status,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "X-Bridge-Egress": "eu-do",
+              },
+            });
+          }
+          const result = await executeMailAction(action, body, env, smtpEnabled);
+          return jsonResponse(result.data, result.status);
+        }
       }
     } catch (err) {
       const status =
@@ -152,11 +166,46 @@ export default {
   },
 };
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data, status = 200, extraHeaders = null) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
+    headers: { "Content-Type": "application/json; charset=utf-8", ...(extraHeaders || {}) },
   });
+}
+
+async function executeMailAction(action, body, env, smtpEnabled) {
+  switch (action) {
+    case "imap_folders":
+      return { status: 200, data: await handleImapFolders(body, env) };
+    case "imap_search":
+      return { status: 200, data: await handleImapSearch(body, env) };
+    case "imap_bodystructure":
+      return { status: 200, data: await handleImapBodyStructure(body, env) };
+    case "imap_fetch_part":
+      return { status: 200, data: await handleImapFetchPart(body, env) };
+    case "imap_read":
+      return { status: 200, data: await handleImapRead(body, env) };
+    case "imap_append":
+      return { status: 200, data: await handleImapAppend(body, env) };
+    case "imap_store_flags":
+      return { status: 200, data: await handleImapStoreFlags(body, env) };
+    case "imap_delete":
+      return { status: 200, data: await handleImapDelete(body, env) };
+    case "smtp_send":
+      if (!smtpEnabled) {
+        return {
+          status: 403,
+          data: {
+            ok: false,
+            error: "Invio SMTP disabilitato su questo Worker (ALLOW_SMTP_SEND=false).",
+            action,
+          },
+        };
+      }
+      return { status: 200, data: await handleSmtpSend(body, env) };
+    default:
+      return { status: 400, data: { ok: false, error: `Azione sconosciuta: ${String(action)}` } };
+  }
 }
 
 /* ============================================================================
@@ -925,6 +974,40 @@ export class BridgeStateDO {
   }
 
   async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/__mail_exec") {
+      let action = "";
+      let body = null;
+      try {
+        const payload = await request.json();
+        action = payload?.action;
+        body = payload?.body;
+      } catch {
+        return jsonResponse(
+          { ok: false, error: "Body JSON non valido per __mail_exec." },
+          400,
+          { "X-Bridge-Egress": "eu-do" }
+        );
+      }
+      const smtpEnabled = String(this.env.ALLOW_SMTP_SEND ?? "true").toLowerCase() !== "false";
+      const secretsToRedact = [
+        this.env.BRIDGE_SECRET,
+        body?.password,
+        body?.imap_password,
+      ].filter(Boolean);
+      try {
+        const result = await executeMailAction(action, body, this.env, smtpEnabled);
+        return jsonResponse(result.data, result.status, { "X-Bridge-Egress": "eu-do" });
+      } catch (err) {
+        const status =
+          err instanceof BridgeValidationError && err.statusCode ? err.statusCode : 502;
+        return jsonResponse(
+          { ok: false, error: sanitizeErrorMessage(err, secretsToRedact), action },
+          status,
+          { "X-Bridge-Egress": "eu-do" }
+        );
+      }
+    }
     return this.core.handleFetch(request);
   }
 }

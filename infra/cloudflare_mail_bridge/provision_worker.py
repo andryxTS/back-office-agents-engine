@@ -244,6 +244,9 @@ def render_wrangler_toml(
         f'ALLOWED_HOSTS = "{allowed_hosts}"',
         f'ALLOW_SMTP_SEND = "{smtp_str}"',
         "",
+        "[placement]",
+        'region = "gcp:europe-west8"',
+        "",
     ]
     if use_durable_object:
         lines.extend(

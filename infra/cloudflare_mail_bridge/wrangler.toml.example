@@ -24,6 +24,9 @@ ALLOWED_HOSTS = ""
 # lasciando attive solo lettura/ricerca/bozze IMAP (Safe Drafts enforced a livello edge).
 ALLOW_SMTP_SEND = "true"
 
+[placement]
+region = "gcp:europe-west8"
+
 # Default v2.4.0 (Piano Free: 100.000 righe scritte/giorno, 5.000.000 lette/giorno):
 # Durable Object SQLite per Presence Lease (PC vs Remoto), stato sincronizzato e sequenze atomiche.
 [[durable_objects.bindings]]

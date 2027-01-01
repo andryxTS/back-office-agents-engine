@@ -1883,4 +1883,34 @@ export async function handleKvPut(body, env, nowMs = Date.now()) {
   };
 }
 
+export const MAIL_ACTIONS = new Set([
+  "imap_folders",
+  "imap_search",
+  "imap_bodystructure",
+  "imap_fetch_part",
+  "imap_read",
+  "imap_append",
+  "imap_store_flags",
+  "imap_delete",
+  "smtp_send",
+]);
+
+export function shouldRouteMailViaEuDo({ action, body, requestCf, env }) {
+  if (!MAIL_ACTIONS.has(action) || !env?.BRIDGE_STATE_DO) {
+    return false;
+  }
+
+  const reqOverride = String(body?.egress || "").trim().toLowerCase();
+  if (reqOverride === "direct") return false;
+  if (reqOverride === "eu") return true;
+
+  const mode = String(env.MAIL_EGRESS_MODE || "eu_auto").trim().toLowerCase();
+  if (mode === "direct") return false;
+  if (mode === "eu_always") return true;
+
+  const continent =
+    typeof requestCf?.continent === "string" ? requestCf.continent.trim().toUpperCase() : "";
+  return continent !== "" && continent !== "EU";
+}
+
 export { utf8Enc, utf8Dec, latin1Dec };

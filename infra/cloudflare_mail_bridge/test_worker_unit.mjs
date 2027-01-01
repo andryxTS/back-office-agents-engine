@@ -30,6 +30,8 @@ import {
   BridgeStateSqlCore,
   resolveStateBackend,
   evaluateLocalPcArbitration,
+  MAIL_ACTIONS,
+  shouldRouteMailViaEuDo,
 } from "./bridge_core.js";
 
 const enc = new TextEncoder();
@@ -1047,6 +1049,69 @@ await test("Multi-PC v2.5: acquire, renew, active steals from idle/locked, hyste
   const relKvB = await handlePresenceRelease({ owner: "local_pc", device_id: "pc_b_002" }, envKv, t0 + 1_000);
   assert.equal(relKvB.released, false);
   assert.equal(relKvB.skipped_not_leader, true);
+});
+
+/* shouldRouteMailViaEuDo */
+await test("shouldRouteMailViaEuDo: routing EU-auto, override, mode e azioni non-mail", async () => {
+  const envWithDo = { BRIDGE_STATE_DO: {} };
+  const envWithoutDo = {};
+
+  assert.equal(MAIL_ACTIONS.has("imap_folders"), true);
+  assert.equal(MAIL_ACTIONS.has("smtp_send"), true);
+  assert.equal(MAIL_ACTIONS.has("ping"), false);
+
+  // eu_auto + non-EU -> true
+  assert.equal(
+    shouldRouteMailViaEuDo({ action: "imap_folders", body: {}, requestCf: { continent: "NA" }, env: envWithDo }),
+    true
+  );
+  // eu_auto + EU -> false
+  assert.equal(
+    shouldRouteMailViaEuDo({ action: "imap_search", body: {}, requestCf: { continent: "EU" }, env: envWithDo }),
+    false
+  );
+  // body.egress: "eu" da EU -> true
+  assert.equal(
+    shouldRouteMailViaEuDo({ action: "imap_folders", body: { egress: "eu" }, requestCf: { continent: "EU" }, env: envWithDo }),
+    true
+  );
+  // body.egress: "direct" da NA -> false
+  assert.equal(
+    shouldRouteMailViaEuDo({ action: "imap_folders", body: { egress: "direct" }, requestCf: { continent: "NA" }, env: envWithDo }),
+    false
+  );
+  // MAIL_EGRESS_MODE: "eu_always" da EU -> true
+  assert.equal(
+    shouldRouteMailViaEuDo({
+      action: "smtp_send",
+      body: {},
+      requestCf: { continent: "EU" },
+      env: { BRIDGE_STATE_DO: {}, MAIL_EGRESS_MODE: "eu_always" },
+    }),
+    true
+  );
+  // MAIL_EGRESS_MODE: "direct" da NA -> false
+  assert.equal(
+    shouldRouteMailViaEuDo({
+      action: "imap_folders",
+      body: {},
+      requestCf: { continent: "NA" },
+      env: { BRIDGE_STATE_DO: {}, MAIL_EGRESS_MODE: "direct" },
+    }),
+    false
+  );
+  // Azioni non-mail -> false
+  for (const act of ["ping", "kv_get", "presence_heartbeat"]) {
+    assert.equal(
+      shouldRouteMailViaEuDo({ action: act, body: { egress: "eu" }, requestCf: { continent: "NA" }, env: envWithDo }),
+      false
+    );
+  }
+  // BRIDGE_STATE_DO assente -> false
+  assert.equal(
+    shouldRouteMailViaEuDo({ action: "imap_folders", body: { egress: "eu" }, requestCf: { continent: "NA" }, env: envWithoutDo }),
+    false
+  );
 });
 
 console.log(`\nRisultato: ${passed} passed, ${failed} failed.`);
