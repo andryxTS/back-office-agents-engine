@@ -2402,9 +2402,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ctx = sub.add_parser("context", help="Carica contesto richiesta (.eml/testo + rubrica + listino + modelli + duplicati).")
     p_ctx.add_argument("--eml-file", default=None)
-    p_ctx.add_argument("--from-email", default="")
-    p_ctx.add_argument("--subject", default="")
-    p_ctx.add_argument("--body", default="")
+    p_ctx.add_argument("--from-email", nargs="?", const="", default="")
+    p_ctx.add_argument("--subject", nargs="?", const="", default="")
+    p_ctx.add_argument("--body", nargs="?", const="", default="")
     p_ctx.add_argument("--json", action="store_true")
 
     p_cr = sub.add_parser("create", help="Calcola preventivo, genera Pro-Forma PDF (e .docx opzionale) e bozza .eml.")
@@ -2430,8 +2430,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sl = sub.add_parser("save-later", help="Salva bozza in IMAP Drafts, imposta IN_ATTESA e aggiunge promemoria.")
     p_sl.add_argument("numero")
-    p_sl.add_argument("--note", default="")
-    p_sl.add_argument("--due", default="")
+    p_sl.add_argument("--note", nargs="?", const="", default="")
+    p_sl.add_argument("--due", nargs="?", const="", default="")
     p_sl.add_argument("--no-imap-draft", action="store_true")
     p_sl.add_argument("--account", default=None)
     p_sl.add_argument("--json", action="store_true")
@@ -2451,8 +2451,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ls.add_argument("--json", action="store_true")
 
     p_dup = sub.add_parser("check-duplicate", help="Verifica preventivi recenti per email o Message-ID.")
-    p_dup.add_argument("--email", default="")
-    p_dup.add_argument("--message-id", default="")
+    p_dup.add_argument("--email", nargs="?", const="", default="")
+    p_dup.add_argument("--message-id", nargs="?", const="", default="")
     p_dup.add_argument("--json", action="store_true")
 
     return parser

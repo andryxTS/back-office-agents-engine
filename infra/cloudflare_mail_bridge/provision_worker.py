@@ -31,9 +31,13 @@ import os
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -60,6 +64,8 @@ from tools import credentials_manager
 
 
 DEFAULT_COMPATIBILITY_DATE = "2025-05-01"
+DEFAULT_WAIT_TLS_SEC = 90
+DEFAULT_TLS_POLL_INTERVAL_SEC = 3.0
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _WORKER_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$")
@@ -646,6 +652,90 @@ def _save_bridge_credentials_to_vault(
     }
 
 
+def _wait_for_tls_ready(
+    bridge_url: str,
+    timeout_sec: float = DEFAULT_WAIT_TLS_SEC,
+    interval_sec: float = DEFAULT_TLS_POLL_INTERVAL_SEC,
+    *,
+    per_attempt_timeout_sec: float = 5.0,
+    urlopen_fn: Optional[Callable[..., Any]] = None,
+    sleep_fn: Optional[Callable[[float], None]] = None,
+    monotonic_fn: Optional[Callable[[], float]] = None,
+) -> Dict[str, Any]:
+    """
+    Attende la propagazione del certificato TLS edge Cloudflare sul nuovo hostname `*.workers.dev`.
+    Qualsiasi risposta HTTP (inclusi 401/403/404 tramite HTTPError) conferma che l'handshake TLS
+    è riuscito e interrompe immediatamente l'attesa. Non solleva errori fatali su timeout.
+    """
+    if not bridge_url or float(timeout_sec) <= 0:
+        return {
+            "tls_ready": False,
+            "tls_wait_sec": 0.0,
+            "attempts": 0,
+            "http_status": None,
+            "last_error": None,
+        }
+
+    active_urlopen = urlopen_fn if urlopen_fn is not None else urllib.request.urlopen
+    active_sleep = sleep_fn if sleep_fn is not None else time.sleep
+    active_monotonic = monotonic_fn if monotonic_fn is not None else time.monotonic
+
+    started = active_monotonic()
+    deadline = started + float(timeout_sec)
+    attempts = 0
+    last_error: Optional[str] = None
+
+    while True:
+        attempts += 1
+        req = urllib.request.Request(
+            bridge_url,
+            method="GET",
+            headers={"User-Agent": "BackOffice-Provisioner/1.0"},
+        )
+        try:
+            with active_urlopen(req, timeout=per_attempt_timeout_sec) as resp:
+                status = getattr(resp, "status", 200)
+            elapsed = max(0.0, active_monotonic() - started)
+            return {
+                "tls_ready": True,
+                "tls_wait_sec": round(elapsed, 2),
+                "attempts": attempts,
+                "http_status": int(status) if status is not None else 200,
+                "last_error": None,
+            }
+        except urllib.error.HTTPError as exc:
+            status = getattr(exc, "code", None)
+            try:
+                exc.close()
+            except Exception:
+                pass
+            elapsed = max(0.0, active_monotonic() - started)
+            return {
+                "tls_ready": True,
+                "tls_wait_sec": round(elapsed, 2),
+                "attempts": attempts,
+                "http_status": int(status) if status is not None else None,
+                "last_error": None,
+            }
+        except (ssl.SSLError, urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_error = str(exc)
+            remaining = deadline - active_monotonic()
+            if remaining <= 0:
+                break
+            sleep_step = min(max(0.0, float(interval_sec)), remaining)
+            if sleep_step > 0:
+                active_sleep(sleep_step)
+
+    elapsed = max(0.0, active_monotonic() - started)
+    return {
+        "tls_ready": False,
+        "tls_wait_sec": round(elapsed, 2),
+        "attempts": attempts,
+        "http_status": None,
+        "last_error": last_error,
+    }
+
+
 def provision_worker(
     *,
     slug: Optional[str] = None,
@@ -664,6 +754,8 @@ def provision_worker(
     keep_toml: bool = False,
     dry_run: bool = False,
     skip_auth_check: bool = False,
+    wait_tls_sec: int = DEFAULT_WAIT_TLS_SEC,
+    tls_poll_interval_sec: float = DEFAULT_TLS_POLL_INTERVAL_SEC,
     cdp_auth: bool = False,
     cdp_port: int = 9223,
     subdomain: Optional[str] = None,
@@ -784,6 +876,8 @@ def provision_worker(
             "vault_updated": False,
             "synced_to_drive": False,
             "logged_out": False,
+            "tls_ready": False,
+            "tls_wait_sec": 0.0,
             "dry_run": True,
             "toml_preview": toml_content,
         }
@@ -950,6 +1044,12 @@ def provision_worker(
             except Exception:
                 logged_out = False
 
+    tls_info = _wait_for_tls_ready(
+        bridge_url or "",
+        timeout_sec=max(0, int(wait_tls_sec)),
+        interval_sec=float(tls_poll_interval_sec),
+    )
+
     ok = not bool(sync_error)
     result: Dict[str, Any] = {
         "ok": ok,
@@ -965,6 +1065,8 @@ def provision_worker(
         "vault_updated": vault_updated,
         "synced_to_drive": synced_to_drive,
         "logged_out": logged_out,
+        "tls_ready": bool(tls_info["tls_ready"]),
+        "tls_wait_sec": float(tls_info["tls_wait_sec"]),
         "dry_run": False,
     }
     if keep_toml and config_path is not None:
@@ -1053,6 +1155,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Salta la verifica auth Cloudflare (utile per dry-run / test offline)",
     )
     parser.add_argument(
+        "--wait-tls-sec",
+        type=int,
+        default=DEFAULT_WAIT_TLS_SEC,
+        help=f"Secondi max di attesa propagazione certificato TLS edge post-deploy (default: {DEFAULT_WAIT_TLS_SEC}, 0 per disabilitare)",
+    )
+    parser.add_argument(
         "--cdp-auth",
         action="store_true",
         help="Esegue automaticamente wrangler login --browser=false e approvazione OAuth su ChromeBackOffice (:9223)",
@@ -1096,6 +1204,11 @@ def _print_human_summary(res: Dict[str, Any]) -> None:
     print(f"  - Vault aggiornato: {'SI' if res['vault_updated'] else 'NO'} (MAIL_BRIDGE_URL + MAIL_BRIDGE_TOKEN)")
     print(f"  - Sync GoogleDrive: {'SI' if res['synced_to_drive'] else 'NO'}")
     print(f"  - Wrangler Logout : {'SI' if res['logged_out'] else 'NO'}")
+    if not res.get("dry_run"):
+        tls_label = "SI" if res.get("tls_ready") else "NO"
+        tls_wait = res.get("tls_wait_sec")
+        wait_suffix = f" ({tls_wait:.1f}s)" if isinstance(tls_wait, (int, float)) and tls_wait > 0 else ""
+        print(f"  - TLS Ready       : {tls_label}{wait_suffix}")
     if res.get("config_path"):
         print(f"  - Config salvata  : {res['config_path']}")
     if res.get("dry_run") and res.get("toml_preview"):
@@ -1125,6 +1238,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             keep_toml=bool(args.keep_toml),
             dry_run=bool(args.dry_run),
             skip_auth_check=bool(args.skip_auth_check),
+            wait_tls_sec=max(0, int(args.wait_tls_sec)),
             cdp_auth=bool(args.cdp_auth),
             cdp_port=int(args.cdp_port),
             subdomain=args.subdomain,

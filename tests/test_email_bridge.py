@@ -1623,6 +1623,7 @@ class TestProvisionWorker(unittest.TestCase):
                 "--allowed-hosts", "mail.demo.it,*.pec.it",
                 "--vault-file", str(self.vault_file),
                 "--logout-after",
+                "--wait-tls-sec", "0",
                 "--json",
             ])
 
@@ -1704,6 +1705,7 @@ class TestProvisionWorker(unittest.TestCase):
                 slug="tok-cli",
                 allowed_hosts="mail.tok.it",
                 logout_after=True,
+                wait_tls_sec=0,
                 vault_file=str(self.vault_file),
                 bridge_dir=self.mock_bridge_dir,
                 runner=_fake_runner,
@@ -1764,6 +1766,7 @@ class TestProvisionWorker(unittest.TestCase):
                 "--account-id", target_account_id,
                 "--allowed-hosts", "mail.multi.it",
                 "--vault-file", str(self.vault_file),
+                "--wait-tls-sec", "0",
                 "--json",
             ])
 
@@ -1881,6 +1884,7 @@ class TestProvisionWorker(unittest.TestCase):
             skip_vault=True,
             secret_out_file=str(sec_out),
             skip_auth_check=True,
+            wait_tls_sec=0,
             bridge_dir=self.mock_bridge_dir,
             runner=_fake_runner,
         )
@@ -1964,6 +1968,103 @@ class TestProvisionWorker(unittest.TestCase):
                 runner=_fake_runner_kv_multi,
             )
         self.assertIn("Account Cloudflare multipli rilevati", str(ctx_multi.exception))
+
+    def test_wait_for_tls_ready_retries_ssl_then_succeeds_and_skip_modes(self):
+        import ssl
+        import urllib.error
+
+        # 1. Mock urlopen: SSLError x2 -> HTTPError 401 al 3° tentativo -> tls_ready True, zero errori fatali
+        attempts = {"n": 0}
+        sleeps: List[float] = []
+        clock = {"t": 100.0}
+
+        def _fake_urlopen(req, timeout=5):
+            attempts["n"] += 1
+            if attempts["n"] <= 2:
+                raise ssl.SSLError("SSLV3_ALERT_HANDSHAKE_FAILURE")
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+        def _fake_sleep(sec: float) -> None:
+            sleeps.append(sec)
+            clock["t"] += sec
+
+        res_ok = provision_worker_mod._wait_for_tls_ready(
+            "https://mail-bridge-demo.testacct.workers.dev",
+            timeout_sec=30.0,
+            interval_sec=3.0,
+            urlopen_fn=_fake_urlopen,
+            sleep_fn=_fake_sleep,
+            monotonic_fn=lambda: clock["t"],
+        )
+        self.assertTrue(res_ok["tls_ready"])
+        self.assertEqual(res_ok["attempts"], 3)
+        self.assertEqual(res_ok["http_status"], 401)
+        self.assertEqual(len(sleeps), 2)
+        self.assertAlmostEqual(res_ok["tls_wait_sec"], 6.0, places=1)
+
+        # 2. --wait-tls-sec 0 e --dry-run -> ZERO richieste di rete
+        with patch.object(provision_worker_mod.urllib.request, "urlopen") as m_open:
+            res_dry = provision_worker_mod.provision_worker(
+                slug="tls-dry",
+                dry_run=True,
+                skip_auth_check=True,
+                bridge_dir=self.mock_bridge_dir,
+            )
+            self.assertTrue(res_dry["ok"])
+            self.assertFalse(res_dry["tls_ready"])
+            self.assertEqual(res_dry["tls_wait_sec"], 0.0)
+            m_open.assert_not_called()
+
+            def _fake_runner_deploy(cmd, **kwargs):
+                cmd_list = list(cmd)
+                if "deploy" in cmd_list:
+                    return subprocess.CompletedProcess(
+                        cmd_list, 0, "Deployed\n  https://mail-bridge-tls.testacct.workers.dev\n", ""
+                    )
+                if "secret" in cmd_list and "put" in cmd_list:
+                    return subprocess.CompletedProcess(cmd_list, 0, "Success", "")
+                raise AssertionError(f"Comando inatteso: {cmd_list}")
+
+            res_zero = provision_worker_mod.provision_worker(
+                slug="tls",
+                skip_vault=True,
+                skip_auth_check=True,
+                wait_tls_sec=0,
+                bridge_dir=self.mock_bridge_dir,
+                runner=_fake_runner_deploy,
+            )
+            self.assertTrue(res_zero["ok"])
+            self.assertFalse(res_zero["tls_ready"])
+            m_open.assert_not_called()
+
+        # 3. Flusso integrato provision_worker con wait_tls_sec > 0 e verifica summary umano
+        calls_int = {"n": 0}
+
+        def _fake_urlopen_int(req, timeout=5):
+            calls_int["n"] += 1
+            if calls_int["n"] == 1:
+                raise ssl.SSLError("SSLV3_ALERT_HANDSHAKE_FAILURE")
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+        with patch.object(provision_worker_mod.urllib.request, "urlopen", side_effect=_fake_urlopen_int), \
+             patch.object(provision_worker_mod.time, "sleep", return_value=None):
+            res_int = provision_worker_mod.provision_worker(
+                slug="tls",
+                skip_vault=True,
+                skip_auth_check=True,
+                wait_tls_sec=30,
+                tls_poll_interval_sec=0.01,
+                bridge_dir=self.mock_bridge_dir,
+                runner=_fake_runner_deploy,
+            )
+        self.assertTrue(res_int["ok"])
+        self.assertTrue(res_int["tls_ready"])
+        self.assertEqual(calls_int["n"], 2)
+
+        buf_human = io.StringIO()
+        with redirect_stdout(buf_human):
+            provision_worker_mod._print_human_summary(res_int)
+        self.assertIn("TLS Ready       : SI", buf_human.getvalue())
 
 
 class TestEmailSearchAntiHang(unittest.TestCase):

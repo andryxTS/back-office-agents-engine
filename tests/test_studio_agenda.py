@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ import zipfile
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List
+from unittest.mock import patch
 
 ENGINE_ROOT = Path(__file__).resolve().parent.parent
 if str(ENGINE_ROOT) not in sys.path:
@@ -326,6 +328,103 @@ class TestStudioAgendaE2E(unittest.TestCase):
         res_imp = import_events_from_gcal(db_path, calendar_service=fake_svc)
         self.assertTrue(res_imp["ok"])
         self.assertEqual(res_imp["counts"]["appointments"], 1)
+
+    def test_gcal_bridge_cli_fallback_when_token_missing(self) -> None:
+        r_sync = self._run_cli("sync", "--adapter", "mock", "--mode", "full", "--json")
+        self.assertEqual(r_sync.returncode, 0, r_sync.stderr)
+        db_path = workspace_paths.get_studio_agenda_db(user_root=self.user_root)
+
+        import calendar_tool  # noqa: E402
+        from tools.studio_agenda import gcal_bridge  # noqa: E402
+
+        cli_calls: List[List[str]] = []
+        created_counter = {"n": 0}
+        ext_start = (date.today() + timedelta(days=5)).isoformat() + "T10:00:00+01:00"
+        ext_end = (date.today() + timedelta(days=5)).isoformat() + "T10:30:00+01:00"
+
+        def _fake_cli_run(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            cli_calls.append(list(cmd))
+            if cmd[1:3] == ["mutate", "create"]:
+                created_counter["n"] += 1
+                eid = f"cli_evt_{created_counter['n']}"
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"id": eid}), "")
+            if cmd[1:3] == ["mutate", "update"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"id": cmd[3]}), "")
+            if cmd[1:3] == ["mutate", "delete"]:
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            if cmd[1:3] == ["readonly", "events"]:
+                items = [
+                    {
+                        "id": "cli_ext_77",
+                        "summary": "Elena Conti — Prima visita",
+                        "start": {"dateTime": ext_start},
+                        "end": {"dateTime": ext_end},
+                        "location": "Studio Nord",
+                        "status": "confirmed",
+                    }
+                ]
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+            raise AssertionError(f"Comando gcalendar inatteso: {cmd}")
+
+        with patch.object(calendar_tool, "get_calendar_service", side_effect=FileNotFoundError("Nessun file token")), \
+             patch.object(gcal_bridge.shutil, "which", return_value="gcalendar.cmd"), \
+             patch.object(gcal_bridge.subprocess, "run", side_effect=_fake_cli_run):
+            # 1. Create via CLI fallback
+            res1 = sync_appointments_to_gcal(db_path, future_only=True, dry_run=False)
+            self.assertTrue(res1["ok"], res1)
+            self.assertGreater(res1["created"], 0)
+            create_cmds = [c for c in cli_calls if c[1:3] == ["mutate", "create"]]
+            self.assertEqual(len(create_cmds), res1["created"])
+            for c in create_cmds:
+                self.assertIn("--send-updates", c)
+                self.assertEqual(c[c.index("--send-updates") + 1], "none")
+
+            # 2. Idempotenza (nessuna nuova chiamata create/update)
+            calls_before = len(cli_calls)
+            res2 = sync_appointments_to_gcal(db_path, future_only=True, dry_run=False)
+            self.assertEqual(res2["created"], 0)
+            self.assertEqual(res2["updated"], 0)
+            self.assertEqual(len(cli_calls), calls_before)
+
+            # 3. Update & Delete via CLI fallback
+            conn = sqlite3.connect(str(db_path))
+            row = conn.execute(
+                "SELECT id_appointment, gcal_event_id FROM appointments WHERE gcal_event_id != '' LIMIT 1"
+            ).fetchone()
+            self.assertIsNotNone(row)
+            aid, eid = row[0], row[1]
+            self.assertTrue(eid.startswith("cli_evt_"))
+            conn.execute(
+                "UPDATE appointments SET location = 'Studio Nuovo' WHERE id_appointment = ?",
+                (aid,),
+            )
+            conn.commit()
+            conn.close()
+
+            res3 = sync_appointments_to_gcal(db_path, future_only=True, dry_run=False)
+            self.assertTrue(res3["ok"], res3)
+            self.assertEqual(res3["updated"], 1)
+            update_cmds = [c for c in cli_calls if c[1:3] == ["mutate", "update"]]
+            self.assertEqual(len(update_cmds), 1)
+            self.assertEqual(update_cmds[0][3], eid)
+
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("UPDATE appointments SET status = 'cancelled' WHERE id_appointment = ?", (aid,))
+            conn.commit()
+            conn.close()
+
+            res4 = sync_appointments_to_gcal(db_path, future_only=True, dry_run=False, sync_cancellations=True)
+            self.assertTrue(res4["ok"], res4)
+            self.assertEqual(res4["cancelled"], 1)
+            del_cmds = [c for c in cli_calls if c[1:3] == ["mutate", "delete"]]
+            self.assertEqual(len(del_cmds), 1)
+            self.assertEqual(del_cmds[0][3], eid)
+
+            # 4. Import da Google Calendar via CLI fallback
+            res_imp = import_events_from_gcal(db_path)
+            self.assertTrue(res_imp["ok"])
+            self.assertEqual(res_imp["fetched"], 1)
+            self.assertEqual(res_imp["counts"]["appointments"], 1)
 
     def test_rubrica_sync_switch_local_and_local_crud(self) -> None:
         self._run_cli("sync", "--adapter", "mock", "--mode", "full", "--json")

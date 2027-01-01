@@ -4,12 +4,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 ENGINE_ROOT = Path(__file__).resolve().parent.parent
@@ -293,6 +295,41 @@ class TestPreventiviAndTodo(unittest.TestCase):
             }
         }
         self.assertEqual(preventivi_engine.resolve_primary_sender_email(p_sec_only), "fallback@azienda.it")
+
+    def test_cli_empty_optional_args_powershell_51_tolerance(self) -> None:
+        parser = preventivi_engine.build_parser()
+
+        # Simula PowerShell 5.1 che rimuove `""` lasciando il flag senza valore prima del flag successivo
+        args_ctx = parser.parse_args(["context", "--from-email", "--subject", "Test PS51", "--body", "--json"])
+        self.assertEqual(args_ctx.from_email, "")
+        self.assertEqual(args_ctx.subject, "Test PS51")
+        self.assertEqual(args_ctx.body, "")
+
+        args_sl = parser.parse_args(["save-later", "PREV-2026-0001", "--note", "--due", "--json"])
+        self.assertEqual(args_sl.note, "")
+        self.assertEqual(args_sl.due, "")
+
+        args_dup = parser.parse_args(["check-duplicate", "--email", "--message-id", "--json"])
+        self.assertEqual(args_dup.email, "")
+        self.assertEqual(args_dup.message_id, "")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = preventivi_engine.main([
+                "--user-root",
+                str(self.user_root),
+                "context",
+                "--from-email",
+                "--subject",
+                "Test PS51",
+                "--body",
+                "Richiesta",
+                "--json",
+            ])
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["richiesta"]["from_email"], "")
 
 
 if __name__ == "__main__":

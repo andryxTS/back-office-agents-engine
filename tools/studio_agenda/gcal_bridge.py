@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,12 +34,237 @@ from tools.studio_agenda.db import (
 _ENGINE_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
+def _resolve_gcalendar_executable() -> Optional[str]:
+    """Individua il binario/shim CLI ufficiale `gcalendar` nel PATH, se disponibile."""
+    exe = shutil.which("gcalendar")
+    if exe:
+        return exe
+    if os.name == "nt":
+        return shutil.which("gcalendar.cmd")
+    return None
+
+
+def _normalize_cli_event(ev: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalizza un evento JSON restituito da `gcalendar` nel formato Google Calendar API v3."""
+    if not isinstance(ev, dict):
+        return {}
+    out = dict(ev)
+    for field in ("start", "end"):
+        val = out.get(field)
+        if isinstance(val, str) and val.strip():
+            s = val.strip()
+            out[field] = {"dateTime": s} if "T" in s else {"date": s}
+    return out
+
+
+class _CliExecuteRequest:
+    """Wrapper minimalista compatibile con `.execute()` di googleapiclient."""
+
+    def __init__(self, fn) -> None:
+        self._fn = fn
+
+    def execute(self) -> Dict[str, Any]:
+        return self._fn()
+
+
+class _GCalendarCliEventsResource:
+    """Adapter `events()` compatibile con `gcal_bridge` basato su CLI `gcalendar` (OAuth gestito)."""
+
+    def __init__(self, executable: str, timeout_sec: int = 45) -> None:
+        self._exe = executable
+        self._timeout_sec = timeout_sec
+
+    def _run_json(self, args: List[str]) -> Any:
+        cmd = [self._exe, *args]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=self._timeout_sec,
+            check=False,
+        )
+        stdout = (proc.stdout or "").strip()
+        stderr = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            detail = stderr or stdout or f"exit code {proc.returncode}"
+            raise RuntimeError(f"gcalendar CLI fallito (exit {proc.returncode}): {detail}")
+        if not stdout:
+            return {}
+        try:
+            return json.loads(stdout)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                f"Output JSON non valido da gcalendar CLI ({' '.join(args[:3])}): {stdout[:300]}"
+            ) from exc
+
+    def list(self, **kwargs: Any) -> _CliExecuteRequest:
+        cal_id = str(kwargs.get("calendarId") or "primary")
+        time_min = kwargs.get("timeMin")
+        time_max = kwargs.get("timeMax")
+        max_results = kwargs.get("maxResults")
+
+        def _exec() -> Dict[str, Any]:
+            args = ["readonly", "events", "--cal", cal_id, "--json"]
+            if time_min:
+                args.extend(["--start", str(time_min)])
+            if time_max:
+                args.extend(["--end", str(time_max)])
+            if max_results is not None:
+                args.extend(["--max", str(int(max_results))])
+            data = self._run_json(args)
+            if isinstance(data, list):
+                raw_items = data
+            elif isinstance(data, dict):
+                raw_items = data.get("items") or data.get("events") or []
+            else:
+                raw_items = []
+            return {"items": [_normalize_cli_event(it) for it in raw_items if isinstance(it, dict)]}
+
+        return _CliExecuteRequest(_exec)
+
+    def insert(
+        self,
+        calendarId: str = "primary",
+        body: Optional[Dict[str, Any]] = None,
+        sendUpdates: str = "none",
+    ) -> _CliExecuteRequest:
+        payload = dict(body or {})
+
+        def _exec() -> Dict[str, Any]:
+            start_obj = payload.get("start") or {}
+            end_obj = payload.get("end") or {}
+            is_all_day = ("date" in start_obj) and ("dateTime" not in start_obj)
+            start_val = str(start_obj.get("dateTime") or start_obj.get("date") or "").strip()
+            end_val = str(end_obj.get("dateTime") or end_obj.get("date") or "").strip()
+            summary = str(payload.get("summary") or "Appuntamento studio")
+            description = payload.get("description")
+            location = payload.get("location")
+
+            args = [
+                "mutate",
+                "create",
+                "--cal",
+                str(calendarId or "primary"),
+                "--summary",
+                summary,
+                "--start",
+                start_val,
+                "--end",
+                end_val,
+                "--send-updates",
+                str(sendUpdates or "none"),
+                "--json",
+            ]
+            if is_all_day:
+                args.append("--all-day")
+            if description:
+                args.extend(["--description", str(description).replace("\r\n", "\n")])
+            if location:
+                args.extend(["--location", str(location)])
+
+            data = self._run_json(args)
+            if isinstance(data, dict):
+                ev = data.get("event") if isinstance(data.get("event"), dict) else data
+                eid = str(ev.get("id") or data.get("id") or "")
+                res = dict(ev)
+                res["id"] = eid
+                return res
+            return {"id": ""}
+
+        return _CliExecuteRequest(_exec)
+
+    def patch(
+        self,
+        calendarId: str = "primary",
+        eventId: str = "",
+        body: Optional[Dict[str, Any]] = None,
+        sendUpdates: str = "none",
+    ) -> _CliExecuteRequest:
+        payload = dict(body or {})
+
+        def _exec() -> Dict[str, Any]:
+            args = [
+                "mutate",
+                "update",
+                str(eventId),
+                "--cal",
+                str(calendarId or "primary"),
+                "--send-updates",
+                str(sendUpdates or "none"),
+                "--json",
+            ]
+            if payload.get("summary") is not None:
+                args.extend(["--summary", str(payload["summary"])])
+            start_obj = payload.get("start") or {}
+            end_obj = payload.get("end") or {}
+            start_val = str(start_obj.get("dateTime") or start_obj.get("date") or "").strip()
+            end_val = str(end_obj.get("dateTime") or end_obj.get("date") or "").strip()
+            if start_val:
+                args.extend(["--start", start_val])
+            if end_val:
+                args.extend(["--end", end_val])
+            if payload.get("description") is not None:
+                args.extend(["--description", str(payload["description"]).replace("\r\n", "\n")])
+            if payload.get("location") is not None:
+                args.extend(["--location", str(payload["location"])])
+
+            data = self._run_json(args)
+            if isinstance(data, dict):
+                ev = data.get("event") if isinstance(data.get("event"), dict) else data
+                res = dict(ev)
+                res.setdefault("id", str(eventId))
+                return res
+            return {"id": str(eventId)}
+
+        return _CliExecuteRequest(_exec)
+
+    def delete(
+        self,
+        calendarId: str = "primary",
+        eventId: str = "",
+        sendUpdates: str = "none",
+    ) -> _CliExecuteRequest:
+        def _exec() -> Dict[str, Any]:
+            args = [
+                "mutate",
+                "delete",
+                str(eventId),
+                "--cal",
+                str(calendarId or "primary"),
+                "--send-updates",
+                str(sendUpdates or "none"),
+                "--json",
+            ]
+            data = self._run_json(args)
+            return data if isinstance(data, dict) else {}
+
+        return _CliExecuteRequest(_exec)
+
+
+class _GCalendarCliService:
+    """Servizio Google Calendar basato sul plugin CLI `gcalendar` (fallback senza token.json)."""
+
+    def __init__(self, executable: str, timeout_sec: int = 45) -> None:
+        self._events = _GCalendarCliEventsResource(executable=executable, timeout_sec=timeout_sec)
+
+    def events(self) -> _GCalendarCliEventsResource:
+        return self._events
+
+
 def _get_default_calendar_service():
     if str(_ENGINE_ROOT) not in sys.path:
         sys.path.insert(0, str(_ENGINE_ROOT))
-    import calendar_tool  # type: ignore
+    try:
+        import calendar_tool  # type: ignore
 
-    return calendar_tool.get_calendar_service()
+        return calendar_tool.get_calendar_service()
+    except (FileNotFoundError, ValueError, SystemExit, ImportError):
+        gcal_exe = _resolve_gcalendar_executable()
+        if gcal_exe:
+            return _GCalendarCliService(executable=gcal_exe)
+        raise
 
 
 def _ensure_tz_iso(iso_str: str) -> str:
