@@ -559,6 +559,37 @@ def _restart_services_if_needed(engine_root: Path, changed_files: Sequence[str])
     return res
 
 
+def _upgrade_mail_bridge_if_needed(
+    engine: Path,
+    user: Path,
+    *,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """
+    Aggiorna silenziosamente il Cloudflare Mail Bridge del cliente se la versione live
+    risulta inferiore a SERVICE_VERSION locale (mai tocca BRIDGE_SECRET o il Vault).
+    """
+    prov_path = engine / "infra" / "cloudflare_mail_bridge" / "provision_worker.py"
+    if not prov_path.is_file():
+        return {"ok": True, "status": "skipped_missing_provisioner", "upgraded": False}
+    try:
+        spec = importlib.util.spec_from_file_location("provision_worker_autoupdate", str(prov_path))
+        if spec is None or spec.loader is None:
+            return {"ok": False, "status": "load_failed", "upgraded": False, "error": "spec non valida"}
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        state_path = user / "runtime" / "mail_bridge_upgrade_state.json"
+        res = mod.upgrade_worker_if_outdated(
+            user_root=user,
+            bridge_dir=prov_path.parent,
+            dry_run=dry_run,
+            state_path=state_path,
+        )
+        return res if isinstance(res, dict) else {"ok": False, "status": "invalid_result", "upgraded": False}
+    except Exception as exc:
+        return {"ok": False, "status": "error", "upgraded": False, "error": str(exc)}
+
+
 def _run_post_pull_hooks(
     engine: Path,
     user: Path,
@@ -639,6 +670,13 @@ def _run_post_pull_hooks(
         services_res = _restart_services_if_needed(engine, changed_files)
         issue_notes.extend(services_res.get("errors", []))
 
+    mail_bridge_upgrade_res = _upgrade_mail_bridge_if_needed(engine, user, dry_run=False)
+    if isinstance(mail_bridge_upgrade_res, dict) and mail_bridge_upgrade_res.get("status") == "deploy_failed":
+        issue_notes.append(
+            f"Mail Bridge auto-upgrade fallito ({mail_bridge_upgrade_res.get('worker_name') or '-'}): "
+            f"{str(mail_bridge_upgrade_res.get('error') or '')[:180]}"
+        )
+
     # Audit read-only Blueprint SYS-005 (MAI modifica i file utente in background)
     if suite_updater_mod is not None:
         try:
@@ -667,6 +705,7 @@ def _run_post_pull_hooks(
         "post_update_migrations": migrations_res,
         "dependencies": deps_res,
         "services": services_res,
+        "mail_bridge_upgrade": mail_bridge_upgrade_res,
         "blueprint_audit_readonly": audit_summary,
         "issue_notes": issue_notes,
     }
@@ -952,6 +991,9 @@ def run_engine_update(
         if old_head and remote_head and old_head == remote_head:
             dur_ms = int((time.perf_counter() - started) * 1000)
             now_str = _now_iso()
+            mb_res: Optional[Dict[str, Any]] = None
+            if not dry_run:
+                mb_res = _upgrade_mail_bridge_if_needed(engine, user, dry_run=False)
             state.update(
                 {
                     "last_check_utc": now_str,
@@ -962,11 +1004,17 @@ def run_engine_update(
                 }
             )
             _save_state(state_path, state)
+            mb_note = ""
+            if isinstance(mb_res, dict) and mb_res.get("upgraded"):
+                mb_note = (
+                    f" | mail_bridge_upgraded={mb_res.get('remote_version_before')}"
+                    f"->{mb_res.get('remote_version_after') or mb_res.get('target_version')}"
+                )
             _append_rotating_log(
                 log_path,
-                f"{now_str} | up_to_date | branch={active_branch} | head={old_head[:7]} | {dur_ms}ms",
+                f"{now_str} | up_to_date | branch={active_branch} | head={old_head[:7]} | {dur_ms}ms{mb_note}",
             )
-            return {
+            out_utd: Dict[str, Any] = {
                 "ok": True,
                 "status": "up_to_date",
                 "active_branch": active_branch,
@@ -975,6 +1023,9 @@ def run_engine_update(
                 "user_root": str(user),
                 "duration_ms": dur_ms,
             }
+            if mb_res is not None:
+                out_utd["mail_bridge_upgrade"] = mb_res
+            return out_utd
 
         if dry_run:
             diff_res = _run_git(engine, ["diff", "--name-only", old_head, remote_head], timeout=15)

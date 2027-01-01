@@ -2335,5 +2335,234 @@ class TestEmailSearchPowerShellQuoting(unittest.TestCase):
         )
 
 
+class TestProvisionWorkerUpgradeOnly(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="test_pw_upgrade_"))
+        self.bridge_dir = self.tmp_dir / "bridge"
+        self.bridge_dir.mkdir(parents=True, exist_ok=True)
+        (self.bridge_dir / "worker.js").write_text('const SERVICE_VERSION = "2.6.0";\n', encoding="utf-8")
+        self.user_dir = self.tmp_dir / "user"
+        (self.user_dir / "config").mkdir(parents=True, exist_ok=True)
+        (self.user_dir / "config" / "profilo_azienda.json").write_text(
+            json.dumps(
+                {
+                    "canali_comunicazione": {
+                        "email_accounts": [
+                            {
+                                "alias": "rossi",
+                                "imap_host": "mail.rossi.it",
+                                "smtp_host": "smtp.rossi.it",
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.state_path = self.user_dir / "runtime" / "mail_bridge_upgrade_state.json"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    @staticmethod
+    def _mock_ping_resp(payload: Dict[str, Any]):
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode("utf-8")
+
+        return _Resp()
+
+    def test_already_up_to_date_and_state_fast_path(self):
+        ping_calls = {"n": 0}
+
+        def _fake_urlopen(req, timeout=10):
+            ping_calls["n"] += 1
+            return self._mock_ping_resp(
+                {"ok": True, "version": "2.6.0", "smtp_enabled": True, "kv_configured": True}
+            )
+
+        runner = MagicMock()
+        res1 = provision_worker_mod.upgrade_worker_if_outdated(
+            user_root=self.user_dir,
+            bridge_dir=self.bridge_dir,
+            env={
+                "MAIL_BRIDGE_URL": "https://mail-bridge-rossi.test.workers.dev",
+                "MAIL_BRIDGE_TOKEN": "tok_test_1234567890",
+            },
+            runner=runner,
+            urlopen_fn=_fake_urlopen,
+            state_path=self.state_path,
+        )
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["status"], "already_up_to_date")
+        self.assertFalse(res1["upgraded"])
+        self.assertEqual(ping_calls["n"], 1)
+        runner.assert_not_called()
+
+        # Seconda chiamata usa state fast-path: 0 ping, 0 wrangler
+        res2 = provision_worker_mod.upgrade_worker_if_outdated(
+            user_root=self.user_dir,
+            bridge_dir=self.bridge_dir,
+            env={
+                "MAIL_BRIDGE_URL": "https://mail-bridge-rossi.test.workers.dev",
+                "MAIL_BRIDGE_TOKEN": "tok_test_1234567890",
+            },
+            runner=runner,
+            urlopen_fn=_fake_urlopen,
+            state_path=self.state_path,
+        )
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["status"], "already_up_to_date_cached")
+        self.assertFalse(res2["upgraded"])
+        self.assertEqual(ping_calls["n"], 1)
+        runner.assert_not_called()
+
+    def test_upgrade_real_mocked_preserves_secret_kv_hosts_and_smtp_flag(self):
+        pings = [
+            {"ok": True, "version": "2.4.0", "smtp_enabled": False, "kv_configured": True, "storage_backend": "durable_object"},
+            {"ok": True, "version": "2.6.0", "smtp_enabled": False, "kv_configured": True, "storage_backend": "durable_object"},
+        ]
+        ping_idx = {"i": 0}
+
+        def _fake_urlopen(req, timeout=10):
+            data = pings[min(ping_idx["i"], len(pings) - 1)]
+            ping_idx["i"] += 1
+            return self._mock_ping_resp(data)
+
+        commands: List[List[str]] = []
+        captured_toml: List[str] = []
+
+        def _fake_runner(cmd, **kwargs):
+            cmd_list = list(cmd)
+            commands.append(cmd_list)
+            if "whoami" in cmd_list:
+                return subprocess.CompletedProcess(cmd_list, 0, "Account ID: abc123", "")
+            if "kv" in cmd_list and "list" in cmd_list:
+                return subprocess.CompletedProcess(
+                    cmd_list,
+                    0,
+                    json.dumps([{"id": "legacykv12345678", "title": "BRIDGE_STATE_KV_ROSSI"}]),
+                    "",
+                )
+            if "deploy" in cmd_list:
+                cfg_idx = cmd_list.index("-c") + 1
+                captured_toml.append(Path(cmd_list[cfg_idx]).read_text(encoding="utf-8"))
+                return subprocess.CompletedProcess(
+                    cmd_list, 0, "Deployed mail-bridge-rossi\nhttps://mail-bridge-rossi.test.workers.dev", ""
+                )
+            raise AssertionError(f"Comando inatteso: {cmd_list}")
+
+        with patch.object(
+            provision_worker_mod.credentials_manager,
+            "load_secrets_cache",
+            return_value={"env": {}, "email_accounts": {}},
+        ):
+            res = provision_worker_mod.upgrade_worker_if_outdated(
+                user_root=self.user_dir,
+                bridge_dir=self.bridge_dir,
+                env={
+                    "MAIL_BRIDGE_URL": "https://mail-bridge-rossi.test.workers.dev",
+                    "MAIL_BRIDGE_TOKEN": "tok_test_1234567890",
+                },
+                runner=_fake_runner,
+                urlopen_fn=_fake_urlopen,
+                state_path=self.state_path,
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "upgraded")
+        self.assertTrue(res["upgraded"])
+        self.assertEqual(res["remote_version_before"], "2.4.0")
+        self.assertEqual(res["remote_version_after"], "2.6.0")
+        self.assertEqual(res["kv_namespace_id"], "legacykv12345678")
+        self.assertEqual(res["allowed_hosts"], "mail.rossi.it,smtp.rossi.it")
+        self.assertFalse(res["allow_smtp_send"])
+
+        # Mai secret put né logout
+        self.assertFalse(any("secret" in c for c in commands), commands)
+        self.assertFalse(any("logout" in c for c in commands), commands)
+
+        self.assertEqual(len(captured_toml), 1)
+        toml_txt = captured_toml[0]
+        self.assertIn("[placement]", toml_txt)
+        self.assertIn('region = "gcp:europe-west8"', toml_txt)
+        self.assertIn('class_name = "BridgeStateDO"', toml_txt)
+        self.assertIn('id = "legacykv12345678"', toml_txt)
+        self.assertIn('ALLOWED_HOSTS = "mail.rossi.it,smtp.rossi.it"', toml_txt)
+        self.assertIn('ALLOW_SMTP_SEND = "false"', toml_txt)
+
+    def test_unauthenticated_triggers_cooldown_and_dry_run_skips_deploy(self):
+        def _fake_urlopen(req, timeout=10):
+            return self._mock_ping_resp({"ok": True, "version": "2.4.0", "smtp_enabled": True})
+
+        def _fake_unauth_runner(cmd, **kwargs):
+            cmd_list = list(cmd)
+            if "whoami" in cmd_list:
+                return subprocess.CompletedProcess(cmd_list, 1, "You are not authenticated", "")
+            raise AssertionError(f"Comando inatteso: {cmd_list}")
+
+        res1 = provision_worker_mod.upgrade_worker_if_outdated(
+            user_root=self.user_dir,
+            bridge_dir=self.bridge_dir,
+            env={
+                "MAIL_BRIDGE_URL": "https://mail-bridge-rossi.test.workers.dev",
+                "MAIL_BRIDGE_TOKEN": "tok_test_1234567890",
+            },
+            runner=_fake_unauth_runner,
+            urlopen_fn=_fake_urlopen,
+            state_path=self.state_path,
+        )
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["status"], "skipped_unauthenticated")
+        self.assertFalse(res1["upgraded"])
+
+        res2 = provision_worker_mod.upgrade_worker_if_outdated(
+            user_root=self.user_dir,
+            bridge_dir=self.bridge_dir,
+            env={
+                "MAIL_BRIDGE_URL": "https://mail-bridge-rossi.test.workers.dev",
+                "MAIL_BRIDGE_TOKEN": "tok_test_1234567890",
+            },
+            runner=MagicMock(),
+            urlopen_fn=_fake_urlopen,
+            state_path=self.state_path,
+            cooldown_hours=6.0,
+        )
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["status"], "skipped_cooldown")
+
+        # dry_run ignora cooldown e non chiama deploy
+        dry_cmds: List[List[str]] = []
+
+        def _fake_auth_runner(cmd, **kwargs):
+            cmd_list = list(cmd)
+            dry_cmds.append(cmd_list)
+            if "whoami" in cmd_list:
+                return subprocess.CompletedProcess(cmd_list, 0, "Account ID: abc123", "")
+            raise AssertionError(f"Deploy non deve essere chiamato in dry_run: {cmd_list}")
+
+        res_dry = provision_worker_mod.upgrade_worker_if_outdated(
+            user_root=self.user_dir,
+            bridge_dir=self.bridge_dir,
+            dry_run=True,
+            env={
+                "MAIL_BRIDGE_URL": "https://mail-bridge-rossi.test.workers.dev",
+                "MAIL_BRIDGE_TOKEN": "tok_test_1234567890",
+            },
+            runner=_fake_auth_runner,
+            urlopen_fn=_fake_urlopen,
+            state_path=self.state_path,
+        )
+        self.assertTrue(res_dry["ok"])
+        self.assertEqual(res_dry["status"], "would_upgrade")
+        self.assertFalse(res_dry["upgraded"])
+        self.assertFalse(any("deploy" in c for c in dry_cmds))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
