@@ -1254,7 +1254,7 @@ export const TOOLS = [
         edl_patch: {
           type: 'object',
           description:
-            'Patch incrementale veloce su project.edl.json (senza riscrivere tutto l EDL): { update_annotations?: [{ id, textToInsert?, agentNote?, label?, timeSec?, startSec?, endSec?, color?, strokeWidth?, x?, y?, w?, h? }], update_markers?: [{ id, text?, title?, category?, timeSec? }], notes?: string }. Sincronizza automaticamente shapes[0], aggiorna updatedAt e ricarica l editor in tempo reale.',
+            'Patch incrementale veloce su project.edl.json (senza riscrivere tutto l EDL): { inSec?: number, outSec?: number, update_annotations?: [{ id, textToInsert?, agentNote?, label?, timeSec?, startSec?, endSec?, color?, strokeWidth?, x?, y?, w?, h? }], update_markers?: [{ id, text?, title?, category?, timeSec? }], notes?: string }. Sincronizza automaticamente shapes[0], aggiorna updatedAt e ricarica l editor in tempo reale.',
         },
         update_last_sent: {
           type: 'boolean',
@@ -1644,6 +1644,14 @@ export async function handleToolCall(name, rawArgs, mediaCtx) {
               Object.assign(mk, fields);
               patchedEdl = true;
             }
+          }
+          if (typeof ep.inSec === 'number' && Number.isFinite(ep.inSec) && ep.inSec >= 0) {
+            nextEdl.inSec = ep.inSec;
+            patchedEdl = true;
+          }
+          if (typeof ep.outSec === 'number' && Number.isFinite(ep.outSec) && ep.outSec >= 0) {
+            nextEdl.outSec = ep.outSec;
+            patchedEdl = true;
           }
           if (typeof ep.notes === 'string') {
             nextEdl.notes = ep.notes;
