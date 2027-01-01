@@ -806,6 +806,8 @@
         mode: 'edit',
         wordWrap: true,
         lastSavedContent: typeof initData.content === 'string' ? initData.content : '',
+        mtimeMs: (typeof initData.mtime === 'number' && isFinite(initData.mtime)) ? initData.mtime : null,
+        size: (typeof initData.size === 'number' && isFinite(initData.size)) ? initData.size : null,
         findOpen: false,
         findQuery: '',
         findCase: false,
@@ -814,6 +816,7 @@
         previewTimer: null,
         toastTimer: null
       };
+      var textFileWatcher = null;
 
       var els = {
         appLogo: document.getElementById('appLogo'),
@@ -1375,6 +1378,16 @@
             els.btnSave.disabled = false;
             if (res.ok && res.data && res.data.success) {
               state.lastSavedContent = content;
+              if (typeof res.data.mtime === 'number') state.mtimeMs = res.data.mtime;
+              if (typeof res.data.size === 'number') state.size = res.data.size;
+              if (textFileWatcher) {
+                textFileWatcher.markLoaded({
+                  file: state.file,
+                  fullPath: state.fullPath,
+                  mtimeMs: state.mtimeMs,
+                  size: state.size
+                });
+              }
               setDirty(false);
               els.extBanner.classList.remove('visible');
               showToast('File salvato correttamente', false);
@@ -1395,16 +1408,27 @@
       }
 
       // Reload from disk via GET api/text-data
-      function reloadFromDisk(silent) {
-        if (!state.file) return;
-        fetch(getApiUrl('api/text-data?file=' + encodeURIComponent(state.file)), { cache: 'no-store' })
+      function reloadFromDisk(silent, opts) {
+        if (!state.file) return Promise.resolve(false);
+        return fetch(getApiUrl('api/text-data?file=' + encodeURIComponent(state.file) + '&_t=' + Date.now()), { cache: 'no-store' })
           .then(function (r) { return r.json(); })
           .then(function (d) {
-            if (!d || !d.success) return;
+            if (!d || !d.success) return false;
             var scrollTop = els.editorScroller.scrollTop;
             var selStart = els.editorInput.selectionStart;
             els.editorInput.value = d.content || '';
             state.lastSavedContent = els.editorInput.value;
+            if (d.fullPath) state.fullPath = String(d.fullPath);
+            if (typeof d.mtime === 'number') state.mtimeMs = d.mtime;
+            if (typeof d.size === 'number') state.size = d.size;
+            if (textFileWatcher) {
+              textFileWatcher.markLoaded({
+                file: state.file,
+                fullPath: state.fullPath,
+                mtimeMs: state.mtimeMs,
+                size: state.size
+              });
+            }
             setDirty(false);
             els.extBanner.classList.remove('visible');
             renderHighlight();
@@ -1412,9 +1436,14 @@
             updateStatusBar();
             try { els.editorInput.setSelectionRange(Math.min(selStart, els.editorInput.value.length), Math.min(selStart, els.editorInput.value.length)); } catch (_) {}
             els.editorScroller.scrollTop = scrollTop;
-            if (!silent) showToast('Ricaricato dal disco', false);
+            if (!silent) {
+              showToast('Ricaricato dal disco', false);
+            } else if (opts && opts.showAutoToast) {
+              showToast('Aggiornato da disco', false);
+            }
+            return true;
           })
-          .catch(function () {});
+          .catch(function () { return false; });
       }
 
       // Find bar logic
@@ -1610,26 +1639,29 @@
         }
       });
 
-      // SSE external file_changed listener
-      function normalizePathKey(p) {
-        return String(p || '').replace(/\\/g, '/').toLowerCase();
-      }
-      if (Nav && typeof Nav.onSse === 'function') {
-        Nav.onSse('file_changed', function (ev) {
-          try {
-            var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev;
-            if (!d || (d.originClientId && d.originClientId === Nav.clientId)) return;
-            var changed = normalizePathKey(d.fullPath || d.file);
-            var curFull = normalizePathKey(state.fullPath);
-            var curRel = normalizePathKey(state.file);
-            if (!changed || (changed !== curFull && changed !== curRel && !changed.endsWith('/' + curRel))) return;
-            if (state.isDirty) {
-              els.extBanner.classList.add('visible');
-            } else {
-              reloadFromDisk(true);
-            }
-          } catch (_) {}
+      // Auto-refresh unificato (SSE + focus/visibility/reconnect stat check)
+      if (Nav && typeof Nav.watchFileChanges === 'function') {
+        textFileWatcher = Nav.watchFileChanges({
+          getFile: function () { return state.file; },
+          getFullPath: function () { return state.fullPath; },
+          isDirty: function () { return Boolean(state.isDirty); },
+          isBusy: function () { return Boolean(state.isSaving); },
+          debounceMs: 260,
+          onReload: function () {
+            return reloadFromDisk(true, { showAutoToast: true });
+          },
+          onDirtyConflict: function () {
+            els.extBanner.classList.add('visible');
+          }
         });
+        if (state.mtimeMs !== null || state.size !== null) {
+          textFileWatcher.markLoaded({
+            file: state.file,
+            fullPath: state.fullPath,
+            mtimeMs: state.mtimeMs,
+            size: state.size
+          });
+        }
       }
 
       // Initial render (0ms from inline data)

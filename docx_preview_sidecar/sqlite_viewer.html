@@ -1163,30 +1163,39 @@
         }
       }
 
+      let sqliteFileWatcher = null;
+
       // Caricamento asincrono dati database
-      async function loadTableData(filename, targetTable) {
+      async function loadTableData(filename, targetTable, opts = {}) {
         if (!filename) return;
+        const silent = Boolean(opts && opts.silent);
         state.currentFile = filename;
 
         try {
-          dom.emptyState.style.display = 'flex';
-          dom.emptyMessage.textContent = 'Caricamento dati SQLite...';
-          dom.tableBody.innerHTML = '';
+          if (!silent) {
+            dom.emptyState.style.display = 'flex';
+            dom.emptyMessage.textContent = 'Caricamento dati SQLite...';
+            dom.tableBody.innerHTML = '';
+          }
 
-          let url = getApiUrl(`api/sqlite-data?file=${encodeURIComponent(filename)}`);
+          let url = getApiUrl(`api/sqlite-data?file=${encodeURIComponent(filename)}&_t=${Date.now()}`);
           if (targetTable) url += `&table=${encodeURIComponent(targetTable)}`;
 
-          const res = await fetch(url);
+          const res = await fetch(url, { cache: 'no-store' });
           if (!res.ok) throw new Error(`HTTP ${res.status}: Impossibile caricare il database`);
 
           const data = await res.json();
           parseDatabaseData(data, targetTable);
+          if (dom.syncBanner) dom.syncBanner.style.display = 'none';
           dom.statLastSync.textContent = 'Aggiornato ' + new Date().toLocaleTimeString();
+          if (sqliteFileWatcher) sqliteFileWatcher.syncStat(filename);
         } catch (err) {
           console.error('[SQLITE VIEWER] Errore caricamento:', err);
-          showToast(`Errore: ${err.message}`, 'danger', 5000);
-          dom.emptyState.style.display = 'flex';
-          dom.emptyMessage.textContent = `Errore di caricamento: ${err.message}`;
+          if (!silent) {
+            showToast(`Errore: ${err.message}`, 'danger', 5000);
+            dom.emptyState.style.display = 'flex';
+            dom.emptyMessage.textContent = `Errore di caricamento: ${err.message}`;
+          }
         }
       }
 
@@ -1929,6 +1938,7 @@
           const payload = {
             file: state.currentFile,
             table: state.currentTable,
+            clientId: (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || null,
             rows: activeRows,
             changes: {
               updated: updated,
@@ -1948,6 +1958,9 @@
             throw new Error(result.error || `Errore HTTP ${res.status}`);
           }
 
+          if (sqliteFileWatcher && (typeof result.mtimeMs === 'number' || typeof result.size === 'number')) {
+            sqliteFileWatcher.markLoaded({ file: state.currentFile, mtimeMs: result.mtimeMs, size: result.size });
+          }
           showToast('Modifiche salvate con successo nel database!', 'success', 3000);
 
           // Ricarica la tabella per consolidare PK auto-incrementate
@@ -2003,51 +2016,62 @@
         showToast('Tabella esportata in CSV.', 'success', 2000);
       }
 
-      // --- LIVE HOT-RELOAD SSE (condiviso con shared_nav.js) ---
+      // --- LIVE AUTO-REFRESH UNIFICATO (SSE + focus/visibility/reconnect stat check) ---
       function setupSSE() {
+        const nav = window.AntigravitySidecarNav;
+        if (nav && typeof nav.onSseStatus === 'function') {
+          nav.onSseStatus((status) => {
+            const isConn = status === 'connected';
+            if (dom.sseDot) dom.sseDot.classList.toggle('online', isConn);
+            if (dom.sseLabel) dom.sseLabel.textContent = isConn ? 'Live SSE' : (status === 'reconnecting' ? 'Riconnessione...' : 'SSE Disconnesso');
+          });
+        }
+        if (nav && typeof nav.watchFileChanges === 'function') {
+          sqliteFileWatcher = nav.watchFileChanges({
+            getFile: () => state.currentFile,
+            debounceMs: 300,
+            isBusy: () => Boolean(state.isSaving),
+            isDirty: () => (state.dirtyRows.size + state.newRows.size + state.deletedRows.size) > 0,
+            onReload: () => {
+              showToast('Database aggiornato su disco. Ricaricamento dati...', 'info', 2000);
+              return loadTableData(state.currentFile, state.currentTable, { silent: true });
+            },
+            onDirtyConflict: (info) => {
+              const totalChanges = state.dirtyRows.size + state.newRows.size + state.deletedRows.size;
+              dom.syncBanner.style.display = 'flex';
+              dom.syncBannerMsg.textContent = `⚠️ Il database '${(info && info.file) || state.currentFile}' è stato modificato su disco da un agente o processo esterno. Hai ${totalChanges} modifiche non salvate.`;
+            }
+          });
+          return;
+        }
         try {
-          const evtSource = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
-            ? window.AntigravitySidecarNav.getSse()
-            : new EventSource(getApiUrl('api/events'));
-
+          const evtSource = new EventSource(getApiUrl('api/events'));
           if (evtSource.readyState === EventSource.OPEN) {
             dom.sseDot.classList.add('online');
             dom.sseLabel.textContent = 'Live SSE';
           }
-
           evtSource.addEventListener('open', () => {
             dom.sseDot.classList.add('online');
             dom.sseLabel.textContent = 'Live SSE';
           });
-
           evtSource.addEventListener('error', () => {
             dom.sseDot.classList.remove('online');
             dom.sseLabel.textContent = 'SSE Disconnesso';
           });
-
           evtSource.addEventListener('message', (e) => {
             try {
               const data = JSON.parse(e.data);
-              if (data.event === 'file_changed' && data.file) {
-                // Se il file modificato corrisponde a quello aperto
-                if (data.file === state.currentFile || data.file.endsWith(state.currentFile) || state.currentFile.endsWith(data.file)) {
-                  console.log('[SSE] Ricevuta modifica concorrente per:', data.file);
-
-                  const totalChanges = state.dirtyRows.size + state.newRows.size + state.deletedRows.size;
-                  if (totalChanges > 0) {
-                    // Ha modifiche non salvate: mostra banner di avviso
-                    dom.syncBanner.style.display = 'flex';
-                    dom.syncBannerMsg.textContent = `⚠️ Il database '${data.file}' è stato modificato su disco da un agente o processo esterno. Hai ${totalChanges} modifiche non salvate.`;
-                  } else {
-                    // Nessuna modifica in sospeso: aggiornamento silenzioso
-                    showToast(`Database aggiornato dall'agente. Ricaricamento dati...`, 'info', 2000);
-                    loadTableData(state.currentFile, state.currentTable);
-                  }
+              if (data.event === 'file_changed' && data.file === state.currentFile) {
+                const totalChanges = state.dirtyRows.size + state.newRows.size + state.deletedRows.size;
+                if (totalChanges > 0) {
+                  dom.syncBanner.style.display = 'flex';
+                  dom.syncBannerMsg.textContent = `⚠️ Il database '${data.file}' è stato modificato su disco. Hai ${totalChanges} modifiche non salvate.`;
+                } else {
+                  showToast('Database aggiornato su disco. Ricaricamento dati...', 'info', 2000);
+                  loadTableData(state.currentFile, state.currentTable, { silent: true });
                 }
               }
-            } catch (err) {
-              console.warn('[SSE] Errore parse evento:', err);
-            }
+            } catch (_) {}
           });
         } catch (e) {
           console.warn('[SSE] EventSource non disponibile:', e);
@@ -2060,6 +2084,10 @@
         dom.fileSelect.addEventListener('change', () => {
           const selected = dom.fileSelect.value;
           if (selected && selected !== state.currentFile) {
+            if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.updateContext === 'function') {
+              window.AntigravitySidecarNav.updateContext({ file: selected, view: 'sqlite' });
+            }
+            if (sqliteFileWatcher) sqliteFileWatcher.setFile(selected);
             loadTableData(selected);
           }
         });

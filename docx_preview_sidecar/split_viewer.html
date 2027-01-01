@@ -746,6 +746,9 @@
         return getPageUrl(qs);
       }
 
+      let leftFileWatcher = null;
+      let rightFileWatcher = null;
+
       // Aggiornamento Iframe
       function updatePaneFrames() {
         if (state.leftFile) {
@@ -771,6 +774,16 @@
           dom.rightFrame.style.display = 'none';
           dom.rightEmpty.style.display = 'flex';
         }
+
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.updateContext === 'function') {
+          window.AntigravitySidecarNav.updateContext({
+            view: 'split',
+            left: state.leftFile || '',
+            right: state.rightFile || ''
+          });
+        }
+        if (leftFileWatcher) leftFileWatcher.setFile(state.leftFile || '');
+        if (rightFileWatcher) rightFileWatcher.setFile(state.rightFile || '');
       }
 
       // Aggiorna la URL tramite history.replaceState
@@ -928,45 +941,94 @@
         splitter.addEventListener('touchstart', onTouchStart, { passive: true });
       }
 
-      // --- LIVE HOT-RELOAD SSE (condiviso con shared_nav.js) ---
-      function setupSSE() {
+      // --- LIVE AUTO-REFRESH UNIFICATO PER ENTRAMBI I PANNELLI ---
+      function notifyChildFrameFreshness(iframe, sideLabel, fileName, force) {
+        if (!iframe || !fileName) return;
         try {
-          const evtSource = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
-            ? window.AntigravitySidecarNav.getSse()
-            : new EventSource(getApiUrl('/api/events'));
+          const cw = iframe.contentWindow;
+          if (cw) {
+            const childNav = cw.AntigravitySidecarNav;
+            if (childNav && typeof childNav.hasFileWatchers === 'function' && childNav.hasFileWatchers()) {
+              cw.postMessage({ type: 'agy-check-freshness', reason: 'split_parent', force: Boolean(force) }, '*');
+              return;
+            }
+            if (typeof cw.__AGY_HTML_BRIDGE_REFRESH === 'function') {
+              cw.__AGY_HTML_BRIDGE_REFRESH(Boolean(force));
+              return;
+            }
+            // Se il pannello ospita Word (.docx/.gdoc), lascia gestire al proprio engine SSE/draft senza sovrascrivere bozze locali
+            const childCtx = (childNav && typeof childNav.getContext === 'function') ? childNav.getContext() : null;
+            if (childCtx && (childCtx.view === 'docx' || childCtx.view === 'gdoc')) {
+              return;
+            }
+          }
+        } catch (_) {}
+        showToast(`Aggiornato pannello ${sideLabel} (${fileName})`);
+        reloadFrame(iframe);
+      }
 
+      function setupSSE() {
+        const nav = window.AntigravitySidecarNav;
+        if (nav && typeof nav.onSseStatus === 'function') {
+          nav.onSseStatus((status) => {
+            const isConn = status === 'connected';
+            if (dom.sseDot) dom.sseDot.classList.toggle('online', isConn);
+            if (dom.sseLabel) dom.sseLabel.textContent = isConn ? 'Live SSE' : (status === 'reconnecting' ? 'Riconnessione...' : 'Offline');
+          });
+        }
+        if (nav && typeof nav.watchFileChanges === 'function') {
+          leftFileWatcher = nav.watchFileChanges({
+            getFile: () => state.leftFile,
+            debounceMs: 300,
+            onReload: (info) => {
+              notifyChildFrameFreshness(dom.leftFrame, 'sinistro', (info && info.file) || state.leftFile, true);
+            }
+          });
+          rightFileWatcher = nav.watchFileChanges({
+            getFile: () => state.rightFile,
+            debounceMs: 300,
+            onReload: (info) => {
+              notifyChildFrameFreshness(dom.rightFrame, 'destro', (info && info.file) || state.rightFile, true);
+            }
+          });
+          if (typeof nav.onWake === 'function') {
+            nav.onWake((reason, wakeOpts) => {
+              const force = Boolean(wakeOpts && wakeOpts.force);
+              [dom.leftFrame, dom.rightFrame].forEach((frame) => {
+                try {
+                  if (frame && frame.contentWindow) {
+                    frame.contentWindow.postMessage({ type: 'agy-check-freshness', reason: reason || 'split_wake', force }, '*');
+                  }
+                } catch (_) {}
+              });
+            });
+          }
+          return;
+        }
+        try {
+          const evtSource = new EventSource(getApiUrl('/api/events'));
           if (evtSource.readyState === EventSource.OPEN) {
             dom.sseDot.classList.add('online');
             dom.sseLabel.textContent = 'Live SSE';
           }
-
           evtSource.addEventListener('open', () => {
             dom.sseDot.classList.add('online');
             dom.sseLabel.textContent = 'Live SSE';
           });
-
           evtSource.addEventListener('error', () => {
             dom.sseDot.classList.remove('online');
             dom.sseLabel.textContent = 'Offline';
           });
-
           evtSource.addEventListener('message', (e) => {
             try {
               const data = JSON.parse(e.data);
               if (data.event === 'file_changed' && data.file) {
                 const changedFile = data.file;
-                console.log('[SPLIT SSE] Modifica rilevata su:', changedFile);
-
-                // Se corrisponde al file sinistro, ricarica il sinistro
                 if (state.leftFile && (state.leftFile === changedFile || changedFile.endsWith(state.leftFile) || state.leftFile.endsWith(changedFile))) {
-                  showToast(`Aggiornato pannello sinistro (${changedFile})`);
-                  reloadFrame(dom.leftFrame);
+                  notifyChildFrameFreshness(dom.leftFrame, 'sinistro', changedFile, true);
                 }
-
-                // Se corrisponde al file destro, ricarica il destro
                 if (state.rightFile && (state.rightFile === changedFile || changedFile.endsWith(state.rightFile) || state.rightFile.endsWith(changedFile))) {
-                  showToast(`Aggiornato pannello destro (${changedFile})`);
-                  reloadFrame(dom.rightFrame);
+                  notifyChildFrameFreshness(dom.rightFrame, 'destro', changedFile, true);
                 }
               }
             } catch (err) {

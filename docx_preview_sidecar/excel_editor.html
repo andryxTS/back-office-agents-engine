@@ -1697,6 +1697,9 @@
     const state = {
       filepath: "Preventivo_e_Budget_2026.xlsx",
       filename: "Preventivo_e_Budget_2026.xlsx",
+      fullPath: "",
+      diskMtimeMs: null,
+      diskSize: null,
       csvDelimiter: null,
       csvEncoding: null,
       isCloudGsheet: false,
@@ -4581,6 +4584,17 @@
         state.fromDraft = Boolean(data.fromDraft);
         state.draftRevision = Number(data.draftRevision || 0);
         state.draftHistory = data.draftHistory || null;
+        if (data.fullPath) state.fullPath = String(data.fullPath);
+        if (typeof data.diskMtimeMs === 'number' && isFinite(data.diskMtimeMs)) {
+          state.diskMtimeMs = data.diskMtimeMs;
+        } else if (window.__AGY_INITIAL_CONTEXT && typeof window.__AGY_INITIAL_CONTEXT.mtimeMs === 'number') {
+          state.diskMtimeMs = window.__AGY_INITIAL_CONTEXT.mtimeMs;
+        }
+        if (typeof data.diskSize === 'number' && isFinite(data.diskSize)) {
+          state.diskSize = data.diskSize;
+        } else if (window.__AGY_INITIAL_CONTEXT && typeof window.__AGY_INITIAL_CONTEXT.size === 'number') {
+          state.diskSize = window.__AGY_INITIAL_CONTEXT.size;
+        }
         state.draftPendingSync = false;
         state.isEditing = false;
         state.activeEditorClose = null;
@@ -5111,8 +5125,7 @@
       // Tentativo di 3-way merge cella-per-cella quando ci sono modifiche locali non salvate
       let diskData = null;
       try {
-        const sourceParam = (opts && opts.forceDisk) ? '&source=disk' : '';
-        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}${sourceParam}&_t=${Date.now()}`), {
+        const res = await fetch(getApiUrl(`api/xlsx-data?file=${encodeURIComponent(targetPath)}&source=disk&_t=${Date.now()}`), {
           cache: 'no-store'
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -5280,6 +5293,12 @@
           state.hasDraft = true;
           state.draftHistory = resData.history || null;
           state.draftRevision = (resData.history && Number(resData.history.revision)) || 0;
+          if (typeof resData.diskMtimeMs === 'number' && isFinite(resData.diskMtimeMs)) {
+            state.diskMtimeMs = resData.diskMtimeMs;
+          }
+          if (typeof resData.diskSize === 'number' && isFinite(resData.diskSize)) {
+            state.diskSize = resData.diskSize;
+          }
           markSaved();
           updateUndoRedoButtons();
         } else {
@@ -5458,9 +5477,13 @@
       if (!activeTarget) return;
       const myClientId = (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || window.__AGY_CLIENT_ID || '';
       if (data.originClientId && myClientId && data.originClientId === myClientId) {
+        if (typeof data.mtimeMs === 'number' && isFinite(data.mtimeMs)) state.diskMtimeMs = data.mtimeMs;
+        if (typeof data.size === 'number' && isFinite(data.size)) state.diskSize = data.size;
         return;
       }
-      const matched = isSameDocFile(data.file, activeTarget) || (data.fullPath && isSameDocFile(data.fullPath, activeTarget));
+      const matched = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.matchesFileEvent === 'function')
+        ? window.AntigravitySidecarNav.matchesFileEvent(data, { file: activeTarget, fullPath: state.fullPath })
+        : (isSameDocFile(data.file, activeTarget) || (data.fullPath && isSameDocFile(data.fullPath, activeTarget)));
       if (!matched) return;
       console.log("[EXCEL SSE] File modificato su disco. Aggiornamento live...");
       handleExternalDiskUpdate(activeTarget);
@@ -5515,7 +5538,7 @@
       if (!activeTarget) return;
       if (localDraftFreshnessInFlight || state.draftPendingSync || state.docSaveState === 'saving' || state.isEditing) return;
       const now = Date.now();
-      const minGap = opts.force ? 800 : 2500;
+      const minGap = opts.force ? 800 : 1200;
       if (now - lastLocalDraftFreshnessAt < minGap) return;
       localDraftFreshnessInFlight = true;
       lastLocalDraftFreshnessAt = now;
@@ -5526,15 +5549,30 @@
         if (!res.ok) return;
         const meta = await res.json().catch(() => null);
         if (!meta || !meta.ok) return;
+        if (meta.fullPath) state.fullPath = String(meta.fullPath);
         const serverRev = Number(meta.draftRevision || 0);
         const serverFromDraft = Boolean(meta.fromDraft);
         const serverHasDraft = Boolean(meta.hasDraft);
-        if (serverRev !== Number(state.draftRevision || 0) || serverFromDraft !== Boolean(state.fromDraft) || serverHasDraft !== Boolean(state.hasDraft)) {
+        const serverMtime = (typeof meta.diskMtimeMs === 'number' && isFinite(meta.diskMtimeMs)) ? meta.diskMtimeMs : null;
+        const serverSize = (typeof meta.diskSize === 'number' && isFinite(meta.diskSize)) ? meta.diskSize : null;
+        const draftChanged = (serverRev !== Number(state.draftRevision || 0) || serverFromDraft !== Boolean(state.fromDraft) || serverHasDraft !== Boolean(state.hasDraft));
+        const hasKnownDisk = (state.diskMtimeMs !== null || state.diskSize !== null);
+        const diskChanged = hasKnownDisk && (
+          (serverMtime !== null && state.diskMtimeMs !== null && Math.abs(serverMtime - state.diskMtimeMs) > 0.5) ||
+          (serverSize !== null && state.diskSize !== null && serverSize !== state.diskSize)
+        );
+        if (!hasKnownDisk) {
+          if (serverMtime !== null) state.diskMtimeMs = serverMtime;
+          if (serverSize !== null) state.diskSize = serverSize;
+        }
+        if (draftChanged) {
           if (xlsxDraftSyncTimer) {
             clearTimeout(xlsxDraftSyncTimer);
             xlsxDraftSyncTimer = null;
           }
           await fetchFile(activeTarget, { preserveView: true, silent: true });
+        } else if (diskChanged) {
+          await handleExternalDiskUpdate(activeTarget);
         }
       } catch (_) {
       } finally {
@@ -5553,6 +5591,19 @@
           window.AntigravitySidecarNav.onSse('gsheet_draft_changed', handleGsheetDraftChangedPayload);
           window.AntigravitySidecarNav.onSse('flush_gsheet_draft_request', handleFlushGsheetDraftRequest);
           window.AntigravitySidecarNav.onSse('gsheet_draft_discarded', handleGsheetDraftDiscardedPayload);
+          if (typeof window.AntigravitySidecarNav.watchFileChanges === 'function') {
+            window.AntigravitySidecarNav.watchFileChanges({
+              events: [],
+              customOnly: true,
+              onFreshnessCheck: (reason, wakeOpts) => {
+                if (state.isCloudGsheet && state.gsheetId) {
+                  checkGsheetCloudFreshness({ force: Boolean(wakeOpts && wakeOpts.force) });
+                } else if (!state.isCloudGsheet) {
+                  checkLocalXlsxDraftFreshness({ force: Boolean(wakeOpts && wakeOpts.force) });
+                }
+              }
+            });
+          }
           if (typeof window.AntigravitySidecarNav.onSseStatus === 'function') {
             let gsheetSseSawOffline = false;
             window.AntigravitySidecarNav.onSseStatus((status) => {
@@ -5979,6 +6030,12 @@
         if (isSpreadsheetFile(nextVal)) {
           state.filepath = nextVal;
           state.filename = nextVal;
+          state.fullPath = '';
+          state.diskMtimeMs = null;
+          state.diskSize = null;
+          if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.updateContext === 'function') {
+            window.AntigravitySidecarNav.updateContext({ file: nextVal, view: 'excel' });
+          }
           window.history.replaceState({}, '', getPageUrl('?file=' + encodeURIComponent(nextVal)));
           fetchFile(nextVal);
         } else {

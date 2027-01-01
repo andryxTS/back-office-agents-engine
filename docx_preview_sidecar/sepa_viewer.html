@@ -1603,32 +1603,51 @@
         .replace(/'/g, "&#039;");
     }
 
+    let sepaFileWatcher = null;
+
     // FETCH DATI DISTINTA SEPA DA API :3016
-    async function fetchAndRenderSepa(filename) {
+    async function fetchAndRenderSepa(filename, opts = {}) {
       if (!filename) return;
+      const silent = Boolean(opts && opts.silent);
       currentSepaFilename = filename;
+      const deskEl = document.querySelector(".desk-container");
+      const prevScrollTop = deskEl ? deskEl.scrollTop : window.scrollY;
       const overlay = document.getElementById("loading-overlay");
-      overlay.style.display = "flex";
-      document.getElementById("loading-text").textContent = `Caricamento ${filename}...`;
+      if (!silent && overlay) {
+        overlay.style.display = "flex";
+        document.getElementById("loading-text").textContent = `Caricamento ${filename}...`;
+      }
 
       try {
-        const res = await fetch(getApiUrl(`api/sepa-data?file=${encodeURIComponent(filename)}`));
+        const res = await fetch(getApiUrl(`api/sepa-data?file=${encodeURIComponent(filename)}&_t=${Date.now()}`), {
+          cache: "no-store"
+        });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}: ${res.statusText}`);
         }
         const data = await res.json();
         if (data && (data.transactions || data.msg_id || data.success)) {
           renderSepa(data, filename);
-          showToast(`Distinta caricata: ${filename}`);
+          if (silent) {
+            if (deskEl) deskEl.scrollTop = prevScrollTop;
+            showToast("Distinta SEPA aggiornata da disco");
+          } else {
+            showToast(`Distinta caricata: ${filename}`);
+          }
+          if (sepaFileWatcher) sepaFileWatcher.syncStat(filename);
         } else {
           throw new Error(data.error || "Formato dati SEPA non riconosciuto");
         }
       } catch (err) {
+        if (silent) {
+          console.warn("[SEPA] Errore aggiornamento automatico:", err);
+          return;
+        }
         console.warn("[SEPA] Impossibile caricare da API, fallback su mock realistico:", err);
         showToast("Caricato mock di test (" + err.message + ")");
         renderSepa(getMockSepa(), filename || "distinta_bonifici_sepa.xml");
       } finally {
-        overlay.style.display = "none";
+        if (!silent && overlay) overlay.style.display = "none";
       }
     }
 
@@ -1766,6 +1785,10 @@
 
     function onFileChange(filename) {
       if (!filename) return;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.updateContext === 'function') {
+        window.AntigravitySidecarNav.updateContext({ file: filename, view: 'sepa' });
+      }
+      if (sepaFileWatcher) sepaFileWatcher.setFile(filename);
       const params = new URLSearchParams(window.location.search);
       params.set("file", filename);
       params.set("view", "sepa");
@@ -1773,30 +1796,35 @@
       fetchAndRenderSepa(filename);
     }
 
-    // LIVE HOT-RELOAD SSE (condiviso con shared_nav.js)
+    // LIVE AUTO-REFRESH UNIFICATO (SSE + focus/visibility/reconnect stat check)
     function initSSE() {
+      const dot = document.getElementById("sse-dot");
+      const nav = window.AntigravitySidecarNav;
+      if (nav && typeof nav.onSseStatus === 'function') {
+        nav.onSseStatus((status) => {
+          if (dot) dot.classList.toggle("connected", status === 'connected');
+        });
+      }
+      if (nav && typeof nav.watchFileChanges === 'function') {
+        sepaFileWatcher = nav.watchFileChanges({
+          getFile: () => currentSepaFilename,
+          debounceMs: 280,
+          onReload: () => fetchAndRenderSepa(currentSepaFilename, { silent: true })
+        });
+        return;
+      }
       try {
-        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
-          ? window.AntigravitySidecarNav.getSse()
-          : new EventSource(getApiUrl('api/events'));
-        const dot = document.getElementById("sse-dot");
+        const sse = new EventSource(getApiUrl('api/events'));
         if (sse.readyState === EventSource.OPEN && dot) dot.classList.add("connected");
-        sse.addEventListener('open', () => {
-          if (dot) dot.classList.add("connected");
-        });
-        sse.addEventListener('error', () => {
-          if (dot) dot.classList.remove("connected");
-        });
+        sse.addEventListener('open', () => { if (dot) dot.classList.add("connected"); });
+        sse.addEventListener('error', () => { if (dot) dot.classList.remove("connected"); });
         sse.addEventListener('message', (event) => {
           try {
             const data = JSON.parse(event.data);
-            const curBase = String(currentSepaFilename || '').replace(/\\/g, '/').split('/').pop();
-            const evBase = String(data.file || '').replace(/\\/g, '/').split('/').pop();
-            if (data.event === "file_changed" && (data.file === currentSepaFilename || (curBase && curBase === evBase))) {
-              showToast("Modifica esterna distinta rilevata: aggiorno...");
-              fetchAndRenderSepa(currentSepaFilename);
+            if (data.event === "file_changed" && data.file === currentSepaFilename) {
+              fetchAndRenderSepa(currentSepaFilename, { silent: true });
             }
-          } catch(e) {}
+          } catch (_) {}
         });
       } catch (e) {
         console.warn("SSE offline:", e);

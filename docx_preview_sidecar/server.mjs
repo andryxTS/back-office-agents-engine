@@ -80,6 +80,8 @@ const TOOLS_DIR = path.join(WORKSPACE_DIR, 'tools');
 
 // Estensioni supportate nella suite universale
 const SUPPORTED_EXTS = ['.docx', '.xlsx', '.csv', '.pdf', '.xml', '.p7m', '.sqlite', '.db', '.eml', '.ics', '.vcf', '.md', '.markdown', '.txt'];
+// Estensioni monitorate da fs.watch per hot-reload SSE (include anteprime .html/.htm senza alterare list-docs)
+const WATCHED_EXTS = [...SUPPORTED_EXTS, '.html', '.htm'];
 const IGNORED_DIRS = new Set([
     'node_modules', '.git', '.gemini', '.vscode', '.venv', 'venv', '__pycache__', 'vendor',
     '.antigravity', '.system_generated', 'dist', 'build', '_legacy_archive', 'scratch'
@@ -1181,7 +1183,7 @@ const HOST = '127.0.0.1';
 const activeClients = new Map();
 // Pool connessioni SSE attive (res -> { clientId, res, connectedAt })
 const sseClients = new Map();
-const MAX_SSE_CLIENTS = 4;
+const MAX_SSE_CLIENTS = 12;
 const ACTIVE_PING_TTL_MS = 10000;
 const DIRECT_AGY_BROWSER_IDLE_MS = Math.max(1000, parseInt(process.env.BACKOFFICE_DIRECT_BROWSER_IDLE_MS, 10) || 120000);
 const DOCK_CONTROL_PATH = path.join(ENGINE_ROOT, 'tools', 'dock_control.py');
@@ -1610,13 +1612,59 @@ const selfSavedFingerprints = new Map();
 let isLocalStatPolling = false;
 const watchFileDebouncers = new Map();
 
+function getEffectiveFileStatSync(absPath) {
+    if (!absPath) return null;
+    try {
+        const st = fs.statSync(absPath);
+        if (!st.isFile()) return null;
+        let mtimeMs = st.mtimeMs;
+        let size = st.size;
+        const ext = path.extname(absPath).toLowerCase();
+        if (ext === '.sqlite' || ext === '.db') {
+            try {
+                const walSt = fs.statSync(`${absPath}-wal`);
+                if (walSt.isFile()) {
+                    if (walSt.mtimeMs > mtimeMs) mtimeMs = walSt.mtimeMs;
+                    size += walSt.size;
+                }
+            } catch (_) {}
+        }
+        return { mtimeMs, size };
+    } catch (_) {
+        return null;
+    }
+}
+
+async function getEffectiveFileStatAsync(absPath) {
+    if (!absPath) return null;
+    try {
+        const st = await fs.promises.stat(absPath);
+        if (!st.isFile()) return null;
+        let mtimeMs = st.mtimeMs;
+        let size = st.size;
+        const ext = path.extname(absPath).toLowerCase();
+        if (ext === '.sqlite' || ext === '.db') {
+            try {
+                const walSt = await fs.promises.stat(`${absPath}-wal`);
+                if (walSt.isFile()) {
+                    if (walSt.mtimeMs > mtimeMs) mtimeMs = walSt.mtimeMs;
+                    size += walSt.size;
+                }
+            } catch (_) {}
+        }
+        return { mtimeMs, size };
+    } catch (_) {
+        return null;
+    }
+}
+
 function seedActiveFileStatIfMissing(absPath) {
     if (!absPath) return;
     try {
         const key = normalizeStatKey(absPath);
         if (activeFileStats.has(key)) return;
-        const st = fs.statSync(absPath);
-        if (st.isFile()) {
+        const st = getEffectiveFileStatSync(absPath);
+        if (st) {
             activeFileStats.set(key, { mtimeMs: st.mtimeMs, size: st.size });
         }
     } catch (_) {}
@@ -1645,19 +1693,14 @@ try {
                     return;
                 }
                 const ext = path.extname(baseName).toLowerCase();
-                if (SUPPORTED_EXTS.includes(ext)) {
+                if (WATCHED_EXTS.includes(ext)) {
                     const key = normalizeStatKey(fullChanged);
                     const prevTimer = watchFileDebouncers.get(key);
                     if (prevTimer) clearTimeout(prevTimer);
                     watchFileDebouncers.set(key, setTimeout(async () => {
                         watchFileDebouncers.delete(key);
-                        let st;
-                        try {
-                            st = await fs.promises.stat(fullChanged);
-                            if (!st.isFile()) return;
-                        } catch (_) {
-                            return;
-                        }
+                        const st = await getEffectiveFileStatAsync(fullChanged);
+                        if (!st) return;
                         const curr = { mtimeMs: st.mtimeMs, size: st.size };
                         if ((Date.now() - (lastSelfSaveAt.get(key) || 0) < 1800) || isSelfSavedFile(fullChanged)) {
                             if (activeFileStats.has(key)) {
@@ -3866,8 +3909,8 @@ async function pollActiveLocalFiles() {
 
         for (const [key, absPath] of activePaths.entries()) {
             try {
-                const st = await fs.promises.stat(absPath);
-                if (!st.isFile()) continue;
+                const st = await getEffectiveFileStatAsync(absPath);
+                if (!st) continue;
                 const prev = activeFileStats.get(key);
                 const curr = { mtimeMs: st.mtimeMs, size: st.size };
                 if (!prev) {
@@ -3888,6 +3931,20 @@ async function pollActiveLocalFiles() {
                     if (ext === '.docx') {
                         const targetRes = await handleTargetDocxExternalChange(absPath);
                         if (targetRes === 'merged' || targetRes === 'unchanged') continue;
+                    } else if (isSpreadsheetTargetPath(absPath)) {
+                        const xDraft = getActiveXlsxDraftForTarget(absPath);
+                        if (xDraft && getXlsxDraftHistoryMeta(xDraft).atDiskState) {
+                            try {
+                                ensureXlsxDraftsDir();
+                                const tmpCopy = `${xDraft.draftPath}.tmp.${process.pid}.${Date.now()}`;
+                                fs.copyFileSync(absPath, tmpCopy);
+                                fs.renameSync(tmpCopy, xDraft.draftPath);
+                                saveXlsxDraftRevisionSnapshot(absPath, 0, absPath);
+                                xDraft.baseMtimeMs = st.mtimeMs;
+                                markSelfSavedFingerprint(xDraft.draftPath);
+                                writeXlsxDraftMeta(xDraft);
+                            } catch (_) {}
+                        }
                     }
                     console.log(`[STAT POLLER] Modifica rilevata su file attivo ${displayFile}. Invio SSE...`);
                     notifySSEClients({
@@ -4428,7 +4485,7 @@ function injectInitialContext(html, ctx) {
 }
 
 // Regex prefissi gateway Antigravity (2 segmenti plugin/sidecar, %2F encoded, 1 segmento standalone, legacy)
-const GATEWAY_SIDECAR_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/(?:[^\/]+%2f[^\/]+|[^\/]+(?:\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|split)(?:\/|$))[^\/.]+(?=\/|$))?)|\/[^\/]+_aux_[^\/]+|\/docx_preview|\/docx_aux_test)(?=\/|$)/i;
+const GATEWAY_SIDECAR_PREFIX_RE = /^(\/gateway\/v\d+\/sidecars\/(?:[^\/]+%2f[^\/]+|[^\/]+(?:\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|text|split)(?:\/|$))[^\/.]+(?=\/|$))?)|\/[^\/]+_aux_[^\/]+|\/docx_preview|\/docx_aux_test)(?=\/|$)/i;
 
 // Router HTTP Principale
 const server = http.createServer(async (req, res) => {
@@ -4444,6 +4501,7 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Cache-Control, Last-Event-ID');
+    res.setHeader('Access-Control-Expose-Headers', 'X-File-Mtime, X-File-Size, X-Backoffice-Source, X-Backoffice-Draft-Revision, X-Backoffice-Draft-History');
 
     if (req.method === 'OPTIONS') {
         res.writeHead(204);
@@ -5585,8 +5643,20 @@ const server = http.createServer(async (req, res) => {
                 if (view !== undefined) entry.view = view;
                 if (table !== undefined) entry.table = table;
                 if (embed !== undefined) entry.embed = Boolean(embed);
-                if (left !== undefined) entry.left = left;
-                if (right !== undefined) entry.right = right;
+                if (left !== undefined) {
+                    entry.left = left;
+                    if (left) {
+                        const lp = resolveWorkspaceFile(left);
+                        if (lp) seedActiveFileStatIfMissing(lp);
+                    }
+                }
+                if (right !== undefined) {
+                    entry.right = right;
+                    if (right) {
+                        const rp = resolveWorkspaceFile(right);
+                        if (rp) seedActiveFileStatIfMissing(rp);
+                    }
+                }
                 if (editorState !== undefined) {
                     if (!isHeartbeat || entry.editorState == null) {
                         entry.editorState = sanitizeEditorState(editorState);
@@ -5736,6 +5806,14 @@ const server = http.createServer(async (req, res) => {
                         resolvedPath = file;
                     }
                 }
+                if (left) {
+                    const lp = resolveWorkspaceFile(left);
+                    if (lp) seedActiveFileStatIfMissing(lp);
+                }
+                if (right) {
+                    const rp = resolveWorkspaceFile(right);
+                    if (rp) seedActiveFileStatIfMissing(rp);
+                }
                 const isClientVisible = visible !== undefined ? Boolean(visible) : true;
                 const isRafAlive = rafAlive !== undefined ? Boolean(rafAlive) : isClientVisible;
                 const newClientEntry = {
@@ -5795,6 +5873,59 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ error: err.message }));
         }
+        return;
+    }
+
+    // 1i. FILE STAT LEGGERO PER FRESHNESS CHECK (GET /api/file-stat?file=...)
+    if (pathname.endsWith('/api/file-stat') && req.method === 'GET') {
+        const fileParam = (parsedUrl.searchParams.get('file') || '').trim();
+        if (!fileParam) {
+            res.writeHead(400, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store, no-cache, must-revalidate'
+            });
+            res.end(JSON.stringify({ ok: false, error: 'Parametro file mancante' }));
+            return;
+        }
+        const targetPath = resolveWorkspaceFile(fileParam);
+        if (!targetPath || !isPathWithinAllowedRoots(targetPath) || isSensitiveDownloadTarget(targetPath)) {
+            res.writeHead(403, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store, no-cache, must-revalidate'
+            });
+            res.end(JSON.stringify({ ok: false, error: 'Percorso file non autorizzato' }));
+            return;
+        }
+        const st = await getEffectiveFileStatAsync(targetPath);
+        if (!st) {
+            res.writeHead(200, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store, no-cache, must-revalidate'
+            });
+            res.end(JSON.stringify({
+                ok: true,
+                exists: false,
+                file: fileParam,
+                fullPath: path.resolve(targetPath).replace(/\\/g, '/')
+            }));
+            return;
+        }
+        const displayPath = toDisplayPath(targetPath);
+        const fullPathNorm = path.resolve(targetPath).replace(/\\/g, '/');
+        const ext = path.extname(targetPath).toLowerCase();
+        res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store, no-cache, must-revalidate'
+        });
+        res.end(JSON.stringify({
+            ok: true,
+            exists: true,
+            file: displayPath,
+            fullPath: fullPathNorm,
+            ext,
+            mtimeMs: st.mtimeMs,
+            size: st.size
+        }));
         return;
     }
 
@@ -5905,7 +6036,16 @@ const server = http.createServer(async (req, res) => {
             if (docPath) {
                 fullPath = path.resolve(docPath).replace(/\\/g, '/');
                 resolvedPath = toDisplayPath(docPath);
+                seedActiveFileStatIfMissing(docPath);
             }
+        }
+        if (leftParam) {
+            const lp = resolveWorkspaceFile(leftParam);
+            if (lp) seedActiveFileStatIfMissing(lp);
+        }
+        if (rightParam) {
+            const rp = resolveWorkspaceFile(rightParam);
+            if (rp) seedActiveFileStatIfMissing(rp);
         }
 
         const now = Date.now();
@@ -8770,6 +8910,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         const displayPath = toDisplayPath(xlsxPath);
+        const diskStat = getEffectiveFileStatSync(xlsxPath);
         const activeDraft = !forceDisk ? getActiveXlsxDraftForTarget(xlsxPath) : null;
         const readPath = (activeDraft && fs.existsSync(activeDraft.draftPath)) ? activeDraft.draftPath : xlsxPath;
         const historyMeta = activeDraft ? getXlsxDraftHistoryMeta(activeDraft) : null;
@@ -8780,6 +8921,9 @@ const server = http.createServer(async (req, res) => {
                 ok: true,
                 filepath: displayPath,
                 filename: displayPath,
+                fullPath: path.resolve(xlsxPath).replace(/\\/g, '/'),
+                diskMtimeMs: diskStat ? diskStat.mtimeMs : null,
+                diskSize: diskStat ? diskStat.size : null,
                 fromDraft,
                 hasDraft: Boolean(activeDraft),
                 draftPath: activeDraft ? activeDraft.draftPath.replace(/\\/g, '/') : null,
@@ -8797,6 +8941,9 @@ const server = http.createServer(async (req, res) => {
                 const parsed = JSON.parse(result.stdout.trim());
                 parsed.filepath = displayPath;
                 parsed.filename = displayPath;
+                parsed.fullPath = path.resolve(xlsxPath).replace(/\\/g, '/');
+                parsed.diskMtimeMs = diskStat ? diskStat.mtimeMs : null;
+                parsed.diskSize = diskStat ? diskStat.size : null;
                 parsed.fromDraft = fromDraft;
                 parsed.hasDraft = Boolean(activeDraft);
                 parsed.draftPath = activeDraft ? activeDraft.draftPath.replace(/\\/g, '/') : null;
@@ -8854,13 +9001,27 @@ const server = http.createServer(async (req, res) => {
                     return getXlsxDraftHistoryMeta(freshDraft);
                 });
                 const displayFile = toDisplayPath(targetPath);
+                const savedStat = getEffectiveFileStatSync(targetPath);
                 const originClientId = (typeof payload.clientId === 'string' && payload.clientId.trim()) ? payload.clientId.trim() : null;
                 console.log(`[EXCEL SAVE] Salvato con successo: ${targetPath}`);
-                notifySSEClients({ event: 'file_changed', file: displayFile, fullPath: targetPath.replace(/\\/g, '/'), ext: path.extname(targetPath).toLowerCase() || '.xlsx', originClientId, timestamp: Date.now() });
+                notifySSEClients({
+                    event: 'file_changed',
+                    file: displayFile,
+                    fullPath: targetPath.replace(/\\/g, '/'),
+                    ext: path.extname(targetPath).toLowerCase() || '.xlsx',
+                    mtimeMs: savedStat ? savedStat.mtimeMs : undefined,
+                    size: savedStat ? savedStat.size : undefined,
+                    originClientId,
+                    timestamp: Date.now()
+                });
                 let respBody = result.stdout || JSON.stringify({ success: true, file: displayFile });
                 try {
                     const parsedResp = JSON.parse(respBody);
                     parsedResp.history = freshHistory;
+                    if (savedStat) {
+                        parsedResp.diskMtimeMs = savedStat.mtimeMs;
+                        parsedResp.diskSize = savedStat.size;
+                    }
                     respBody = JSON.stringify(parsedResp);
                 } catch (_) {}
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -8892,7 +9053,7 @@ const server = http.createServer(async (req, res) => {
         const safeDpi = (!isNaN(dpiParam) && dpiParam >= 72 && dpiParam <= 360) ? dpiParam : 216;
         const result = await runPythonAsync(PDF_ENGINE_SCRIPT, ['inspect', pdfPath, '--dpi', String(safeDpi)]);
         if (result.code === 0 && result.stdout.trim().length > 0) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(result.stdout);
         } else {
             res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -8917,7 +9078,7 @@ const server = http.createServer(async (req, res) => {
         const safeDpi = (!isNaN(dpiParam) && dpiParam >= 72 && dpiParam <= 360) ? dpiParam : 216;
         const result = await runPythonAsync(PDF_ENGINE_SCRIPT, ['render-page', pdfPath, String(pageNum), '--dpi', String(safeDpi)]);
         if (result.code === 0) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(result.stdout);
         } else {
             res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -8949,11 +9110,33 @@ const server = http.createServer(async (req, res) => {
             try { if (fs.existsSync(tempPayloadPath)) fs.unlinkSync(tempPayloadPath); } catch (_) {}
 
             if (result.code === 0) {
+                markSelfSaved(targetPath);
+                markSelfSavedFingerprint(targetPath);
+                const savedStat = getEffectiveFileStatSync(targetPath);
                 const displayFile = toDisplayPath(targetPath);
+                const originClientId = (typeof payload.clientId === 'string' && payload.clientId.trim()) ? payload.clientId.trim() : null;
                 console.log(`[PDF SAVE] Mutato con successo: ${targetPath}`);
-                notifySSEClients({ event: 'file_changed', file: displayFile, ext: '.pdf', timestamp: Date.now() });
+                notifySSEClients({
+                    event: 'file_changed',
+                    file: displayFile,
+                    fullPath: targetPath.replace(/\\/g, '/'),
+                    ext: '.pdf',
+                    mtimeMs: savedStat ? savedStat.mtimeMs : undefined,
+                    size: savedStat ? savedStat.size : undefined,
+                    originClientId,
+                    timestamp: Date.now()
+                });
+                let respBody = result.stdout || JSON.stringify({ success: true, file: displayFile });
+                try {
+                    const parsedResp = JSON.parse(respBody);
+                    if (savedStat) {
+                        parsedResp.mtimeMs = savedStat.mtimeMs;
+                        parsedResp.size = savedStat.size;
+                    }
+                    respBody = JSON.stringify(parsedResp);
+                } catch (_) {}
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-                res.end(result.stdout || JSON.stringify({ success: true, file: displayFile }));
+                res.end(respBody);
             } else {
                 console.error('[PDF SAVE] Errore Python:', result.stderr);
                 res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -9051,6 +9234,8 @@ const server = http.createServer(async (req, res) => {
                 file: displayFile,
                 fullPath: targetPath.replace(/\\/g, '/'),
                 ext,
+                mtimeMs: stat.mtimeMs,
+                size: stat.size,
                 originClientId,
                 timestamp: Date.now()
             });
@@ -9086,12 +9271,12 @@ const server = http.createServer(async (req, res) => {
 
         let result = await runPythonAsync(FATTURAPA_ENGINE_SCRIPT, ['inspect', targetPath]);
         if (result.code === 0 && result.stdout.trim().length > 0) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(result.stdout);
         } else {
             console.warn('[FATTURAPA API] Script Python fallito, attivazione fallback resiliente:', result.stderr);
             const fallbackData = fallbackParseFatturaPA(targetPath);
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify(fallbackData));
         }
         return;
@@ -9117,12 +9302,12 @@ const server = http.createServer(async (req, res) => {
 
         let result = await runPythonAsync(SEPA_ENGINE_SCRIPT, ['inspect-sepa', targetPath]);
         if (result.code === 0 && result.stdout.trim().length > 0) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(result.stdout);
         } else {
             console.warn('[SEPA API] Script Python fallito, attivazione fallback resiliente:', result.stderr);
             const fallbackData = fallbackParseSepa(targetPath);
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify(fallbackData));
         }
         return;
@@ -9147,7 +9332,7 @@ const server = http.createServer(async (req, res) => {
 
         const result = await runPythonAsync(SQLITE_ENGINE_SCRIPT, args);
         if (result.code === 0 && result.stdout.trim().length > 0) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(result.stdout);
         } else {
             res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -9179,11 +9364,33 @@ const server = http.createServer(async (req, res) => {
             try { if (fs.existsSync(tempPayloadPath)) fs.unlinkSync(tempPayloadPath); } catch (_) {}
 
             if (result.code === 0) {
+                markSelfSaved(targetPath);
+                markSelfSavedFingerprint(targetPath);
+                const savedStat = getEffectiveFileStatSync(targetPath);
                 const displayFile = toDisplayPath(targetPath);
+                const originClientId = (typeof payload.clientId === 'string' && payload.clientId.trim()) ? payload.clientId.trim() : null;
                 console.log(`[SQLITE SAVE] Salvataggio completato con successo: ${targetPath}`);
-                notifySSEClients({ event: 'file_changed', file: displayFile, ext: path.extname(targetPath).toLowerCase(), timestamp: Date.now() });
+                notifySSEClients({
+                    event: 'file_changed',
+                    file: displayFile,
+                    fullPath: targetPath.replace(/\\/g, '/'),
+                    ext: path.extname(targetPath).toLowerCase(),
+                    mtimeMs: savedStat ? savedStat.mtimeMs : undefined,
+                    size: savedStat ? savedStat.size : undefined,
+                    originClientId,
+                    timestamp: Date.now()
+                });
+                let respBody = result.stdout || JSON.stringify({ success: true, file: displayFile });
+                try {
+                    const parsedResp = JSON.parse(respBody);
+                    if (savedStat) {
+                        parsedResp.mtimeMs = savedStat.mtimeMs;
+                        parsedResp.size = savedStat.size;
+                    }
+                    respBody = JSON.stringify(parsedResp);
+                } catch (_) {}
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-                res.end(result.stdout || JSON.stringify({ success: true, file: displayFile }));
+                res.end(respBody);
             } else {
                 console.error('[SQLITE SAVE] Errore Python:', result.stderr);
                 res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -9216,7 +9423,7 @@ const server = http.createServer(async (req, res) => {
 
         const result = await runPythonAsync(PEC_ENGINE_SCRIPT, ['inspect', targetPath, '--json']);
         if (result.code === 0 && result.stdout.trim().length > 0) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(result.stdout);
         } else {
             res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -9245,7 +9452,7 @@ const server = http.createServer(async (req, res) => {
 
         const result = await runPythonAsync(M365_CONNECTOR_SCRIPT, ['parse-ics', targetPath, '--json']);
         if (result.code === 0 && result.stdout.trim().length > 0) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(result.stdout);
         } else {
             res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -9274,7 +9481,7 @@ const server = http.createServer(async (req, res) => {
 
         const result = await runPythonAsync(M365_CONNECTOR_SCRIPT, ['parse-vcf', targetPath, '--json']);
         if (result.code === 0 && result.stdout.trim().length > 0) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(result.stdout);
         } else {
             res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -9370,6 +9577,7 @@ const server = http.createServer(async (req, res) => {
                 'Accept-Ranges': 'bytes',
                 'Cache-Control': 'no-cache, no-store, must-revalidate',
                 'X-File-Mtime': String(stat.mtimeMs),
+                'X-File-Size': String(stat.size),
                 'X-Backoffice-Source': sourceKind
             };
             if (draftRevHeader !== null) {
@@ -9653,7 +9861,7 @@ const server = http.createServer(async (req, res) => {
                 table: null,
                 embed: false
             });
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(html);
         } catch (err) {
             res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -9739,6 +9947,11 @@ const server = http.createServer(async (req, res) => {
             : (docPath ? toDisplayPath(docPath) : (requestedFile || null));
         const viewerFile = displayPath || requestedFile || null;
 
+        const initialFileStat = (docPath && fs.existsSync(docPath)) ? getEffectiveFileStatSync(docPath) : null;
+        if (docPath && initialFileStat) {
+            seedActiveFileStatIfMissing(docPath);
+        }
+
         function makeViewerContext(viewName) {
             const ctx = {
                 view: viewName,
@@ -9748,6 +9961,8 @@ const server = http.createServer(async (req, res) => {
                 isCloud: false,
                 resolvedPath: viewerResolvedPath,
                 fullPath: viewerFullPath,
+                mtimeMs: initialFileStat ? initialFileStat.mtimeMs : null,
+                size: initialFileStat ? initialFileStat.size : null,
                 left: null,
                 right: null,
                 table: tableParam,
@@ -9797,12 +10012,21 @@ const server = http.createServer(async (req, res) => {
             return;
         }
 
-        // 0b. CASO HTML (.html, .htm) — rendering interattivo nativo con SSE navigate bridge
+        // 0b. CASO HTML (.html, .htm) — rendering interattivo nativo con SSE navigate + auto-refresh live/focus/reconnect
         if (docExt === '.html' || docExt === '.htm') {
             try {
                 if (docPath && fs.existsSync(docPath)) {
+                    const htmlCtx = makeViewerContext('html');
                     const rawHtml = fs.readFileSync(docPath, 'utf-8');
-                    const sseBridge = `<script>(function(){try{const es=new EventSource('./api/events');es.addEventListener('navigate_to',function(e){try{const d=JSON.parse(e.data);if(d&&d.url){window.location.href=d.url.startsWith('/')?('.'+d.url):d.url;}}catch(_){}});}catch(_){}})();</script>`;
+                    const htmlBridgeCfg = escapeInlineJsonForScript(JSON.stringify({
+                        file: htmlCtx.file || '',
+                        resolvedPath: htmlCtx.resolvedPath || '',
+                        fullPath: htmlCtx.fullPath || '',
+                        mtimeMs: htmlCtx.mtimeMs,
+                        size: htmlCtx.size,
+                        embed: Boolean(htmlCtx.embed)
+                    }));
+                    const sseBridge = `<script>(function(){try{var CFG=${htmlBridgeCfg};var GW_RE=/^(\\/gateway\\/v\\d+\\/sidecars\\/(?:[^\\/]+%2f[^\\/]+|[^\\/]+(?:\\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|text|split)(?:\\/|$))[^\\/.]+(?=\\/|$))?))(?=\\/|$)/i;function basePath(){var p=(location&&location.pathname)||'/';var m=p.match(GW_RE);if(m)return m[1].replace(/\\/+$/,'');if(!p.endsWith('/')){var i=p.lastIndexOf('/');if(i>=0&&p.slice(i+1).indexOf('.')!==-1)p=p.slice(0,i+1);}return p.replace(/\\/+$/,'');}function apiUrl(r){var o=(location&&location.origin&&location.origin!=='null')?location.origin:'';var b=basePath();return o+b+'/'+String(r||'').replace(/^\\/+/, '');}function norm(p){return String(p||'').trim().replace(/\\\\/g,'/').replace(/^\\/+(?=[a-zA-Z]:\\/)/,'').replace(/\\/+/g,'/').replace(/^\\.\\//,'').toLowerCase();}function matches(d){if(!d)return false;var ef=norm(d.fullPath),er=norm(d.file),tf=norm(CFG.fullPath),tr=norm(CFG.resolvedPath||CFG.file),tc=norm(CFG.file);if(ef&&tf)return ef===tf;if(ef&&(tr&&(ef===tr||ef.endsWith('/'+tr))||tc&&(ef===tc||ef.endsWith('/'+tc))))return true;if(er&&(tr&&er===tr||tc&&er===tc||tf&&(tf===er||tf.endsWith('/'+er))))return true;return false;}var cid='h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,7);var scrollKey='agy_html_scroll_'+norm(CFG.fullPath||CFG.file);try{var sv=sessionStorage.getItem(scrollKey);if(sv){sessionStorage.removeItem(scrollKey);var sp=JSON.parse(sv);if(sp&&Date.now()-(sp.ts||0)<8000){var restore=function(){try{window.scrollTo(sp.x||0,sp.y||0);}catch(_){}};if(document.readyState==='complete')restore();else window.addEventListener('load',restore,{once:true});}}}catch(_){}var reloading=false;function triggerReload(){if(reloading)return;reloading=true;try{sessionStorage.setItem(scrollKey,JSON.stringify({x:window.scrollX||0,y:window.scrollY||0,ts:Date.now()}));}catch(_){}location.reload();}var lastCheckAt=0,checkInFlight=false,debounceT=null;function checkStat(force){if(reloading||checkInFlight||!CFG.file)return;var now=Date.now();if(!force&&now-lastCheckAt<800)return;checkInFlight=true;lastCheckAt=now;fetch(apiUrl('api/file-stat?file='+encodeURIComponent(CFG.file)+'&_t='+now),{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){if(!st||!st.ok||!st.exists)return;if(CFG.mtimeMs==null&&CFG.size==null){CFG.mtimeMs=st.mtimeMs;CFG.size=st.size;return;}if(st.mtimeMs!==CFG.mtimeMs||st.size!==CFG.size){triggerReload();}}).catch(function(){}).finally(function(){checkInFlight=false;});}window.__AGY_HTML_BRIDGE_REFRESH=function(force){checkStat(Boolean(force));};var es=null,reconnT=null,everOpen=false,attempts=0,bornAt=Date.now();function isVis(){return !(document.hidden||document.visibilityState==='hidden')&&(window.innerWidth>10&&window.innerHeight>10);}function sendPres(act){try{var payload=JSON.stringify({action:act,clientId:cid,clientBornAt:bornAt,view:'html',file:CFG.file,embed:CFG.embed,visible:isVis(),focused:typeof document.hasFocus==='function'?document.hasFocus():false,timestamp:Date.now()});var u=apiUrl('api/client-presence');if(act==='leave'&&navigator.sendBeacon){navigator.sendBeacon(u,new Blob([payload],{type:'application/json'}));return;}fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:payload,keepalive:true}).catch(function(){});}catch(_){}}function connect(){if(!isVis()||typeof EventSource==='undefined')return;if(reconnT){clearTimeout(reconnT);reconnT=null;}if(es&&es.readyState!==2)return;var qs='clientId='+encodeURIComponent(cid)+'&view=html&file='+encodeURIComponent(CFG.file)+'&embed='+(CFG.embed?'1':'0')+'&visible=1&focused='+(document.hasFocus&&document.hasFocus()?'1':'0')+'&bornAt='+bornAt;es=new EventSource(apiUrl('api/events?'+qs));es.addEventListener('open',function(){var wasRe=everOpen;everOpen=true;attempts=0;if(wasRe||(Date.now()-bornAt>300))checkStat(true);});es.addEventListener('navigate_to',function(e){try{var d=JSON.parse(e.data);if(d&&d.url){location.assign(apiUrl(d.url));}}catch(_){}});es.addEventListener('message',function(e){try{var d=JSON.parse(e.data);if(!d)return;if(d.event==='navigate_to'&&d.url){location.assign(apiUrl(d.url));return;}if(d.event==='file_changed'&&matches(d)){if(d.mtimeMs!=null&&d.size!=null&&d.mtimeMs===CFG.mtimeMs&&d.size===CFG.size)return;clearTimeout(debounceT);debounceT=setTimeout(function(){checkStat(true);},220);}}catch(_){}});es.addEventListener('error',function(){try{if(es)es.close();}catch(_){}es=null;if(!isVis())return;var delay=[1500,3000,5000,8000][Math.min(attempts++,3)];reconnT=setTimeout(connect,delay);});}function disconnect(leave){if(reconnT){clearTimeout(reconnT);reconnT=null;}if(es){try{es.close();}catch(_){}es=null;}sendPres(leave?'leave':'update');}document.addEventListener('visibilitychange',function(){if(document.hidden){disconnect(false);}else{connect();sendPres('update');checkStat(false);}});window.addEventListener('focus',function(){if(isVis()){connect();sendPres('update');checkStat(false);}});window.addEventListener('pageshow',function(){if(isVis()){connect();checkStat(false);}});window.addEventListener('message',function(e){if(e&&e.data&&e.data.type==='agy-check-freshness'){checkStat(Boolean(e.data.force));}});window.addEventListener('pagehide',function(){disconnect(true);});window.addEventListener('beforeunload',function(){disconnect(true);});setInterval(function(){if(!isVis())return;sendPres('heartbeat');if(!es||es.readyState===2){connect();checkStat(false);}},5000);if(isVis()){connect();}}catch(_){}})();</script>`;
                     const servedHtml = /<\/body>/i.test(rawHtml)
                         ? rawHtml.replace(/<\/body>/i, `${sseBridge}\n</body>`)
                         : `${rawHtml}\n${sseBridge}`;
@@ -9835,7 +10059,7 @@ const server = http.createServer(async (req, res) => {
                 }
                 html = safeTemplateReplace(html, '/*__EML_INLINE_DATA__*/', inlineDataScript);
                 html = injectInitialContext(html, makeViewerContext('eml'));
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
                 res.end(html);
             } catch (err) {
                 res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -9857,7 +10081,7 @@ const server = http.createServer(async (req, res) => {
                 }
                 html = safeTemplateReplace(html, '/*__ICS_INLINE_DATA__*/', inlineDataScript);
                 html = injectInitialContext(html, makeViewerContext('ics'));
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
                 res.end(html);
             } catch (err) {
                 res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -9879,7 +10103,7 @@ const server = http.createServer(async (req, res) => {
                 }
                 html = safeTemplateReplace(html, '/*__VCF_INLINE_DATA__*/', inlineDataScript);
                 html = injectInitialContext(html, makeViewerContext('vcf'));
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
                 res.end(html);
             } catch (err) {
                 res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -9904,7 +10128,7 @@ const server = http.createServer(async (req, res) => {
                 }
                 html = safeTemplateReplace(html, '/*__SQLITE_INLINE_DATA__*/', inlineDataScript);
                 html = injectInitialContext(html, makeViewerContext('sqlite'));
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
                 res.end(html);
             } catch (err) {
                 res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -9945,7 +10169,7 @@ const server = http.createServer(async (req, res) => {
                     }
                     html = safeTemplateReplace(html, '/*__SEPA_INLINE_DATA__*/', inlineDataScript);
                     html = injectInitialContext(html, makeViewerContext('sepa'));
-                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
                     res.end(html);
                 } catch (err) {
                     res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -9967,7 +10191,7 @@ const server = http.createServer(async (req, res) => {
                     }
                     html = safeTemplateReplace(html, '/*__FATTURAPA_INLINE_DATA__*/', inlineDataScript);
                     html = injectInitialContext(html, makeViewerContext('fatturapa'));
-                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
                     res.end(html);
                 } catch (err) {
                     res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -9999,6 +10223,9 @@ const server = http.createServer(async (req, res) => {
                             const parsed = JSON.parse(dataPayloadStr);
                             parsed.filepath = displayPath;
                             parsed.filename = displayPath;
+                            parsed.fullPath = viewerFullPath || null;
+                            parsed.diskMtimeMs = initialFileStat ? initialFileStat.mtimeMs : null;
+                            parsed.diskSize = initialFileStat ? initialFileStat.size : null;
                             parsed.fromDraft = fromDraft;
                             parsed.hasDraft = Boolean(activeDraft);
                             parsed.draftPath = activeDraft ? activeDraft.draftPath.replace(/\\/g, '/') : null;
@@ -10013,7 +10240,7 @@ const server = http.createServer(async (req, res) => {
 
                 html = safeTemplateReplace(html, '/*__XLSX_INLINE_DATA__*/', inlineDataScript);
                 html = injectInitialContext(html, makeViewerContext('excel'));
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
                 res.end(html);
             } catch (err) {
                 res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -10038,7 +10265,7 @@ const server = http.createServer(async (req, res) => {
 
                 html = safeTemplateReplace(html, '/*__PDF_INLINE_DATA__*/', inlineDataScript);
                 html = injectInitialContext(html, makeViewerContext('pdf'));
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
                 res.end(html);
             } catch (err) {
                 res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });

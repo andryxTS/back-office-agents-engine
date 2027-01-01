@@ -274,6 +274,10 @@
       clientId: clientId,
       view: String(view || ''),
       file: String(file || ''),
+      fullPath: String(initCtx.fullPath || ''),
+      resolvedPath: String(initCtx.resolvedPath || ''),
+      mtimeMs: (typeof initCtx.mtimeMs === 'number' && isFinite(initCtx.mtimeMs)) ? initCtx.mtimeMs : null,
+      size: (typeof initCtx.size === 'number' && isFinite(initCtx.size)) ? initCtx.size : null,
       left: String(left || ''),
       right: String(right || ''),
       table: String(table || ''),
@@ -306,6 +310,26 @@
       if (!currentContext.__patched) {
         currentContext.__patched = {};
       }
+      var fileChanged = Object.prototype.hasOwnProperty.call(patch, 'file') &&
+        normalizeFilePath(patch.file) !== normalizeFilePath(currentContext.file);
+      if (fileChanged) {
+        if (!Object.prototype.hasOwnProperty.call(patch, 'fullPath')) {
+          currentContext.fullPath = '';
+          currentContext.__patched.fullPath = true;
+        }
+        if (!Object.prototype.hasOwnProperty.call(patch, 'resolvedPath')) {
+          currentContext.resolvedPath = String(patch.file || '');
+          currentContext.__patched.resolvedPath = true;
+        }
+        if (!Object.prototype.hasOwnProperty.call(patch, 'mtimeMs')) {
+          currentContext.mtimeMs = null;
+          currentContext.__patched.mtimeMs = true;
+        }
+        if (!Object.prototype.hasOwnProperty.call(patch, 'size')) {
+          currentContext.size = null;
+          currentContext.__patched.size = true;
+        }
+      }
       for (var k in patch) {
         if (Object.prototype.hasOwnProperty.call(patch, k)) {
           currentContext[k] = patch[k];
@@ -336,6 +360,28 @@
   var sseListeners = [];
   var rawSseListeners = [];
   var pendingCheckInFlight = false;
+  var visibilityWakeListeners = [];
+  var fileWatchers = [];
+
+  function notifyWakeListeners(reason, opts) {
+    for (var i = 0; i < visibilityWakeListeners.length; i++) {
+      try {
+        visibilityWakeListeners[i](reason || 'wake', opts || {});
+      } catch (_) {}
+    }
+  }
+
+  function onWake(callback) {
+    if (typeof callback !== 'function') return function () {};
+    visibilityWakeListeners.push(callback);
+    return function unsubscribeWake() {
+      for (var i = visibilityWakeListeners.length - 1; i >= 0; i--) {
+        if (visibilityWakeListeners[i] === callback) {
+          visibilityWakeListeners.splice(i, 1);
+        }
+      }
+    };
+  }
 
   function setSseStatus(nextStatus) {
     var normalized = String(nextStatus || 'offline');
@@ -440,6 +486,7 @@
         if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
           getSse();
         }
+        notifyWakeListeners('raf_resume');
       }
     }
     if (typeof global.requestAnimationFrame === 'function') {
@@ -458,12 +505,15 @@
         if (!entries || !entries.length) return;
         var entry = entries[entries.length - 1];
         var isIntersecting = Boolean(entry.isIntersecting);
+        var wasNotIntersecting = (bodyIntersecting === false);
         bodyIntersecting = isIntersecting;
 
         if (!isIntersecting) {
           pauseSse(false);
         } else {
-          if (isRafAlive() && !isHiddenOrCollapsed()) {
+          lastRafAt = Date.now();
+          if (!isHiddenOrCollapsed()) {
+            var woke = wasNotIntersecting || lastReportedVisible === false || rafPaused;
             lastReportedVisible = true;
             rafPaused = false;
             currentContext.visible = true;
@@ -471,6 +521,9 @@
             sendPresence('update', { visible: true, rafAlive: true, focused: currentContext.focused });
             if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
               getSse();
+            }
+            if (woke) {
+              notifyWakeListeners('intersection');
             }
           }
         }
@@ -517,6 +570,7 @@
         if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
           getSse();
         }
+        notifyWakeListeners('watchdog_visible');
       }
 
       if (now - lastHeartbeatSentAt >= HEARTBEAT_INTERVAL_MS) {
@@ -734,9 +788,13 @@
       if (wasHiddenOrCollapsed || sseClosed) {
         wasHiddenOrCollapsed = false;
         leaveSent = false;
+        lastRafAt = Date.now();
+        rafPaused = false;
+        lastReportedVisible = true;
         sendPresence('update');
         getSse();
         checkPendingNavigate();
+        notifyWakeListeners('visibility_expand');
       }
     }
   }
@@ -749,9 +807,12 @@
         closeSse();
         return;
       }
+      lastRafAt = Date.now();
+      rafPaused = false;
       if (event && event.persisted) {
         // Restored from bfcache
         wasHiddenOrCollapsed = false;
+        lastReportedVisible = true;
         if (typeof global.document !== 'undefined') {
           currentContext.visible = global.document.visibilityState !== 'hidden';
           currentContext.focused = (typeof global.document.hasFocus === 'function') ? global.document.hasFocus() : false;
@@ -759,6 +820,7 @@
         sendPresence('update');
         getSse();
         checkPendingNavigate();
+        notifyWakeListeners('pageshow_bfcache');
       }
     });
 
@@ -781,10 +843,16 @@
           closeSse();
           return;
         }
+        lastRafAt = Date.now();
+        rafPaused = false;
         var wasHidden = wasHiddenOrCollapsed;
         handleVisibilityOrSizeChange();
         if (!wasHidden && !isHiddenOrCollapsed()) {
           sendPresence('update');
+          if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
+            getSse();
+          }
+          notifyWakeListeners('visibilitychange');
         }
       });
 
@@ -804,6 +872,7 @@
           if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
             getSse();
           }
+          notifyWakeListeners('resume');
         }
         if (typeof global.requestAnimationFrame === 'function') {
           global.requestAnimationFrame(rafLoop);
@@ -819,7 +888,21 @@
       currentContext.focused = true;
       currentContext.visible = !isHiddenOrCollapsed();
       if (!isHiddenOrCollapsed()) {
+        lastRafAt = Date.now();
+        rafPaused = false;
+        lastReportedVisible = true;
         sendPresence('update');
+        if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
+          getSse();
+        }
+        notifyWakeListeners('focus');
+      }
+    });
+
+    global.addEventListener('message', function (event) {
+      var data = event && event.data;
+      if (data && typeof data === 'object' && data.type === 'agy-check-freshness') {
+        notifyWakeListeners(data.reason || 'parent_message', { force: Boolean(data.force) });
       }
     });
 
@@ -1075,6 +1158,7 @@
 
       sse.addEventListener('open', function () {
         var wasReconnect = sseEverConnected && sseStatus !== 'connected';
+        var openedAfterDelay = !sseEverConnected && (Date.now() - clientBornAt) > 300;
         sseEverConnected = true;
         sseReconnectAttempts = 0;
         clearSseReconnectTimer();
@@ -1082,6 +1166,9 @@
         if (wasReconnect) {
           sendPresence('update', { reconnect: true });
           checkPendingNavigate();
+          notifyWakeListeners('sse_reconnect', { force: true });
+        } else if (openedAfterDelay) {
+          notifyWakeListeners('sse_initial_open', { force: false });
         }
       });
 
@@ -1216,6 +1303,450 @@
   function navigateTo(url) {
     if (!url) return;
     global.location.assign(getPageUrl(url));
+  }
+
+  // 6a. UNIFIED FILE PATH MATCHING & AUTO-REFRESH CONTROLLER (SSE + FOCUS/VISIBILITY/RECONNECT STAT CHECK)
+  function normalizeFilePath(p) {
+    return String(p || '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\/+(?=[a-zA-Z]:\/)/, '')
+      .replace(/\/+/g, '/')
+      .replace(/^\.\//, '')
+      .toLowerCase();
+  }
+
+  function isAbsoluteNormPath(normPath) {
+    return /^[a-z]:\//.test(normPath) || normPath.startsWith('/');
+  }
+
+  function isSameFilePath(a, b) {
+    var na = normalizeFilePath(a);
+    var nb = normalizeFilePath(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    var aAbs = isAbsoluteNormPath(na);
+    var bAbs = isAbsoluteNormPath(nb);
+    if (aAbs && !bAbs) {
+      return na.endsWith('/' + nb);
+    }
+    if (!aAbs && bAbs) {
+      return nb.endsWith('/' + na);
+    }
+    if (!aAbs && !bAbs) {
+      // Allow matching when one is a relative subpath of the other with directory boundary
+      if (na.indexOf('/') !== -1 && nb.indexOf('/') !== -1) {
+        return na.endsWith('/' + nb) || nb.endsWith('/' + na);
+      }
+    }
+    return false;
+  }
+
+  function matchesFileEvent(eventData, target) {
+    if (!eventData || typeof eventData !== 'object') return false;
+    var evFull = normalizeFilePath(eventData.fullPath);
+    var evFile = normalizeFilePath(eventData.file || eventData.path);
+    if (!evFull && !evFile) return false;
+
+    var tObj = (typeof target === 'string') ? { file: target } : (target || {});
+    var tFull = normalizeFilePath(tObj.fullPath);
+    var tResolved = normalizeFilePath(tObj.resolvedPath);
+    var tFile = normalizeFilePath(tObj.file);
+    if (!tFull && !tResolved && !tFile) return false;
+
+    // 1. Exact fullPath match when both sides have fullPath (zero false positives across directories)
+    if (evFull && tFull) {
+      return evFull === tFull;
+    }
+
+    // 2. Compare all non-empty candidate pairs with directory-boundary suffix matching
+    var evCandidates = [];
+    if (evFull) evCandidates.push(evFull);
+    if (evFile && evFile !== evFull) evCandidates.push(evFile);
+    var tCandidates = [];
+    if (tFull) tCandidates.push(tFull);
+    if (tResolved && tCandidates.indexOf(tResolved) === -1) tCandidates.push(tResolved);
+    if (tFile && tCandidates.indexOf(tFile) === -1) tCandidates.push(tFile);
+
+    for (var i = 0; i < evCandidates.length; i++) {
+      for (var j = 0; j < tCandidates.length; j++) {
+        if (isSameFilePath(evCandidates[i], tCandidates[j])) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function watchFileChanges(options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var events = Array.isArray(opts.events) ? opts.events : ['file_changed'];
+    var debounceMs = typeof opts.debounceMs === 'number' ? opts.debounceMs : 280;
+    var minCheckGapMs = typeof opts.minCheckGapMs === 'number' ? opts.minCheckGapMs : 800;
+
+    var destroyed = false;
+    var debounceTimer = null;
+    var fallbackPollTimer = null;
+    var checkInFlight = false;
+    var reloadInFlight = false;
+    var reloadQueued = null;
+    var lastCheckAt = 0;
+
+    var knownStat = {
+      file: '',
+      fullPath: '',
+      resolvedPath: '',
+      mtimeMs: null,
+      size: null
+    };
+
+    function getTarget() {
+      var fileVal = '';
+      try {
+        fileVal = typeof opts.getFile === 'function' ? String(opts.getFile() || '').trim() : String(opts.file || currentContext.file || '').trim();
+      } catch (_) {
+        fileVal = '';
+      }
+      var fullVal = '';
+      try {
+        fullVal = typeof opts.getFullPath === 'function' ? String(opts.getFullPath() || '').trim() : '';
+      } catch (_) {
+        fullVal = '';
+      }
+      var resolvedVal = '';
+      if (!fullVal && currentContext.fullPath && fileVal &&
+          (isSameFilePath(fileVal, currentContext.file) || isSameFilePath(fileVal, currentContext.resolvedPath) || isSameFilePath(fileVal, currentContext.fullPath))) {
+        fullVal = currentContext.fullPath;
+        resolvedVal = currentContext.resolvedPath || '';
+      }
+      if (!fullVal && knownStat.fullPath && fileVal &&
+          (isSameFilePath(fileVal, knownStat.file) || isSameFilePath(fileVal, knownStat.resolvedPath) || isSameFilePath(fileVal, knownStat.fullPath))) {
+        fullVal = knownStat.fullPath;
+        resolvedVal = resolvedVal || knownStat.resolvedPath || '';
+      }
+      return {
+        file: fileVal,
+        fullPath: fullVal,
+        resolvedPath: resolvedVal
+      };
+    }
+
+    function seedFromInitialContextIfMatching() {
+      var t = getTarget();
+      if (!t.file) return;
+      var initCtx = (global.__AGY_INITIAL_CONTEXT && typeof global.__AGY_INITIAL_CONTEXT === 'object')
+        ? global.__AGY_INITIAL_CONTEXT
+        : null;
+      if (initCtx && !initCtx.isCloud &&
+          (isSameFilePath(t.file, initCtx.file) || isSameFilePath(t.file, initCtx.resolvedPath) || isSameFilePath(t.file, initCtx.fullPath))) {
+        knownStat.file = t.file;
+        knownStat.fullPath = String(initCtx.fullPath || t.fullPath || '');
+        knownStat.resolvedPath = String(initCtx.resolvedPath || t.resolvedPath || '');
+        if (typeof initCtx.mtimeMs === 'number' && isFinite(initCtx.mtimeMs)) {
+          knownStat.mtimeMs = initCtx.mtimeMs;
+        }
+        if (typeof initCtx.size === 'number' && isFinite(initCtx.size)) {
+          knownStat.size = initCtx.size;
+        }
+      } else {
+        knownStat.file = t.file;
+        knownStat.fullPath = t.fullPath;
+        knownStat.resolvedPath = t.resolvedPath;
+      }
+    }
+
+    function hasStatChanged(nextMtime, nextSize) {
+      var hasNextM = typeof nextMtime === 'number' && isFinite(nextMtime);
+      var hasNextS = typeof nextSize === 'number' && isFinite(nextSize);
+      if (!hasNextM && !hasNextS) return true;
+      if (knownStat.mtimeMs === null && knownStat.size === null) return false;
+      if (hasNextM && knownStat.mtimeMs !== null && Math.abs(nextMtime - knownStat.mtimeMs) > 0.5) return true;
+      if (hasNextS && knownStat.size !== null && nextSize !== knownStat.size) return true;
+      return false;
+    }
+
+    function markLoaded(meta) {
+      var t = getTarget();
+      if (meta && meta.file) {
+        knownStat.file = String(meta.file);
+      } else if (t.file) {
+        knownStat.file = t.file;
+      }
+      if (meta && meta.fullPath) knownStat.fullPath = String(meta.fullPath);
+      if (meta && meta.resolvedPath) knownStat.resolvedPath = String(meta.resolvedPath);
+      if (meta && typeof meta.mtimeMs === 'number' && isFinite(meta.mtimeMs)) {
+        knownStat.mtimeMs = meta.mtimeMs;
+      } else if (meta && typeof meta.mtime === 'number' && isFinite(meta.mtime)) {
+        knownStat.mtimeMs = meta.mtime;
+      }
+      if (meta && typeof meta.size === 'number' && isFinite(meta.size)) {
+        knownStat.size = meta.size;
+      }
+    }
+
+    function syncStat(fileOverride) {
+      var f = String(fileOverride || getTarget().file || '').trim();
+      if (!f || typeof global.fetch !== 'function') return Promise.resolve(null);
+      return global.fetch(getApiUrl('api/file-stat?file=' + encodeURIComponent(f) + '&_t=' + Date.now()), {
+        cache: 'no-store'
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (st) {
+          if (destroyed || !st || !st.ok || !st.exists) return null;
+          var cur = getTarget();
+          if (cur.file && !isSameFilePath(cur.file, f) && !isSameFilePath(cur.file, st.file) && !isSameFilePath(cur.file, st.fullPath)) {
+            return null;
+          }
+          knownStat.file = cur.file || st.file || f;
+          knownStat.fullPath = st.fullPath || knownStat.fullPath;
+          knownStat.resolvedPath = st.file || knownStat.resolvedPath;
+          knownStat.mtimeMs = st.mtimeMs;
+          knownStat.size = st.size;
+          return st;
+        })
+        .catch(function () { return null; });
+    }
+
+    function setFile(newFile, meta) {
+      knownStat = {
+        file: String(newFile || '').trim(),
+        fullPath: (meta && meta.fullPath) ? String(meta.fullPath) : '',
+        resolvedPath: (meta && meta.resolvedPath) ? String(meta.resolvedPath) : '',
+        mtimeMs: (meta && typeof meta.mtimeMs === 'number' && isFinite(meta.mtimeMs)) ? meta.mtimeMs : null,
+        size: (meta && typeof meta.size === 'number' && isFinite(meta.size)) ? meta.size : null
+      };
+      if (knownStat.file && knownStat.mtimeMs === null) {
+        syncStat(knownStat.file);
+      }
+    }
+
+    function checkTargetSwitched() {
+      var t = getTarget();
+      if (!t.file) return false;
+      if (knownStat.file && !isSameFilePath(t.file, knownStat.file) && !isSameFilePath(t.file, knownStat.resolvedPath) && !isSameFilePath(t.file, knownStat.fullPath)) {
+        setFile(t.file);
+        return true;
+      }
+      return false;
+    }
+
+    function dispatchChange(info) {
+      if (destroyed) return;
+      if (typeof opts.isBusy === 'function') {
+        try { if (opts.isBusy()) return; } catch (_) {}
+      }
+      var dirty = false;
+      if (typeof opts.isDirty === 'function') {
+        try { dirty = Boolean(opts.isDirty()); } catch (_) {}
+      }
+      if (dirty) {
+        if (typeof opts.onDirtyConflict === 'function') {
+          try { opts.onDirtyConflict(info); } catch (_) {}
+        }
+        return;
+      }
+      if (reloadInFlight) {
+        reloadQueued = info;
+        return;
+      }
+      if (typeof opts.onReload !== 'function') return;
+      reloadInFlight = true;
+      var finish = function () {
+        reloadInFlight = false;
+        if (info && typeof info.mtimeMs === 'number' && isFinite(info.mtimeMs)) {
+          knownStat.mtimeMs = info.mtimeMs;
+        }
+        if (info && typeof info.size === 'number' && isFinite(info.size)) {
+          knownStat.size = info.size;
+        }
+        if (info && info.fullPath) {
+          knownStat.fullPath = info.fullPath;
+        }
+        if (reloadQueued && !destroyed) {
+          var nextInfo = reloadQueued;
+          reloadQueued = null;
+          dispatchChange(nextInfo);
+        }
+      };
+      try {
+        var res = opts.onReload(info);
+        if (res && typeof res.then === 'function') {
+          res.then(finish, finish);
+        } else {
+          finish();
+        }
+      } catch (_) {
+        finish();
+      }
+    }
+
+    function scheduleDispatch(info) {
+      if (destroyed) return;
+      if (debounceTimer) {
+        global.clearTimeout(debounceTimer);
+      }
+      debounceTimer = global.setTimeout(function () {
+        debounceTimer = null;
+        if (!destroyed) dispatchChange(info);
+      }, debounceMs);
+    }
+
+    function checkNow(reason, checkOpts) {
+      if (destroyed) return Promise.resolve(false);
+      var force = Boolean(checkOpts && checkOpts.force);
+      if (typeof opts.onFreshnessCheck === 'function') {
+        try {
+          var custom = opts.onFreshnessCheck(reason || 'check', { force: force });
+          if (opts.customOnly) return Promise.resolve(custom);
+        } catch (_) {}
+      }
+      if (checkTargetSwitched()) {
+        return Promise.resolve(false);
+      }
+      var t = getTarget();
+      if (!t.file || typeof global.fetch !== 'function') return Promise.resolve(false);
+      if (typeof opts.isBusy === 'function') {
+        try { if (opts.isBusy()) return Promise.resolve(false); } catch (_) {}
+      }
+      var now = Date.now();
+      if (checkInFlight) return Promise.resolve(false);
+      if (!force && (now - lastCheckAt) < minCheckGapMs) return Promise.resolve(false);
+      checkInFlight = true;
+      lastCheckAt = now;
+
+      return global.fetch(getApiUrl('api/file-stat?file=' + encodeURIComponent(t.file) + '&_t=' + now), {
+        cache: 'no-store'
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (st) {
+          if (destroyed || !st || !st.ok || !st.exists) return false;
+          var cur = getTarget();
+          if (!cur.file || (!isSameFilePath(cur.file, st.file) && !isSameFilePath(cur.file, st.fullPath) && !isSameFilePath(cur.file, t.file))) {
+            return false;
+          }
+          if (st.fullPath) knownStat.fullPath = st.fullPath;
+          if (st.file) knownStat.resolvedPath = st.file;
+          if (knownStat.mtimeMs === null && knownStat.size === null) {
+            knownStat.file = cur.file;
+            knownStat.mtimeMs = st.mtimeMs;
+            knownStat.size = st.size;
+            return false;
+          }
+          if (hasStatChanged(st.mtimeMs, st.size)) {
+            dispatchChange({
+              source: 'stat',
+              reason: reason || 'freshness',
+              file: st.file || cur.file,
+              fullPath: st.fullPath || knownStat.fullPath,
+              mtimeMs: st.mtimeMs,
+              size: st.size
+            });
+            return true;
+          }
+          return false;
+        })
+        .catch(function () { return false; })
+        .finally(function () { checkInFlight = false; });
+    }
+
+    seedFromInitialContextIfMatching();
+
+    var unsubSseList = [];
+    for (var i = 0; i < events.length; i++) {
+      (function (evName) {
+        var unsub = onSse(evName, function (data) {
+          if (destroyed || !data || typeof data !== 'object') return;
+          checkTargetSwitched();
+          var t = getTarget();
+          if (!t.file) return;
+          if (!matchesFileEvent(data, t)) return;
+          if (data.originClientId && data.originClientId === clientId) {
+            markLoaded({
+              file: t.file,
+              fullPath: data.fullPath || t.fullPath,
+              resolvedPath: data.file || t.resolvedPath,
+              mtimeMs: data.mtimeMs,
+              size: data.size
+            });
+            return;
+          }
+          var evMtime = (typeof data.mtimeMs === 'number' && isFinite(data.mtimeMs)) ? data.mtimeMs : null;
+          var evSize = (typeof data.size === 'number' && isFinite(data.size)) ? data.size : null;
+          var hasKnown = (knownStat.mtimeMs !== null || knownStat.size !== null);
+          if (hasKnown && evMtime !== null && evSize !== null && !hasStatChanged(evMtime, evSize)) {
+            return;
+          }
+          scheduleDispatch({
+            source: 'sse',
+            reason: evName,
+            file: data.file || t.file,
+            fullPath: data.fullPath || t.fullPath,
+            mtimeMs: evMtime,
+            size: evSize,
+            raw: data
+          });
+        });
+        unsubSseList.push(unsub);
+      })(events[i]);
+    }
+
+    var unsubWake = onWake(function (reason, wakeOpts) {
+      if (destroyed) return;
+      checkNow(reason, wakeOpts);
+    });
+
+    // Safety-net polling ONLY while visible and SSE is NOT connected (0 overhead while SSE is healthy)
+    fallbackPollTimer = global.setInterval(function () {
+      if (destroyed || !isCurrentlyVisible()) return;
+      if (getSseStatus() !== 'connected') {
+        checkNow('sse_offline_fallback', { force: false });
+      }
+    }, 3000);
+
+    // If initial stat wasn't injected in HTML, seed once silently
+    if (knownStat.file && knownStat.mtimeMs === null && !opts.customOnly) {
+      syncStat(knownStat.file);
+    }
+
+    var controller = {
+      checkNow: checkNow,
+      markLoaded: markLoaded,
+      syncStat: syncStat,
+      setFile: setFile,
+      getKnownStat: function () { return Object.assign({}, knownStat); },
+      destroy: function () {
+        destroyed = true;
+        if (debounceTimer) {
+          global.clearTimeout(debounceTimer);
+          debounceTimer = null;
+        }
+        if (fallbackPollTimer) {
+          global.clearInterval(fallbackPollTimer);
+          fallbackPollTimer = null;
+        }
+        for (var u = 0; u < unsubSseList.length; u++) {
+          try { unsubSseList[u](); } catch (_) {}
+        }
+        unsubSseList = [];
+        try { unsubWake(); } catch (_) {}
+        for (var idx = fileWatchers.length - 1; idx >= 0; idx--) {
+          if (fileWatchers[idx] === controller) {
+            fileWatchers.splice(idx, 1);
+          }
+        }
+      }
+    };
+
+    fileWatchers.push(controller);
+    return controller;
+  }
+
+  function checkFileFreshness(reason, opts) {
+    notifyWakeListeners(reason || 'manual', opts || {});
+  }
+
+  function hasFileWatchers() {
+    return fileWatchers.length > 0;
   }
 
   // 6b. CITE IN ANTIGRAVITY CHAT (POST /api/inject-chat + Auto-Mount Toolbar Button)
@@ -2834,7 +3365,14 @@
     updateContext: updateContext,
     sendPresence: sendPresence,
     isCurrentlyVisible: isCurrentlyVisible,
-    isRafAlive: isRafAlive
+    isRafAlive: isRafAlive,
+    normalizeFilePath: normalizeFilePath,
+    isSameFilePath: isSameFilePath,
+    matchesFileEvent: matchesFileEvent,
+    watchFileChanges: watchFileChanges,
+    checkFileFreshness: checkFileFreshness,
+    hasFileWatchers: hasFileWatchers,
+    onWake: onWake
   };
 
   global.AntigravitySidecarNav = api;

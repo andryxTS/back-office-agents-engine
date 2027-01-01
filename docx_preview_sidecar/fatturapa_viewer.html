@@ -1791,32 +1791,51 @@
         .replace(/'/g, "&#039;");
     }
 
+    let fatturaFileWatcher = null;
+
     // FETCH FATTURAPA DA API :3016
-    async function fetchAndRenderFattura(filename) {
+    async function fetchAndRenderFattura(filename, opts = {}) {
       if (!filename) return;
+      const silent = Boolean(opts && opts.silent);
       currentFatturaFilename = filename;
+      const deskEl = document.querySelector(".desk-container");
+      const prevScrollTop = deskEl ? deskEl.scrollTop : window.scrollY;
       const overlay = document.getElementById("loading-overlay");
-      overlay.style.display = "flex";
-      document.getElementById("loading-text").textContent = `Caricamento ${filename}...`;
+      if (!silent && overlay) {
+        overlay.style.display = "flex";
+        document.getElementById("loading-text").textContent = `Caricamento ${filename}...`;
+      }
 
       try {
-        const res = await fetch(getApiUrl(`api/fatturapa-data?file=${encodeURIComponent(filename)}`));
+        const res = await fetch(getApiUrl(`api/fatturapa-data?file=${encodeURIComponent(filename)}&_t=${Date.now()}`), {
+          cache: "no-store"
+        });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}: ${res.statusText}`);
         }
         const data = await res.json();
         if (data && (data.header || data.documento || data.success)) {
           renderFattura(data, filename);
-          showToast(`Fattura caricata: ${filename}`);
+          if (silent) {
+            if (deskEl) deskEl.scrollTop = prevScrollTop;
+            showToast("Fattura aggiornata da disco");
+          } else {
+            showToast(`Fattura caricata: ${filename}`);
+          }
+          if (fatturaFileWatcher) fatturaFileWatcher.syncStat(filename);
         } else {
           throw new Error(data.error || "Formato dati FatturaPA non riconosciuto");
         }
       } catch (err) {
+        if (silent) {
+          console.warn("[FatturaPA] Errore aggiornamento automatico:", err);
+          return;
+        }
         console.warn("[FatturaPA] Impossibile caricare da API, fallback su mock realistico:", err);
         showToast("Caricato mock di test (" + err.message + ")");
         renderFattura(getMockFattura(), filename || "IT01234567890_FPR01.xml.p7m");
       } finally {
-        overlay.style.display = "none";
+        if (!silent && overlay) overlay.style.display = "none";
       }
     }
 
@@ -2041,36 +2060,45 @@
 
     function onFileChange(filename) {
       if (!filename) return;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.updateContext === 'function') {
+        window.AntigravitySidecarNav.updateContext({ file: filename, view: 'fatturapa' });
+      }
+      if (fatturaFileWatcher) fatturaFileWatcher.setFile(filename);
       const params = new URLSearchParams(window.location.search);
       params.set("file", filename);
       window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
       fetchAndRenderFattura(filename);
     }
 
-    // LIVE HOT-RELOAD SSE (condiviso con shared_nav.js)
+    // LIVE AUTO-REFRESH UNIFICATO (SSE + focus/visibility/reconnect stat check)
     function initSSE() {
+      const dot = document.getElementById("sse-dot");
+      const nav = window.AntigravitySidecarNav;
+      if (nav && typeof nav.onSseStatus === 'function') {
+        nav.onSseStatus((status) => {
+          if (dot) dot.classList.toggle("connected", status === 'connected');
+        });
+      }
+      if (nav && typeof nav.watchFileChanges === 'function') {
+        fatturaFileWatcher = nav.watchFileChanges({
+          getFile: () => currentFatturaFilename,
+          debounceMs: 280,
+          onReload: () => fetchAndRenderFattura(currentFatturaFilename, { silent: true })
+        });
+        return;
+      }
       try {
-        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
-          ? window.AntigravitySidecarNav.getSse()
-          : new EventSource(getApiUrl('api/events'));
-        const dot = document.getElementById("sse-dot");
+        const sse = new EventSource(getApiUrl('api/events'));
         if (sse.readyState === EventSource.OPEN && dot) dot.classList.add("connected");
-        sse.addEventListener('open', () => {
-          if (dot) dot.classList.add("connected");
-        });
-        sse.addEventListener('error', () => {
-          if (dot) dot.classList.remove("connected");
-        });
+        sse.addEventListener('open', () => { if (dot) dot.classList.add("connected"); });
+        sse.addEventListener('error', () => { if (dot) dot.classList.remove("connected"); });
         sse.addEventListener('message', (event) => {
           try {
             const data = JSON.parse(event.data);
-            const curBase = String(currentFatturaFilename || '').replace(/\\/g, '/').split('/').pop();
-            const evBase = String(data.file || '').replace(/\\/g, '/').split('/').pop();
-            if (data.event === "file_changed" && (data.file === currentFatturaFilename || (curBase && curBase === evBase))) {
-              showToast("Modifica esterna rilevata: aggiorno...");
-              fetchAndRenderFattura(currentFatturaFilename);
+            if (data.event === "file_changed" && data.file === currentFatturaFilename) {
+              fetchAndRenderFattura(currentFatturaFilename, { silent: true });
             }
-          } catch(e) {}
+          } catch (_) {}
         });
       } catch (e) {
         console.warn("SSE offline:", e);

@@ -1108,15 +1108,27 @@
       window.location.href = fallbackUrl;
     }
 
-    async function fetchAndRenderIcs(filename) {
+    let icsFileWatcher = null;
+
+    async function fetchAndRenderIcs(filename, opts = {}) {
       if (!filename) return;
+      const silent = Boolean(opts && opts.silent);
       currentIcsFilename = filename;
+      const contentEl = document.querySelector(".content-area");
+      const prevScrollTop = contentEl ? contentEl.scrollTop : window.scrollY;
       try {
-        const res = await fetch(getApiUrl(`/api/ics-data?file=${encodeURIComponent(filename)}`));
+        const res = await fetch(getApiUrl(`/api/ics-data?file=${encodeURIComponent(filename)}&_t=${Date.now()}`), {
+          cache: "no-store"
+        });
         if (res.ok) {
           const events = await res.json();
           renderIcsEvents(events);
-        } else {
+          if (silent) {
+            if (contentEl) contentEl.scrollTop = prevScrollTop;
+            showToast("Evento calendario aggiornato da disco");
+          }
+          if (icsFileWatcher) icsFileWatcher.syncStat(filename);
+        } else if (!silent) {
           showToast("Errore caricamento evento .ics");
         }
       } catch (e) {
@@ -1125,7 +1137,9 @@
 
       // Fetch raw text for tab 2
       try {
-        const rawRes = await fetch(getApiUrl(`/api/download?file=${encodeURIComponent(filename)}`));
+        const rawRes = await fetch(getApiUrl(`/api/download?file=${encodeURIComponent(filename)}&_t=${Date.now()}`), {
+          cache: "no-store"
+        });
         if (rawRes.ok) {
           rawIcsText = await rawRes.text();
           document.getElementById("raw-ics-text").textContent = rawIcsText;
@@ -1135,6 +1149,10 @@
 
     function onFileChange(filename) {
       if (!filename) return;
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.updateContext === 'function') {
+        window.AntigravitySidecarNav.updateContext({ file: filename, view: 'ics' });
+      }
+      if (icsFileWatcher) icsFileWatcher.setFile(filename);
       const params = new URLSearchParams(window.location.search);
       params.set("file", filename);
       window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
@@ -1167,22 +1185,31 @@
     }
 
     function setupSSE() {
+      const dot = document.getElementById("sse-dot");
+      const nav = window.AntigravitySidecarNav;
+      if (nav && typeof nav.onSseStatus === 'function') {
+        nav.onSseStatus((status) => {
+          if (dot) dot.classList.toggle("connected", status === 'connected');
+        });
+      }
+      if (nav && typeof nav.watchFileChanges === 'function') {
+        icsFileWatcher = nav.watchFileChanges({
+          getFile: () => currentIcsFilename,
+          debounceMs: 280,
+          onReload: () => fetchAndRenderIcs(currentIcsFilename, { silent: true })
+        });
+        return;
+      }
       try {
-        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
-          ? window.AntigravitySidecarNav.getSse()
-          : new EventSource(getApiUrl('/api/events'));
-        const dot = document.getElementById("sse-dot");
+        const sse = new EventSource(getApiUrl('/api/events'));
         if (sse.readyState === EventSource.OPEN && dot) dot.classList.add("connected");
         sse.addEventListener('open', () => { if (dot) dot.classList.add("connected"); });
         sse.addEventListener('error', () => { if (dot) dot.classList.remove("connected"); });
         sse.addEventListener('message', (e) => {
           try {
             const data = JSON.parse(e.data);
-            const curBase = String(currentIcsFilename || '').replace(/\\/g, '/').split('/').pop();
-            const evBase = String(data.file || '').replace(/\\/g, '/').split('/').pop();
-            if (data.event === "file_changed" && (data.file === currentIcsFilename || (curBase && curBase === evBase))) {
-              showToast("File modificato sul disco: ricarico...");
-              fetchAndRenderIcs(currentIcsFilename);
+            if (data.event === "file_changed" && data.file === currentIcsFilename) {
+              fetchAndRenderIcs(currentIcsFilename, { silent: true });
             }
           } catch (_) {}
         });

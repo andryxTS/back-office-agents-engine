@@ -1135,6 +1135,53 @@
     #pdfToast.error {
       border-left-color: #ef4444;
     }
+
+    /* Banner discreto conflitto esterno (modalità Modifica con modifiche non salvate) */
+    .pdf-ext-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 12px;
+      background: #fef3c7;
+      border-bottom: 1px solid #f59e0b;
+      color: #78350f;
+      font-size: 12px;
+      font-weight: 500;
+      flex-shrink: 0;
+      z-index: 95;
+    }
+
+    .pdf-ext-banner.visible {
+      display: flex;
+    }
+
+    .pdf-ext-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .pdf-ext-banner button {
+      border: 1px solid #d97706;
+      background: #ffffff;
+      color: #78350f;
+      border-radius: 4px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .pdf-ext-banner button.primary {
+      background: #d97706;
+      color: #ffffff;
+    }
+
+    .pdf-ext-banner button:hover {
+      filter: brightness(0.96);
+    }
   </style>
 </head>
 <body class="mode-text_edit">
@@ -1235,6 +1282,15 @@
       <span>Includi data / nota</span>
     </label>
     <input type="text" id="stampSubtextInput" class="stamp-date-input" placeholder="es. 27/12/2026" disabled>
+  </div>
+
+  <!-- Banner conflitto modifica esterna (visibile solo se ci sono modifiche locali non salvate in Edit Mode) -->
+  <div id="pdfExternalBanner" class="pdf-ext-banner" role="alert">
+    <span id="pdfExternalBannerMsg">⚠️ Il PDF su disco è stato aggiornato esternamente. Hai modifiche locali non salvate.</span>
+    <div class="pdf-ext-banner-actions">
+      <button type="button" id="btnPdfExtReload" class="primary">↻ Ricarica da disco</button>
+      <button type="button" id="btnPdfExtDismiss">Ignora</button>
+    </div>
   </div>
 
   <!-- ========================================================================
@@ -2472,6 +2528,7 @@
 
         const payload = {
           file: state.currentFile,
+          clientId: (window.AntigravitySidecarNav && window.AntigravitySidecarNav.clientId) || null,
           form_fields: state.pendingMutations.form_fields,
           text_edits: state.pendingMutations.text_edits,
           annotations: state.pendingMutations.annotations,
@@ -2490,6 +2547,14 @@
           if (resp.ok) {
             const data = await resp.json();
             markSaved();
+            hideExternalBanner();
+            if (pdfFileWatcher) {
+              if (typeof data.mtimeMs === 'number' || typeof data.size === 'number') {
+                pdfFileWatcher.markLoaded({ file: state.currentFile, mtimeMs: data.mtimeMs, size: data.size });
+              } else {
+                pdfFileWatcher.syncStat(state.currentFile);
+              }
+            }
             statusInfo.textContent = `PDF salvato con successo: ${state.currentFile}`;
           } else {
             // Se endpoint non risponde, fallback informazione
@@ -2847,9 +2912,39 @@
         window.print();
       });
 
-      async function openNativeView(filename, pageNum) {
+      let pdfFileWatcher = null;
+      let pdfReloadRetryTimer = null;
+
+      function showExternalBanner(msg) {
+        const banner = document.getElementById('pdfExternalBanner');
+        const msgEl = document.getElementById('pdfExternalBannerMsg');
+        if (msgEl && msg) msgEl.textContent = msg;
+        if (banner) banner.classList.add('visible');
+      }
+
+      function hideExternalBanner() {
+        const banner = document.getElementById('pdfExternalBanner');
+        if (banner) banner.classList.remove('visible');
+      }
+
+      async function openNativeView(filename, pageNum, opts = {}) {
+        const preserveView = Boolean(opts && opts.preserveView);
+        const silent = Boolean(opts && opts.silent);
+        const retryCount = Number((opts && opts.retryCount) || 0);
+        if (pdfReloadRetryTimer) {
+          clearTimeout(pdfReloadRetryTimer);
+          pdfReloadRetryTimer = null;
+        }
+
+        const prevPage = pdfjsCurrentPage || 1;
+        const prevScale = pdfjsScale;
+        const prevScrollTop = pdfjsViewerDesk ? pdfjsViewerDesk.scrollTop : 0;
+        const prevScrollLeft = pdfjsViewerDesk ? pdfjsViewerDesk.scrollLeft : 0;
+        const hadLoadedDoc = Boolean(pdfjsDoc);
+
         state.viewMode = 'view';
         state.currentFile = filename;
+        hideExternalBanner();
         syncDocSelector(filename);
         document.body.classList.add('pdf-view-mode');
         setPdfjsTool(state.pdfjsTool || 'pan');
@@ -2865,20 +2960,32 @@
           statusStats.textContent = 'Sola lettura';
         }
 
-        destroyPdfjsSession();
-        const myGen = pdfjsRenderGen;
         if (!pdfjsViewerDesk) return;
-        pdfjsViewerDesk.innerHTML = '<div class="pdfjs-status-msg">Caricamento PDF...</div>';
+        let myGen;
+        if (!preserveView || !hadLoadedDoc) {
+          destroyPdfjsSession();
+          myGen = pdfjsRenderGen;
+          pdfjsViewerDesk.innerHTML = '<div class="pdfjs-status-msg">Caricamento PDF...</div>';
+        } else {
+          myGen = ++pdfjsRenderGen;
+        }
 
         try {
           if (!window.pdfjsLib) {
             throw new Error('Libreria PDF.js non caricata.');
           }
           window.pdfjsLib.GlobalWorkerOptions.workerSrc = getApiUrl('vendor/pdf.worker.min.js');
-          const resp = await fetch(getApiUrl(`api/pdf?file=${encodeURIComponent(filename)}&t=${Date.now()}`));
+          const resp = await fetch(getApiUrl(`api/pdf?file=${encodeURIComponent(filename)}&t=${Date.now()}`), {
+            cache: 'no-store'
+          });
           if (!resp.ok) {
             throw new Error(`HTTP ${resp.status} durante il caricamento del PDF.`);
           }
+          const hdrMtimeRaw = resp.headers.get('X-File-Mtime');
+          const hdrSizeRaw = resp.headers.get('X-File-Size') || resp.headers.get('Content-Length');
+          const parsedMtime = hdrMtimeRaw !== null ? Number(hdrMtimeRaw) : null;
+          const parsedSize = hdrSizeRaw !== null ? Number(hdrSizeRaw) : null;
+
           const buf = await resp.arrayBuffer();
           if (myGen !== pdfjsRenderGen) return;
 
@@ -2894,35 +3001,87 @@
             return;
           }
 
+          // Sostituisci la sessione precedente solo dopo il parsing riuscito (zero flicker su scritture parziali)
+          if (pdfjsObserver) {
+            try { pdfjsObserver.disconnect(); } catch (_) {}
+            pdfjsObserver = null;
+          }
+          pdfjsPageTextCache.clear();
+          if (pdfjsDoc && pdfjsDoc !== doc) {
+            try { pdfjsDoc.destroy(); } catch (_) {}
+          }
           pdfjsDoc = doc;
+
           const firstPage = await doc.getPage(1);
           if (myGen !== pdfjsRenderGen) return;
           const vp1 = firstPage.getViewport({ scale: 1.0 });
           const availW = Math.max(260, (pdfjsViewerDesk.clientWidth || 560) - 32);
           const fitScale = Math.max(0.5, Math.min(2.0, availW / vp1.width));
-          const targetPage = Number.isFinite(pageNum) && pageNum > 0 ? pageNum : 1;
-          await rebuildPdfjsPages(fitScale, targetPage);
+          const targetScale = (preserveView && hadLoadedDoc && Number.isFinite(prevScale) && prevScale >= 0.4)
+            ? prevScale
+            : fitScale;
+          const rawTargetPage = (preserveView && hadLoadedDoc)
+            ? prevPage
+            : (Number.isFinite(pageNum) && pageNum > 0 ? pageNum : 1);
+          const targetPage = Math.max(1, Math.min(doc.numPages, rawTargetPage));
+
+          await rebuildPdfjsPages(targetScale, targetPage);
+          if (preserveView && hadLoadedDoc && pdfjsViewerDesk) {
+            pdfjsViewerDesk.scrollTop = prevScrollTop;
+            pdfjsViewerDesk.scrollLeft = prevScrollLeft;
+          }
+
+          if (pdfFileWatcher) {
+            if (Number.isFinite(parsedMtime) || Number.isFinite(parsedSize)) {
+              pdfFileWatcher.markLoaded({
+                file: filename,
+                mtimeMs: Number.isFinite(parsedMtime) ? parsedMtime : undefined,
+                size: Number.isFinite(parsedSize) ? parsedSize : bytes.byteLength
+              });
+            } else {
+              pdfFileWatcher.syncStat(filename);
+            }
+          }
+
+          if (silent) {
+            showPdfToast('PDF aggiornato automaticamente', '↻', 'info', 2000);
+          }
+
           if (new URLSearchParams(window.location.search).get('autoprint') === '1' && window.self === window.top && !window._agyPdfAutoPrinted) {
             window._agyPdfAutoPrinted = true;
             const wraps = Array.from(pdfjsViewerDesk.querySelectorAll('.pdfjs-page-wrap'));
             for (let i = 0; i < wraps.length; i++) {
               if (wraps[i].dataset.rendered !== '1') {
-                await renderPdfjsPageIntoWrap(doc, i + 1, wraps[i], fitScale, myGen);
+                await renderPdfjsPageIntoWrap(doc, i + 1, wraps[i], targetScale, pdfjsRenderGen);
               }
             }
             setTimeout(() => window.print(), 300);
           }
         } catch (err) {
           if (myGen === pdfjsRenderGen) {
+            if (preserveView && hadLoadedDoc && retryCount < 2) {
+              // File potenzialmente ancora in scrittura su disco: mantieni il PDF corrente e riprova brevemente
+              pdfReloadRetryTimer = setTimeout(() => {
+                pdfReloadRetryTimer = null;
+                if (state.viewMode === 'view' && state.currentFile === filename) {
+                  openNativeView(filename, prevPage, { preserveView: true, silent, retryCount: retryCount + 1 });
+                }
+              }, 550);
+              return;
+            }
             console.error('[PDF STUDIO] Errore PDF.js:', err);
-            pdfjsViewerDesk.innerHTML = `<div class="pdfjs-status-msg">Impossibile renderizzare il PDF: ${String(err.message || err)}</div>`;
+            if (!preserveView || !hadLoadedDoc) {
+              pdfjsViewerDesk.innerHTML = `<div class="pdfjs-status-msg">Impossibile renderizzare il PDF: ${String(err.message || err)}</div>`;
+            }
           }
         }
       }
 
-      async function enterEditMode(filename) {
+      async function enterEditMode(filename, opts = {}) {
+        const silent = Boolean(opts && opts.silent);
         state.viewMode = 'edit';
         state.currentFile = filename;
+        hideExternalBanner();
         syncDocSelector(filename);
         stopAllPanning();
         document.body.classList.remove('pdf-view-mode');
@@ -2931,13 +3090,19 @@
           window.__pdfStudioAdaptiveToolbar?.relayout();
           window.__pdfJsAdaptiveToolbar?.relayout();
         });
-        showLoading(`Preparazione modalità Modifica PDF Studio per ${filename}... (può richiedere alcuni secondi per documenti lunghi)`);
+        if (!silent) {
+          showLoading(`Preparazione modalità Modifica PDF Studio per ${filename}... (può richiedere alcuni secondi per documenti lunghi)`);
+        }
         try {
-          const resp = await fetch(getApiUrl(`api/pdf-inspect?file=${encodeURIComponent(filename)}`));
+          const resp = await fetch(getApiUrl(`api/pdf-inspect?file=${encodeURIComponent(filename)}&_t=${Date.now()}`), {
+            cache: 'no-store'
+          });
           if (resp.ok) {
             state.pdfData = await resp.json();
             renderDocument();
             markSaved();
+            if (pdfFileWatcher) pdfFileWatcher.syncStat(filename);
+            if (silent) showPdfToast('PDF aggiornato automaticamente', '↻', 'info', 2000);
           } else {
             console.warn('Fetch pdf-inspect non disponibile.');
             if (state.pdfData) {
@@ -2956,7 +3121,7 @@
             openNativeView(filename, pageParam);
           }
         } finally {
-          hideLoading();
+          if (!silent) hideLoading();
         }
       }
 
@@ -3308,11 +3473,29 @@
       }
 
       docSelector?.addEventListener('change', (e) => {
-        if (state.viewMode === 'view') {
-          openNativeView(e.target.value, 0);
-        } else {
-          enterEditMode(e.target.value);
+        const nextFile = e.target.value;
+        if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.updateContext === 'function') {
+          window.AntigravitySidecarNav.updateContext({ file: nextFile, view: 'pdf' });
         }
+        if (pdfFileWatcher) pdfFileWatcher.setFile(nextFile);
+        if (state.viewMode === 'view') {
+          openNativeView(nextFile, 0);
+        } else {
+          enterEditMode(nextFile);
+        }
+      });
+
+      document.getElementById('btnPdfExtReload')?.addEventListener('click', () => {
+        hideExternalBanner();
+        if (state.viewMode === 'view') {
+          openNativeView(state.currentFile, pdfjsCurrentPage || pageParam, { preserveView: true });
+        } else {
+          enterEditMode(state.currentFile);
+        }
+      });
+
+      document.getElementById('btnPdfExtDismiss')?.addEventListener('click', () => {
+        hideExternalBanner();
       });
 
       btnEnterEditMode?.addEventListener('click', () => {
@@ -3336,32 +3519,50 @@
 
       document.getElementById('btnReload')?.addEventListener('click', () => {
         if (state.viewMode === 'view') {
-          openNativeView(state.currentFile, pageParam);
+          openNativeView(state.currentFile, pdfjsCurrentPage || pageParam, { preserveView: true });
         } else {
           enterEditMode(state.currentFile);
         }
       });
 
-      // --- LIVE HOT-RELOAD SSE (condiviso con shared_nav.js) ---
-      try {
-        const sse = (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.getSse === 'function')
-          ? window.AntigravitySidecarNav.getSse()
-          : new EventSource(getApiUrl('api/events'));
-        sse.addEventListener('message', (msg) => {
-          try {
-            const data = JSON.parse(msg.data);
-            if ((data.event === 'file_changed' || data.event === 'pdf_changed') &&
-                (data.file === state.currentFile || data.file?.endsWith('.pdf'))) {
-              console.log('[PDF STUDIO] Rilevata modifica su disco via SSE, ricarico...');
-              if (state.viewMode === 'view') {
-                openNativeView(state.currentFile, pageParam);
-              } else {
-                enterEditMode(state.currentFile);
-              }
+      // --- LIVE AUTO-REFRESH UNIFICATO (SSE + focus/visibility/reconnect stat check) ---
+      if (window.AntigravitySidecarNav && typeof window.AntigravitySidecarNav.watchFileChanges === 'function') {
+        pdfFileWatcher = window.AntigravitySidecarNav.watchFileChanges({
+          getFile: () => state.currentFile,
+          events: ['file_changed', 'pdf_changed'],
+          debounceMs: 320,
+          isDirty: () => state.viewMode === 'edit' && Boolean(state.isUnsaved),
+          onReload: () => {
+            console.log('[PDF STUDIO] Rilevata modifica su disco, ricarico...');
+            if (state.viewMode === 'view') {
+              return openNativeView(state.currentFile, pdfjsCurrentPage || pageParam, { preserveView: true, silent: true });
             }
-          } catch (_) {}
+            return enterEditMode(state.currentFile, { silent: true });
+          },
+          onDirtyConflict: () => {
+            showExternalBanner('⚠️ Il PDF su disco è stato aggiornato esternamente. Hai modifiche locali non salvate.');
+            showPdfToast('PDF modificato su disco — modifiche locali preservate', '⚠️', 'info', 3500);
+          }
         });
-      } catch (_) {}
+      } else {
+        try {
+          const sse = new EventSource(getApiUrl('api/events'));
+          sse.addEventListener('message', (msg) => {
+            try {
+              const data = JSON.parse(msg.data);
+              if ((data.event === 'file_changed' || data.event === 'pdf_changed') && data.file === state.currentFile) {
+                if (state.viewMode === 'view') {
+                  openNativeView(state.currentFile, pdfjsCurrentPage || pageParam, { preserveView: true, silent: true });
+                } else if (!state.isUnsaved) {
+                  enterEditMode(state.currentFile, { silent: true });
+                } else {
+                  showExternalBanner('⚠️ Il PDF su disco è stato aggiornato esternamente. Hai modifiche locali non salvate.');
+                }
+              }
+            } catch (_) {}
+          });
+        } catch (_) {}
+      }
 
       // Inizializzazione automatica
       populateDocList();
