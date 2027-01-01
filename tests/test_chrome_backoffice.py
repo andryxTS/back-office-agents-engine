@@ -217,7 +217,7 @@ class TestChromeBackOffice(unittest.TestCase):
 
     def test_cmd_show_activates_matching_tab_before_show_without_new_tab(self) -> None:
         parser = chrome_backoffice.build_parser()
-        args = parser.parse_args(["show", "--port", "9223", "--url", "https://github.com/settings/codespaces"])
+        args = parser.parse_args(["show", "--foreground", "--dock", "--port", "9223", "--url", "https://github.com/settings/codespaces"])
         call_order = []
 
         def _fake_activate(port, tid, timeout=2.0):
@@ -250,7 +250,7 @@ class TestChromeBackOffice(unittest.TestCase):
             self.assertEqual(call_order, [("activate", 9223, "T_CS"), ("show", [9999])])
 
         # Anche --target-id deve attivare direttamente senza aprire nuove tab
-        args_tid = parser.parse_args(["show", "--port", "9223", "--target-id", "T_DIRECT"])
+        args_tid = parser.parse_args(["show", "--foreground", "--dock", "--port", "9223", "--target-id", "T_DIRECT"])
         call_order.clear()
         with patch.object(chrome_backoffice, "cdp_activate_target", side_effect=_fake_activate), patch.object(
             chrome_backoffice, "cdp_open_url"
@@ -316,7 +316,7 @@ class TestChromeBackOffice(unittest.TestCase):
 
     def test_cmd_show_opens_new_window_when_tray_only_zero_windows(self) -> None:
         parser = chrome_backoffice.build_parser()
-        args = parser.parse_args(["show", "--port", "9223"])
+        args = parser.parse_args(["show", "--foreground", "--port", "9223"])
         expected_profile = os.path.abspath(args.profile_dir)
 
         with patch.object(chrome_backoffice, "cancel_idle_timer"), patch.object(
@@ -341,6 +341,66 @@ class TestChromeBackOffice(unittest.TestCase):
             self.assertTrue(payload["ok"])
             self.assertEqual(payload["windows_restored"], 1)
             self.assertTrue(payload["new_window_launched"])
+            self.assertTrue(payload["foreground"])
+            self.assertFalse(payload["dock_triggered"])
+
+    def test_cmd_show_defaults_to_zero_focus_taskbar_with_flash_no_dock(self) -> None:
+        parser = chrome_backoffice.build_parser()
+        args = parser.parse_args(["show", "--port", "9223", "--target-id", "T_IG"])
+        self.assertFalse(args.foreground)
+        self.assertFalse(args.dock)
+        self.assertTrue(args.flash)
+
+        with patch.object(chrome_backoffice, "cancel_idle_timer"), patch.object(
+            chrome_backoffice, "cdp_get_json", return_value={"Browser": "Chrome/159.0"}
+        ), patch.object(chrome_backoffice, "cdp_activate_target", return_value=True), patch.object(
+            chrome_backoffice, "get_chrome_pids_for_port", return_value=[1234]
+        ), patch.object(
+            chrome_backoffice, "find_windows_for_pids", return_value=[9999]
+        ), patch.object(
+            chrome_backoffice,
+            "compute_smart_target_rect",
+            return_value={"rect": (0, 0, 1280, 720), "work_area": (0, 0, 1280, 720), "monitor_area": (0, 0, 1280, 720)},
+        ), patch.object(
+            chrome_backoffice, "_apply_win32_minimize_quiet", return_value=1
+        ) as m_min, patch.object(
+            chrome_backoffice, "_apply_win32_show"
+        ) as m_show, patch.object(
+            chrome_backoffice, "_trigger_dock_best_effort"
+        ) as m_dock, patch.object(
+            chrome_backoffice, "print_json"
+        ) as m_print:
+            rc = chrome_backoffice.cmd_show(args)
+            self.assertEqual(rc, 0)
+            m_show.assert_not_called()
+            m_dock.assert_not_called()
+            m_min.assert_called_once()
+            self.assertTrue(m_min.call_args.kwargs.get("flash"))
+            payload = m_print.call_args[0][0]
+            self.assertFalse(payload["foreground"])
+            self.assertTrue(payload["no_focus"])
+            self.assertTrue(payload["flashed"])
+            self.assertFalse(payload["dock_triggered"])
+
+    def test_cmd_hide_if_not_foreground(self) -> None:
+        parser = chrome_backoffice.build_parser()
+        args = parser.parse_args(["hide", "--if-not-foreground", "--port", "9223"])
+        self.assertTrue(args.if_not_foreground)
+
+        with patch.object(chrome_backoffice, "is_cdp_headless", return_value=False), patch.object(
+            chrome_backoffice, "get_chrome_pids_for_port", return_value=[1234]
+        ), patch.object(
+            chrome_backoffice, "find_windows_for_pids", return_value=[9999]
+        ), patch.object(
+            chrome_backoffice, "_apply_win32_hide", return_value=1
+        ) as m_hide, patch.object(
+            chrome_backoffice, "print_json"
+        ) as m_print:
+            rc = chrome_backoffice.cmd_hide(args)
+            self.assertEqual(rc, 0)
+            m_hide.assert_called_once_with([9999], only_if_offscreen=False, only_if_not_foreground=True)
+            payload = m_print.call_args[0][0]
+            self.assertTrue(payload["only_if_not_foreground"])
 
     def test_cmd_start_no_mute_audio_swaps_muted_instance(self) -> None:
         parser = chrome_backoffice.build_parser()

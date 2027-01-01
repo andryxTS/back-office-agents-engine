@@ -110,6 +110,24 @@ function hideChromeIfOffscreen({ port = DEFAULT_PORT, idleStopMinutes = 10, arme
   return { ok: res.status === 0, status: res.status, stdout: res.stdout, stderr: res.stderr };
 }
 
+/**
+ * De-escalation pulita: nasconde completamente ChromeBackOffice (SW_HIDE) solo se NON
+ * è attualmente in primo piano, così operazioni Playwright background (es. click/screenshot)
+ * non risvegliano una finestra rimasta minimizzata in taskbar.
+ */
+function deescalateChromeIfNotForeground({ port = DEFAULT_PORT, idleStopMinutes = 0, armedBy = "cdp_helper" } = {}) {
+  const args = [CHROME_TOOL_PY, "hide", "--port", String(port), "--if-not-foreground"];
+  if (idleStopMinutes && Number(idleStopMinutes) > 0) {
+    args.push("--idle-stop", String(idleStopMinutes), "--armed-by", String(armedBy || "cdp_helper"));
+  }
+  const res = spawnSync(resolvePythonExe(), args, {
+    encoding: "utf-8",
+    timeout: 15000,
+    windowsHide: true,
+  });
+  return { ok: res.status === 0, status: res.status, stdout: res.stdout, stderr: res.stderr };
+}
+
 function _isBlankOrNewTab(u) {
   const low = String(u || "").trim().toLowerCase();
   return (
@@ -143,9 +161,13 @@ async function connectHiddenPage(
     autoStart = true,
     navigateIfDifferent = false,
     muteAudio = null,
+    deescalate = false,
   } = {}
 ) {
   const numPort = Number(port || DEFAULT_PORT);
+  if (deescalate) {
+    deescalateChromeIfNotForeground({ port: numPort, idleStopMinutes: 0, armedBy: "cdp_helper_deescalate" });
+  }
   if (autoStart) {
     const up = await isCdpReachable(numPort);
     if (!up || muteAudio === false) {
@@ -207,6 +229,32 @@ async function connectHiddenPage(
   return { browser, context, page, release };
 }
 
+/**
+ * Allega file locali >50 MB su <input type="file"> bypassando il limite CDP di Playwright
+ * `locator.setInputFiles` senza serializzare l'intero Shadow DOM (evita blocchi su YouTube Studio).
+ */
+async function setFileInputFilesLarge(page, selector, files) {
+  const fileList = (Array.isArray(files) ? files : [files]).map((f) => String(f));
+  const sel = String(selector || 'input[type="file"]');
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const res = await cdp.send("Runtime.evaluate", {
+      expression: `document.querySelector(${JSON.stringify(sel)}) || document.querySelector('input[type="file"]')`,
+      returnByValue: false,
+    });
+    if (!res || !res.result || !res.result.objectId) {
+      throw new Error(`Input file non trovato per selettore: ${sel}`);
+    }
+    await cdp.send("DOM.setFileInputFiles", {
+      objectId: res.result.objectId,
+      files: fileList,
+    });
+    return { ok: true, files: fileList };
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
+
 module.exports = {
   DEFAULT_PORT,
   loadPlaywright,
@@ -214,5 +262,7 @@ module.exports = {
   isCdpReachable,
   ensureChromeHidden,
   hideChromeIfOffscreen,
+  deescalateChromeIfNotForeground,
   connectHiddenPage,
+  setFileInputFilesLarge,
 };

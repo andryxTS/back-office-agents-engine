@@ -36,8 +36,8 @@ global gTaskbarCreatedMsg := 0
 global gCurrentIconKey := ""
 global gIcons := Map()
 
-; Settings (persisted in dock_settings.ini)
-global gEnabled := true
+; Settings (persisted in dock_settings.ini) — Opt-in default OFF on fresh install
+global gEnabled := false
 global gWidthPct := 36
 global gSide := "right" ; "right" | "left"
 global gBottomGapPx := 0
@@ -175,9 +175,9 @@ LoadSettings() {
     }
 
     try {
-        gEnabled := (Integer(IniRead(INI_FILE, "Dock", "Enabled", "1")) != 0)
+        gEnabled := (Integer(IniRead(INI_FILE, "Dock", "Enabled", "0")) != 0)
     } catch {
-        gEnabled := true
+        gEnabled := false
     }
     try {
         w := Integer(IniRead(INI_FILE, "Dock", "WidthPct", "34"))

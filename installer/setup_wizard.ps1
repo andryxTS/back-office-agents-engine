@@ -2492,12 +2492,12 @@ function Invoke-WizardStep {
             } elseif ($IsDryRun) {
                 Add-JobLog -LogList $logs -Message '[DRY-RUN] Avvio simulato ChromeBackOffice (:9223).'
             } else {
-                $cbArgs = @($cbScript, 'show')
+                $cbArgs = @($cbScript, 'show', '--foreground', '--no-dock')
                 if (-not [string]::IsNullOrWhiteSpace($cbUrl)) {
                     $cbArgs += @('--url', $cbUrl)
-                    [void]$logs.Add("> python tools/chrome_backoffice.py show --url $cbUrl")
+                    [void]$logs.Add("> python tools/chrome_backoffice.py show --foreground --no-dock --url $cbUrl")
                 } else {
-                    [void]$logs.Add('> python tools/chrome_backoffice.py show')
+                    [void]$logs.Add('> python tools/chrome_backoffice.py show --foreground --no-dock')
                 }
                 $rCb = Invoke-ProcessCapture -FilePath $pyExe -Arguments $cbArgs -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
                 if (-not $rCb.ok) { $ok = $false; $exitCode = $rCb.exit_code }
@@ -2644,8 +2644,8 @@ function Invoke-WizardStep {
                 $cbScript = Join-Path $effEngine 'tools\chrome_backoffice.py'
                 $openedInCb = $false
                 if ($pyExe -and (Test-Path -LiteralPath $cbScript -PathType Leaf)) {
-                    [void]$logs.Add("> python tools/chrome_backoffice.py show --url $cfSignUpUrl")
-                    $rCb = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($cbScript, 'show', '--url', $cfSignUpUrl) -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
+                    [void]$logs.Add("> python tools/chrome_backoffice.py show --foreground --no-dock --url $cfSignUpUrl")
+                    $rCb = Invoke-ProcessCapture -FilePath $pyExe -Arguments @($cbScript, 'show', '--foreground', '--no-dock', '--url', $cfSignUpUrl) -WorkingDirectory $effEngine -TimeoutSec 20 -LiveLogs $logs
                     if ($rCb.ok) {
                         $openedInCb = $true
                         Add-JobLog -LogList $logs -Message "Aperta pagina registrazione/accesso Cloudflare in ChromeBackOffice (:9223): $cfSignUpUrl"

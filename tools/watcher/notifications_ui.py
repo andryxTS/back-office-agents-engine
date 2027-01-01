@@ -6786,7 +6786,7 @@ class NotificationsUIServer:
                 "message": "Simulazione apertura in Chrome Back-Office.",
             }
         try:
-            cmd = [sys.executable, str(cb_tool), "show", "--url", raw_url]
+            cmd = [sys.executable, str(cb_tool), "show", "--foreground", "--url", raw_url]
             if dock_flag:
                 cmd.append("--dock")
             proc = subprocess.run(

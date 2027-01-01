@@ -1957,10 +1957,15 @@ python tools/chrome_backoffice.py cancel-idle-stop
 # Verifica stato processo, porta CDP, tab attive e stato idle_timer
 python tools/chrome_backoffice.py status
 
-# Smart Escalation: porta in primo piano la finestra (attiva la tab esistente su --url/--target-id via /json/activate/<id> senza duplicarla)
-python tools/chrome_backoffice.py show
+# Smart Escalation Zero-Disturbo (DEFAULT): prepara la tab sulla taskbar con lampeggio ambra/rosso, zero focus-steal, zero Dock
 python tools/chrome_backoffice.py show --url "https://portale.esempio.it/bozza/123"
 python tools/chrome_backoffice.py show --target-id <CDP_TARGET_ID>
+
+# Primo piano esplicito: SOLO su richiesta o clic esplicito dell'utente
+python tools/chrome_backoffice.py show --foreground --url "https://portale.esempio.it/bozza/123"
+
+# De-escalation pulita: torna invisibile (SW_HIDE) solo se NON è attualmente in primo piano
+python tools/chrome_backoffice.py hide --if-not-foreground
 
 # Chiusura pulita dell'istanza Back-Office
 python tools/chrome_backoffice.py stop
@@ -1993,7 +1998,7 @@ Per evitare che Windows 11 mostri un'icona Chrome rossa lampeggiante nella barra
    - *(b)* riusa una tab vuota esistente (`about:blank` / `chrome://newtab*`);
    - *(c)* se serve una nuova tab, creala via CDP `Target.createTarget({ url, background: true })`.
 3. **Guardia `finally` post-operazione & Auto-Timer `idle-stop`**: a fine script invocare `chrome_backoffice.py hide --port 9223` se `:9223` era stato avviato ex-novo in `--hidden`, oppure `hide --port 9223 --if-offscreen` se era già attivo (così un'eventuale finestra visibile aperta dall'utente non viene nascosta). Per tool/skill background stateless aggiungere sempre `--idle-stop 10 --armed-by <nome_tool>` (vedi promemoria sotto).
-4. **Ripristino pulito (`show`)**: quando serve intervento umano, `chrome_backoffice.py show [--url ... | --target-id ...]` disarma immediatamente qualsiasi `idle-stop` attivo, attiva la tab target già aperta via `/json/activate/<id>` (senza duplicarla, aprendola solo se assente) **prima** di rimuovere `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, ripristinare `WS_EX_APPWINDOW` e riportare `rcNormalPosition` e la finestra sul monitor attivo.
+4. **Escalation & De-escalation pulita (`show` default vs `--foreground` vs `hide --if-not-foreground`)**: `chrome_backoffice.py show` (default zero-focus) disarma `idle-stop`, attiva la tab target via `/json/activate/<id>`, ripristina il pulsante sulla barra applicazioni (`WS_EX_APPWINDOW`) con `SW_SHOWMINNOACTIVE` e attiva il **lampeggio di attenzione ambra/rosso (`FlashWindowEx`)** **senza rubare il focus né attivare la Dock**. Il primo piano (`show --foreground`) è riservato **solo** a richiesta/clic esplicito dell'utente (mai per fare screenshot!). Per riportare invisibile una finestra lasciata minimizzata prima di nuovi click/screenshot background, usa `hide --if-not-foreground` (o `deescalate: true` in `cdp_helper.cjs`).
 5. **Chiusura manuale con la `X` dopo supervisione**: dopo l'escalation `show`, è normale che l'utente chiuda la finestra Chrome con la `X` al termine dell'intervento. Prima di eseguire eventuali step CDP successivi, l'agente deve sempre verificare/riavviare `:9223` con `start --hidden` senza assumere che la finestra sia rimasta aperta.
 
 > [!IMPORTANT]
@@ -2004,11 +2009,10 @@ Per evitare che Windows 11 mostri un'icona Chrome rossa lampeggiante nella barra
 >   2. **Nel `finally`**: passare `--idle-stop 10 --armed-by <nome_tool>` a `chrome_backoffice.py hide --port <port> [--if-offscreen]`. **Mai** armare il timer sui comandi `login` / `show`.
 > - **Portali / `PROC-xxx` operativi con bozze o HITL** (form in compilazione, 2FA/SPID/CIE, revisione umana): **non** armare mai il timer prima della conferma umana; usare `show` (che disarma automaticamente il timer) e armare `python tools/chrome_backoffice.py idle-stop --minutes 10` solo a flusso completamente chiuso senza attese utente.
 
-### 13.5 Smart Escalation & *Safe Drafts by Default*
+### 13.5 Smart Escalation Zero-Disturbo, Dock Opt-In & *Safe Drafts by Default*
 - **Principio *Safe Drafts by Default***: ogni automazione web compila form, allega documenti e salva **bozze** in background senza mai confermare invii definitivi, pagamenti o trasmissioni irreversibili.
-- **Smart Escalation (`show --url ...`)**: la finestra `ChromeBackOffice` viene portata in primo piano **solo** quando serve intervento umano diretto:
-  1. Autenticazione forte (**2FA / OTP / SPID / CIE**) o sessione scaduta;
-  2. **Revisione visiva e conferma finale** di una bozza già predisposta prima dell'invio da parte dell'operatore.
+- **Direttiva Universale Zero-Focus-Stealing**: non portare **mai** finestre in primo piano d'ufficio mentre l'utente lavora (zero `SetForegroundWindow`, zero `--foreground` per screenshot). Quando serve intervento umano diretto (2FA / OTP / SPID / CIE, sessione scaduta o revisione visiva di una bozza), **`chrome_backoffice.py show`** prepara di default la scheda sulla taskbar con **lampeggio di attenzione** (senza rubare il focus) e avvisa in chat; usa `--foreground` **solo** su richiesta o clic esplicito dell'utente.
+- **Antigravity Dock solo Opt-In**: la Dock parte **spenta (`Enabled=0`)** su ogni nuova installazione e `--dock` è `False` di default in `chrome_backoffice.py` e `web_apps_registry.py`. Non attivarla mai in automatico: proponila prima e spiegando come disattivarla (`Win+Alt+D` o icona tray).
 
 #### 13.5.1 Registro Web App (`config/web_apps_registry.json`) & Onboarding Proattivo da Browser Personale
 Per guidare gli utenti non tecnici che aprono gestionali/portali web nel proprio browser personale (Brave, Edge, Chrome, Firefox) invece che in `ChromeBackOffice`, la suite integra un registro Dual-Layer gestito da [`tools/web_apps_registry.py`](../tools/web_apps_registry.py) e consultato automaticamente anche da `cu_observe` (`web_app_background_advice`):

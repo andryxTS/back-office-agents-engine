@@ -553,7 +553,7 @@ def classify_web_app(
 def _launch_chrome_backoffice_show(
     target_url: str,
     port: int = DEFAULT_CDP_PORT,
-    dock: bool = True,
+    dock: bool = False,
 ) -> Dict[str, Any]:
     script = REPO_ROOT / "tools" / "chrome_backoffice.py"
     cmd = [
@@ -589,7 +589,7 @@ def onboard_login(
     title: Optional[str] = None,
     query: Optional[str] = None,
     port: int = DEFAULT_CDP_PORT,
-    dock: bool = True,
+    dock: bool = False,
     force: bool = False,
     engine_root: Optional[Path | str] = None,
     user_root: Optional[Path | str] = None,
@@ -850,7 +850,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ob.add_argument("--title", default=None)
     p_ob.add_argument("--query", default=None)
     p_ob.add_argument("--port", type=int, default=DEFAULT_CDP_PORT)
-    p_ob.add_argument("--dock", action=argparse.BooleanOptionalAction, default=True)
+    p_ob.add_argument("--dock", action=argparse.BooleanOptionalAction, default=False)
     p_ob.add_argument("--force", action="store_true")
     p_ob.add_argument("--user-root", default=None)
     p_ob.add_argument("--json", action="store_true")

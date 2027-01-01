@@ -3,10 +3,10 @@
 chrome_backoffice.py — Gestore istanza Chrome dedicata Back-Office (profilo isolato + CDP :9223).
 
 Comandi CLI:
-  start            Avvia (o riutilizza) Chrome Back-Office [--minimized | --hidden | --visible | --headless] [--mute-audio | --no-mute-audio] [--dock | --no-dock]
+  start            Avvia (o riutilizza) Chrome Back-Office [--minimized | --hidden | --visible | --headless] [--mute-audio | --no-mute-audio] [--dock]
   status           Verifica stato CDP, tab aperte e timer inattività
-  show             De-minimizza e porta in primo piano la finestra di Chrome Back-Office (disarma idle-stop) [--mute-audio | --no-mute-audio] [--dock | --no-dock]
-  hide             Nasconde (SW_HIDE) la finestra di Chrome Back-Office [--if-offscreen] [--idle-stop MIN]
+  show             Prepara in taskbar con lampeggio (DEFAULT, zero focus-steal) o porta in primo piano con --foreground [--flash | --no-flash] [--dock]
+  hide             Nasconde (SW_HIDE) la finestra di Chrome Back-Office [--if-offscreen | --if-not-foreground] [--idle-stop MIN]
   idle-stop        Arma/rinnova il timer esterno di chiusura automatica (default 10 min, solo se hidden)
   cancel-idle-stop Disarma/cancella il timer di chiusura automatica
   stop             Chiude pulitamente SOLO l'istanza sulla porta indicata (mai il Chrome personale)
@@ -61,6 +61,8 @@ SW_SHOWMINNOACTIVE = 7
 SW_RESTORE = 9
 WM_CLOSE = 0x0010
 FLASHW_STOP = 0
+FLASHW_TRAY = 0x00000002
+FLASHW_TIMERNOFG = 0x0000000C
 HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
 GWL_EXSTYLE = -20
@@ -167,6 +169,24 @@ def stop_flash(hwnd: int) -> None:
             hwnd=hwnd,
             dwFlags=FLASHW_STOP,
             uCount=0,
+            dwTimeout=0,
+        )
+        user32.FlashWindowEx(ctypes.byref(fwi))
+    except Exception:
+        pass
+
+
+def flash_taskbar_attention(hwnd: int, count: int = 5) -> None:
+    """Fa lampeggiare l'icona sulla taskbar (ambra/rosso) senza rubare il focus finché l'utente non la apre."""
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        user32 = ctypes.windll.user32
+        fwi = FLASHWINFO(
+            cbSize=ctypes.sizeof(FLASHWINFO),
+            hwnd=hwnd,
+            dwFlags=FLASHW_TRAY | FLASHW_TIMERNOFG,
+            uCount=int(max(1, count)),
             dwTimeout=0,
         )
         user32.FlashWindowEx(ctypes.byref(fwi))
@@ -1105,6 +1125,8 @@ def _configure_user32_signatures(user32: Any) -> None:
         user32.IsIconic.restype = ctypes.wintypes.BOOL
         user32.SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
         user32.SetForegroundWindow.restype = ctypes.wintypes.BOOL
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
     except Exception:
         pass
 
@@ -1416,14 +1438,21 @@ def _apply_win32_show(hwnds: List[int], exclude_pids: Optional[Any] = None) -> i
     return count
 
 
-def _apply_win32_hide(hwnds: List[int], only_if_offscreen: bool = False) -> int:
+def _apply_win32_hide(
+    hwnds: List[int],
+    only_if_offscreen: bool = False,
+    only_if_not_foreground: bool = False,
+) -> int:
     if sys.platform != "win32" or not hwnds:
         return 0
     user32 = ctypes.windll.user32
     _configure_user32_signatures(user32)
+    fg_hwnd = int(user32.GetForegroundWindow() or 0) if only_if_not_foreground else 0
     swp_style_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
     count = 0
     for hwnd in hwnds:
+        if only_if_not_foreground and fg_hwnd and int(hwnd) == fg_hwnd:
+            continue
         ex = _get_window_exstyle(user32, hwnd)
         if only_if_offscreen:
             rect = ctypes.wintypes.RECT()
@@ -1449,10 +1478,13 @@ def _apply_win32_minimize_quiet(
     target_rect: Optional[Tuple[int, int, int, int]] = None,
     work_area: Optional[Tuple[int, int, int, int]] = None,
     monitor_area: Optional[Tuple[int, int, int, int]] = None,
+    flash: bool = False,
 ) -> int:
     if sys.platform != "win32" or not hwnds:
         return 0
     user32 = ctypes.windll.user32
+    _configure_user32_signatures(user32)
+    swp_style_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
     if target_rect is None:
         smart = compute_smart_target_rect()
         target_rect = smart["rect"]
@@ -1472,6 +1504,14 @@ def _apply_win32_minimize_quiet(
 
     count = 0
     for hwnd in hwnds:
+        ex = _get_window_exstyle(user32, hwnd)
+        if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) or not (ex & WS_EX_APPWINDOW):
+            # Ripristina il pulsante sulla barra applicazioni senza attivare né rubare il focus
+            user32.ShowWindow(hwnd, SW_HIDE)
+            new_ex = (ex & ~(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW
+            _set_window_exstyle(user32, hwnd, new_ex)
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, swp_style_flags)
+
         wp = WINDOWPLACEMENT()
         wp.length = ctypes.sizeof(WINDOWPLACEMENT)
         if not user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
@@ -1484,7 +1524,10 @@ def _apply_win32_minimize_quiet(
         user32.ShowWindow(hwnd, SW_HIDE)
         time.sleep(0.04)
         user32.ShowWindow(hwnd, SW_SHOWMINNOACTIVE)
-        stop_flash(hwnd)
+        if flash:
+            flash_taskbar_attention(hwnd)
+        else:
+            stop_flash(hwnd)
         count += 1
     return count
 
@@ -2396,33 +2439,42 @@ def cmd_show(args: argparse.Namespace) -> int:
     profile_dir: str = os.path.abspath(args.profile_dir)
     target_id_arg: Optional[str] = getattr(args, "target_id", None)
     url_arg: Optional[str] = getattr(args, "url", None)
-    dock_enabled: bool = bool(getattr(args, "dock", True))
+    foreground: bool = bool(getattr(args, "foreground", False)) and not bool(getattr(args, "no_focus", False))
+    no_focus: bool = not foreground
+    flash_enabled: bool = bool(getattr(args, "flash", True))
+    dock_enabled: bool = bool(getattr(args, "dock", False)) and foreground
     mute_arg: Optional[bool] = getattr(args, "mute_audio", None)
 
-    # Portare in primo piano per uso umano/HITL disarma SEMPRE il timer di auto-chiusura
+    # Portare in primo piano o preparare in taskbar per uso umano/HITL disarma SEMPRE il timer di auto-chiusura
     cancel_idle_timer(profile_dir, port=port, remove_task=False)
 
-    # Auto-start: se ChromeBackOffice non è ancora attivo su questa porta, avvialo direttamente in modalità visibile
+    # Auto-start: default zero-focus (minimizzata in taskbar con lampeggio); visibile solo con --foreground esplicito
     ver_info = cdp_get_json(port, "/json/version", timeout=1.0)
     if not ver_info and not get_chrome_pids_for_port(port, profile_dir=profile_dir):
         start_args = argparse.Namespace(
             port=port,
             profile_dir=profile_dir,
-            minimized=False,
+            minimized=no_focus,
             hidden=False,
-            visible=True,
+            visible=foreground,
             headless=False,
             url=url_arg,
             dock=dock_enabled,
-            mute_audio=mute_arg,
+            mute_audio=(False if (no_focus and mute_arg is None) else mute_arg),
             idle_stop=None,
-            armed_by="show",
+            armed_by="show_taskbar" if no_focus else "show_foreground",
             timeout=getattr(args, "timeout", 15.0),
         )
-        return cmd_start(start_args)
+        rc = cmd_start(start_args)
+        if rc == 0 and no_focus and flash_enabled and sys.platform == "win32":
+            pids_after = get_chrome_pids_for_port(port, profile_dir=profile_dir)
+            hwnds_after = find_windows_for_pids(pids_after) if pids_after else []
+            for h in hwnds_after:
+                flash_taskbar_attention(h)
+        return rc
 
     # Se ChromeBackOffice è attivo in modalità --headless=new (es. avviato da Telegram/WhatsApp),
-    # esegui swap pulito a --visible conservando profilo/cookie/tab (restore_on_startup=1).
+    # esegui swap pulito a --minimized (default) o --visible (--foreground) conservando profilo/cookie/tab (restore_on_startup=1).
     # Se invece è attivo in GUI muta e l'utente richiede esplicitamente --no-mute-audio, esegui swap pulito con audio ON.
     need_headless_swap = bool(ver_info and is_cdp_headless(port, profile_dir=profile_dir, version_info=ver_info))
     need_audio_swap = bool(ver_info and mute_arg is False and is_cdp_muted(port, profile_dir=profile_dir) is not False)
@@ -2430,24 +2482,30 @@ def cmd_show(args: argparse.Namespace) -> int:
         start_args = argparse.Namespace(
             port=port,
             profile_dir=profile_dir,
-            minimized=False,
+            minimized=no_focus,
             hidden=False,
-            visible=True,
+            visible=foreground,
             headless=False,
             url=url_arg,
             dock=dock_enabled,
-            mute_audio=mute_arg,
+            mute_audio=(False if (no_focus and mute_arg is None) else mute_arg),
             idle_stop=None,
-            armed_by="show",
+            armed_by="show_taskbar" if no_focus else "show_foreground",
             timeout=getattr(args, "timeout", 15.0),
         )
-        return cmd_start(start_args)
+        rc = cmd_start(start_args)
+        if rc == 0 and no_focus and flash_enabled and sys.platform == "win32":
+            pids_after = get_chrome_pids_for_port(port, profile_dir=profile_dir)
+            hwnds_after = find_windows_for_pids(pids_after) if pids_after else []
+            for h in hwnds_after:
+                flash_taskbar_attention(h)
+        return rc
 
     tab_activated = False
     activated_target_id: Optional[str] = None
     url_opened = False
 
-    # Attiva o apre la tab target PRIMA di portare in primo piano la finestra
+    # Attiva o apre la tab target PRIMA di mostrare/preparare la finestra
     if target_id_arg:
         tab_activated = cdp_activate_target(port, target_id_arg)
         if tab_activated:
@@ -2471,11 +2529,25 @@ def cmd_show(args: argparse.Namespace) -> int:
     if sys.platform == "win32" and pids:
         hwnds = find_windows_for_pids(pids)
         if hwnds:
-            windows_restored = _apply_win32_show(hwnds, exclude_pids=pids)
+            if no_focus:
+                smart = compute_smart_target_rect(exclude_pids=pids)
+                windows_restored = _apply_win32_minimize_quiet(
+                    hwnds,
+                    target_rect=smart["rect"],
+                    work_area=smart["work_area"],
+                    monitor_area=smart.get("monitor_area"),
+                    flash=flash_enabled,
+                )
+            else:
+                windows_restored = _apply_win32_show(hwnds, exclude_pids=pids)
         else:
-            windows_restored = _run_interactive_win32_op("show", port, profile_dir)
+            if no_focus:
+                op_name = "show_taskbar" if flash_enabled else "minimize_quiet"
+            else:
+                op_name = "show"
+            windows_restored = _run_interactive_win32_op(op_name, port, profile_dir)
 
-        if windows_restored == 0:
+        if windows_restored == 0 and foreground:
             new_window_launched, windows_restored = _open_new_window_for_existing_instance(
                 port=port,
                 profile_dir=profile_dir,
@@ -2483,11 +2555,14 @@ def cmd_show(args: argparse.Namespace) -> int:
             )
 
     ok = windows_restored > 0 or bool(pids) or url_opened or tab_activated
-    dock_triggered = _trigger_dock_best_effort() if (ok and dock_enabled) else False
+    dock_triggered = _trigger_dock_best_effort() if (ok and dock_enabled and foreground) else False
     print_json(
         {
             "ok": ok,
             "port": port,
+            "foreground": foreground,
+            "no_focus": no_focus,
+            "flashed": bool(no_focus and flash_enabled and ok),
             "windows_restored": windows_restored,
             "new_window_launched": new_window_launched,
             "url_opened": url_opened if url_arg else False,
@@ -2504,6 +2579,7 @@ def cmd_hide(args: argparse.Namespace) -> int:
     port: int = args.port
     profile_dir: str = os.path.abspath(args.profile_dir)
     only_if_offscreen = bool(getattr(args, "if_offscreen", False))
+    only_if_not_foreground = bool(getattr(args, "if_not_foreground", False))
     idle_stop_min: Optional[float] = getattr(args, "idle_stop", None)
     armed_by: str = str(getattr(args, "armed_by", None) or "hide")
 
@@ -2523,6 +2599,7 @@ def cmd_hide(args: argparse.Namespace) -> int:
             "headless": True,
             "windows_hidden": 0,
             "only_if_offscreen": only_if_offscreen,
+            "only_if_not_foreground": only_if_not_foreground,
         }
         if timer_res is not None:
             payload["idle_timer"] = timer_res
@@ -2535,9 +2612,18 @@ def cmd_hide(args: argparse.Namespace) -> int:
     if sys.platform == "win32" and pids:
         hwnds = find_windows_for_pids(pids, require_title=False)
         if hwnds:
-            windows_hidden = _apply_win32_hide(hwnds, only_if_offscreen=only_if_offscreen)
+            windows_hidden = _apply_win32_hide(
+                hwnds,
+                only_if_offscreen=only_if_offscreen and not only_if_not_foreground,
+                only_if_not_foreground=only_if_not_foreground,
+            )
         else:
-            op_name = "hide_if_offscreen" if only_if_offscreen else "hide"
+            if only_if_not_foreground:
+                op_name = "hide_if_not_foreground"
+            elif only_if_offscreen:
+                op_name = "hide_if_offscreen"
+            else:
+                op_name = "hide"
             windows_hidden = _run_interactive_win32_op(op_name, port, profile_dir)
 
     timer_res = None
@@ -2555,6 +2641,7 @@ def cmd_hide(args: argparse.Namespace) -> int:
         "port": port,
         "windows_hidden": windows_hidden,
         "only_if_offscreen": only_if_offscreen,
+        "only_if_not_foreground": only_if_not_foreground,
     }
     if timer_res is not None:
         payload["idle_timer"] = timer_res
@@ -2775,6 +2862,17 @@ def cmd_win32_op(args: argparse.Namespace) -> int:
         out_data["count"] = _apply_win32_hide(hwnds, only_if_offscreen=False)
     elif args.action == "hide_if_offscreen":
         out_data["count"] = _apply_win32_hide(hwnds, only_if_offscreen=True)
+    elif args.action == "hide_if_not_foreground":
+        out_data["count"] = _apply_win32_hide(hwnds, only_if_not_foreground=True)
+    elif args.action == "show_taskbar":
+        smart = compute_smart_target_rect(exclude_pids=pids)
+        out_data["count"] = _apply_win32_minimize_quiet(
+            hwnds,
+            target_rect=smart["rect"],
+            work_area=smart["work_area"],
+            monitor_area=smart.get("monitor_area"),
+            flash=True,
+        )
     elif args.action == "close":
         out_data["count"] = _post_wm_close(hwnds)
     elif args.action == "check_visible":
@@ -3094,8 +3192,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument(
         "--dock",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Affianca automaticamente Antigravity Dock se avviato con --visible (default: attivo; disattiva con --no-dock).",
+        default=False,
+        help="Affianca con Antigravity Dock solo se richiesto esplicitamente dall'utente con --visible (default: disattivo).",
     )
     p_start.add_argument(
         "--mute-audio",
@@ -3131,14 +3229,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument(
         "--dock",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Affianca automaticamente Antigravity Dock dopo il ripristino in primo piano (default: attivo; disattiva con --no-dock).",
+        default=False,
+        help="Affianca con Antigravity Dock solo se richiesto esplicitamente dall'utente con --foreground (default: disattivo).",
     )
     p_show.add_argument(
         "--mute-audio",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Forza --mute-audio o audio attivo (--no-mute-audio). Con --no-mute-audio riavvia pulitamente un'istanza muta.",
+    )
+    p_show.add_argument(
+        "--foreground",
+        action="store_true",
+        default=False,
+        help="Porta la finestra in primo piano (SOLO su richiesta o clic esplicito dell'utente). Default: minimizzata sulla taskbar con lampeggio.",
+    )
+    p_show.add_argument(
+        "--flash",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Fa lampeggiare l'icona sulla taskbar in modalità default senza focus (default: attivo; disattiva con --no-flash).",
+    )
+    p_show.add_argument(
+        "--no-focus",
+        "--background",
+        dest="no_focus",
+        action="store_true",
+        default=False,
+        help="Alias retrocompatibile della modalità default (taskbar senza rubare il focus).",
     )
     p_show.set_defaults(func=cmd_show)
 
@@ -3155,6 +3273,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--if-offscreen",
         action="store_true",
         help="Nasconde solo se la finestra è off-screen, nascosta o con stile WS_EX_TOOLWINDOW.",
+    )
+    p_hide.add_argument(
+        "--if-not-foreground",
+        action="store_true",
+        help="De-escalation pulita: nasconde completamente la finestra solo se NON è attualmente in primo piano.",
     )
     p_hide.add_argument(
         "--idle-stop",
@@ -3244,7 +3367,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_w32 = subparsers.add_parser("_win32-op", help=argparse.SUPPRESS)
     p_w32.add_argument(
         "--action",
-        choices=("show", "hide", "hide_if_offscreen", "minimize_quiet", "minimize-quiet", "close", "check_visible"),
+        choices=("show", "show_taskbar", "hide", "hide_if_offscreen", "hide_if_not_foreground", "minimize_quiet", "minimize-quiet", "close", "check_visible"),
         required=True,
     )
     p_w32.add_argument("--port", type=int, default=DEFAULT_PORT)
