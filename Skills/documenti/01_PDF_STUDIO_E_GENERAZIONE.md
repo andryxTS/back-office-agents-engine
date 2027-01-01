@@ -39,6 +39,11 @@ python tools/pdf_generator.py render --md-file report.md --out report.pdf --page
 python tools/pdf_generator.py render --html-file tabella.html --out tabella.pdf --orientation landscape --base-dir ./assets --json
 ```
 
+> [!NOTE]
+> **Garanzie automatiche & buone pratiche CSS (`pymupdf.Story`)**:
+> - L'Engine incorpora automaticamente **`SuiteSans`** TrueType (baseline Regular/Bold allineata), comprime il PDF con **`subset_fonts()` + `deflate`**, converte **`width: XX%` e `<colgroup>`** in `pt` compensati `content-box` (rimuovendo `<colgroup>`), auto-proporziona le colonne delle tabelle Markdown/HTML prive di larghezze esplicite e impagina il **footer a larghezza piena** su una sola riga.
+> - Nelle tabelle custom usare sempre **`border-collapse: collapse`** (evitare `border-collapse: separate`, `border-spacing` e margini negativi); sui layout editoriali multi-pagina curati verificare sempre il risultato con `pdf_vision_prep.py export-vision` + `read_file`.
+
 *Consegna*: dopo la creazione di un PDF fornire sempre:
 - `👉 **[Visualizza <nome.pdf>](sidecar://backoffice-suite/docx_preview/?file=<path_urlencoded>)**` *(sola lettura rapida; tasto `✏️ Modifica PDF` on-demand)*
 - card inline **`bo_file_card`** (`{ "path": "<percorso_assoluto_locale>" }`).

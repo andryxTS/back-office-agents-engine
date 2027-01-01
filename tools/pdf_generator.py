@@ -513,6 +513,555 @@ def _build_font_archive_and_css(
     return archive, "\n".join(rules)
 
 
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_STYLE_TAG_RE = re.compile(r"<style\b[^>]*>(.*?)</style>", re.IGNORECASE | re.DOTALL)
+_CSS_AT_BLOCK_RE = re.compile(r"@(?:font-face|page|keyframes)\b[^{]*\{[^{}]*\}", re.IGNORECASE | re.DOTALL)
+_LEN_PT_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(pt|px|mm|cm|in)?\s*$", re.IGNORECASE)
+_PCT_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*%\s*$")
+
+
+def _parse_length_pt(raw: Optional[str]) -> Optional[float]:
+    if not raw:
+        return None
+    val = str(raw).strip().lower()
+    if not val or val in ("none", "auto", "0", "0px", "0pt"):
+        if val in ("0", "0px", "0pt", "none"):
+            return 0.0
+        return None
+    m = _LEN_PT_RE.match(val)
+    if not m:
+        return None
+    num = float(m.group(1))
+    unit = (m.group(2) or "px").lower()
+    if unit == "pt":
+        return num
+    if unit == "px":
+        return num * 0.75
+    if unit == "mm":
+        return num * 72.0 / 25.4
+    if unit == "cm":
+        return num * 72.0 / 2.54
+    if unit == "in":
+        return num * 72.0
+    return None
+
+
+def _parse_pct(raw: Optional[str]) -> Optional[float]:
+    if not raw:
+        return None
+    m = _PCT_RE.match(str(raw).strip())
+    if not m:
+        return None
+    val = float(m.group(1))
+    if 0.0 < val <= 100.0:
+        return val
+    return None
+
+
+def _parse_style_dict(style_str: Optional[str]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if not style_str:
+        return out
+    for part in str(style_str).split(";"):
+        if ":" not in part:
+            continue
+        k, v = part.split(":", 1)
+        key = k.strip().lower()
+        val = v.strip()
+        if key:
+            out[key] = val
+    return out
+
+
+def _serialize_style_dict(d: Dict[str, str]) -> str:
+    return "; ".join(f"{k}: {v}" for k, v in d.items() if v != "") + (";" if d else "")
+
+
+def _strip_at_blocks(css_text: str) -> str:
+    """Rimuove commenti CSS e blocchi @font-face/@page/@media preservando le regole interne semplici."""
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    cleaned = _CSS_AT_BLOCK_RE.sub("", cleaned)
+    # Rimuove eventuali blocchi @media annidati (non rilevanti per PDF statico)
+    while "@media" in cleaned.lower():
+        m = re.search(r"@media\b[^{]*\{", cleaned, flags=re.IGNORECASE)
+        if not m:
+            break
+        start = m.start()
+        depth = 0
+        pos = m.end() - 1
+        while pos < len(cleaned):
+            if cleaned[pos] == "{":
+                depth += 1
+            elif cleaned[pos] == "}":
+                depth -= 1
+                if depth == 0:
+                    pos += 1
+                    break
+            pos += 1
+        cleaned = cleaned[:start] + cleaned[pos:]
+    return cleaned
+
+
+def _extract_css_rules(css_text: str) -> List[Tuple[str, Dict[str, str]]]:
+    rules: List[Tuple[str, Dict[str, str]]] = []
+    if not css_text:
+        return rules
+    cleaned = _strip_at_blocks(css_text)
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", cleaned):
+        raw_sel = m.group(1).strip()
+        raw_decl = m.group(2).strip()
+        if not raw_sel or not raw_decl or raw_sel.startswith("@"):
+            continue
+        decls = _parse_style_dict(raw_decl)
+        if not decls:
+            continue
+        for sel in raw_sel.split(","):
+            s = sel.strip().lower()
+            if s:
+                rules.append((s, decls))
+    return rules
+
+
+def _selector_matches_simple(selector: str, tag: str, classes: List[str]) -> bool:
+    """Matching CSS mirato sull'ultimo segmento composto (es. `td`, `.c1`, `table td.cell`)."""
+    tokens = selector.replace(">", " ").replace("+", " ").replace("~", " ").split()
+    if not tokens:
+        return False
+    last = tokens[-1].strip()
+    if not last or last == "*":
+        return True
+    # Ignora pseudo-classi strutturali non valutabili facilmente sul singolo nodo
+    if ":nth-" in last or ":hover" in last:
+        return False
+    base = last.split(":", 1)[0]
+    m_tag = re.match(r"^[a-z][a-z0-9-]*", base)
+    sel_tag = m_tag.group(0) if m_tag else None
+    sel_classes = re.findall(r"\.([a-z0-9_-]+)", base)
+    if sel_tag and sel_tag != tag:
+        return False
+    if sel_classes and not all(c in classes for c in sel_classes):
+        return False
+    return bool(sel_tag or sel_classes)
+
+
+def _node_classes(node: Any) -> List[str]:
+    cls_attr = node.get_attribute_value("class") or ""
+    return [c.strip().lower() for c in cls_attr.split() if c.strip()]
+
+
+def _merged_decls_for_node(
+    css_rules: List[Tuple[str, Dict[str, str]]],
+    node: Any,
+    *,
+    tag_override: Optional[str] = None,
+) -> Dict[str, str]:
+    tag = (tag_override or node.tagname or "").lower()
+    classes = _node_classes(node)
+    merged: Dict[str, str] = {}
+    for sel, decls in css_rules:
+        if _selector_matches_simple(sel, tag, classes):
+            merged.update(decls)
+    inline = _parse_style_dict(node.get_attribute_value("style"))
+    merged.update(inline)
+    return merged
+
+
+def _parse_shorthand_lr_pt(val: str) -> Optional[float]:
+    parts = val.strip().split()
+    if not parts:
+        return None
+    if len(parts) == 1:
+        p = _parse_length_pt(parts[0])
+        return p * 2.0 if p is not None else None
+    if len(parts) in (2, 3):
+        p = _parse_length_pt(parts[1])
+        return p * 2.0 if p is not None else None
+    p_r = _parse_length_pt(parts[1])
+    p_l = _parse_length_pt(parts[3])
+    if p_r is not None and p_l is not None:
+        return p_r + p_l
+    return None
+
+
+def _parse_border_width_pt(val: str) -> Optional[float]:
+    low = val.strip().lower()
+    if low in ("none", "0", "0px", "0pt"):
+        return 0.0
+    for tok in low.split():
+        p = _parse_length_pt(tok)
+        if p is not None:
+            return p
+    return None
+
+
+def _extract_cell_padding_and_border(
+    css_rules: List[Tuple[str, Dict[str, str]]],
+    cell_node: Any,
+    use_default_css: bool,
+) -> Tuple[float, float]:
+    decls = _merged_decls_for_node(css_rules, cell_node)
+    pad_h: Optional[float] = None
+    if "padding" in decls:
+        pad_h = _parse_shorthand_lr_pt(decls["padding"])
+    pad_l = _parse_length_pt(decls.get("padding-left"))
+    pad_r = _parse_length_pt(decls.get("padding-right"))
+    if pad_l is not None or pad_r is not None:
+        base_half = (pad_h / 2.0) if pad_h is not None else 0.0
+        pad_h = (pad_l if pad_l is not None else base_half) + (pad_r if pad_r is not None else base_half)
+
+    border_w: Optional[float] = None
+    if "border" in decls:
+        border_w = _parse_border_width_pt(decls["border"])
+    b_l = _parse_border_width_pt(decls["border-left"]) if "border-left" in decls else None
+    b_r = _parse_border_width_pt(decls["border-right"]) if "border-right" in decls else None
+    if b_l is not None or b_r is not None:
+        base_b = border_w if border_w is not None else 0.0
+        border_w = max(b_l if b_l is not None else base_b, b_r if b_r is not None else base_b)
+
+    if pad_h is None:
+        pad_h = 14.0 if use_default_css else 4.0
+    if border_w is None:
+        border_w = 0.6
+    return pad_h, border_w
+
+
+def _body_has_zero_hmargin(
+    css_rules: List[Tuple[str, Dict[str, str]]],
+    use_default_css: bool,
+) -> bool:
+    if use_default_css:
+        return True
+    merged: Dict[str, str] = {}
+    for sel, decls in css_rules:
+        if sel == "body":
+            merged.update(decls)
+    if "margin" in merged:
+        lr = _parse_shorthand_lr_pt(merged["margin"])
+        if lr is not None and lr == 0.0:
+            ml = _parse_length_pt(merged.get("margin-left"))
+            mr = _parse_length_pt(merged.get("margin-right"))
+            return (ml in (None, 0.0)) and (mr in (None, 0.0))
+    ml = _parse_length_pt(merged.get("margin-left"))
+    mr = _parse_length_pt(merged.get("margin-right"))
+    return (ml == 0.0) and (mr == 0.0)
+
+
+def _iter_xml_children(node: Any) -> List[Any]:
+    items: List[Any] = []
+    cur = getattr(node, "first_child", None)
+    while cur is not None:
+        items.append(cur)
+        cur = getattr(cur, "next", None)
+    return items
+
+
+def _collect_node_text(node: Any) -> str:
+    if getattr(node, "is_text", False):
+        return str(getattr(node, "text", "") or "")
+    parts: List[str] = []
+    for ch in _iter_xml_children(node):
+        parts.append(_collect_node_text(ch))
+    return " ".join(p for p in parts if p)
+
+
+def _find_top_level_tables(root: Any) -> List[Any]:
+    tables: List[Any] = []
+    for ch in _iter_xml_children(root):
+        if getattr(ch, "is_text", False):
+            continue
+        if (getattr(ch, "tagname", "") or "").lower() == "table":
+            tables.append(ch)
+        else:
+            tables.extend(_find_top_level_tables(ch))
+    return tables
+
+
+def _get_colspan(cell_node: Any) -> int:
+    raw = cell_node.get_attribute_value("colspan")
+    if not raw:
+        return 1
+    try:
+        v = int(str(raw).strip())
+        return v if v >= 1 else 1
+    except ValueError:
+        return 1
+
+
+def _get_declared_width(
+    node: Any,
+    css_rules: List[Tuple[str, Dict[str, str]]],
+) -> Tuple[Optional[float], Optional[float]]:
+    """Ritorna (pct, fixed_pt) da style inline, attributo HTML `width` o CSS di classe."""
+    inline = _parse_style_dict(node.get_attribute_value("style"))
+    w_raw = inline.get("width")
+    if w_raw is None:
+        w_raw = node.get_attribute_value("width")
+    if w_raw is not None:
+        pct = _parse_pct(w_raw)
+        if pct is not None:
+            return pct, None
+        pt = _parse_length_pt(w_raw)
+        if pt is not None and pt > 0.0:
+            return None, pt
+
+    # Fallback: sola dichiarazione width su selettori con classe esplicita
+    classes = _node_classes(node)
+    if classes:
+        tag = (node.tagname or "").lower()
+        cls_w: Optional[str] = None
+        for sel, decls in css_rules:
+            if "width" not in decls or "." not in sel:
+                continue
+            if _selector_matches_simple(sel, tag, classes):
+                cls_w = decls["width"]
+        if cls_w is not None:
+            pct = _parse_pct(cls_w)
+            if pct is not None:
+                return pct, None
+            pt = _parse_length_pt(cls_w)
+            if pt is not None and pt > 0.0:
+                return None, pt
+    return None, None
+
+
+def _normalize_story_tables(
+    story: Any,
+    full_html: str,
+    user_css: str,
+    where_width: float,
+    use_default_css: bool,
+) -> None:
+    """
+    Corregge le due limitazioni storiche di `pymupdf.Story` sulle tabelle:
+    1) Converte larghezze `%` e `<colgroup>`/`<col>` in `width: XX.XXpt` su `<th>`/`<td>`
+       compensate per `box-sizing: content-box` (rimuovendo `<colgroup>`).
+    2) Per tabelle senza larghezze esplicite (es. Markdown GFM o HTML pulito), calcola
+       larghezze proporzionali al contenuto testuale reale delle colonne invece di 50/50.
+    """
+    html_styles = "\n".join(m.group(1) for m in _STYLE_TAG_RE.finditer(full_html))
+    css_rules = _extract_css_rules(user_css) + _extract_css_rules(html_styles)
+    zero_body_h = _body_has_zero_hmargin(css_rules, use_default_css)
+    avail_w = max(80.0, float(where_width) - (0.0 if zero_body_h else 24.0))
+
+    body = getattr(story, "body", None)
+    if body is None:
+        return
+
+    for tbl in _find_top_level_tables(body):
+        colgroups: List[Any] = []
+        col_nodes: List[Any] = []
+        rows: List[Tuple[bool, List[Any]]] = []
+
+        for ch in _iter_xml_children(tbl):
+            if getattr(ch, "is_text", False):
+                continue
+            tag = (getattr(ch, "tagname", "") or "").lower()
+            if tag == "colgroup":
+                colgroups.append(ch)
+                for sub in _iter_xml_children(ch):
+                    if not getattr(sub, "is_text", False) and (getattr(sub, "tagname", "") or "").lower() == "col":
+                        col_nodes.append(sub)
+            elif tag == "col":
+                col_nodes.append(ch)
+            elif tag == "tr":
+                rows.append((False, _iter_xml_children(ch)))
+            elif tag in ("thead", "tbody", "tfoot"):
+                is_hdr = tag == "thead"
+                for sub in _iter_xml_children(ch):
+                    if not getattr(sub, "is_text", False) and (getattr(sub, "tagname", "") or "").lower() == "tr":
+                        rows.append((is_hdr, _iter_xml_children(sub)))
+
+        if not rows:
+            continue
+
+        grid_rows: List[Tuple[bool, List[Tuple[int, int, Any]]]] = []
+        n_cols = 0
+        for is_hdr, row_children in rows:
+            cells_info: List[Tuple[int, int, Any]] = []
+            col_idx = 0
+            all_th = True
+            for cell in row_children:
+                if getattr(cell, "is_text", False):
+                    continue
+                ctag = (getattr(cell, "tagname", "") or "").lower()
+                if ctag not in ("th", "td"):
+                    continue
+                if ctag != "th":
+                    all_th = False
+                span = _get_colspan(cell)
+                cells_info.append((col_idx, span, cell))
+                col_idx += span
+            if cells_info:
+                grid_rows.append((is_hdr or all_th, cells_info))
+                if col_idx > n_cols:
+                    n_cols = col_idx
+
+        if n_cols < 2:
+            continue
+
+        # Determina larghezza utile della singola tabella
+        tbl_pct, tbl_pt = _get_declared_width(tbl, css_rules)
+        if tbl_pt is not None and tbl_pt > 0.0:
+            table_width = min(tbl_pt, avail_w)
+        elif tbl_pct is not None and 0.0 < tbl_pct < 100.0:
+            table_width = max(60.0, avail_w * (tbl_pct / 100.0))
+        else:
+            table_width = avail_w
+
+        # Rileva eventuali larghezze esplicite per colonna (col -> th/td)
+        pcts: List[Optional[float]] = [None] * n_cols
+        fixed_pts: List[Optional[float]] = [None] * n_cols
+
+        for c_idx, c_node in enumerate(col_nodes):
+            if c_idx >= n_cols:
+                break
+            p, f = _get_declared_width(c_node, css_rules)
+            if p is not None:
+                pcts[c_idx] = p
+            elif f is not None:
+                fixed_pts[c_idx] = f
+
+        for _is_hdr, cells_info in grid_rows:
+            for c_idx, span, cell in cells_info:
+                if span != 1 or c_idx >= n_cols:
+                    continue
+                if pcts[c_idx] is not None or fixed_pts[c_idx] is not None:
+                    continue
+                p, f = _get_declared_width(cell, css_rules)
+                if p is not None:
+                    pcts[c_idx] = p
+                elif f is not None:
+                    fixed_pts[c_idx] = f
+
+        # Non interferire con tabelle già calibrate manualmente in `pt` (senza `%`)
+        if any(v is not None for v in fixed_pts) and not any(v is not None for v in pcts):
+            continue
+
+        # Stima padding e bordo per ogni colonna dalla prima cella non-colspan
+        col_pad_h: List[float] = [14.0 if use_default_css else 4.0] * n_cols
+        col_border_w: List[float] = [0.6] * n_cols
+        seen_col = [False] * n_cols
+        for _is_hdr, cells_info in grid_rows:
+            for c_idx, span, cell in cells_info:
+                if span == 1 and c_idx < n_cols and not seen_col[c_idx]:
+                    ph, bw = _extract_cell_padding_and_border(css_rules, cell, use_default_css)
+                    col_pad_h[c_idx] = ph
+                    col_border_w[c_idx] = bw
+                    seen_col[c_idx] = True
+
+        # Calcola punteggi di contenuto per colonne senza `%` esplicita
+        hdr_lens = [0] * n_cols
+        body_lens: List[List[int]] = [[] for _ in range(n_cols)]
+        short_word_max = [0] * n_cols
+
+        for is_hdr, cells_info in grid_rows:
+            for c_idx, span, cell in cells_info:
+                if span != 1 or c_idx >= n_cols:
+                    continue
+                txt = re.sub(r"\s+", " ", _collect_node_text(cell)).strip()
+                tlen = len(txt)
+                if is_hdr:
+                    if tlen > hdr_lens[c_idx]:
+                        hdr_lens[c_idx] = tlen
+                else:
+                    body_lens[c_idx].append(tlen)
+                if is_hdr or tlen <= 28:
+                    for word in txt.split():
+                        if len(word) > short_word_max[c_idx]:
+                            short_word_max[c_idx] = len(word)
+
+        raw_w: List[float] = []
+        min_fracs: List[float] = []
+        for c in range(n_cols):
+            bl = body_lens[c]
+            if bl:
+                avg_b = sum(bl) / float(len(bl))
+                max_b = float(max(bl))
+                body_score = avg_b * 0.65 + max_b * 0.35
+            else:
+                body_score = 0.0
+            score = max(hdr_lens[c] * 1.05, body_score)
+            raw_w.append((score + 4.0) ** 0.72)
+            wl = min(short_word_max[c], 16)
+            mf = (wl * 5.0 + col_pad_h[c] + 6.0) / table_width
+            min_fracs.append(min(0.28, max(0.11, mf)))
+
+        fracs: List[float]
+        if any(v is not None for v in pcts):
+            specified = [v for v in pcts if v is not None]
+            missing = [c for c in range(n_cols) if pcts[c] is None]
+            if not missing:
+                total_pct = sum(specified)
+                fracs = [float(pcts[c] or 0.0) / total_pct for c in range(n_cols)] if total_pct > 0 else [1.0 / n_cols] * n_cols
+            else:
+                total_spec = sum(specified)
+                scale = (95.0 / total_spec) if total_spec > 95.0 else 1.0
+                fracs = [0.0] * n_cols
+                used = 0.0
+                for c in range(n_cols):
+                    if pcts[c] is not None:
+                        fracs[c] = (float(pcts[c]) * scale) / 100.0
+                        used += fracs[c]
+                rem = max(0.0, 1.0 - used)
+                rem_raw = sum(raw_w[c] for c in missing)
+                for c in missing:
+                    fracs[c] = rem * (raw_w[c] / rem_raw) if rem_raw > 0 else rem / len(missing)
+        else:
+            max_r = max(raw_w)
+            min_r = max(min(raw_w), 0.1)
+            if (max_r / min_r) < 1.25:
+                fracs = [1.0 / n_cols] * n_cols
+            else:
+                total_r = sum(raw_w)
+                fracs = [r / total_r for r in raw_w]
+                # Applica floor minimi senza superare 1.0
+                sum_mf = sum(min_fracs)
+                eff_mf = [m / sum_mf for m in min_fracs] if sum_mf > 1.0 else min_fracs
+                locked = [False] * n_cols
+                for _ in range(n_cols):
+                    changed = False
+                    for c in range(n_cols):
+                        if not locked[c] and fracs[c] < eff_mf[c]:
+                            fracs[c] = eff_mf[c]
+                            locked[c] = True
+                            changed = True
+                    if not changed:
+                        break
+                    locked_sum = sum(fracs[c] for c in range(n_cols) if locked[c])
+                    free_idx = [c for c in range(n_cols) if not locked[c]]
+                    free_raw = sum(raw_w[c] for c in free_idx)
+                    rem = max(0.0, 1.0 - locked_sum)
+                    for c in free_idx:
+                        fracs[c] = rem * (raw_w[c] / free_raw) if free_raw > 0 else rem / len(free_idx)
+
+        # Rimuovi <colgroup> perché MuPDF in sua presenza ignora `width: XXpt` sulle celle
+        for cg in colgroups:
+            try:
+                cg.remove()
+            except Exception:
+                pass
+
+        # Applica larghezze esatte in `pt` (box-sizing: content-box compensato)
+        col_content_w: List[float] = []
+        for c in range(n_cols):
+            outer_w = fracs[c] * table_width
+            cw = outer_w - col_pad_h[c] - col_border_w[c] - (col_border_w[c] / float(n_cols))
+            col_content_w.append(max(14.0, cw))
+
+        for _is_hdr, cells_info in grid_rows:
+            for c_idx, span, cell in cells_info:
+                if span != 1 or c_idx >= n_cols:
+                    continue
+                if cell.get_attribute_value("width") is not None:
+                    try:
+                        cell.remove_attribute("width")
+                    except Exception:
+                        pass
+                style_dict = _parse_style_dict(cell.get_attribute_value("style"))
+                style_dict["width"] = f"{col_content_w[c_idx]:.2f}pt"
+                cell.set_attribute("style", _serialize_style_dict(style_dict))
+
+
 def _apply_margin_chrome(
     doc: Any,
     fitz_mod: Any,
@@ -559,14 +1108,29 @@ def _apply_margin_chrome(
             ftr_top = min(h - 18.0, h - max(18.0, bottom_m - 6.0))
             ftr_bottom = min(h - 4.0, ftr_top + 16.0)
             ftr_rect = fitz_mod.Rect(x0, ftr_top, x1, ftr_bottom)
+            ftr_w = max(80.0, float(ftr_rect.width))
             left_txt = html_lib.escape(footer) if footer else ""
             right_txt = f"Pagina {idx + 1} di {total_pages}" if page_numbers else ""
+            if footer and page_numbers:
+                right_w = min(82.0, ftr_w * 0.25)
+                left_w = max(40.0, ftr_w - right_w)
+                row_html = (
+                    f'<td style="width:{left_w:.1f}pt;border:none;padding:0;text-align:left;color:#64748B;font-size:7.6pt;font-family:{font_family_css};white-space:nowrap;">{left_txt}</td>'
+                    f'<td style="width:{right_w:.1f}pt;border:none;padding:0;text-align:right;color:#64748B;font-size:7.6pt;font-family:{font_family_css};white-space:nowrap;">{right_txt}</td>'
+                )
+            elif footer:
+                row_html = (
+                    f'<td style="width:{ftr_w:.1f}pt;border:none;padding:0;text-align:left;color:#64748B;font-size:7.6pt;font-family:{font_family_css};white-space:nowrap;">{left_txt}</td>'
+                )
+            else:
+                row_html = (
+                    f'<td style="width:{ftr_w:.1f}pt;border:none;padding:0;text-align:right;color:#64748B;font-size:7.6pt;font-family:{font_family_css};white-space:nowrap;">{right_txt}</td>'
+                )
             ftr_html = (
                 f'<div style="font-family:{font_family_css};font-size:7.6pt;color:#64748B;'
                 'border-top:0.5pt solid #E2E8F0;padding-top:2pt;">'
                 '<table style="width:100%;border-collapse:collapse;margin:0;padding:0;"><tr>'
-                f'<td style="border:none;padding:0;text-align:left;color:#64748B;font-size:7.6pt;font-family:{font_family_css};">{left_txt}</td>'
-                f'<td style="border:none;padding:0;text-align:right;color:#64748B;font-size:7.6pt;font-family:{font_family_css};">{right_txt}</td>'
+                f"{row_html}"
                 "</tr></table></div>"
             )
             page.insert_htmlbox(ftr_rect, ftr_html, archive=archive, css=font_css or None)
@@ -637,6 +1201,10 @@ def render_pdf(
 
     full_html = build_html_document(html_src, title=title)
     story = fitz_mod.Story(html=full_html, user_css=user_css, archive=archive)
+    try:
+        _normalize_story_tables(story, full_html, user_css, float(where.width), use_default_css)
+    except Exception:
+        pass
 
     pid = os.getpid()
     tmp_raw = out_resolved.with_name(f".{out_resolved.name}.{pid}.raw.tmp")

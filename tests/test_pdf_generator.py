@@ -172,6 +172,138 @@ class TestPdfGenerator(unittest.TestCase):
             data = json.loads(r2.stdout)
             self.assertEqual(Path(data["backup_path"]), bak_pdf.resolve())
 
+    def _vertical_table_xs(self, pdf_path: Path) -> list[float]:
+        doc = pymupdf.open(str(pdf_path))
+        try:
+            page = doc[0]
+            # Filtra solo i bordi verticali sottili della tabella (width <= 2pt, escludendo glifi font come clip/fill)
+            raw_xs = sorted(
+                set(
+                    round(d["rect"].x0, 2)
+                    for d in page.get_drawings()
+                    if d["rect"].height > 5.0 and d["rect"].width <= 2.0
+                )
+            )
+            merged: list[float] = []
+            for x in raw_xs:
+                if not merged or (x - merged[-1]) > 3.0:
+                    merged.append(x)
+            return merged
+        finally:
+            doc.close()
+
+    def test_html_table_percentage_and_colgroup_widths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            # 1) th con width:25% / 75%
+            out1 = tdir / "pct.pdf"
+            html1 = (
+                "<table><tr><th style='width:25%'>Voce</th><th style='width:75%'>Dettaglio</th></tr>"
+                "<tr><td>A</td><td>Descrizione lunga che occupa tre quarti dello spazio utile</td></tr></table>"
+            )
+            r1 = _run_cli("render", "--html", html1, "--out", str(out1), "--json")
+            self.assertEqual(r1.returncode, 0, r1.stderr or r1.stdout)
+            xs1 = self._vertical_table_xs(out1)
+            self.assertEqual(len(xs1), 3, f"Bordi attesi 3, trovati: {xs1}")
+            w1 = xs1[2] - xs1[0]
+            ratio1 = (xs1[1] - xs1[0]) / w1
+            self.assertAlmostEqual(ratio1, 0.25, delta=0.02, msg=f"Ratio 25% atteso, ottenuto {ratio1:.3f} (xs={xs1})")
+            self.assertLessEqual(xs1[2], 595.0 - 36.0 + 1.5, f"Overflow destro rilevato: {xs1}")
+
+            # 2) colgroup con col width:22% / 78%
+            out2 = tdir / "colgroup.pdf"
+            html2 = (
+                "<table><colgroup><col style='width:22%'/><col style='width:78%'/></colgroup>"
+                "<tr><th>Ambito</th><th>Descrizione</th></tr>"
+                "<tr><td>Email</td><td>Testo descrittivo molto lungo sulla seconda colonna</td></tr></table>"
+            )
+            r2 = _run_cli("render", "--html", html2, "--out", str(out2), "--json")
+            self.assertEqual(r2.returncode, 0, r2.stderr or r2.stdout)
+            xs2 = self._vertical_table_xs(out2)
+            self.assertEqual(len(xs2), 3, f"Bordi attesi 3, trovati: {xs2}")
+            w2 = xs2[2] - xs2[0]
+            ratio2 = (xs2[1] - xs2[0]) / w2
+            self.assertAlmostEqual(ratio2, 0.22, delta=0.02, msg=f"Ratio 22% atteso, ottenuto {ratio2:.3f} (xs={xs2})")
+            self.assertLessEqual(xs2[2], 595.0 - 36.0 + 1.5, f"Overflow destro rilevato: {xs2}")
+
+    def test_markdown_table_auto_column_widths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_pdf = Path(tmp) / "md_tbl.pdf"
+            md = (
+                "| Ambito | Descrizione operativa |\n"
+                "| --- | --- |\n"
+                "| Documenti | Redige, compila e modifica Word, Excel/CSV, PDF, fatture elettroniche e Google Docs/Sheets |\n"
+                "| Email | Collega caselle aziendali, PEC, Gmail, agenda e chat preparando bozze di risposta sicure |\n"
+            )
+            r = _run_cli("render", "--md", md, "--out", str(out_pdf), "--json")
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            xs = self._vertical_table_xs(out_pdf)
+            self.assertEqual(len(xs), 3, f"Bordi attesi 3, trovati: {xs}")
+            ratio = (xs[1] - xs[0]) / (xs[2] - xs[0])
+            self.assertLess(ratio, 0.35, f"Prima colonna troppo larga (attesa <35%): {ratio:.3f} (xs={xs})")
+            self.assertLessEqual(xs[2], 595.0 - 36.0 + 1.5, f"Overflow destro rilevato: {xs}")
+
+    def test_explicit_pt_table_widths_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            html_file = tdir / "pt_tbl.html"
+            out_pdf = tdir / "pt_tbl.pdf"
+            html_file.write_text(
+                "<!DOCTYPE html><html><head><meta charset='utf-8'/>"
+                "<style>body{margin:0;padding:0;}table{border-collapse:collapse;width:100%;}"
+                "td{padding:4pt 6pt;border:0.6pt solid #999;}</style></head><body>"
+                "<table><tr><td style='width:107pt;'>Etichetta</td>"
+                "<td style='width:398pt;'>Valore con larghezza esplicita in punti PDF</td></tr></table>"
+                "</body></html>",
+                encoding="utf-8",
+            )
+            r = _run_cli(
+                "render", "--html-file", str(html_file), "--out", str(out_pdf),
+                "--margin", "34,30,34,30", "--no-default-css", "--json",
+            )
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            xs = self._vertical_table_xs(out_pdf)
+            self.assertEqual(len(xs), 3, f"Bordi attesi 3, trovati: {xs}")
+            # 107pt content + 12pt padding + bordo = ~120-122pt (non viene ricalcolato in 50/50 = ~267pt)
+            col1_w = xs[1] - xs[0]
+            self.assertAlmostEqual(col1_w, 120.5, delta=3.0, msg=f"Colonna pt non preservata: {col1_w:.2f}pt")
+
+    def test_long_footer_with_page_numbers_single_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_pdf = Path(tmp) / "ftr.pdf"
+            footer_txt = "Andrea Sergon · Consulenza AI · Tel/WhatsApp +39 340 938 2750 · sergon.andrea@gmail.com"
+            r = _run_cli(
+                "render",
+                "--html", "<p>Corpo documento di prova.</p>",
+                "--footer", footer_txt,
+                "--page-numbers",
+                "--out", str(out_pdf),
+                "--json",
+            )
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            doc = pymupdf.open(str(out_pdf))
+            try:
+                page = doc[0]
+                words = page.get_text("words")
+                ftr_words = [w for w in words if w[1] > page.rect.height - 45.0]
+                ys = sorted(set(round(w[1], 1) for w in ftr_words))
+                self.assertTrue(ftr_words, "Parole footer non trovate")
+                self.assertEqual(len(ys), 1, f"Footer spezzato su più righe: y={ys}, words={[w[4] for w in ftr_words]}")
+            finally:
+                doc.close()
+
+    def test_pdf_compact_size_with_subset_fonts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_pdf = Path(tmp) / "compact.pdf"
+            r = _run_cli(
+                "render",
+                "--html", "<h1>Titolo</h1><p>Testo <strong>grassetto</strong> e <em>corsivo</em> € 100.</p>",
+                "--out", str(out_pdf),
+                "--json",
+            )
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            self.assertLess(out_pdf.stat().st_size, 250_000)
+
 
 if __name__ == "__main__":
     unittest.main()
