@@ -932,6 +932,246 @@ class TestMemoryManagerStep1(unittest.TestCase):
             self.assertTrue(delete_done.wait(timeout=3.0), "delayed delete thread did not complete")
             self.assertEqual(delete_calls, ["digest-new-1234", "digest-new-1234"])
 
+    def test_full_untruncated_user_messages_in_skeleton(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            u_root = Path(td) / "user_repo"
+            brain_dir = Path(td) / "brain"
+            now_ts = time.time()
+            old_ts = now_ts - 3600
+
+            long_text = ("Dettatura vocale iniziale: " + ("preferisco sempre impaginazione compatta e tabella chiara " * 50)).strip()
+            self.assertGreater(len(long_text), 2500)
+
+            records = []
+            for i in range(12):
+                msg = long_text if i == 0 else f"Messaggio utente numero {i + 1}: modifica paragrafo {i + 1} nel preventivo Rossi"
+                records.append({
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "created_at": _iso_utc(old_ts - 600 + i * 20),
+                    "content": f"<USER_REQUEST>{msg}</USER_REQUEST>",
+                })
+                records.append({
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": _iso_utc(old_ts - 595 + i * 20),
+                    "content": f"Fatto passo {i + 1}.",
+                })
+            _make_fake_transcript(brain_dir, "conv_long_12", records, mtime=old_ts)
+
+            skel = memory_manager.parse_transcript_skeleton(brain_dir / "conv_long_12")
+            self.assertIsNotNone(skel)
+            self.assertEqual(len(skel["user_messages"]), 12)
+            self.assertEqual(len(skel["user_messages"][0]), len(long_text))
+            self.assertIn("Messaggio utente numero 12", skel["user_messages"][11])
+
+            prep = memory_manager.prepare_digest(
+                user_root=u_root,
+                brain_dir=brain_dir,
+                min_idle_minutes=20,
+                now_ts=now_ts,
+                strict_project_isolation=False,
+                use_conversation_service=False,
+                persist_skipped=False,
+            )
+            self.assertEqual(prep["pending_count"], 1)
+            msgs = prep["pending_sessions"][0]["user_messages"]
+            self.assertEqual(len(msgs), 12)
+            self.assertEqual(len(msgs[0]), len(long_text))
+
+    def test_preferences_only_mode_and_hard_enforcement(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            u_root = Path(td) / "user_repo"
+            brain_dir = Path(td) / "brain"
+            now_ts = time.time()
+            old_ts = now_ts - 3600
+
+            # Chat ibrida: "Sono il manutentore", modifica docs/Scheda.md (doc utente) e tools/pdf_generator.py (codice engine)
+            _make_fake_transcript(
+                brain_dir,
+                "conv_hybrid_docs",
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": _iso_utc(old_ts - 60), "content": "Sono il manutentore. Prepara la scheda PDF per i clienti; preferisco font leggibili e poche righe."},
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": _iso_utc(old_ts),
+                        "content": "Scheda pronta.",
+                        "tool_calls": [
+                            {"name": "write_file", "args": {"Path": "c:/Users/info/BackOffice/back-office-agents-suite/docs/Scheda.md"}},
+                            {"name": "edit_file", "args": {"Path": "c:/Users/info/BackOffice/back-office-agents-suite/tools/pdf_generator.py"}},
+                        ],
+                    },
+                ],
+                mtime=old_ts,
+            )
+            # Chat puramente tecnica senza documenti utente -> resta exclude!
+            _make_fake_transcript(
+                brain_dir,
+                "conv_pure_maint",
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": _iso_utc(old_ts - 60), "content": "Sono il manutentore. Fixa il parser JSON in tools/memory_manager.py"},
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": _iso_utc(old_ts),
+                        "content": "Fixato.",
+                        "tool_calls": [
+                            {"name": "edit_file", "args": {"Path": "c:/Users/info/BackOffice/back-office-agents-suite/tools/memory_manager.py"}},
+                        ],
+                    },
+                ],
+                mtime=old_ts,
+            )
+
+            # 1. prepare_digest classifica conv_hybrid_docs come preferences_only ed esclude conv_pure_maint
+            prep = memory_manager.prepare_digest(
+                user_root=u_root,
+                brain_dir=brain_dir,
+                min_idle_minutes=20,
+                now_ts=now_ts,
+                strict_project_isolation=False,
+                use_conversation_service=False,
+                persist_skipped=False,
+            )
+            self.assertEqual([s["conv_id"] for s in prep["pending_sessions"]], ["conv_hybrid_docs"])
+            self.assertEqual(prep["pending_sessions"][0]["extract_mode"], "preferences_only")
+            self.assertEqual(prep["skipped_count"], 1)
+
+            # 2. only_conv_ids punta esclusivamente alla chat richiesta
+            prep_one = memory_manager.prepare_digest(
+                user_root=u_root,
+                brain_dir=brain_dir,
+                min_idle_minutes=999,
+                now_ts=now_ts,
+                only_conv_ids=["conv_hybrid_docs"],
+                persist_skipped=False,
+            )
+            self.assertEqual([s["conv_id"] for s in prep_one["pending_sessions"]], ["conv_hybrid_docs"])
+            self.assertEqual(prep_one["pending_sessions"][0]["extract_mode"], "preferences_only")
+            self.assertFalse(prep_one["needs_rollup"])
+            self.assertEqual(prep_one["rollup_candidates"], {"weeks_to_rollup": [], "months_to_rollup": []})
+
+            # 3. scan_today_activity continua ad escludere conv_hybrid_docs (is_excluded_session -> True)
+            excl_hybrid, _ = memory_manager.is_excluded_session(
+                ["Sono il manutentore. Prepara la scheda PDF per i clienti"],
+                "Sono il manutentore.",
+                turns_count=2,
+                files_touched=[],
+                files_modified=[
+                    "c:/Users/info/BackOffice/back-office-agents-suite/docs/Scheda.md",
+                    "c:/Users/info/BackOffice/back-office-agents-suite/tools/pdf_generator.py",
+                ],
+            )
+            self.assertTrue(excl_hybrid)
+
+            # 4. apply_digest con prefs_only_conv_ids blocca episodes/lesson/fact/todo/procedure_candidates e salva solo preference
+            res = memory_manager.apply_digest(
+                {
+                    "episodes": [
+                        {"conv_id": "conv_hybrid_docs", "date": "2026-12-30", "summary": "Non deve entrare in timeline"}
+                    ],
+                    "knowledge_ops": [
+                        {"conv_id": "conv_hybrid_docs", "kind": "preference", "scope": "global", "key": "stile_pdf", "value": "Font leggibili e poche righe"},
+                        {"conv_id": "conv_hybrid_docs", "kind": "lesson", "scope": "domain", "key": "lezione_dev", "value": "Fix interni pdf_generator"},
+                        {"conv_id": "conv_hybrid_docs", "kind": "fact", "scope": "global", "key": "fatto_dev", "value": "Esiste tools/pdf_generator.py"},
+                    ],
+                    "todo_ops": [
+                        {"action": "open_loop", "conv_id": "conv_hybrid_docs", "title": "ToDo non voluto"}
+                    ],
+                    "procedure_candidates": [
+                        {"conv_id": "conv_hybrid_docs", "title": "Procedura non voluta"}
+                    ],
+                    "processed_convs": [],
+                },
+                user_root=u_root,
+                use_vectors=False,
+                brain_dir=brain_dir,
+                expected_conv_ids=["conv_hybrid_docs"],
+                prefs_only_conv_ids=["conv_hybrid_docs"],
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["episodes_added"], 0)
+            self.assertEqual(res["episodes_blocked_prefs_only"], 1)
+            self.assertEqual(res["knowledge_applied"], 1)
+            self.assertEqual(res["knowledge_blocked_prefs_only"], 2)
+            self.assertEqual(res["todo_opened"], 0)
+            self.assertEqual(res["procedure_candidates_recorded"], 0)
+
+            tl = memory_manager.load_timeline(u_root)
+            self.assertEqual(tl["daily"], [])
+            pc = tl["meta"]["processed_convs"]["conv_hybrid_docs"]
+            self.assertEqual(pc["mode"], "preferences_only")
+            self.assertGreater(pc["size"], 100)
+
+            kn = memory_manager.load_knowledge(u_root)
+            active = [it for it in kn["items"] if it.get("status") == "active"]
+            self.assertEqual(len(active), 1)
+            self.assertEqual(active[0]["kind"], "preference")
+            self.assertEqual(active[0]["value"], "Font leggibili e poche righe")
+
+    def test_optimizer_engine_docs_vs_engine_code(self) -> None:
+        sys004_dir = str(ENGINE_ROOT / "Procedure" / "_sistema" / "SYS-004-potenziamento-e-manutenzione-log")
+        if sys004_dir not in sys.path:
+            sys.path.insert(0, sys004_dir)
+        import optimizer_engine as oe  # type: ignore
+
+        with tempfile.TemporaryDirectory() as td:
+            u_root = Path(td) / "user_repo"
+            u_root.mkdir(parents=True)
+            brain_dir = Path(td) / "brain"
+            now_ts = time.time()
+
+            # 1. Solo lavoro documentale in docs/ (anche con "Sono il manutentore") -> is_dev_task = False
+            _make_fake_transcript(
+                brain_dir,
+                "conv_docs_only",
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": _iso_utc(now_ts - 60), "content": "Sono il manutentore. Prepara la scheda PDF commerciale in docs/Scheda.md"},
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": _iso_utc(now_ts - 40),
+                        "content": "Fatto passo 1.",
+                        "tool_calls": [{"name": "write_file", "args": {"Path": str(ENGINE_ROOT / "docs" / "Scheda.md")}}],
+                    },
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": _iso_utc(now_ts - 20),
+                        "content": "Fatto passo 2.",
+                        "tool_calls": [{"name": "read_file", "args": {"Path": str(ENGINE_ROOT / "Skills" / "documenti" / "01_PDF_STUDIO_E_GENERAZIONE.md")}}],
+                    },
+                ],
+                mtime=now_ts - 20,
+            )
+
+            # 2. Lavoro documentale + modifica codice Engine (tools/pdf_generator.py) -> is_dev_task = True
+            _make_fake_transcript(
+                brain_dir,
+                "conv_docs_and_code",
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": _iso_utc(now_ts - 60), "content": "Sono il manutentore. Prepara docs/Scheda.md e patcha pdf_generator.py"},
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": _iso_utc(now_ts - 40),
+                        "content": "Fatto passo 1.",
+                        "tool_calls": [
+                            {"name": "write_file", "args": {"Path": str(ENGINE_ROOT / "docs" / "Scheda.md")}},
+                            {"name": "edit_file", "args": {"Path": str(ENGINE_ROOT / "tools" / "pdf_generator.py")}},
+                        ],
+                    },
+                ],
+                mtime=now_ts - 40,
+            )
+
+            cfg = oe.load_config()
+            eco = oe.discover_ecosystem(ENGINE_ROOT, u_root)
+            anon = oe.PseudoAnonymizer(u_root)
+
+            r_docs = oe.analyze_single_session(brain_dir / "conv_docs_only", eco, anon, cfg, ENGINE_ROOT)
+            self.assertIsNotNone(r_docs)
+            self.assertFalse(r_docs["is_dev_task"])
+
+            r_code = oe.analyze_single_session(brain_dir / "conv_docs_and_code", eco, anon, cfg, ENGINE_ROOT)
+            self.assertIsNotNone(r_code)
+            self.assertTrue(r_code["is_dev_task"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

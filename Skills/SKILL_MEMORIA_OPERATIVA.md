@@ -38,7 +38,7 @@ python tools/todo_manager.py promote-keep <task_id> --json
 # 6. Manutenzione indice & distillazione Watcher
 python tools/memory_manager.py status --json
 python tools/memory_manager.py rebuild-index [--no-vectors] --json
-python tools/watcher/backoffice_watcher.py memory-digest [--dry-run] [--force] --json
+python tools/watcher/backoffice_watcher.py memory-digest [--dry-run] [--force] [--conv-id <id>] --json
 ```
 
 ---
@@ -92,7 +92,7 @@ L'utente usa linguaggio naturale senza distinguere contenitori ("Works Like Magi
 
 - Schedulata da `tools/watcher/backoffice_watcher.py` (sezione `memory_digest` in `watcher_rules.json`, default: modello **`flash`**, check 0-token ogni 30 min + catch-up 90s dopo lo startup del sidecar, `lookback_days: 7`, `min_idle_minutes: 20`, ordine **più recenti prima**, watermark opzionale `enabled_since`, circuit breaker anti-retry dopo `max_consecutive_failures: 2` con cooldown `360` min).
 - **Isolamento Progetto / Workspace (Fail-Closed)**: auto-discovery dei `projectId` Back-Office da `~/.gemini/config/projects/*.json` (esclusi progetti sidecar ed esterni, overridabile con `allowed_project_ids`), cache locale `<USER_ROOT>/runtime/conv_project_cache.json` popolata via `ConversationService/ListConversations(parentConversationId="")` e fallback fail-closed su path workspace.
-- **Anti-inquinamento**: esclude automaticamente chat `[MEMORY_DIGEST]`, `[AUTO_PROC_BUILDER]`, triage coda dubbi, subagenti (step 0 `SYSTEM_MESSAGE` / `parentConversationId` / firme `send_message`), modifiche a `<ENGINE_ROOT>` o file dev (`.cs`, `.ahk`, `.mjs`, `.ps1`, `tests/`), sessioni Manutentore e saluti banali.
+- **Anti-inquinamento (3 fasce)**: esclude automaticamente chat `[MEMORY_DIGEST]`, `[AUTO_PROC_BUILDER]`, triage coda dubbi, subagenti (step 0 `SYSTEM_MESSAGE` / `parentConversationId` / firme `send_message`), orchestrazione multi-agente e sessioni *puramente* tecniche/Manutentore senza documenti utente. Le chat ibride/Manutentore che lavorano su documenti utente reali (`.md`, `.pdf`, `.docx`, `.xlsx`, `.html`, ecc. fuori da `tools/`/`Skills/`/`.agents/`/`Procedure/`) passano in modalità **`preferences_only`**: `apply-digest` blocca `episodes`, `todo_ops`, `procedure_candidates`, `lesson` e `fact` tecnici, salvando solo eventuali `preference` personali. I messaggi utente nello scheletro non vengono più troncati a 300 caratteri né limitati a 8.
 - **Validazione Hard `apply-digest`**: rifiuta payload contenenti `pending_sessions` o il file `memory_digest_input.json`, rifiuta no-op vuoti e verifica che `memory_digest_output.json` e gli ID attesi siano realmente persistiti prima di aggiornare `last_digest_at`.
 - **Anti-PII/Segreti**: `sanitize_text_for_memory` redatta sempre API key, password, token, JWT, OTP/PIN e (su episodi/inferred) IBAN e carte.
 - **Nudge anti-chat-infinita**: a chiusura di una pratica articolata o oltre ~15 turni, suggerisci gentilmente di aprire una nuova chat (`+`) rassicurando l'utente che ricorderai comunque tutto il contesto.

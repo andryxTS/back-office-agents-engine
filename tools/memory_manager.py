@@ -1531,6 +1531,151 @@ def _clean_user_prompt(raw: str) -> str:
     return txt
 
 
+_USER_WORK_DOC_EXTS = (
+    ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".pptx", ".odt", ".ods",
+    ".rtf", ".eml", ".ics", ".vcf", ".html", ".htm", ".md", ".markdown", ".txt",
+    ".mid", ".midi", ".wav", ".mp3", ".mp4", ".mov", ".png", ".jpg", ".jpeg", ".webp",
+)
+
+_INTERNAL_DOC_NAMES = frozenset({
+    "agents.md", "gemini.md", "procedura.md", "skill.md", "readme.md",
+    "changelog.md", "ottimizzazioni_applicate.md", "note_manutentore.md",
+    "indice.md", "indice_auto.md",
+})
+
+_INTERNAL_PATH_SEGS = (
+    "/skills/", "/tools/", "/.agents/", "/procedure/_sistema/",
+    "/procedure/_blueprint/", "/tests/", "/infra/", "/installer/",
+    "/manutentore/", "/docx_preview_sidecar/", "/ahk_suite/", "/.gemini/", "/scratch/",
+)
+
+
+def _is_user_work_document(path_str: str) -> bool:
+    """True per documenti/media reali su cui l'utente lavora (esclude codice/regole/internal)."""
+    nfp = _normalize_path_str(path_str).lower()
+    if not nfp:
+        return False
+    if any(seg in nfp for seg in _INTERNAL_PATH_SEGS):
+        return False
+    base = Path(nfp).name.lower()
+    if base in _INTERNAL_DOC_NAMES or base.startswith("skill_") or base.startswith("direttive_"):
+        return False
+    return any(base.endswith(ext) for ext in _USER_WORK_DOC_EXTS)
+
+
+def _is_engine_code_or_rules_path(path_str: str, engine_root_norm: str) -> bool:
+    """True se il path appartiene all'Engine e NON è un semplice documento utente."""
+    nmf = _normalize_path_str(path_str).lower()
+    if not nmf:
+        return False
+    e_norm_low = engine_root_norm.lower()
+    in_engine = (e_norm_low and (nmf == e_norm_low or nmf.startswith(e_norm_low + "/"))) or "/back-office-agents-suite/" in nmf
+    if not in_engine:
+        return False
+    return not _is_user_work_document(nmf)
+
+
+def classify_session_mode(
+    user_prompts: Sequence[str],
+    raw_first_prompt: str,
+    turns_count: int,
+    files_touched: Sequence[str],
+    tools_used: Sequence[str] = (),
+    is_subagent: bool = False,
+    files_modified: Sequence[str] = (),
+    commands_used: Sequence[str] = (),
+    final_reply: str = "",
+    engine_root: Optional[Path | str] = None,
+) -> Tuple[str, str]:
+    """Classifica la sessione in 3 fasce: ('full', ''), ('preferences_only', dev_reason), ('exclude', reason)."""
+    raw_low = str(raw_first_prompt or "").lower()
+    joined_low = " \n ".join(user_prompts).lower()
+    reply_low = str(final_reply or "").lower()
+    tools_set = {str(t).strip().lower() for t in tools_used}
+
+    if MEMORY_DIGEST_MARKER.lower() in raw_low or MEMORY_DIGEST_MARKER.lower() in joined_low:
+        return "exclude", "memory_digest_self"
+    if AUTO_PROC_BUILDER_MARKER.lower() in raw_low or AUTO_PROC_BUILDER_MARKER.lower() in joined_low:
+        return "exclude", "auto_proc_builder_self"
+    if any(mk in raw_low or mk in joined_low for mk in TRIAGE_MARKERS):
+        return "exclude", "watcher_triage"
+    if re.match(r"^\s*\[richiesta\s+#\d+\]", raw_low) or "rilevata dal watcher" in raw_low:
+        return "exclude", "watcher_auto_request"
+
+    # Subagenti: step 0 SYSTEM_MESSAGE o firme esplicite in prompt/risposta
+    if is_subagent:
+        return "exclude", "subagent_system_start"
+    if any(mk in raw_low or mk in joined_low for mk in SUBAGENT_MARKERS):
+        return "exclude", "subagent_delegation"
+    if any(mk in reply_low for mk in SUBAGENT_REPLY_MARKERS):
+        return "exclude", "subagent_reply_signature"
+
+    # Orchestrazione multi-agente L1/L2/L3 (esclusiva del Manutentore per AGENTS.md)
+    if "invoke_subagent" in tools_set and ("manage_subagents" in tools_set or "send_message" in tools_set):
+        return "exclude", "multi_agent_orchestration"
+
+    if turns_count < 1 or not user_prompts:
+        return "exclude", "empty_session"
+
+    # Chat banali (1 solo messaggio brevissimo senza file/tool)
+    if len(user_prompts) == 1 and len(user_prompts[0]) < 40 and not files_touched and not tools_used:
+        return "exclude", "trivial_greeting"
+
+    # Rilevamento sessioni dev/manutentore (priorità invariata)
+    dev_reason = ""
+    e_norm = _normalize_path_str(str(Path(engine_root).expanduser().resolve() if engine_root else ENGINE_ROOT.resolve()))
+    for mf in files_modified:
+        nmf = _normalize_path_str(mf)
+        if not nmf:
+            continue
+        if _is_engine_code_or_rules_path(nmf, e_norm):
+            dev_reason = "engine_code_modified"
+            break
+        if nmf.endswith("/agents.md") or "/skills/" in nmf:
+            dev_reason = "dev_rules_modified"
+            break
+
+    if not dev_reason:
+        for fp in list(files_touched) + list(files_modified):
+            nfp = _normalize_path_str(fp)
+            if not nfp:
+                continue
+            if any(nfp.endswith(ext) for ext in DEV_EXTENSIONS):
+                dev_reason = "dev_source_files"
+                break
+            if any(frag in nfp for frag in DEV_PATH_FRAGMENTS):
+                dev_reason = "dev_source_files"
+                break
+
+    if not dev_reason:
+        cmds_low = " \n ".join(commands_used).lower()
+        if any(cm in cmds_low for cm in DEV_COMMAND_MARKERS):
+            dev_reason = "dev_commands"
+
+    if not dev_reason:
+        if "commit e push" in reply_low or "origin/main" in reply_low or ("**commit**:" in reply_low and "push" in reply_low):
+            dev_reason = "dev_git_reply"
+
+    if not dev_reason:
+        if any(mk in joined_low for mk in MAINTAINER_MARKERS):
+            dev_reason = "maintainer_session"
+
+    if not dev_reason:
+        tokens = set(re.findall(r"[a-z0-9_.]+", joined_low))
+        dev_hits = tokens.intersection(DEV_KEYWORDS)
+        dev_thresh = 3 if len(joined_low) >= 500 else 2
+        if len(dev_hits) >= dev_thresh:
+            dev_reason = "dev_technical_session"
+
+    if dev_reason:
+        has_user_work_docs = any(_is_user_work_document(f) for f in files_modified)
+        if has_user_work_docs:
+            return "preferences_only", dev_reason
+        return "exclude", dev_reason
+
+    return "full", ""
+
+
 def is_excluded_session(
     user_prompts: Sequence[str],
     raw_first_prompt: str,
@@ -1543,80 +1688,20 @@ def is_excluded_session(
     final_reply: str = "",
     engine_root: Optional[Path | str] = None,
 ) -> Tuple[bool, str]:
-    """Filtra conversazioni di sistema, triage, manutentore, dev, subagenti e chat banali."""
-    raw_low = str(raw_first_prompt or "").lower()
-    joined_low = " \n ".join(user_prompts).lower()
-    reply_low = str(final_reply or "").lower()
-    tools_set = {str(t).strip().lower() for t in tools_used}
-
-    if MEMORY_DIGEST_MARKER.lower() in raw_low or MEMORY_DIGEST_MARKER.lower() in joined_low:
-        return True, "memory_digest_self"
-    if AUTO_PROC_BUILDER_MARKER.lower() in raw_low or AUTO_PROC_BUILDER_MARKER.lower() in joined_low:
-        return True, "auto_proc_builder_self"
-    if any(mk in raw_low or mk in joined_low for mk in TRIAGE_MARKERS):
-        return True, "watcher_triage"
-    if re.match(r"^\s*\[richiesta\s+#\d+\]", raw_low) or "rilevata dal watcher" in raw_low:
-        return True, "watcher_auto_request"
-
-    # Subagenti: step 0 SYSTEM_MESSAGE o firme esplicite in prompt/risposta
-    if is_subagent:
-        return True, "subagent_system_start"
-    if any(mk in raw_low or mk in joined_low for mk in SUBAGENT_MARKERS):
-        return True, "subagent_delegation"
-    if any(mk in reply_low for mk in SUBAGENT_REPLY_MARKERS):
-        return True, "subagent_reply_signature"
-
-    # Orchestrazione multi-agente L1/L2/L3 (esclusiva del Manutentore per AGENTS.md)
-    if "invoke_subagent" in tools_set and ("manage_subagents" in tools_set or "send_message" in tools_set):
-        return True, "multi_agent_orchestration"
-
-    # Regola 15 AGENTS.md: <ENGINE_ROOT> è Read-Only per Utilizzatore -> modifica = Manutentore!
-    e_norm = _normalize_path_str(str(Path(engine_root).expanduser().resolve() if engine_root else ENGINE_ROOT.resolve()))
-    for mf in files_modified:
-        nmf = _normalize_path_str(mf)
-        if not nmf:
-            continue
-        if (e_norm and (nmf == e_norm or nmf.startswith(e_norm + "/"))) or "/back-office-agents-suite/" in nmf:
-            return True, "engine_code_modified"
-        if nmf.endswith("/agents.md") or "/skills/" in nmf:
-            return True, "dev_rules_modified"
-
-    # File sorgenti puramente tecnici toccati (lettura o scrittura)
-    for fp in list(files_touched) + list(files_modified):
-        nfp = _normalize_path_str(fp)
-        if not nfp:
-            continue
-        if any(nfp.endswith(ext) for ext in DEV_EXTENSIONS):
-            return True, "dev_source_files"
-        if any(frag in nfp for frag in DEV_PATH_FRAGMENTS):
-            return True, "dev_source_files"
-
-    # Comandi tipici dev/manutentore
-    cmds_low = " \n ".join(commands_used).lower()
-    if any(cm in cmds_low for cm in DEV_COMMAND_MARKERS):
-        return True, "dev_commands"
-
-    # Risposte di commit/push Git
-    if "commit e push" in reply_low or "origin/main" in reply_low or ("**commit**:" in reply_low and "push" in reply_low):
-        return True, "dev_git_reply"
-
-    if any(mk in joined_low for mk in MAINTAINER_MARKERS):
-        return True, "maintainer_session"
-
-    # Rilevamento sessioni dev/manutenzione tramite densità dev keywords
-    tokens = set(re.findall(r"[a-z0-9_.]+", joined_low))
-    dev_hits = tokens.intersection(DEV_KEYWORDS)
-    if len(dev_hits) >= 2:
-        return True, "dev_technical_session"
-
-    if turns_count < 1 or not user_prompts:
-        return True, "empty_session"
-
-    # Chat banali (1 solo messaggio brevissimo senza file/tool)
-    if len(user_prompts) == 1 and len(user_prompts[0]) < 40 and not files_touched and not tools_used:
-        return True, "trivial_greeting"
-
-    return False, ""
+    """Compat wrapper: True se la sessione non entra nel digest completo."""
+    mode, reason = classify_session_mode(
+        user_prompts=user_prompts,
+        raw_first_prompt=raw_first_prompt,
+        turns_count=turns_count,
+        files_touched=files_touched,
+        tools_used=tools_used,
+        is_subagent=is_subagent,
+        files_modified=files_modified,
+        commands_used=commands_used,
+        final_reply=final_reply,
+        engine_root=engine_root,
+    )
+    return mode != "full", reason
 
 
 def parse_transcript_skeleton(session_dir: Path) -> Optional[Dict[str, Any]]:
@@ -1678,7 +1763,7 @@ def parse_transcript_skeleton(session_dir: Path) -> Optional[Dict[str, Any]]:
                         raw_first_prompt = content.strip()
                     cleaned = _clean_user_prompt(content)
                     if cleaned:
-                        user_prompts.append(cleaned[:300])
+                        user_prompts.append(cleaned)
 
                 elif rtype == "PLANNER_RESPONSE":
                     turns_count += 1
@@ -1739,7 +1824,7 @@ def parse_transcript_skeleton(session_dir: Path) -> Optional[Dict[str, Any]]:
         "turns_count": turns_count,
         "is_subagent": is_subagent,
         "raw_first_prompt": raw_first_prompt,
-        "user_messages": user_prompts[:8],
+        "user_messages": user_prompts,
         "final_reply": final_reply,
         "files_touched": files_touched[:12],
         "files_modified": files_modified[:12],
@@ -1850,6 +1935,7 @@ def extract_pending_skeletons(
     strict_project_isolation: Optional[bool] = None,
     use_conversation_service: Optional[bool] = None,
     enabled_since: Optional[str] = None,
+    only_conv_ids: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Estrae le conversazioni nuove/modificate e idle del SOLO progetto Back-Office (più recenti prima)."""
     u_root = _resolve_user_root(user_root)
@@ -1857,9 +1943,12 @@ def extract_pending_skeletons(
     timeline = load_timeline(u_root)
     processed: Dict[str, Any] = timeline.get("meta", {}).get("processed_convs", {})
 
+    target_ids = [str(c).strip() for c in (only_conv_ids or []) if str(c).strip()]
+    is_targeted = bool(target_ids)
+
     is_custom_brain = brain_dir is not None
-    strict = (not is_custom_brain) if strict_project_isolation is None else bool(strict_project_isolation)
-    use_cs = (not is_custom_brain) if use_conversation_service is None else bool(use_conversation_service)
+    strict = False if is_targeted else ((not is_custom_brain) if strict_project_isolation is None else bool(strict_project_isolation))
+    use_cs = False if is_targeted else ((not is_custom_brain) if use_conversation_service is None else bool(use_conversation_service))
 
     resolved_pids: List[str] = []
     allowed_convs: Optional[Dict[str, Dict[str, Any]]] = None
@@ -1901,14 +1990,16 @@ def extract_pending_skeletons(
 
     candidates: List[Tuple[float, int, Path]] = []
     try:
+        if is_targeted:
+            entries_iter = [bdir / cid for cid in target_ids if (bdir / cid).is_dir()]
         # Fast-path: se abbiamo la mappa ufficiale ConversationService/cache, scansioniamo SOLO quei conv_id!
-        if allowed_convs is not None:
+        elif allowed_convs is not None:
             entries_iter = [bdir / cid for cid in allowed_convs.keys() if (bdir / cid).is_dir()]
         else:
             entries_iter = [e for e in bdir.iterdir() if e.is_dir()]
 
         for entry in entries_iter:
-            if excl and entry.name == excl:
+            if not is_targeted and excl and entry.name == excl:
                 continue
             log_file = entry / ".system_generated" / "logs" / "transcript.jsonl"
             if not log_file.is_file():
@@ -1917,15 +2008,16 @@ def extract_pending_skeletons(
                 st = log_file.stat()
             except OSError:
                 continue
-            if st.st_mtime < lookback_cutoff:
-                continue
-            prev = processed.get(entry.name)
-            if isinstance(prev, dict):
-                if abs(float(prev.get("mtime") or 0) - float(st.st_mtime)) < 1.0 and int(prev.get("size") or 0) == int(st.st_size):
+            if not is_targeted:
+                if st.st_mtime < lookback_cutoff:
                     continue
-            f_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
-            if f_date == today_d and st.st_mtime > idle_cutoff:
-                continue
+                prev = processed.get(entry.name)
+                if isinstance(prev, dict):
+                    if abs(float(prev.get("mtime") or 0) - float(st.st_mtime)) < 1.0 and int(prev.get("size") or 0) == int(st.st_size):
+                        continue
+                f_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
+                if f_date == today_d and st.st_mtime > idle_cutoff:
+                    continue
             candidates.append((st.st_mtime, st.st_size, entry))
     except OSError:
         return {
@@ -1947,24 +2039,25 @@ def extract_pending_skeletons(
         skel = parse_transcript_skeleton(sdir)
         if not skel:
             continue
-        ok_ws, ws_reason = check_workspace_ownership(
-            skel,
-            user_root=u_root,
-            allowed_convs=allowed_convs,
-            allowed_project_ids=resolved_pids,
-            strict=strict,
-        )
-        if not ok_ws:
-            skipped_convs[skel["conv_id"]] = {
-                "mtime": float(mt),
-                "size": int(sz),
-                "distilled_at": now_iso(),
-                "skipped": True,
-                "reason": ws_reason,
-            }
-            continue
+        if not is_targeted:
+            ok_ws, ws_reason = check_workspace_ownership(
+                skel,
+                user_root=u_root,
+                allowed_convs=allowed_convs,
+                allowed_project_ids=resolved_pids,
+                strict=strict,
+            )
+            if not ok_ws:
+                skipped_convs[skel["conv_id"]] = {
+                    "mtime": float(mt),
+                    "size": int(sz),
+                    "distilled_at": now_iso(),
+                    "skipped": True,
+                    "reason": ws_reason,
+                }
+                continue
 
-        excluded, reason = is_excluded_session(
+        mode, reason = classify_session_mode(
             skel["user_messages"],
             skel["raw_first_prompt"],
             skel["turns_count"],
@@ -1975,7 +2068,7 @@ def extract_pending_skeletons(
             commands_used=skel["commands_used"],
             final_reply=skel["final_reply"],
         )
-        if excluded:
+        if mode == "exclude":
             skipped_convs[skel["conv_id"]] = {
                 "mtime": float(mt),
                 "size": int(sz),
@@ -1991,11 +2084,14 @@ def extract_pending_skeletons(
             "turns_count": skel["turns_count"],
             "mtime": skel["mtime"],
             "size": skel["size"],
+            "extract_mode": mode,
             "user_messages": [sanitize_text_for_memory(m, redact_financial_ids=True) for m in skel["user_messages"]],
             "final_reply": sanitize_text_for_memory(skel["final_reply"], redact_financial_ids=True),
             "files_touched": skel["files_touched"],
             "tools_used": skel["tools_used"],
         }
+        if mode == "preferences_only":
+            clean_skel["extract_reason"] = reason
         pending_sessions.append(clean_skel)
         if len(pending_sessions) >= max_sessions:
             break
@@ -2980,6 +3076,7 @@ def prepare_digest(
     strict_project_isolation: Optional[bool] = None,
     use_conversation_service: Optional[bool] = None,
     enabled_since: Optional[str] = None,
+    only_conv_ids: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Prepara il payload compatto per il distillatore AI (a 0 token)."""
     u_root = _resolve_user_root(user_root)
@@ -2995,6 +3092,7 @@ def prepare_digest(
         strict_project_isolation=strict_project_isolation,
         use_conversation_service=use_conversation_service,
         enabled_since=enabled_since,
+        only_conv_ids=only_conv_ids,
     )
     timeline = load_timeline(u_root)
 
@@ -3008,7 +3106,11 @@ def prepare_digest(
         r = str((_meta or {}).get("reason") or "unknown")
         skipped_reasons[r] = skipped_reasons.get(r, 0) + 1
 
-    rollup = get_rollup_candidates(timeline, reference_date=reference_date)
+    is_targeted = bool([str(c).strip() for c in (only_conv_ids or []) if str(c).strip()])
+    if is_targeted:
+        rollup = {"needs_rollup": False, "weeks_to_rollup": [], "months_to_rollup": []}
+    else:
+        rollup = get_rollup_candidates(timeline, reference_date=reference_date)
     kn = load_knowledge(u_root)
     compact_kn = [
         {
@@ -3127,6 +3229,7 @@ def apply_digest(
     brain_dir: Optional[Path | str] = None,
     auto_proc_threshold: int = 2,
     expected_conv_ids: Optional[Sequence[str]] = None,
+    prefs_only_conv_ids: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Applica il JSON prodotto dal distillatore AI con validazione rigorosa (rifiuta input file / no-op)."""
     if not isinstance(payload, dict):
@@ -3163,10 +3266,15 @@ def apply_digest(
             "detail": "Nessuna operazione valida nel payload: last_digest_at NON aggiornato.",
         }
 
-    if expected_conv_ids:
-        exp_set = {str(x).strip() for x in expected_conv_ids if str(x).strip()}
+    prefs_only_set = {str(x).strip() for x in (prefs_only_conv_ids or []) if str(x).strip()}
+    exp_set = {str(x).strip() for x in (expected_conv_ids or []) if str(x).strip()}
+    all_expected_prefs_only = bool(exp_set and exp_set.issubset(prefs_only_set))
+    episodes_blocked_prefs_only = 0
+    knowledge_blocked_prefs_only = 0
+
+    if exp_set:
         handled_set = {str(e.get("conv_id") or "").strip() for e in raw_eps} | {str(c.get("conv_id") or "").strip() for c in raw_proc}
-        if exp_set and not exp_set.intersection(handled_set):
+        if not exp_set.intersection(handled_set):
             return {
                 "ok": False,
                 "error": "expected_convs_not_handled",
@@ -3210,6 +3318,18 @@ def apply_digest(
         summary = sanitize_text_for_memory(str(raw_ep.get("summary") or ""), redact_financial_ids=True)
         if not cid or not summary:
             continue
+        if cid in prefs_only_set:
+            episodes_blocked_prefs_only += 1
+            real_mt, real_sz = _stat_conv_cursor(cid, raw_ep)
+            processed[cid] = {
+                "mtime": real_mt,
+                "size": real_sz,
+                "distilled_at": now_iso(),
+                "skipped": False,
+                "mode": "preferences_only",
+                "reason": "preferences_only",
+            }
+            continue
         st_raw = str(raw_ep.get("status") or "DONE").strip().upper()
         if st_raw not in VALID_EPISODE_STATUSES:
             st_raw = "DONE"
@@ -3243,18 +3363,24 @@ def apply_digest(
             "reason": "",
         }
 
-    # Eventuali conv_id processati senza episodio (es. giudicati irrilevanti dal distillatore)
+    # Eventuali conv_id processati senza episodio (es. giudicati irrilevanti o preferences_only dal distillatore)
     for meta_c in (payload.get("processed_convs") or []):
         if isinstance(meta_c, dict) and meta_c.get("conv_id"):
             cid = str(meta_c["conv_id"]).strip()
             if cid not in processed:
-                processed[cid] = {
-                    "mtime": float(meta_c.get("mtime") or time.time()),
-                    "size": int(meta_c.get("size") or 0),
+                real_mt, real_sz = _stat_conv_cursor(cid, meta_c)
+                entry_meta: Dict[str, Any] = {
+                    "mtime": real_mt,
+                    "size": real_sz,
                     "distilled_at": now_iso(),
                     "skipped": bool(meta_c.get("skipped", False)),
                     "reason": str(meta_c.get("reason") or ""),
                 }
+                if cid in prefs_only_set:
+                    entry_meta["mode"] = "preferences_only"
+                    if not entry_meta["reason"]:
+                        entry_meta["reason"] = "preferences_only"
+                processed[cid] = entry_meta
 
     timeline["daily"] = list(daily_by_cid.values())
     if new_episodes:
@@ -3278,18 +3404,23 @@ def apply_digest(
         val = str(op.get("value") or "").strip()
         if not val:
             continue
+        op_cid = str(op.get("conv_id") or "").strip()
+        op_kind = str(op.get("kind") or "preference").strip().lower()
+        if (op_cid in prefs_only_set or (not op_cid and all_expected_prefs_only)) and op_kind != "preference":
+            knowledge_blocked_prefs_only += 1
+            continue
         try:
             res_k = remember_item(
                 user_root=u_root,
                 value=val,
-                kind=str(op.get("kind") or "preference"),
+                kind=op_kind,
                 source="inferred",  # Il distillatore automatico non crea mai record 'explicit/pinned'
                 scope=str(op.get("scope") or "domain"),
                 domain=str(op.get("domain") or ""),
                 entity=str(op.get("entity") or ""),
                 key=str(op.get("key") or ""),
                 aliases=op.get("aliases") if isinstance(op.get("aliases"), list) else None,
-                conv_id=str(op.get("conv_id") or ""),
+                conv_id=op_cid,
                 confidence=str(op.get("confidence") or "tentative"),
                 sync_memo=False,
             )
@@ -3313,6 +3444,9 @@ def apply_digest(
             existing_titles = {_norm_cmp(str(it.get("title") or "")) for it in existing_open}
             for top in todo_ops:
                 if not isinstance(top, dict):
+                    continue
+                top_cid = str(top.get("conv_id") or "").strip()
+                if top_cid in prefs_only_set or (not top_cid and all_expected_prefs_only):
                     continue
                 act = str(top.get("action") or "open_loop").strip().lower()
                 if act == "close_loop":
@@ -3349,7 +3483,14 @@ def apply_digest(
     sys004_added = 0
     if bridge_sys004 and payload.get("repetitive_task_signals"):
         try:
-            sys004_added = _bridge_repetitive_signals_to_sys004(u_root, payload["repetitive_task_signals"])
+            filtered_sigs = [
+                sig for sig in payload["repetitive_task_signals"]
+                if isinstance(sig, dict)
+                and str(sig.get("conv_id") or "").strip() not in prefs_only_set
+                and not (not str(sig.get("conv_id") or "").strip() and all_expected_prefs_only)
+            ]
+            if filtered_sigs:
+                sys004_added = _bridge_repetitive_signals_to_sys004(u_root, filtered_sigs)
         except Exception:
             sys004_added = 0
 
@@ -3364,6 +3505,8 @@ def apply_digest(
                 if not isinstance(pc, dict):
                     continue
                 pc_cid = str(pc.get("conv_id") or "").strip()
+                if pc_cid in prefs_only_set or (not pc_cid and all_expected_prefs_only):
+                    continue
                 pc_title = str(pc.get("title") or "").strip()
                 if not pc_cid or not pc_title:
                     continue
@@ -3390,8 +3533,10 @@ def apply_digest(
     return {
         "ok": True,
         "episodes_added": len(new_episodes),
+        "episodes_blocked_prefs_only": episodes_blocked_prefs_only,
         "rollup": rollup_res,
         "knowledge_applied": kn_applied,
+        "knowledge_blocked_prefs_only": knowledge_blocked_prefs_only,
         "knowledge_skipped_pinned": kn_skipped_pinned,
         "todo_opened": todo_opened,
         "todo_closed": todo_closed,
@@ -3505,6 +3650,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pd.add_argument("--min-idle-minutes", type=int, default=20)
     p_pd.add_argument("--max-sessions", type=int, default=10)
     p_pd.add_argument("--exclude-conv", default="")
+    p_pd.add_argument("--conv-id", default="", help="Elabora solo uno o più conv_id specifici separati da virgola.")
     p_pd.add_argument("--no-persist-skipped", action="store_true")
     p_pd.add_argument("--out", default=None, help="Salva il payload JSON su file.")
     p_pd.add_argument("--json", action="store_true")
@@ -3512,6 +3658,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ad = sub.add_parser("apply-digest", help="Applica il JSON di distillazione prodotto dall'agente.")
     p_ad.add_argument("--input", required=True, help="File JSON di output del distillatore.")
     p_ad.add_argument("--expect-convs", default="", help="Elenco opzionale di conv_id attesi separati da virgola.")
+    p_ad.add_argument("--prefs-only-convs", default="", help="Elenco opzionale di conv_id in modalità solo preferenze.")
     p_ad.add_argument("--no-sys004", action="store_true")
     p_ad.add_argument("--auto-proc-threshold", type=int, default=2)
     p_ad.add_argument("--json", action="store_true")
@@ -3600,6 +3747,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "prepare-digest":
+        only_ids = [x.strip() for x in str(getattr(args, "conv_id", "") or "").split(",") if x.strip()]
         res = prepare_digest(
             user_root=u_root,
             brain_dir=b_dir,
@@ -3607,6 +3755,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             max_sessions=args.max_sessions,
             exclude_conv_id=args.exclude_conv,
             persist_skipped=not bool(args.no_persist_skipped),
+            only_conv_ids=only_ids or None,
         )
         if args.out:
             atomic_write_json(Path(args.out).expanduser().resolve(), res)
@@ -3628,6 +3777,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1
         raw = json.loads(in_path.read_text(encoding="utf-8"))
         exp_ids = [x.strip() for x in str(getattr(args, "expect_convs", "") or "").split(",") if x.strip()]
+        prefs_only_ids = [x.strip() for x in str(getattr(args, "prefs_only_convs", "") or "").split(",") if x.strip()]
         res = apply_digest(
             raw,
             user_root=u_root,
@@ -3636,6 +3786,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             brain_dir=b_dir,
             auto_proc_threshold=int(getattr(args, "auto_proc_threshold", 2) or 2),
             expected_conv_ids=exp_ids or None,
+            prefs_only_conv_ids=prefs_only_ids or None,
         )
         if not res.get("ok"):
             print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else f"ERRORE: {res.get('error')} - {res.get('detail', '')}")

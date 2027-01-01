@@ -101,6 +101,47 @@ DEV_KEYWORDS = {
     "wrangler", "durable object",
     "manutentore", "remote support", "mcp", "sidecar",
 }
+PURE_DEV_KEYWORDS = DEV_KEYWORDS - {"manutentore"}
+
+_USER_WORK_DOC_EXTS = (
+    ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".pptx", ".odt", ".ods",
+    ".rtf", ".eml", ".ics", ".vcf", ".html", ".htm", ".md", ".markdown", ".txt",
+    ".mid", ".midi", ".wav", ".mp3", ".mp4", ".mov", ".png", ".jpg", ".jpeg", ".webp",
+)
+_INTERNAL_DOC_NAMES = frozenset({
+    "agents.md", "gemini.md", "procedura.md", "skill.md", "readme.md",
+    "changelog.md", "ottimizzazioni_applicate.md", "note_manutentore.md",
+    "indice.md", "indice_auto.md",
+})
+_INTERNAL_PATH_SEGS = (
+    "/skills/", "/tools/", "/.agents/", "/procedure/_sistema/",
+    "/procedure/_blueprint/", "/tests/", "/infra/", "/installer/",
+    "/manutentore/", "/docx_preview_sidecar/", "/ahk_suite/", "/.gemini/", "/scratch/",
+)
+
+
+def _is_user_work_document(path_str: str) -> bool:
+    """True per documenti/media reali su cui l'utente lavora (esclude codice/regole/internal)."""
+    nfp = _normalize_path_str(path_str).lower()
+    if not nfp:
+        return False
+    if any(seg in nfp for seg in _INTERNAL_PATH_SEGS):
+        return False
+    base = Path(nfp).name.lower()
+    if base in _INTERNAL_DOC_NAMES or base.startswith("skill_") or base.startswith("direttive_"):
+        return False
+    return any(base.endswith(ext) for ext in _USER_WORK_DOC_EXTS)
+
+
+def _is_engine_code_or_rules_path(path_str: str, engine_root_norm: str) -> bool:
+    """True se il path appartiene all'Engine e NON è un semplice documento utente."""
+    nmf = _normalize_path_str(path_str).lower()
+    if not nmf:
+        return False
+    in_engine = (engine_root_norm and (nmf == engine_root_norm or nmf.startswith(engine_root_norm + "/"))) or "/back-office-agents-suite/" in nmf
+    if not in_engine:
+        return False
+    return not _is_user_work_document(nmf)
 
 USER_CORRECTION_PATTERNS = (
     r"\bno[\s,]+(?:intendevo|non così|sbagliato|aspetta|ferma)\b",
@@ -815,7 +856,8 @@ def analyze_single_session(
     retries_count = 0
     user_corrections = 0
     python_c_count = 0
-    touched_engine_write = False
+    touched_engine_code_write = False
+    touched_user_work_doc = False
 
     detected_skills: set[str] = set()
     detected_procs: set[str] = set()
@@ -875,8 +917,10 @@ def analyze_single_session(
                 if tname in ("read_file", "view_file") and p_arg:
                     file_reads[p_arg] += 1
                 if tname in ("edit_file", "write_file") and p_arg:
-                    if eng_norm in p_arg.lower():
-                        touched_engine_write = True
+                    if _is_engine_code_or_rules_path(p_arg, eng_norm):
+                        touched_engine_code_write = True
+                    if _is_user_work_document(p_arg):
+                        touched_user_work_doc = True
                 if tname == "send_message":
                     used_send_message = True
                 if tname == "run_command" and "python -c" in cmd_arg.lower():
@@ -947,10 +991,12 @@ def analyze_single_session(
     if turns_count <= 1 and tool_calls_count <= 1 and len(errors) == 0:
         return None
 
-    # Rilevazione dev task (include subagenti interni con prompt utente vuoto)
+    # Rilevazione dev task (include subagenti interni con prompt utente vuoto; non blocca puro lavoro documentale con 'manutentore')
     combined_prompts_low = " ".join(user_prompts).lower()
     is_empty_prompt_subagent = (not user_prompts) and (used_send_message or touched_engine_internal)
-    is_dev_task = touched_engine_write or is_empty_prompt_subagent or any(kw in combined_prompts_low for kw in DEV_KEYWORDS)
+    has_pure_dev_kw = any(kw in combined_prompts_low for kw in PURE_DEV_KEYWORDS)
+    has_maint_kw = "manutentore" in combined_prompts_low
+    is_dev_task = touched_engine_code_write or is_empty_prompt_subagent or has_pure_dev_kw or (has_maint_kw and not touched_user_work_doc)
 
     # Anomalous reads
     anomalous_reads = {

@@ -3354,6 +3354,7 @@ def run_memory_digest_batch(
     stop_ev: Optional[threading.Event] = None,
     logger: Optional[logging.Logger] = None,
     brain_dir: Optional[Path] = None,
+    only_conv_ids: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """
     Job periodico catch-up a 0 token a riposo per la distillazione della Memoria Operativa.
@@ -3381,18 +3382,24 @@ def run_memory_digest_batch(
     prep = memory_manager.prepare_digest(
         user_root=user_root,
         brain_dir=brain_dir,
-        min_idle_minutes=0 if force else min_idle,
+        min_idle_minutes=0 if (force or only_conv_ids) else min_idle,
         max_sessions=max_sess,
         persist_skipped=not dry_run,
         lookback_days=lookback_days,
         allowed_project_ids=allowed_pids or None,
-        use_conversation_service=(brain_dir is None),
+        use_conversation_service=(brain_dir is None and not only_conv_ids),
         enabled_since=enabled_since,
+        only_conv_ids=only_conv_ids,
     )
     pending_sessions = prep.get("pending_sessions") or []
     pending_count = int(prep.get("pending_count") or 0)
     needs_rollup = bool(prep.get("needs_rollup"))
     expected_ids = [str(s.get("conv_id") or "").strip() for s in pending_sessions if s.get("conv_id")]
+    prefs_only_ids = [
+        str(s.get("conv_id") or "").strip()
+        for s in pending_sessions
+        if s.get("extract_mode") == "preferences_only" and s.get("conv_id")
+    ]
     batch_sig = ",".join(sorted(expected_ids))
 
     if pending_count == 0 and not needs_rollup:
@@ -3417,6 +3424,7 @@ def run_memory_digest_batch(
             "skipped_reasons": prep.get("skipped_reasons") or {},
             "needs_rollup": needs_rollup,
             "pending_conv_ids": expected_ids,
+            "prefs_only_conv_ids": prefs_only_ids,
             "message": f"Simulazione memory-digest: {pending_count} chat pronte, rollup={needs_rollup}.",
         }
 
@@ -3475,26 +3483,31 @@ def run_memory_digest_batch(
     memory_manager.atomic_write_json(in_path, prep)
 
     expect_flag = f'--expect-convs "{",".join(expected_ids)}" ' if expected_ids else ""
+    prefs_only_flag = f'--prefs-only-convs "{",".join(prefs_only_ids)}" ' if prefs_only_ids else ""
     ap_cfg_md = cfg_all.get("auto_procedures") if isinstance(cfg_all.get("auto_procedures"), dict) else {}
     ap_thresh = max(2, int(ap_cfg_md.get("trigger_threshold") or 2))
     prompt = (
         f"{memory_manager.MEMORY_DIGEST_MARKER} Distillazione silenziosa Memoria Operativa Back-Office.\n"
         f"1. Leggi `{in_path}` con `read_file` (contiene pending_sessions, rollup_candidates, existing_knowledge, open_todos, tracking_procedure_clusters).\n"
-        "2. Per ogni conversazione in pending_sessions produci un episodio sintetico e chiaro "
+        "2. Per ogni conversazione in pending_sessions con `extract_mode` != `\"preferences_only\"` produci un episodio sintetico e chiaro "
         "(conv_id, date, title <=68 char leggibile da un umano es. 'Preventivo Meta Caraibica (PREV-2026-0008)' MAI 'Riepilogo del <data>', "
         "status: DONE|DRAFT|PENDING|BLOCKED, domain, entities[], files[] SOLO documenti utente .pdf/.docx/.xlsx/.eml MAI Skills/*.md o tools/*.py, "
         "summary <=240 char in italiano naturale senza gergo tecnico come UID/\\Seen/INBOX.Drafts/X-Unsent, notes eventuali gotcha). "
         "Se una chat è di test/irrilevante, inserisci comunque il suo conv_id in `processed_convs` con `{\"conv_id\":\"...\",\"skipped\":true,\"reason\":\"irrelevant\"}`. "
+        "Per ogni conversazione con `extract_mode: \"preferences_only\"`: NON creare voci in `episodes`, `todo_ops`, `procedure_candidates` o `repetitive_task_signals`; "
+        "estrai SOLO eventuali `preference` personali dell'utente in `knowledge_ops` (con `conv_id` valorizzato; MAI `lesson` o `fact` tecnici/dev) e inserisci comunque il suo `conv_id` in `processed_convs` con `{\"conv_id\":\"...\",\"skipped\":false,\"reason\":\"preferences_only\"}`. "
         "MAI includere password, token, API key, OTP o IBAN.\n"
         "3. Estrai eventuali knowledge_ops solo se chiaramente utili (kind: preference|fact|alias|lesson, "
         "scope: global|domain|entity, domain, entity, key, value, aliases[], confidence: tentative|confirmed). "
+        "Compila sempre `aliases[]` con 2-4 parole chiave o sinonimi brevi di attivazione che l'utente potrebbe usare in futuro (es. [\"PDF\",\"stampa\",\"impaginazione\"] per una regola sui PDF) così il recall la intercetta sempre. "
+        "Usa `confidence: \"tentative\"` di default alla 1ª osservazione; imposta `\"confirmed\"` solo se l'utente enuncia una regola/preferenza stabile ed esplicita o conferma una voce già in `existing_knowledge`. "
         "Confina sempre le eccezioni specifiche a scope='entity' o 'domain'.\n"
         "4. Estrai eventuali todo_ops (action: open_loop se pratica lasciata a metà / bozza non inviata, "
         "oppure close_loop con task_id se una chat chiude un open_todo esistente).\n"
         "5. Se rollup_candidates ha settimane/mesi, produci rollup_ops.weekly_summaries / monthly_summaries compatti.\n"
         "6. Se noti lavori multi-step ricorrenti (>=2 turni/tool, non già coperti da PROC-*/APROC-*/SYS-*) che trarrebbero beneficio da una procedura dedicata, segnalali in procedure_candidates[] (riutilizzando cluster_id da tracking_procedure_clusters se simile, con title, keywords[], friction_notes). Segnala anche eventuali repetitive_task_signals[] per SYS-004.\n"
         f"7. OBBLIGATORIO: scrivi il JSON finale di OUTPUT in `{out_path}` con `write_file` (DIVIETO ASSOLUTO di passare `{in_path}` ad apply-digest!) e poi lancia:\n"
-        f"python tools/memory_manager.py --user-root \"{user_root}\" apply-digest --input \"{out_path}\" {expect_flag}--auto-proc-threshold {ap_thresh} --json\n"
+        f"python tools/memory_manager.py --user-root \"{user_root}\" apply-digest --input \"{out_path}\" {expect_flag}{prefs_only_flag}--auto-proc-threshold {ap_thresh} --json\n"
         "8. SILENZIO NOTIFICA (OBBLIGATORIO): appena `apply-digest` risponde `\"ok\": true`, NON scrivere una risposta testuale finale di chiusura (che farebbe suonare la notifica desktop). Chiama subito `schedule(DurationSeconds=259200, Prompt='idle_cleanup')` e, alla conferma del timer, chiudi il turno con il solo carattere `.` (senza spiegazioni): la chat resterà silenziosa e verrà eliminata automaticamente dopo pochi secondi dal completamento. Se in seguito ricevi un `<SYSTEM_MESSAGE>` di sistema (es. background task interrotti al riavvio di Antigravity), NON richiamare mai `schedule`: rispondi semplicemente `ok` e termina subito.\n"
         "Schema output JSON: "
         "{\"episodes\":[...],\"knowledge_ops\":[...],\"todo_ops\":[...],\"rollup_ops\":{\"weekly_summaries\":[],\"monthly_summaries\":[]},\"procedure_candidates\":[],\"repetitive_task_signals\":[],\"processed_convs\":[]}"
@@ -3573,6 +3586,7 @@ def run_memory_digest_batch(
                     parsed_obj,
                     user_root=user_root,
                     expected_conv_ids=expected_ids or None,
+                    prefs_only_conv_ids=prefs_only_ids or None,
                     brain_dir=brain_dir,
                     auto_proc_threshold=ap_thresh,
                 )
@@ -8725,6 +8739,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_md = sub.add_parser("memory-digest", help="Esegue il batch catch-up di distillazione della Memoria Operativa.")
     p_md.add_argument("--dry-run", action="store_true")
     p_md.add_argument("--force", action="store_true")
+    p_md.add_argument("--conv-id", default="", help="Elabora solo uno o più conv_id specifici separati da virgola.")
     p_md.add_argument("--brain-dir", default=None)
     p_md.add_argument("--json", action="store_true")
 
@@ -9050,11 +9065,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "memory-digest":
+        only_ids = [x.strip() for x in str(getattr(args, "conv_id", "") or "").split(",") if x.strip()]
         res = run_memory_digest_batch(
             user_root=u_root,
             dry_run=bool(args.dry_run),
             force=bool(args.force),
             brain_dir=Path(args.brain_dir).expanduser().resolve() if args.brain_dir else None,
+            only_conv_ids=only_ids or None,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else str(res))
         return 0 if res.get("ok") else 1
