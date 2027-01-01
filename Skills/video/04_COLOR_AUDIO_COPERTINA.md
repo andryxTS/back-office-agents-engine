@@ -17,6 +17,19 @@ Migliora l'esposizione di riprese in sala (apre ombre/mezzitoni senza bruciare i
 - **Master Clean per Fase 2** ([`SKILL_VIDEO_COWORKING.md` Sez. 2.2](../SKILL_VIDEO_COWORKING.md)): se il video passerà poi a testi, grafiche, speed-ramp o rifiniture in **Video & Audio Studio**, salva l'output `crf 12` come `_master/<nome>_MASTER_CLEAN.mp4` (accanto al progetto) e scrivi/aggiorna `_master/<nome>.pipeline.json` con sorgente e parametri di Fase 1, così la Fase 2 ripartirà sempre dal master pulito senza perdita di generazione.
 - **Iterazione rapida a 4 mani** ([`SKILL_VIDEO_COWORKING.md` Sez. 2.1](../SKILL_VIDEO_COWORKING.md)): aggiungi `--preview` (e opzionalmente `--start <t1> --end <t2>`) a `sync-render` per verificare subito sync audio e color grade su un'anteprima leggera mentre il master definitivo gira in background.
 
+## 1.1 Mastering Audio Rapido per Riprese Smartphone (Voce / Strumento Acustico)
+Quando non si sostituisce la traccia con un MP3 studio ma si vuole migliorare l'audio originale registrato da telefono (piano/chitarra/voce o parlato), usa i preset pronti in `rk.AUDIO_PRESETS` direttamente dentro `rk.render_video_stream` in **singolo passaggio** (nessuna doppia ricodifica H.264):
+- **`acoustic_phone_warm`**: pulizia fondo + bassi caldi (`lowshelf 135Hz +4.5dB`), controllo mud (`320Hz -2dB`), presenza (`3.2kHz +2dB`), aria (`8.5kHz +2.5dB`), compressione gentile (`2.2:1`) e `loudnorm -14 LUFS / -1.2 TP`. Ideale per esecuzioni acustiche piano/voce.
+- **`voice_clean`**: taglio sub (`highpass 70Hz`), riduzione rumore, pulizia medi-bassi (`280Hz -2dB`), intelligibilità (`3kHz +2.5dB`), compressione `2.5:1` e `loudnorm -14 LUFS`. Ideale per reel parlati/tutorial.
+```python
+res = rk.render_video_stream(
+    src_video, out_path, overlays, mode="standard",
+    audio_preset="acoustic_phone_warm",
+    audio_fade_in=0.08, audio_fade_out=0.70,
+    video_fade_in=0.30, video_fade_out=0.70,
+)
+```
+
 ## 2. Procedura Foto Copertina Reel (5 Alternative -> Scelta -> Upscale HQ)
 1. **Estrazione automatica di 5 alternative ben visibili** (`video_cover_candidates.py`):
    ```powershell

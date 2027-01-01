@@ -45,12 +45,13 @@
 ## 3. Pubblicazione & Programmazione Browser (YouTube Studio & Instagram Web — `ChromeBackOffice :9223`)
 
 1. **Regola Auth & Upload `> 50 MB` (`tools/cdp_helper.cjs`)**:
-   - Per **qualsiasi** caricamento su YouTube Studio o Instagram Web usa **sempre** `ChromeBackOffice :9223` via `connectHiddenPage(...)` (Regola 14; vietato il subagent `browser` per siti autenticati).
+   - Per **qualsiasi** caricamento su YouTube Studio o Instagram Web usa **sempre** `ChromeBackOffice :9223` via `connectHiddenPage(targetUrl, { urlMatch, deescalate: true })` (Regola 14; supporta anche l'oggetto `{ url, ... }`, vietato il subagent `browser` per siti autenticati).
    - Per allegare file video `> 50 MB` usa **`setFileInputFilesLarge(page, selector, filePath)`** (da `tools/cdp_helper.cjs`: `Runtime.evaluate` -> `DOM.setFileInputFiles({ objectId })`). **VIETATO** `locator.setInputFiles()` (fallisce oltre 50 MB via CDP) e **VIETATO** `DOM.getDocument({ depth: -1, pierce: true })` (congela il Polymer Shadow DOM di YouTube Studio).
    - Se una modale pesante (es. upload/editor sottotitoli YouTube) dovesse rendere non responsivo il tab, evita `connectOverCDP` ripetuti: riavvia `chrome_backoffice.py stop && start --hidden --no-mute-audio` (YouTube salva automaticamente il video caricato come `Bozza`).
    - Quando l'utente chiede di copiare i parametri da un video/post già programmato, **non eliminare mai** il contenuto vecchio: lascialo intatto per la rimozione manuale dell'utente.
 
-2. **YouTube Studio — Disattivazione Sottotitoli Automatici di Default (Contenuti Musicali)**:
+2. **YouTube Studio — Campi Standard Contenuti Musicali & Disattivazione Sottotitoli Automatici**:
+   - **Campi default upload/programmazione musicale**: imposta pubblico `No, non è destinato ai bambini` (`tp-yt-paper-radio-button[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]`), categoria `Musica`, lingua `Italiano`, titolo/descrizione coerenti con gli ultimi video del canale e programmazione su data/ora richieste.
    - **Default obbligatorio** per contenuti musicali (categoria `Musica`, cover, esecuzioni strumentali piano/chitarra, o video con testo già impresso in sovraimpressione):
      1. Apri **`Lingue`** (`https://studio.youtube.com/video/<VIDEO_ID>/translations`).
      2. Nella sezione **`Lingua del video`** (es. `Italiano`), clicca l'**icona matita** / pulsante **`Modifica sottotitoli`** (`#m2-editor-button`) ed **elimina** l'eventuale traccia di sottotitoli automatici generata dal sistema.

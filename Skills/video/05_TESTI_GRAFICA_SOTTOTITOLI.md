@@ -25,7 +25,9 @@
    - **Gerarchia Lockup a 2 Livelli**: crediti/etichette con prefisso (*"Tratto da:"*, *"Cover di:"*, *"Regia:"*) vanno **sempre** impaginati in **2 livelli** (`rk.render_editorial_credit`: occhiello piccolo maiuscoletto tracciato sopra + soggetto principale più grande con contrasto Roman/Italic sotto), **mai** su una singola riga piatta tutta uguale.
    - **Spessore Minimo Anti-Sparizione (Mobile / Non Full-Screen)**: **VIETATO** usare font `Regular`/`Light` sotto i `36px` (su `1920×1080`). Per occhielli/crediti piccoli usa sempre almeno **`Semibold`/`Medium`/`Bold`** e dimensione **`>= 26–28px`** su 1080p (aste `>= 2.5–3px`), così il testo non sparisce mai quando il video è ridotto in finestra o su smartphone (`25–30%`).
    - **Safe Zone di Default (`social_vertical_9x16` & `youtube_16x9`)**: **VIETATO** posizionare testi/crediti dentro la barra superiore Reels (`0–7.5%`), la colonna reaction destra (`81–100%`), la fascia inferiore Reels/TikTok/Shorts (`65–100%`, incl. pallini Repost/condivisioni) oppure su YouTube `16:9` dentro titolo top (`0–10%`), barra player/CC (`83–100%`) e watermark basso-destra (`88–100% × 76–100%`). Sui player web, i crediti persistenti stanno appena sotto il margine sicuro alto (`y >= 10%` su 16:9, `y >= 7.5%` su 9:16).
-   - **Dimensioni Minime Leggibili**: su `1080p`, crediti/sottotitoli secondari **`>= 4.5–5%`** dell'altezza frame (`>= 48–52px` per nome/titolo), testi/versi principali **`>= 8–10%`** (`~96–112px`, con auto-fit `max_width`).
+   - **Dimensioni Minime Leggibili (`16:9` 1080p)**: su `1080p`, versi/testi principali **`84–96px`** (`max_width ~640px` se in angolo, auto-fit su frasi lunghe), lockup album con cover **`136–144px`** (`r=8`, bordo hairline `2px`), autore **`28–32px`** `Semibold` tracciato `+4px`, titolo **`56–60px`** `BoldItalic` tra virgolette curve `“...”` (usa `rk.render_album_lockup`).
+   - **Standard Versi Nitidi (Zero Bagliore Fisso)**: su sfondi domestici/misti usa **`BoldItalic` / `SemiboldItalic`** + **contorno scuro sottile calibrato** (`stroke_w=2` @1x in tinta con le ombre della scena, ~85% opacità) + ombra morbida + scrim ellittico smoothstep. **VIETATO un bagliore/glow fisso permanente dietro i caratteri** (sfoca la scritta). Eventuali lampi/pulse brevi sugli accordi vanno aggiunti solo se richiesti e verificati visivamente *before vs peak* (evita aloni deboli `alpha ~0.4` quasi invisibili a `15fps`).
+   - **Armonia Palette & Testi Ufficiali**: deriva una micro-palette dalla copertina/scena (scuro armonizzato per scrim/bordo al posto di `#000`, avorio caldo `#FAF6F0` per testo base, accento caldo per filetto e verso clou/chiusura). Sui brani musicali usa **di default il testo ufficiale verificato** (segnalando in 1 riga eventuali varianti del cantato).
 
 ---
 
@@ -47,7 +49,7 @@
 
 ### Fase 1 — Analisi del Frame Grezzo Full-Res (`read_file`)
 Prima di aprire **Video & Audio Studio** o scrivere codice grafico, verifica se nella sottocartella `_master/` accanto al video esiste un **`<nome>_MASTER_CLEAN.mp4`** ([`SKILL_VIDEO_COWORKING.md` Sez. 2.2](../SKILL_VIDEO_COWORKING.md)): in caso affermativo usa sempre quello come sorgente di lavoro/render (mai un finale già esportato con grafiche o compresso a bitrate social).
-Ispeziona quindi il fotogramma grezzo (`_raw.png` da Video Studio o frame estratto con FFmpeg) alla risoluzione nativa e classifica la zona target:
+Ispeziona quindi il fotogramma grezzo (`_raw.png` da Video Studio o frame estratto con FFmpeg) alla risoluzione nativa e classifica la zona target. Su riprese smartphone/live verifica subito anche **intro vuota** e **gesto di spegnimento finale** (`inspect_audio.mp3` + frame di coda): lascia solo `~0,4–0,6s` di respiro in ingresso (fade-in `0,25–0,30s`) e fai risuonare interamente l'ultimo accordo/frase prima di un **fade-out rapido (`0,6–0,8s`)**:
 - **Caso A — Sfondo uniforme chiaro** *(parete, cielo, tenda, area sfocata luminosa)*:
   - **Scelta di default**: testo **puro e solido** in colore scuro armonizzato con le ombre della scena (es. `#26201B` espresso caldo, `#1F2226` antracite, `#1A2230` blu notte, opacità `90–94%`). **Zero box, zero badge, zero bordi, zero ombre artificiali.**
   - **Deroga Brand Esplicita**: se il Brand dell'utente impone **testo sempre bianco** come firma stilistica riconoscibile, su sfondi chiari è ammesso testo bianco caldo con **contorno nero sottile e calibrato + ombra leggera** (mai grezza/WordArt), privilegiando coerenza di brand e leggibilità immediata.
@@ -69,7 +71,7 @@ Usa **al massimo 2 font coordinati** per l'intero video (1 Display/Titolo + 1 Sa
 
 ### Fase 3 — Anteprima Statica, Contact Sheet QA & Validazione Copertina `3:4` (PRIMA del Render)
 1. **Libreria Engine `tools/video/reel_kit.py` (Zero Boilerplate)**: per script Python per-video importa sempre `tools/video/reel_kit.py` (`draw_outlined_multiline`, `render_text_layer`, `render_thought_bubble`, `ClockOverlay`, `SweatDropOverlay`, `alpha_blend_crop`, `apply_bw_glitch`, `apply_fast_forward`, `prepare_mixed_audio_cached`, `render_video_stream`) mantenendo `render_recipe.py` compatto (~80–120 righe) e persistendolo subito nel progetto via **`vs_save_project_artifacts`** (mai solo in `scratch/`).
-2. **Contact Sheet QA (`render_qa_contact_sheet`)**: invece di leggere 8–10 PNG separati nel contesto, genera **1–2 contact sheet JPG ad alta leggibilità (griglia 4×2, `q=82`, lato lungo max `1280px`)** con banda titolo **sopra** ogni fotogramma (mai sovrapposta all'area grafica) e ispezionali con `read_file` (`MediaResolution: "medium"`, `"high"` solo per micro-dettagli tipografici). Evita PNG full-res multi-MB in contesto.
+2. **Contact Sheet QA + Close-Up 1:1 (`render_qa_contact_sheet` + `save_qa_closeup`)**: invece di leggere 8–10 PNG separati nel contesto, genera **1–2 contact sheet JPG ad alta leggibilità (griglia 4×2, `q=82`, lato lungo max `1280px`)** con banda titolo **sopra** ogni fotogramma (mai sovrapposta all'area grafica) e **sempre 1 close-up 1:1 (`rk.save_qa_closeup`) sull'area testo principale** (per intercettare aste `d/i/h/l` tagliate o sfocature invisibili nelle miniature). Ispezionali con `read_file` (`MediaResolution: "medium"`, `"high"` solo per micro-dettagli tipografici). Evita PNG full-res multi-MB in contesto.
 3. **Check Matematico Copertina `3:4` (`check_cover_headroom_3x4`)**: prima di consegnare qualsiasi bozza copertina, valida matematicamente e visivamente i margini dentro la griglia centrale `3:4` (`y=285..1635` su `1080×1920`, aria minima `4–6%`): se `ok == False`, correggi le coordinate **prima** di consegnare.
 4. Applica la **Checklist di Auto-Critica (5 Domande)**:
    - [ ] *Sembra un titolo da videoclip/reel professionale e NON un sottotitolo o un template amatoriale?*
@@ -85,7 +87,7 @@ Usa **al massimo 2 font coordinati** per l'intero video (1 Display/Titolo + 1 Sa
 - Dopo l'approvazione visiva della Fase 3, applica il workflow di [`SKILL_VIDEO_COWORKING.md` Sez. 2.1](../SKILL_VIDEO_COWORKING.md):
   1. Genera prima un'**anteprima veloce** (`--preview`, o solo dello spezzone modificato con `--preview --start <t1> --end <t2>`) e consegnala subito con `bo_file_card`.
   2. Avvia **automaticamente in background** il render completo definitivo (`standard` o `master`): se l'utente conferma è già pronto, altrimenti killa subito il task master (`manage_task`) e ripeti l'iterazione con anteprime veloci.
-- Sul render finale, estrai singoli fotogrammi **JPG leggeri** (`q=82`, lato lungo max `1280px`, `-hide_banner -v error -nostats`, senza barre nere sopra i testi) nei momenti chiave (ogni titolo + picco effetti) e ispezionali con `read_file` (`MediaResolution: "medium"`) prima di consegnare. **Mai** chiamare `read_file` direttamente sul master `.mp4` finale.
+- Sul render finale, estrai singoli fotogrammi **JPG leggeri** (`q=82`, lato lungo max `1280px`, `-hide_banner -v error -nostats`, senza barre nere sopra i testi) nei momenti chiave (ogni titolo + picco effetti) e ispezionali con `read_file` (`MediaResolution: "medium"`) prima di consegnare, **verificando sempre che `hasAudio: true`** su preview e master (salvo video intenzionalmente muti). **Mai** chiamare `read_file` direttamente sul master `.mp4` finale.
 - **Aggiornamento Ricetta Pipeline**: se è presente `_master/<nome>.pipeline.json` (o hai creato un `_master/`), aggiorna la sezione `phase2` con il percorso EDL, i parametri dei testi/overlay, l'eventuale curva Fast-Forward, l'anticipo audio e i punti di trim/fade, così eventuali ritocchi futuri ripartiranno subito dal `MASTER_CLEAN` con zero degrado.
 
 ---
@@ -214,6 +216,11 @@ credit = rk.render_editorial_credit(
     x=64, y=46, kicker_size=26, primary_size=50, secondary_size=56,
     secondary_palette="champagne_warm", canvas_size=(1920, 1080),
 )
+# Lockup copertina album + autore + titolo (auto-crop 1:1, scrim dinamico, ritorna bbox per safe-zone)
+lockup_img, lockup_bbox = rk.render_album_lockup(
+    cover_path=cover_jpg, author="Gio Evan", title="Regali fatti a mano", year=2020,
+    x=108, y=120, cover_size=138, author_size=30, title_size=58, canvas_size=(1920, 1080),
+)
 img_2x, cx, cy = rk.render_gradient_text_2x(
     lines=["Scusa se ti vedo", "solo come un amore"],
     center_x=960, center_y=385, palette="sunset",
@@ -224,15 +231,13 @@ img_2x, cx, cy = rk.render_gradient_text_2x(
 img = rk.render_text_layer(lines=[("TESTO", r"C:\Windows\Fonts\Rubik-Bold.ttf", 72)], center_x=540, center_y=960, canvas_size=(1080, 1920), line_gaps=None, stroke_w=5)
 bub = rk.render_thought_bubble(text="Woh...", box_cx=780, box_cy=260, box_w=260, box_h=120, tail_target=(660, 420), font_size=34, canvas_size=(1080, 1920))
 
-# 1b. Standard Versi di Brani / Lyrics (zoom continuo 0.90->0.98->1.24->1.32 + dissolvenza soft-focus)
-lyr = rk.render_lyric_cue_2x(["The autumn", "leaves"], anchor_x=548, anchor_y=185, align="right", max_width=240, scrim_alpha=55, design_w=720)
-sz_lyr = rk.check_boxes_in_safe_zone(720, 1280, [("M1", lyr["bbox_zoomed"])], profile_name="auto")
+# 1c. Standard Versi di Brani / Lyrics (BoldItalic + bordo sottile nitido + anchor="ls" zero clipping)
+lyr = rk.render_lyric_cue_2x(["Come te", "che mi guardi"], anchor_x=1665, anchor_y=265, align="right", max_width=640, base_font_size=88, stroke_w=2.0, scrim_alpha=155, design_w=1920)
+sz_lyr = rk.check_boxes_in_safe_zone(1920, 1080, [("Lockup", lockup_bbox), ("V1", lyr["bbox_zoomed"])], profile_name="auto")
 overlays = [
-    rk.make_lyric_overlay(start=1.77, end=6.60, lyric_spec=lyr, is_last=False),
-    rk.StaticOverlay(start=0.0, end=37.18, image=credit, anim="fade", fade_in=0.6, fade_out=0.7),
+    rk.StaticOverlay(start=0.25, end=24.75, image=lockup_img, anim="fade", fade_in=0.75, fade_out=2.10),
+    rk.make_lyric_overlay(start=0.55, end=2.15, lyric_spec=lyr, is_last=False),
     rk.MotionOverlay(start=0.8, end=4.2, image_2x=img_2x, center_x=cx, center_y=cy, fade_in=0.5, fade_out=0.5),
-    rk.ClockOverlay(start=20.2, end=22.2, cx=895, cy=310, radius=62),
-    rk.SweatDropOverlay(start=22.9, end=24.9, cx=835, y_start=300, y_end=360),
 ]
 
 # 2. Segmenti timeline & audio cached (SHA-256)
@@ -243,10 +248,16 @@ segs = [
 time_map, total_dur, align_ok, align_reason = rk.build_time_map(segs)
 audio_path, audio_cached = rk.prepare_mixed_audio_cached(src_video, cache_dir, total_dur, drop_mp3=drop_mp3, switch_sec=54.642)
 
-# 3. Render (preview 480p@15fps ~4-6s, --range ~2s, standard = finale) + QA contact sheet + 3:4 headroom
-res = rk.render_video_stream(src_video, out_path, overlays, mode="preview", audio_path=audio_path, segments=segs, range_start=None, range_end=None, design_size=(1920, 1080), audio_cached=audio_cached)
-sz_chk = rk.check_boxes_in_safe_zone(width, height, [("Titolo", (x0, y0, x1, y1))], profile_name="auto")
+# 3. Render single-pass (preserva audio di default + hard-guard hasAudio + fade + preset EQ)
+res = rk.render_video_stream(
+    src_video, out_path, overlays, mode="preview",
+    video_fade_in=0.30, video_fade_out=0.70,
+    audio_preset="acoustic_phone_warm", audio_fade_in=0.08, audio_fade_out=0.70,
+    design_size=(1920, 1080),
+)
+assert res["hasAudio"] is True
 sheets = rk.render_qa_contact_sheet([("00:01 Hook", frame_bgr), ...], out_dir=scratch_dir, prefix="qa_sheet", safe_zone="auto")
+closeup = rk.save_qa_closeup(frame_bgr, lyr["bbox_zoomed"], f"{scratch_dir}/qa_closeup.jpg")
 chk = rk.check_cover_headroom_3x4(image_size=(1080, 1920), text_boxes=[("Titolo", (x0, y0, x1, y1))])
 ```
 > Quando salvi con `vs_save_project_artifacts`, passa sempre `previewHasCustomAudio: true` in `manifest_patch` se l'anteprima usa audio remixato/drop (così Studio ricarica la waveform audio dell'anteprima).

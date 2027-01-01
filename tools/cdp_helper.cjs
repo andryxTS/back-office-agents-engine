@@ -154,7 +154,18 @@ function _matchesUrl(pageUrl, targetUrl, urlMatch) {
 
 async function connectHiddenPage(
   targetUrl,
-  {
+  options = {}
+) {
+  let resolvedUrl = targetUrl;
+  let opts = options || {};
+  if (targetUrl && typeof targetUrl === "object" && !Array.isArray(targetUrl)) {
+    opts = targetUrl;
+    resolvedUrl = opts.url || opts.targetUrl || "";
+  }
+  if (!resolvedUrl || typeof resolvedUrl !== "string") {
+    throw new Error("connectHiddenPage richiede una URL stringa valida (targetUrl oppure { url }).");
+  }
+  const {
     port = DEFAULT_PORT,
     urlMatch = null,
     navTimeout = 20000,
@@ -162,8 +173,7 @@ async function connectHiddenPage(
     navigateIfDifferent = false,
     muteAudio = null,
     deescalate = false,
-  } = {}
-) {
+  } = opts;
   const numPort = Number(port || DEFAULT_PORT);
   if (deescalate) {
     deescalateChromeIfNotForeground({ port: numPort, idleStopMinutes: 0, armedBy: "cdp_helper_deescalate" });
@@ -171,7 +181,7 @@ async function connectHiddenPage(
   if (autoStart) {
     const up = await isCdpReachable(numPort);
     if (!up || muteAudio === false) {
-      const started = ensureChromeHidden({ port: numPort, url: targetUrl, muteAudio });
+      const started = ensureChromeHidden({ port: numPort, url: resolvedUrl, muteAudio });
       if (!started.ok) {
         throw new Error(`Impossibile avviare ChromeBackOffice --hidden su :${numPort}: ${started.stderr || started.stdout}`);
       }
@@ -183,21 +193,21 @@ async function connectHiddenPage(
   const contexts = browser.contexts();
   const context = contexts[0] || (await browser.newContext());
 
-  let page = context.pages().find((p) => _matchesUrl(p.url(), targetUrl, urlMatch));
+  let page = context.pages().find((p) => _matchesUrl(p.url(), resolvedUrl, urlMatch));
   if (page) {
-    if (navigateIfDifferent && targetUrl && !page.url().startsWith(targetUrl)) {
-      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: navTimeout });
+    if (navigateIfDifferent && resolvedUrl && !page.url().startsWith(resolvedUrl)) {
+      await page.goto(resolvedUrl, { waitUntil: "domcontentloaded", timeout: navTimeout });
     }
   } else {
     const blankPage = context.pages().find((p) => _isBlankOrNewTab(p.url()));
     if (blankPage) {
       page = blankPage;
-      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: navTimeout });
+      await page.goto(resolvedUrl, { waitUntil: "domcontentloaded", timeout: navTimeout });
     } else {
       const cdp = await browser.newBrowserCDPSession();
       try {
         await cdp.send("Target.createTarget", {
-          url: targetUrl,
+          url: resolvedUrl,
           background: true,
         });
       } finally {
@@ -206,12 +216,12 @@ async function connectHiddenPage(
 
       const deadline = Date.now() + 8000;
       while (Date.now() < deadline) {
-        page = context.pages().find((p) => _matchesUrl(p.url(), targetUrl, urlMatch));
+        page = context.pages().find((p) => _matchesUrl(p.url(), resolvedUrl, urlMatch));
         if (page) break;
         await new Promise((r) => setTimeout(r, 150));
       }
       if (!page) {
-        throw new Error(`Tab background non trovata dopo Target.createTarget per ${targetUrl}`);
+        throw new Error(`Tab background non trovata dopo Target.createTarget per ${resolvedUrl}`);
       }
       await page.waitForLoadState("domcontentloaded", { timeout: navTimeout }).catch(() => {});
     }

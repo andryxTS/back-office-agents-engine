@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 def get_video_intermediates_dir(base_dir: Union[str, Path], create: bool = False) -> Path:
@@ -183,8 +183,8 @@ def preview_encode_args() -> List[str]:
     ]
 
 
-def probe_video(video_path: str) -> Dict[str, float]:
-    """Probe basic video metadata (width, height, fps, duration) using ffmpeg."""
+def probe_video(video_path: str) -> Dict[str, Any]:
+    """Probe basic video metadata (width, height, fps, duration, has_audio) using ffmpeg."""
     if not os.path.isfile(video_path):
         raise FileNotFoundError(f"File video non trovato: {video_path}")
     ff = get_ffmpeg()
@@ -197,7 +197,7 @@ def probe_video(video_path: str) -> Dict[str, float]:
         errors="replace",
     )
     info = proc.stderr
-    res: Dict[str, float] = {"width": 0.0, "height": 0.0, "fps": 30.0, "duration": 0.0}
+    res: Dict[str, Any] = {"width": 0.0, "height": 0.0, "fps": 30.0, "duration": 0.0, "has_audio": False}
 
     m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", info)
     if m_dur:
@@ -211,6 +211,8 @@ def probe_video(video_path: str) -> Dict[str, float]:
     m_fps = re.search(r"(\d+(?:\.\d+)?)\s*fps", info)
     if m_fps:
         res["fps"] = float(m_fps.group(1))
+
+    res["has_audio"] = bool(re.search(r"Stream #.*Audio:", info))
 
     return res
 

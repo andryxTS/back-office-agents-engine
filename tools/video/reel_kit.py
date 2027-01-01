@@ -72,6 +72,55 @@ GRADIENT_PALETTES: Dict[str, List[Tuple[int, int, int]]] = {
     "ocean_mist": [(158, 232, 255), (174, 198, 255)],
 }
 
+AUDIO_PRESETS: Dict[str, str] = {
+    "acoustic_phone_warm": (
+        "highpass=f=45:poles=2,"
+        "afftdn=nf=-28:tn=1,"
+        "lowshelf=f=135:g=4.5:w=0.8,"
+        "equalizer=f=320:t=q:w=1.2:g=-2.0,"
+        "equalizer=f=3200:t=q:w=1.4:g=2.0,"
+        "highshelf=f=8500:g=2.5:w=0.7,"
+        "acompressor=threshold=-18dB:ratio=2.2:attack=15:release=140:makeup=1.5,"
+        "loudnorm=I=-14:TP=-1.2:LRA=9"
+    ),
+    "voice_clean": (
+        "highpass=f=70:poles=2,"
+        "afftdn=nf=-26:tn=1,"
+        "equalizer=f=280:t=q:w=1.2:g=-2.0,"
+        "equalizer=f=3000:t=q:w=1.3:g=2.5,"
+        "acompressor=threshold=-18dB:ratio=2.5:attack=12:release=120:makeup=1.5,"
+        "loudnorm=I=-14:TP=-1.2:LRA=9"
+    ),
+}
+
+
+def build_audio_filter_chain(
+    *,
+    audio_preset: Optional[str] = None,
+    audio_filter: Optional[str] = None,
+    fade_in: float = 0.0,
+    fade_out: float = 0.0,
+    total_dur: Optional[float] = None,
+) -> str:
+    """Compose an FFmpeg `-af` chain from a named preset, custom filter, and optional fades."""
+    parts: List[str] = []
+    if audio_preset:
+        key = str(audio_preset).strip()
+        if key not in AUDIO_PRESETS:
+            avail = ", ".join(sorted(AUDIO_PRESETS.keys()))
+            raise ValueError(f"audio_preset non valido: {key!r} (disponibili: {avail})")
+        parts.append(AUDIO_PRESETS[key])
+    if audio_filter:
+        cf = str(audio_filter).strip().strip(",")
+        if cf:
+            parts.append(cf)
+    if fade_in and float(fade_in) > 0.0:
+        parts.append(f"afade=t=in:st=0:d={float(fade_in):.3f}")
+    if fade_out and float(fade_out) > 0.0 and total_dur and float(total_dur) > 0.0:
+        st = max(0.0, float(total_dur) - float(fade_out))
+        parts.append(f"afade=t=out:st={st:.3f}:d={float(fade_out):.3f}")
+    return ",".join(parts)
+
 
 def _resolve_font_path(candidates: Sequence[str]) -> str:
     for p in candidates:
@@ -253,18 +302,21 @@ def render_lyric_cue_2x(
     align: str = "right",
     max_width: float = 340.0,
     base_font_size: int = 54,
-    font_path: str = r"C:\Windows\Fonts\AGaramondPro-Italic.otf",
+    font_path: str = r"C:\Windows\Fonts\AGaramondPro-BoldItalic.otf",
     fill: Tuple[int, int, int, int] = (250, 246, 240, 244),
     scrim_alpha: int = 55,
     scrim_rgb: Tuple[int, int, int] = (18, 12, 8),
     shadow_rgb: Tuple[int, int, int] = (14, 10, 7),
+    stroke_w: float = 2.0,
+    stroke_color: Optional[Tuple[int, int, int, int]] = None,
+    shadow_alpha: int = 145,
     line_gap_factor: float = 1.16,
     design_w: int = 720,
     out_w: Optional[int] = None,
     zoom_check: float = 1.22,
     supersample: int = 2,
 ) -> Dict[str, Any]:
-    """Render an editorial song-lyric cue at 2x SSAA with optional smoothstep radial scrim.
+    """Render an editorial song-lyric cue at 2x SSAA with exact `anchor='ls'` metrics.
 
     Returns a dict with:
       - `image_2x`: tight local RGBA PIL Image (pass directly to `make_lyric_overlay`)
@@ -278,9 +330,12 @@ def render_lyric_cue_2x(
     ax = float(anchor_x) * scale
     ay = float(anchor_y) * scale
     max_w_s = float(max_width) * scale * ss
+    sw_px = max(0, int(round(float(stroke_w) * scale * ss)))
+    eff_stroke_col = stroke_color if stroke_color is not None else (*shadow_rgb, 215)
     fp = _resolve_font_path([
         font_path,
         r"C:\Windows\Fonts\ACaslonPro-SemiboldItalic.otf",
+        r"C:\Windows\Fonts\AGaramondPro-Italic.otf",
         r"C:\Windows\Fonts\georgiai.ttf",
     ])
     tmp_draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
@@ -295,18 +350,18 @@ def render_lyric_cue_2x(
     line_widths: List[float] = []
     line_bboxes: List[Tuple[int, int, int, int]] = []
     for ln in lines:
-        bb = tmp_draw.textbbox((0, 0), ln, font=font)
-        line_widths.append(tmp_draw.textlength(ln, font=font))
+        bb = tmp_draw.textbbox((0, 0), ln, font=font, anchor="ls", stroke_width=sw_px)
+        line_widths.append(max(float(tmp_draw.textlength(ln, font=font)), float(bb[2] - bb[0])))
         line_bboxes.append(bb)
 
     block_w = max(line_widths, default=1.0)
     line_step = int(round(fs * float(line_gap_factor)))
-    asc_top = -min((bb[1] for bb in line_bboxes), default=-fs)
-    last_desc = max(0, line_bboxes[-1][3]) if line_bboxes else 0
+    asc_top = max(int(round(fs * 0.90)), -min((bb[1] for bb in line_bboxes), default=-fs)) + sw_px
+    last_desc = max(int(round(fs * 0.25)), max((bb[3] for bb in line_bboxes), default=0)) + sw_px
     block_h = max(1, (len(lines) - 1) * line_step + asc_top + last_desc)
 
-    pad_x = int(round(56 * scale * ss))
-    pad_y = int(round(44 * scale * ss))
+    pad_x = max(int(round(68 * scale * ss)), int(round(fs * 0.45)))
+    pad_y = max(int(round(60 * scale * ss)), int(round(fs * 0.45)))
     cw = int(math.ceil(block_w)) + 2 * pad_x
     ch = int(math.ceil(block_h)) + 2 * pad_y
 
@@ -337,12 +392,30 @@ def render_lyric_cue_2x(
     fd = ImageDraw.Draw(fg)
     sh_dy = 2.0 * scale * ss
     sh_blur = max(2.0, 8.0 * scale * ss)
-    for i, (ln, lw) in enumerate(zip(lines, line_widths)):
-        lx = pad_x if align == "left" else (pad_x + block_w - lw)
+    for i, (ln, lw, bb) in enumerate(zip(lines, line_widths, line_bboxes)):
+        lx = (pad_x - min(0, bb[0])) if align == "left" else (pad_x + block_w - lw - max(0, bb[0]))
         baseline_y = pad_y + asc_top + i * line_step
-        sd.text((lx, baseline_y + sh_dy), ln, font=font, fill=(*shadow_rgb, 120), anchor="ls")
-        fd.text((lx, baseline_y), ln, font=font, fill=fill, anchor="ls")
-    canvas.alpha_composite(sh.filter(ImageFilter.GaussianBlur(radius=sh_blur)))
+        if shadow_alpha > 0:
+            sd.text(
+                (lx, baseline_y + sh_dy),
+                ln,
+                font=font,
+                fill=(*shadow_rgb, int(shadow_alpha)),
+                stroke_width=sw_px,
+                stroke_fill=(*shadow_rgb, int(shadow_alpha)),
+                anchor="ls",
+            )
+        fd.text(
+            (lx, baseline_y),
+            ln,
+            font=font,
+            fill=fill,
+            stroke_width=sw_px,
+            stroke_fill=eff_stroke_col,
+            anchor="ls",
+        )
+    if shadow_alpha > 0:
+        canvas.alpha_composite(sh.filter(ImageFilter.GaussianBlur(radius=sh_blur)))
     canvas.alpha_composite(fg)
 
     half_w = (block_w / ss) * 0.5
@@ -536,6 +609,162 @@ def render_editorial_credit(
     canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     canvas.paste(down, (int(round(x - pad // S)), int(round(y - pad // S))), down)
     return canvas
+
+
+def render_album_lockup(
+    cover_path: str,
+    author: str,
+    title: str,
+    *,
+    year: Optional[Union[str, int]] = None,
+    x: int = 108,
+    y: int = 120,
+    cover_size: int = 138,
+    corner_radius: int = 8,
+    author_size: int = 30,
+    title_size: int = 58,
+    author_tracking: float = 4.0,
+    quote_title: bool = True,
+    author_color: Tuple[int, int, int] = (232, 240, 250),
+    title_color: Tuple[int, int, int] = (247, 220, 111),
+    accent_color: Optional[Tuple[int, int, int]] = None,
+    scrim_rgb: Tuple[int, int, int] = (20, 11, 31),
+    scrim_alpha: int = 195,
+    author_font: str = r"C:\Windows\Fonts\MyriadPro-Semibold.otf",
+    title_font: str = r"C:\Windows\Fonts\AGaramondPro-BoldItalic.otf",
+    canvas_size: Tuple[int, int] = (1920, 1080),
+    auto_square_crop: bool = True,
+) -> Tuple[Image.Image, Tuple[int, int, int, int]]:
+    """Render rounded album artwork + tracked author kicker + editorial title lockup.
+
+    Auto center-crops non-square covers to 1:1 (removes side letterboxing/logos) and returns
+    `(canvas_rgba, (x0, y0, x1, y1))` for direct use in `StaticOverlay` and `check_boxes_in_safe_zone`.
+    """
+    if not os.path.isfile(cover_path):
+        raise FileNotFoundError(f"Copertina album non trovata: {cover_path}")
+
+    cw, ch = int(canvas_size[0]), int(canvas_size[1])
+    cov_x, cov_y, cov_sz = int(x), int(y), max(32, int(cover_size))
+    txt_x = cov_x + cov_sz + 28
+    eff_accent = tuple(int(v) for v in (accent_color if accent_color is not None else title_color)[:3])
+
+    fp_author = _resolve_font_path([
+        author_font,
+        r"C:\Windows\Fonts\MyriadPro-Bold.otf",
+        r"C:\Windows\Fonts\Rubik-Bold.ttf",
+        r"C:\Windows\Fonts\bahnschrift.ttf",
+    ])
+    fp_title = _resolve_font_path([
+        title_font,
+        r"C:\Windows\Fonts\ACaslonPro-SemiboldItalic.otf",
+        r"C:\Windows\Fonts\AGaramondPro-Italic.otf",
+        r"C:\Windows\Fonts\georgiai.ttf",
+    ])
+    eff_author_size = max(24, int(author_size))
+    f_author = ImageFont.truetype(fp_author, eff_author_size)
+    f_title = ImageFont.truetype(fp_title, int(title_size))
+
+    year_str = str(year).strip() if year is not None and str(year).strip() else ""
+    author_clean = str(author or "").strip().upper()
+    kicker_txt = f"{author_clean} · {year_str}" if (author_clean and year_str) else (author_clean or year_str)
+
+    title_raw = str(title or "").strip()
+    if quote_title and title_raw and not (title_raw.startswith("“") or title_raw.startswith('"')):
+        title_txt = f"“{title_raw}”"
+    else:
+        title_txt = title_raw
+
+    # Pre-measure text to size smoothstep scrim dynamically
+    tmp = ImageDraw.Draw(Image.new("L", (1, 1)))
+    k_advs = [tmp.textlength(c, font=f_author) for c in kicker_txt]
+    k_w = sum(k_advs) + float(author_tracking) * max(0, len(kicker_txt) - 1)
+    author_y = cov_y + max(8, int(round(cov_sz * 0.115)))
+    rule_y = author_y + eff_author_size + 9
+    title_y = rule_y + 13
+    tb = tmp.textbbox((txt_x, title_y), title_txt, font=f_title) if title_txt else (txt_x, title_y, txt_x, title_y)
+
+    max_x = max(txt_x + int(math.ceil(k_w)), int(tb[2]))
+    max_y = max(cov_y + cov_sz, int(tb[3]))
+
+    canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+
+    # Dynamic soft elliptical scrim covering full lockup
+    if scrim_alpha > 0:
+        yy, xx = np.mgrid[0:ch, 0:cw].astype(np.float32)
+        ecx = 0.5 * (cov_x + max_x)
+        ecy = 0.5 * (cov_y + max_y)
+        rx = max(1.0, 0.5 * (max_x - cov_x) + 80.0)
+        ry = max(1.0, 0.5 * (max_y - cov_y) + 55.0)
+        d = np.sqrt(((xx - ecx) / rx) ** 2 + ((yy - ecy) / ry) ** 2)
+        t = np.clip(1.0 - d, 0.0, 1.0)
+        smooth = t * t * (3.0 - 2.0 * t)
+        scrim = np.zeros((ch, cw, 4), dtype=np.uint8)
+        scrim[:, :, 0], scrim[:, :, 1], scrim[:, :, 2] = scrim_rgb
+        scrim[:, :, 3] = np.clip(float(scrim_alpha) * smooth, 0, 255).astype(np.uint8)
+        canvas.alpha_composite(Image.fromarray(scrim, mode="RGBA"))
+
+    # Cover artwork (optional auto 1:1 center crop) + rounded mask + soft shadow + hairline border
+    cover = Image.open(cover_path).convert("RGBA")
+    if auto_square_crop and cover.width != cover.height:
+        side = min(cover.width, cover.height)
+        left = (cover.width - side) // 2
+        top = (cover.height - side) // 2
+        cover = cover.crop((left, top, left + side, top + side))
+    cover = cover.resize((cov_sz, cov_sz), Image.Resampling.LANCZOS)
+
+    mask = Image.new("L", (cov_sz, cov_sz), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, cov_sz - 1, cov_sz - 1], radius=int(corner_radius), fill=255)
+
+    sh = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle(
+        [cov_x + 3, cov_y + 5, cov_x + cov_sz + 3, cov_y + cov_sz + 5],
+        radius=int(corner_radius),
+        fill=(*scrim_rgb, 200),
+    )
+    canvas.alpha_composite(sh.filter(ImageFilter.GaussianBlur(radius=11)))
+
+    rounded = Image.new("RGBA", (cov_sz, cov_sz), (0, 0, 0, 0))
+    rounded.paste(cover, (0, 0), mask)
+    canvas.alpha_composite(rounded, (cov_x, cov_y))
+
+    border = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    ImageDraw.Draw(border).rounded_rectangle(
+        [cov_x, cov_y, cov_x + cov_sz - 1, cov_y + cov_sz - 1],
+        radius=int(corner_radius),
+        outline=(*eff_accent, 125),
+        width=2,
+    )
+    canvas.alpha_composite(border)
+
+    # Line 1: tracked uppercase kicker
+    if kicker_txt:
+        ksh = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        ksd = ImageDraw.Draw(ksh)
+        kfg = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        kfd = ImageDraw.Draw(kfg)
+        cx_k = float(txt_x)
+        for ch_g, adv in zip(kicker_txt, k_advs):
+            ksd.text((cx_k + 1.5, author_y + 2.5), ch_g, font=f_author, fill=(*scrim_rgb, 195))
+            kfd.text((cx_k, author_y), ch_g, font=f_author, fill=(*author_color, 250))
+            cx_k += adv + float(author_tracking)
+        canvas.alpha_composite(ksh.filter(ImageFilter.GaussianBlur(radius=6)))
+        canvas.alpha_composite(kfg)
+
+    # Subtle accent rule
+    rule = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    ImageDraw.Draw(rule).rectangle([txt_x, rule_y, txt_x + 68, rule_y + 3], fill=(*eff_accent, 230))
+    canvas.alpha_composite(rule)
+
+    # Line 2: editorial title
+    if title_txt:
+        tsh = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        ImageDraw.Draw(tsh).text((txt_x + 2, title_y + 3), title_txt, font=f_title, fill=(*scrim_rgb, 225))
+        canvas.alpha_composite(tsh.filter(ImageFilter.GaussianBlur(radius=10)))
+        tfg = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        ImageDraw.Draw(tfg).text((txt_x, title_y), title_txt, font=f_title, fill=(*title_color, 252))
+        canvas.alpha_composite(tfg)
+
+    return canvas, (cov_x, cov_y, max_x, max_y)
 
 
 def parse_range_spec(
@@ -1413,6 +1642,14 @@ def render_video_stream(
     *,
     mode: str = "preview",
     audio_path: Optional[str] = None,
+    mute_audio: bool = False,
+    audio_preset: Optional[str] = None,
+    audio_filter: Optional[str] = None,
+    audio_fade_in: float = 0.0,
+    audio_fade_out: float = 0.0,
+    audio_bitrate: Optional[str] = None,
+    video_fade_in: float = 0.0,
+    video_fade_out: float = 0.0,
     segments: Optional[Sequence[TimelineSegment]] = None,
     preview_short_side: int = 480,
     preview_fps: float = 15.0,
@@ -1424,7 +1661,11 @@ def render_video_stream(
     preset: Optional[str] = None,
     crf: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Render full or ranged video in `preview` (ultra-fast 480p/20fps) or `final` (full-res slow crf 14)."""
+    """Render full or ranged video in `preview` (ultra-fast 480p/15fps) or `final` (full-res slow crf 14).
+
+    Preserves source video audio by default when `audio_path` is omitted and `mute_audio=False`.
+    Supports single-pass video fades (`video_fade_in`/`video_fade_out`) and audio mastering/fades.
+    """
     t0 = time.perf_counter()
     assert_safe_video_output_path(out_path, allow_cloud=allow_cloud)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
@@ -1433,7 +1674,19 @@ def render_video_stream(
     src_h = int(meta["height"] or 1920)
     src_fps = float(meta["fps"] or 30.0)
     src_dur = float(meta["duration"] or 0.0)
+    src_has_audio = bool(meta.get("has_audio", False))
     dw, dh = design_size if design_size else (src_w, src_h)
+
+    if mute_audio:
+        effective_audio_path: Optional[str] = None
+    elif audio_path is not None:
+        if not os.path.isfile(audio_path):
+            raise FileNotFoundError(f"Traccia audio non trovata: {audio_path}")
+        effective_audio_path = audio_path
+    elif src_has_audio:
+        effective_audio_path = src_video
+    else:
+        effective_audio_path = None
 
     if not segments:
         segments = [TimelineSegment(0.0, src_dur, speed=1.0)]
@@ -1470,15 +1723,46 @@ def render_video_stream(
         "-pix_fmt", "bgr24", "-s", f"{out_w}x{out_h}", "-r", f"{out_fps:.4f}",
         "-i", "-",
     ]
-    if audio_path and os.path.isfile(audio_path):
-        if is_sliced:
-            w_cmd += ["-ss", format_timestamp(r_start), "-t", format_timestamp(out_dur), "-i", audio_path]
-            a_args = ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k"]
+
+    af_chain = build_audio_filter_chain(
+        audio_preset=audio_preset,
+        audio_filter=audio_filter,
+        fade_in=audio_fade_in,
+        fade_out=audio_fade_out,
+        total_dur=out_dur,
+    )
+    if effective_audio_path:
+        audio_seek = (
+            float(segments[0].src_start) if (effective_audio_path == src_video and len(segments) == 1) else 0.0
+        ) + r_start
+        need_audio_trim = (
+            is_sliced
+            or (audio_seek > 0.01)
+            or (effective_audio_path == src_video and len(segments) == 1 and segments[0].src_end < src_dur - 0.05)
+        )
+        if need_audio_trim:
+            w_cmd += ["-ss", format_timestamp(audio_seek), "-t", format_timestamp(out_dur), "-i", effective_audio_path]
         else:
-            w_cmd += ["-i", audio_path]
+            w_cmd += ["-i", effective_audio_path]
+
+        if af_chain:
+            eff_ab = audio_bitrate or ("192k" if is_preview else "256k")
+            a_args = ["-map", "0:v:0", "-map", "1:a:0", "-af", af_chain, "-c:a", "aac", "-b:a", eff_ab]
+        elif need_audio_trim:
+            a_args = ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", audio_bitrate or "192k"]
+        else:
             a_args = ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "copy"]
     else:
         a_args = ["-map", "0:v:0", "-an"]
+
+    vf_parts: List[str] = []
+    if video_fade_in and float(video_fade_in) > 0.0:
+        vf_parts.append(f"fade=t=in:st=0:d={float(video_fade_in):.3f}")
+    if video_fade_out and float(video_fade_out) > 0.0:
+        vf_st = max(0.0, out_dur - float(video_fade_out))
+        vf_parts.append(f"fade=t=out:st={vf_st:.3f}:d={float(video_fade_out):.3f}")
+    if vf_parts:
+        w_cmd += ["-vf", ",".join(vf_parts)]
 
     w_cmd += [*a_args, *enc_args, "-movflags", "+faststart", "-shortest", out_path]
     writer = subprocess.Popen(w_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -1572,6 +1856,11 @@ def render_video_stream(
     if rc != 0 or not os.path.isfile(out_path):
         raise RuntimeError(f"FFmpeg encode fallito ({rc}):\n{stderr_txt[-1000:]}")
 
+    out_meta = probe_video(out_path)
+    out_has_audio = bool(out_meta.get("has_audio", False))
+    if effective_audio_path is not None and not out_has_audio:
+        raise RuntimeError(f"Output video privo di traccia audio inatteso: {out_path}")
+
     elapsed = round(time.perf_counter() - t0, 2)
     size_mb = round(os.path.getsize(out_path) / (1024 * 1024), 2)
     return {
@@ -1585,6 +1874,8 @@ def render_video_stream(
         "fps": round(out_fps, 2),
         "elapsedSec": elapsed,
         "sizeMb": size_mb,
+        "hasAudio": out_has_audio,
+        "audioSource": effective_audio_path or "",
         "audioCached": audio_cached,
         "timeMap": time_map,
         "alignmentValid": alignment_valid,
@@ -1867,6 +2158,32 @@ def render_qa_contact_sheet(
         saved_paths.append(str(Path(out_p).resolve()))
 
     return saved_paths
+
+
+def save_qa_closeup(
+    frame: Union[np.ndarray, Image.Image],
+    bbox: Tuple[int, int, int, int],
+    out_path: str,
+    *,
+    margin_px: int = 64,
+    jpeg_quality: int = 92,
+) -> str:
+    """Save a 1:1 close-up JPEG crop around a text/graphic bbox to catch clipping or blur."""
+    if isinstance(frame, np.ndarray):
+        im = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    else:
+        im = frame.convert("RGB")
+    w, h = im.size
+    m = max(0, int(margin_px))
+    x0 = max(0, int(round(bbox[0])) - m)
+    y0 = max(0, int(round(bbox[1])) - m)
+    x1 = min(w, int(round(bbox[2])) + m)
+    y1 = min(h, int(round(bbox[3])) + m)
+    if x1 <= x0 or y1 <= y0:
+        raise ValueError(f"Bounding box close-up non valida: {bbox!r} per immagine {w}x{h}")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    im.crop((x0, y0, x1, y1)).save(out_path, "JPEG", quality=int(jpeg_quality), optimize=True)
+    return str(Path(out_path).resolve())
 
 
 def check_cover_headroom_3x4(
