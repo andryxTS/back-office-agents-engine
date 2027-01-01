@@ -246,6 +246,47 @@ console.log(JSON.stringify(advice));
         self.assertEqual(by_hwnd["0x4"]["recommendation"], "use_chrome_backoffice")
         self.assertTrue(by_hwnd["0x4"]["chrome_backoffice_has_tab"])
 
+    def test_social_apps_and_legacy_host_slug_state_compat(self) -> None:
+        ig = web_apps_registry.classify_web_app(
+            url="https://www.instagram.com/",
+            check_cdp=False,
+            user_root=self.user_root,
+        )
+        self.assertTrue(ig["matched"])
+        self.assertEqual(ig["app_id"], "instagram")
+        self.assertEqual(ig["match_source"], "engine_domain")
+        self.assertIn("scheduled_content", ig.get("notes") or "")
+
+        yt = web_apps_registry.classify_web_app(
+            url="https://studio.youtube.com/channel/UC123",
+            check_cdp=False,
+            user_root=self.user_root,
+        )
+        self.assertTrue(yt["matched"])
+        self.assertEqual(yt["app_id"], "youtube_studio")
+        self.assertEqual(yt["match_source"], "engine_domain")
+        self.assertIn("youtube_studio_upload.cjs", yt.get("notes") or "")
+
+        # Retrocompatibilità: chiave legacy "instagram_com" salvata prima della promozione in Engine DB
+        user_cfg = self.user_root / "config" / "web_apps_user.json"
+        user_cfg.parent.mkdir(parents=True, exist_ok=True)
+        user_cfg.write_text(
+            json.dumps({
+                "version": 1,
+                "overrides": {},
+                "user_states": {"instagram_com": {"status": "connected"}},
+            }),
+            encoding="utf-8",
+        )
+        ig_conn = web_apps_registry.classify_web_app(
+            url="https://www.instagram.com/",
+            check_cdp=False,
+            user_root=self.user_root,
+        )
+        self.assertEqual(ig_conn["app_id"], "instagram")
+        self.assertEqual(ig_conn["user_status"], "connected")
+        self.assertEqual(ig_conn["recommendation"], "use_chrome_backoffice")
+
 
 if __name__ == "__main__":
     unittest.main()

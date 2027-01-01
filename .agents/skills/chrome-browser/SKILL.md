@@ -69,6 +69,7 @@ Appena il subagent riceve il controllo, segue questa sequenza:
    Se il compito richiede interazione:
    - `mcp_chrome_devtools_click`: per fare clic su pulsanti, tab, link, menu a tendina o modali.
    - `mcp_chrome_devtools_fill`: per compilare campi di testo, input o ricerche.
+   - **Popover/Menu SPA & Portal Asincroni (`click` → `generic` vuoto)**: dopo `click` su menu/dropdown (`haspopup`), se `includeSnapshot: true` restituisce un contenitore vuoto o privo delle voci attese (tipico di React/Vue/Meta/TikTok), attendi ~500 ms e leggi il contenuto reale con `evaluate_script` (passando il `uid` in `args` o interrogando `[role="menu"], [role="dialog"], [role="listbox"]` / overlay visibili) oppure ripeti `take_snapshot(verbose: true)`. Non inventare URL e non assumere limiti da conoscenze datate senza aver letto il menu reale.
 5. **Controllo Console & Errori (`list_console_messages`)**:
    Usa `mcp_chrome_devtools_list_console_messages` per verificare se la pagina ha generato avvisi, eccezioni JavaScript, errori di rete o problemi di rendering.
 6. **Screenshot Visivo in 1 Turno (`take_screenshot` + `read_file`)**:

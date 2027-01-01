@@ -659,6 +659,26 @@
       "notes": "2FA con browser attendibile persistente."
     },
     {
+      "id": "instagram",
+      "name": "Instagram",
+      "category": "marketing",
+      "auth_mode": "optional_2fa",
+      "domains": ["instagram.com"],
+      "aliases": ["instagram", "ig", "instagram web"],
+      "login_url": "https://www.instagram.com/",
+      "notes": "Sessione persistente dopo login una tantum. Contenuti programmati web: https://www.instagram.com/scheduled_content/ (accessibile anche su profili personali; MAI /accounts/scheduled_content/). Vedi Skills/video/07_SOCIAL_PACKAGING.md."
+    },
+    {
+      "id": "youtube_studio",
+      "name": "YouTube Studio",
+      "category": "marketing",
+      "auth_mode": "optional_2fa",
+      "domains": ["studio.youtube.com"],
+      "aliases": ["youtube studio", "yt studio"],
+      "login_url": "https://studio.youtube.com/",
+      "notes": "Sessione Google persistente. Per upload, programmazione, elenco recenti e pulizia sottotitoli usa il tool deterministico node tools/video/youtube_studio_upload.cjs (v. Skills/video/07_SOCIAL_PACKAGING.md)."
+    },
+    {
       "id": "linkedin",
       "name": "LinkedIn",
       "category": "marketing",

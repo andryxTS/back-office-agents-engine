@@ -351,7 +351,11 @@ export function analyzeBrowserContext(browserAndViewerContext, options = {}) {
     if (seenKeys.has(dedupKey)) continue;
     seenKeys.add(dedupKey);
 
-    const st = userStates[appId] || (parts.hostNoWww ? userStates[parts.hostNoWww] : null) || {};
+    const hostSlug = parts.hostNoWww ? slugify(parts.hostNoWww) : '';
+    const st = userStates[appId]
+      || (parts.hostNoWww ? userStates[parts.hostNoWww] : null)
+      || (hostSlug ? userStates[hostSlug] : null)
+      || {};
     const userStatus = String(st.status || 'none');
 
     // Check if ChromeBackOffice :9223 already has a tab on this domain
@@ -372,7 +376,7 @@ export function analyzeBrowserContext(browserAndViewerContext, options = {}) {
         : 'Utente ha scelto il browser personale per questa app: opera direttamente con Safe Drafts.';
     } else if (userStatus === 'connected' || cdpHasTab) {
       recommendation = 'use_chrome_backoffice';
-      directive = 'Sessione già disponibile su ChromeBackOffice (:9223): usa Playwright CDP in background invece di Computer Use sul browser personale.';
+      directive = 'Sessione già disponibile su ChromeBackOffice (:9223): usa tool deterministico o MCP chrome-devtools-mcp (take_snapshot + evaluate_script su popover/menu SPA asincroni) in background invece di Computer Use sul browser personale.';
     } else {
       recommendation = 'recommend_background_login';
       actionCommand = `python tools/web_apps_registry.py onboard-login --url "${targetUrl}" --json`;

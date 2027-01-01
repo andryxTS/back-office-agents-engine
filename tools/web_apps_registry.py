@@ -485,8 +485,14 @@ def classify_web_app(
 
     target_url = parts.get("normalized_url") or login_url or ""
 
-    # User state lookup (by app_id or host_no_www)
-    state_entry = user_states.get(app_id) or (user_states.get(host_no_www) if host_no_www else None) or {}
+    # User state lookup (by app_id, host_no_www, or legacy slugified host key e.g. instagram_com)
+    host_slug = _slugify(host_no_www) if host_no_www else ""
+    state_entry = (
+        user_states.get(app_id)
+        or (user_states.get(host_no_www) if host_no_www else None)
+        or (user_states.get(host_slug) if host_slug else None)
+        or {}
+    )
     user_status = str(state_entry.get("status") or "none")
 
     cdp_online: Optional[bool] = None
@@ -506,7 +512,7 @@ def classify_web_app(
         )
     elif user_status == "connected" or has_cdp_tab:
         recommendation = "use_chrome_backoffice"
-        reason = "Sessione già disponibile sul browser dedicato in background: usa ChromeBackOffice CDP (:9223) invece di Computer Use."
+        reason = "Sessione già disponibile sul browser dedicato in background: usa ChromeBackOffice (:9223) — tool deterministico se esiste, altrimenti MCP chrome-devtools-mcp (take_snapshot + evaluate_script con settle ~500ms su menu/popover SPA asincroni) — invece di Computer Use."
     else:
         recommendation = "recommend_background_login"
         reason = (
