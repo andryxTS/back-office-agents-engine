@@ -661,7 +661,7 @@ def render_pdf(
                 f"Superato il limite massimo di {max_pages} pagine (aumentare --max-pages se intenzionale)."
             )
 
-        needs_postpass = bool(header or footer or page_numbers or title)
+        needs_postpass = bool(header or footer or page_numbers or title or font_css)
         if needs_postpass:
             doc = fitz_mod.open(str(tmp_raw))
             try:
@@ -676,7 +676,12 @@ def render_pdf(
                     archive=archive,
                     font_css=font_css,
                 )
-                doc.save(str(tmp_final), deflate=True)
+                if font_css and hasattr(doc, "subset_fonts"):
+                    try:
+                        doc.subset_fonts()
+                    except Exception:
+                        pass
+                doc.save(str(tmp_final), garbage=4, deflate=True)
                 page_count = len(doc)
             finally:
                 doc.close()
