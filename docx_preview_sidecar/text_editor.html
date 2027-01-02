@@ -577,6 +577,8 @@
     .preview-card p { margin: 0.55em 0; }
     .preview-card ul, .preview-card ol { margin: 0.5em 0 0.7em 1.5em; padding: 0; }
     .preview-card li { margin: 0.25em 0; }
+    .preview-card li > p { margin: 0.25em 0 0.4em; }
+    .preview-card li > ul, .preview-card li > ol { margin: 0.35em 0 0.4em 1.4em; }
     .preview-card blockquote {
       margin: 0.8em 0;
       padding: 8px 14px;
@@ -1156,11 +1158,35 @@
         }
         var lines = raw.replace(/\r\n/g, '\n').split('\n');
         var out = '';
-        var inUl = false, inOl = false, inCode = false, inTable = false;
+        var listStack = [];
+        var pendingBlankInList = false;
+        var inCode = false, inTable = false;
+        function getIndent(str) {
+          var count = 0;
+          for (var idx = 0; idx < str.length; idx++) {
+            var ch = str.charAt(idx);
+            if (ch === ' ') count += 1;
+            else if (ch === '\t') count += 2;
+            else break;
+          }
+          return count;
+        }
+        function closeListsTo(targetLen) {
+          while (listStack.length > targetLen) {
+            var entry = listStack.pop();
+            if (entry.liOpen) out += '</li>';
+            out += '</' + entry.type + '>';
+          }
+        }
         function closeBlocks() {
-          if (inUl) { out += '</ul>'; inUl = false; }
-          if (inOl) { out += '</ol>'; inOl = false; }
+          closeListsTo(0);
+          pendingBlankInList = false;
           if (inTable) { out += '</tbody></table>'; inTable = false; }
+        }
+        function openList(type, indent, startNum) {
+          var attr = (type === 'ol' && startNum !== 1) ? ' start="' + startNum + '"' : '';
+          out += '<' + type + attr + '>';
+          listStack.push({ type: type, indent: indent, liOpen: false });
         }
         for (var i = 0; i < lines.length; i++) {
           var line = lines[i];
@@ -1175,7 +1201,11 @@
             continue;
           }
           var t = line.trim();
-          if (!t) { closeBlocks(); continue; }
+          if (!t) {
+            if (inTable) { out += '</tbody></table>'; inTable = false; }
+            if (listStack.length > 0) pendingBlankInList = true;
+            continue;
+          }
           if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) { closeBlocks(); out += '<hr>'; continue; }
           var h = t.match(/^(#{1,6})\s+(.*)$/);
           if (h) {
@@ -1202,20 +1232,40 @@
             }
             continue;
           }
+          var indent = getIndent(line);
           var ul = t.match(/^[-*+]\s+(.*)$/);
-          if (ul) {
-            if (inOl) { out += '</ol>'; inOl = false; }
+          var ol = !ul ? t.match(/^(\d+)\.\s+(.*)$/) : null;
+          if (ul || ol) {
             if (inTable) { out += '</tbody></table>'; inTable = false; }
-            if (!inUl) { out += '<ul>'; inUl = true; }
-            out += '<li>' + renderPreviewInline(ul[1]) + '</li>';
+            var type = ul ? 'ul' : 'ol';
+            var startNum = ol ? parseInt(ol[1], 10) : 1;
+            var itemText = ul ? ul[1] : ol[2];
+            while (listStack.length > 0 && listStack[listStack.length - 1].indent > indent) {
+              var popped = listStack.pop();
+              if (popped.liOpen) out += '</li>';
+              out += '</' + popped.type + '>';
+            }
+            var top = listStack.length > 0 ? listStack[listStack.length - 1] : null;
+            if (!top || indent > top.indent) {
+              openList(type, indent, startNum);
+              top = listStack[listStack.length - 1];
+            } else if (indent === top.indent && top.type !== type) {
+              if (top.liOpen) out += '</li>';
+              out += '</' + top.type + '>';
+              listStack.pop();
+              openList(type, indent, startNum);
+              top = listStack[listStack.length - 1];
+            } else if (top.liOpen) {
+              out += '</li>';
+            }
+            out += '<li>' + renderPreviewInline(itemText);
+            top.liOpen = true;
+            pendingBlankInList = false;
             continue;
           }
-          var ol = t.match(/^\d+\.\s+(.*)$/);
-          if (ol) {
-            if (inUl) { out += '</ul>'; inUl = false; }
-            if (inTable) { out += '</tbody></table>'; inTable = false; }
-            if (!inOl) { out += '<ol>'; inOl = true; }
-            out += '<li>' + renderPreviewInline(ol[1]) + '</li>';
+          if (listStack.length > 0 && indent > listStack[listStack.length - 1].indent) {
+            out += (pendingBlankInList ? '<p>' + renderPreviewInline(t) + '</p>' : '<br>' + renderPreviewInline(t));
+            pendingBlankInList = false;
             continue;
           }
           closeBlocks();
