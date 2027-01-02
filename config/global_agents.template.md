@@ -21,7 +21,7 @@ Procedura ufficiale per leggere file protetti in `%USERPROFILE%\.gemini\config\`
 
 ### 3. Regole PowerShell & Python su Windows
 1. **No wrapper ridondanti**: la shell è già PowerShell; mai `powershell -Command "python -c \"...\""` (`ParameterBindingException`/escaping rotto).
-2. **Verbatim Here-String**: per script Python non banali usa `Set-Content -Path 'scratch/script.py' -Value @' ... '@ -Encoding utf8`, esegui `python scratch/script.py`, poi `Remove-Item`.
+2. **Script temporanei in `scratch/`**: per creare script Python/Node non banali in `<appDataDir>\brain\<conversation-id>\scratch/` usa **SEMPRE `write_file`** (mai `Set-Content` dentro `run_command`: su Windows `CreateProcess` fallisce oltre 32 KB con *"Nome del file o estensione troppo lunga"*), esegui con `python`/`node`, poi `Remove-Item`. Usa here-string verbatim (`@' ... '@`) solo per micro-snippet (`< 4 KB`) o input stdin (`@' ... '@ | python ...`).
 3. **Micro-comandi `python -c` / `node -e` a 1 riga**: su Windows PowerShell niente HTML/apici annidati (usa file in `scratch/`); in Python zero backslash in f-string, alterna apici (`f"{item['key']}"`) o usa `repr()`.
 4. **UTF-8 Console**: Python `import sys; sys.stdout.reconfigure(encoding='utf-8')` + `encoding='utf-8'` sui file; PowerShell `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`.
 

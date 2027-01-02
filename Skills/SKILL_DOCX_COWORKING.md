@@ -60,6 +60,23 @@ python tools/docx_edit.py --file "D:/Documenti/contratto.docx" --op replace_text
 
 ---
 
+## 2-bis. Creazione Documenti Strutturati da Zero (`.docx` + `.pdf`) — `tools/doc_builder.py`
+
+Per creare **da zero** documenti aziendali strutturati (preventivi, offerte, relazioni, report, verbali, lettere, schede tecniche, ordini) — soprattutto quando servono **sia `.docx` sia `.pdf`** coerenti tra loro — usa **`tools/doc_builder.py`** con una singola specifica JSON compatta (scritta in `scratch/` con `write_file`, mai `Set-Content`, oppure via `--spec-stdin`) invece di scrivere script `python-docx` / HTML ad-hoc:
+
+```powershell
+# Schema rapido blocchi/temi
+python tools/doc_builder.py schema --json
+
+# Generazione 1-step di DOCX + PDF + PNG di verifica visiva (senza lasciare .bak)
+python tools/doc_builder.py build --spec "<scratch>/spec.json" --docx "<out.docx>" --pdf "<out.pdf>" --vision-dir "<scratch>/vision" --no-backup --json
+```
+
+- **Temi (`theme.style`)**: `corporate` (default blu navy), `modern`, `classic`, `warm`, `emerald` (con override colori e `compact: true|false`).
+- **Blocchi (`blocks[]`)**: `info_grid`, `heading`, `paragraph`, `bullets`, `numbered`, `callout`, `kpi_row`, `table` (celle testo o `{title, subtitle}`), `summary_split` (note/IBAN a sx + totali a dx), `key_value`, `signatures`, `divider`, `spacer`, `page_break`. Inline: `**grassetto**`, `*corsivo*`, `\n`.
+
+---
+
 ## 3. Protocollo Working Draft & Consegna
 1. **Modifica standard su `.docx` aperto** → `edit_file` sul `.mirror.html` indicato dall'hook (non serve `active_context.py`).
 2. **Lettura su documento pulito** → `read_file` sul `.docx` o direttamente sul `.mirror.html` (più compatto, solo le righe utili).

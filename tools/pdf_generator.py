@@ -622,30 +622,151 @@ def _extract_css_rules(css_text: str) -> List[Tuple[str, Dict[str, str]]]:
     return rules
 
 
-def _selector_matches_simple(selector: str, tag: str, classes: List[str]) -> bool:
-    """Matching CSS mirato sull'ultimo segmento composto (es. `td`, `.c1`, `table td.cell`)."""
-    tokens = selector.replace(">", " ").replace("+", " ").replace("~", " ").split()
-    if not tokens:
+_MUPDF_BG_NONE_RE = re.compile(
+    r"(?i)\b(background(?:-color)?)\s*:\s*none(\s*!important)?(?=\s*(?:;|}|\"|'|$))"
+)
+_INLINE_STYLE_ATTR_RE = re.compile(
+    r"""(?i)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')"""
+)
+
+
+def _sanitize_mupdf_css(css_text: str) -> str:
+    if not css_text:
+        return css_text
+    return _MUPDF_BG_NONE_RE.sub(r"\1: transparent\2", css_text)
+
+
+def _sanitize_mupdf_html(html_text: str) -> str:
+    if not html_text:
+        return html_text
+
+    def _fix_style_tag(m: re.Match[str]) -> str:
+        full = m.group(0)
+        inner = m.group(1)
+        fixed = _sanitize_mupdf_css(inner)
+        if fixed == inner:
+            return full
+        start = m.start(1) - m.start(0)
+        end = m.end(1) - m.start(0)
+        return full[:start] + fixed + full[end:]
+
+    def _fix_style_attr(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            val = m.group(1)
+            fixed = _sanitize_mupdf_css(val)
+            return m.group(0) if fixed == val else f'style="{fixed}"'
+        val = m.group(2)
+        fixed = _sanitize_mupdf_css(val)
+        return m.group(0) if fixed == val else f"style='{fixed}'"
+
+    out = _STYLE_TAG_RE.sub(_fix_style_tag, html_text)
+    out = _INLINE_STYLE_ATTR_RE.sub(_fix_style_attr, out)
+    return out
+
+
+def _get_attr(node: Any, key: str) -> Optional[str]:
+    if hasattr(node, "get_attributes"):
+        attrs = node.get_attributes()
+        if isinstance(attrs, dict):
+            if key in attrs:
+                return attrs[key]
+            low = key.lower()
+            for k, v in attrs.items():
+                if str(k).lower() == low:
+                    return v
+            return None
+    return node.get_attribute_value(key)
+
+
+def _simple_selector_part_matches(
+    part: str,
+    tag: str,
+    classes: List[str],
+    node_id: Optional[str] = None,
+) -> bool:
+    """Matcha un singolo selettore composto (*, tag, .cls, #id)."""
+    p = part.strip().lower()
+    if not p:
         return False
-    last = tokens[-1].strip()
-    if not last or last == "*":
+    if p == "*":
         return True
-    # Ignora pseudo-classi strutturali non valutabili facilmente sul singolo nodo
-    if ":nth-" in last or ":hover" in last:
+    if ":nth-" in p or ":hover" in p:
         return False
-    base = last.split(":", 1)[0]
+    base = p.split(":", 1)[0]
     m_tag = re.match(r"^[a-z][a-z0-9-]*", base)
     sel_tag = m_tag.group(0) if m_tag else None
     sel_classes = re.findall(r"\.([a-z0-9_-]+)", base)
+    sel_ids = re.findall(r"#([a-z0-9_-]+)", base)
     if sel_tag and sel_tag != tag:
         return False
     if sel_classes and not all(c in classes for c in sel_classes):
         return False
-    return bool(sel_tag or sel_classes)
+    if sel_ids:
+        if not node_id:
+            return False
+        if not all(sid == node_id.lower() for sid in sel_ids):
+            return False
+    return bool(sel_tag or sel_classes or sel_ids)
+
+
+def _node_matches_part(node: Any, part: str, tag_override: Optional[str] = None) -> bool:
+    tag = (tag_override or getattr(node, "tagname", "") or "").lower()
+    classes = _node_classes(node)
+    node_id = _get_attr(node, "id")
+    return _simple_selector_part_matches(part, tag, classes, node_id)
+
+
+def _selector_matches_node(
+    selector: str,
+    node: Any,
+    *,
+    tag_override: Optional[str] = None,
+) -> bool:
+    """Matcha selettori CSS con combinatori discendente (' ') e figlio ('>') risalendo node.parent."""
+    if "+" in selector or "~" in selector:
+        return False
+    raw = re.sub(r"\s*>\s*", " > ", selector.strip().lower())
+    tokens = [t for t in raw.split() if t]
+    if not tokens:
+        return False
+    # Rimuovi combinatori pendenti in testa/coda
+    if tokens[-1] == ">" or tokens[0] == ">":
+        return False
+    if not _node_matches_part(node, tokens[-1], tag_override=tag_override):
+        return False
+
+    cur = node
+    idx = len(tokens) - 2
+    while idx >= 0:
+        if tokens[idx] == ">":
+            if idx - 1 < 0:
+                return False
+            target = tokens[idx - 1]
+            idx -= 2
+            parent = getattr(cur, "parent", None)
+            while parent is not None and getattr(parent, "is_text", False):
+                parent = getattr(parent, "parent", None)
+            if parent is None or not _node_matches_part(parent, target):
+                return False
+            cur = parent
+        else:
+            target = tokens[idx]
+            idx -= 1
+            anc = getattr(cur, "parent", None)
+            matched = None
+            while anc is not None:
+                if not getattr(anc, "is_text", False) and _node_matches_part(anc, target):
+                    matched = anc
+                    break
+                anc = getattr(anc, "parent", None)
+            if matched is None:
+                return False
+            cur = matched
+    return True
 
 
 def _node_classes(node: Any) -> List[str]:
-    cls_attr = node.get_attribute_value("class") or ""
+    cls_attr = _get_attr(node, "class") or ""
     return [c.strip().lower() for c in cls_attr.split() if c.strip()]
 
 
@@ -655,13 +776,11 @@ def _merged_decls_for_node(
     *,
     tag_override: Optional[str] = None,
 ) -> Dict[str, str]:
-    tag = (tag_override or node.tagname or "").lower()
-    classes = _node_classes(node)
     merged: Dict[str, str] = {}
     for sel, decls in css_rules:
-        if _selector_matches_simple(sel, tag, classes):
+        if _selector_matches_node(sel, node, tag_override=tag_override):
             merged.update(decls)
-    inline = _parse_style_dict(node.get_attribute_value("style"))
+    inline = _parse_style_dict(_get_attr(node, "style"))
     merged.update(inline)
     return merged
 
@@ -777,7 +896,18 @@ def _find_top_level_tables(root: Any) -> List[Any]:
 
 
 def _get_colspan(cell_node: Any) -> int:
-    raw = cell_node.get_attribute_value("colspan")
+    raw = _get_attr(cell_node, "colspan")
+    if not raw:
+        return 1
+    try:
+        v = int(str(raw).strip())
+        return v if v >= 1 else 1
+    except ValueError:
+        return 1
+
+
+def _get_rowspan(cell_node: Any) -> int:
+    raw = _get_attr(cell_node, "rowspan")
     if not raw:
         return 1
     try:
@@ -792,10 +922,10 @@ def _get_declared_width(
     css_rules: List[Tuple[str, Dict[str, str]]],
 ) -> Tuple[Optional[float], Optional[float]]:
     """Ritorna (pct, fixed_pt) da style inline, attributo HTML `width` o CSS di classe."""
-    inline = _parse_style_dict(node.get_attribute_value("style"))
+    inline = _parse_style_dict(_get_attr(node, "style"))
     w_raw = inline.get("width")
     if w_raw is None:
-        w_raw = node.get_attribute_value("width")
+        w_raw = _get_attr(node, "width")
     if w_raw is not None:
         pct = _parse_pct(w_raw)
         if pct is not None:
@@ -807,12 +937,11 @@ def _get_declared_width(
     # Fallback: sola dichiarazione width su selettori con classe esplicita
     classes = _node_classes(node)
     if classes:
-        tag = (node.tagname or "").lower()
         cls_w: Optional[str] = None
         for sel, decls in css_rules:
             if "width" not in decls or "." not in sel:
                 continue
-            if _selector_matches_simple(sel, tag, classes):
+            if _selector_matches_node(sel, node):
                 cls_w = decls["width"]
         if cls_w is not None:
             pct = _parse_pct(cls_w)
@@ -876,9 +1005,13 @@ def _normalize_story_tables(
 
         grid_rows: List[Tuple[bool, List[Tuple[int, int, Any]]]] = []
         n_cols = 0
+        active_rowspans: Dict[int, int] = {}
         for is_hdr, row_children in rows:
             cells_info: List[Tuple[int, int, Any]] = []
+            next_rowspans: Dict[int, int] = {}
             col_idx = 0
+            while active_rowspans.get(col_idx, 0) > 0:
+                col_idx += 1
             all_th = True
             for cell in row_children:
                 if getattr(cell, "is_text", False):
@@ -888,13 +1021,31 @@ def _normalize_story_tables(
                     continue
                 if ctag != "th":
                     all_th = False
-                span = _get_colspan(cell)
-                cells_info.append((col_idx, span, cell))
-                col_idx += span
+                while active_rowspans.get(col_idx, 0) > 0:
+                    col_idx += 1
+                cspan = _get_colspan(cell)
+                rspan = _get_rowspan(cell)
+                cells_info.append((col_idx, cspan, cell))
+                if rspan > 1:
+                    for c in range(col_idx, col_idx + cspan):
+                        next_rowspans[c] = max(next_rowspans.get(c, 0), rspan - 1)
+                col_idx += cspan
+                while active_rowspans.get(col_idx, 0) > 0:
+                    col_idx += 1
             if cells_info:
                 grid_rows.append((is_hdr or all_th, cells_info))
-                if col_idx > n_cols:
-                    n_cols = col_idx
+            updated_rowspans: Dict[int, int] = {}
+            for c, rem in active_rowspans.items():
+                if rem > 1:
+                    updated_rowspans[c] = rem - 1
+            for c, rem in next_rowspans.items():
+                updated_rowspans[c] = max(updated_rowspans.get(c, 0), rem)
+            active_rowspans = updated_rowspans
+            max_active = (max(active_rowspans.keys()) + 1) if active_rowspans else 0
+            if col_idx > n_cols:
+                n_cols = col_idx
+            if max_active > n_cols:
+                n_cols = max_active
 
         if n_cols < 2:
             continue
@@ -1052,12 +1203,12 @@ def _normalize_story_tables(
             for c_idx, span, cell in cells_info:
                 if span != 1 or c_idx >= n_cols:
                     continue
-                if cell.get_attribute_value("width") is not None:
+                if _get_attr(cell, "width") is not None:
                     try:
                         cell.remove_attribute("width")
                     except Exception:
                         pass
-                style_dict = _parse_style_dict(cell.get_attribute_value("style"))
+                style_dict = _parse_style_dict(_get_attr(cell, "style"))
                 style_dict["width"] = f"{col_content_w[c_idx]:.2f}pt"
                 cell.set_attribute("style", _serialize_style_dict(style_dict))
 
@@ -1197,9 +1348,9 @@ def render_pdf(
         user_css_parts.append(DEFAULT_PDF_CSS)
     if css_extra:
         user_css_parts.append(css_extra)
-    user_css = "\n".join(user_css_parts)
+    user_css = _sanitize_mupdf_css("\n".join(user_css_parts))
 
-    full_html = build_html_document(html_src, title=title)
+    full_html = _sanitize_mupdf_html(build_html_document(html_src, title=title))
     story = fitz_mod.Story(html=full_html, user_css=user_css, archive=archive)
     try:
         _normalize_story_tables(story, full_html, user_css, float(where.width), use_default_css)

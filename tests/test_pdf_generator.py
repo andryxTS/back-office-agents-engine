@@ -304,6 +304,105 @@ class TestPdfGenerator(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
             self.assertLess(out_pdf.stat().st_size, 250_000)
 
+    def test_background_none_does_not_render_black_fill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            html_file = tdir / "bg_none.html"
+            out_pdf = tdir / "bg_none.pdf"
+            html_file.write_text(
+                "<!DOCTYPE html><html><head><meta charset='utf-8'/>"
+                "<style>.empty { background: none; border: none; }</style></head>"
+                "<body><table><tr>"
+                "<td class='empty' style='width:120pt;height:30pt;'>Vuota</td>"
+                "<td style='background-color: none; border: none; width:120pt; height:30pt;'>Altra</td>"
+                "</tr></table></body></html>",
+                encoding="utf-8",
+            )
+            r = _run_cli(
+                "render", "--html-file", str(html_file), "--out", str(out_pdf),
+                "--no-default-css", "--json",
+            )
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            doc = pymupdf.open(str(out_pdf))
+            try:
+                black_fills = [
+                    d for d in doc[0].get_drawings()
+                    if d.get("fill") == (0.0, 0.0, 0.0)
+                ]
+                self.assertEqual(black_fills, [], f"Trovati fill neri inattesi: {black_fills}")
+            finally:
+                doc.close()
+
+    def test_descendant_selector_padding_isolation_no_right_clip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            html_file = tdir / "desc_sel.html"
+            out_pdf = tdir / "desc_sel.pdf"
+            html_file.write_text(
+                "<!DOCTYPE html><html><head><meta charset='utf-8'/>"
+                "<style>"
+                "table { border-collapse: collapse; width: 100%; }"
+                ".header-table td { vertical-align: top; padding-bottom: 10pt; border-bottom: 2pt solid #1B365D; }"
+                ".cond-table td { padding: 4pt 4pt; }"
+                ".doc-title { font-size: 20pt; font-weight: bold; text-align: right; }"
+                "</style></head><body>"
+                "<table class='header-table'><tr>"
+                "<td style='width:60%;'><b>STUDIO DEMO</b></td>"
+                "<td style='width:40%;'><div class='doc-title'>PREVENTIVO</div></td>"
+                "</tr></table>"
+                "<table class='cond-table'><tr><td style='width:30%;'>Condizione</td><td style='width:70%;'>Valore</td></tr></table>"
+                "</body></html>",
+                encoding="utf-8",
+            )
+            r = _run_cli("render", "--html-file", str(html_file), "--out", str(out_pdf), "--json")
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            doc = pymupdf.open(str(out_pdf))
+            try:
+                page = doc[0]
+                words = page.get_text("words")
+                self.assertTrue(any(w[4] == "PREVENTIVO" for w in words), f"PREVENTIVO non integro: {[w[4] for w in words]}")
+                max_x1 = max(w[2] for w in words)
+                self.assertLessEqual(
+                    max_x1,
+                    page.rect.width - 36.0 + 1.5,
+                    f"Overflow destro rilevato: max_x1={max_x1:.2f}, limit={page.rect.width - 36.0 + 1.5:.2f}",
+                )
+            finally:
+                doc.close()
+
+    def test_rowspan_table_preserves_column_alignment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            html_file = tdir / "rowspan.html"
+            out_pdf = tdir / "rowspan.pdf"
+            html_file.write_text(
+                "<!DOCTYPE html><html><head><meta charset='utf-8'/>"
+                "<style>table { border-collapse: collapse; width: 100%; } td { padding: 4pt 6pt; }</style>"
+                "</head><body><table>"
+                "<tr><td rowspan='3' style='width:50%;'>Note</td><td style='width:30%;'>Imponibile</td><td style='width:20%;'>930,00</td></tr>"
+                "<tr><td>IVA</td><td>204,60</td></tr>"
+                "<tr><td>TOTALE</td><td>1134,60</td></tr>"
+                "</table></body></html>",
+                encoding="utf-8",
+            )
+            r = _run_cli(
+                "render", "--html-file", str(html_file), "--out", str(out_pdf),
+                "--no-default-css", "--json",
+            )
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            doc = pymupdf.open(str(out_pdf))
+            try:
+                words = doc[0].get_text("words")
+                pos = {w[4]: w[0] for w in words}
+                for key in ("Imponibile", "IVA", "TOTALE", "930,00", "204,60", "1134,60"):
+                    self.assertIn(key, pos, f"Parola mancante: {key} (trovate: {list(pos)})")
+                self.assertAlmostEqual(pos["Imponibile"], pos["IVA"], delta=2.0, msg=f"Allineamento col 1 rotto: {pos}")
+                self.assertAlmostEqual(pos["Imponibile"], pos["TOTALE"], delta=2.0, msg=f"Allineamento col 1 rotto: {pos}")
+                for amt in ("930,00", "204,60", "1134,60"):
+                    self.assertGreater(pos[amt], pos["Imponibile"] + 80.0, msg=f"Importo {amt} fuori col 2: {pos}")
+            finally:
+                doc.close()
+
 
 if __name__ == "__main__":
     unittest.main()
