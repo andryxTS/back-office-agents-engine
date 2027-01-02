@@ -165,7 +165,7 @@ Prima di avviare il provisioning cloud e i demoni locali, assicurarsi che sul PC
 > python -c "import os, pathlib, shutil; home = os.environ['USERPROFILE']; src = pathlib.Path('config/global_agents.template.md'); dst = pathlib.Path(home) / '.gemini' / 'config' / 'AGENTS.md'; dst.parent.mkdir(parents=True, exist_ok=True); (shutil.copy2(dst, dst.with_suffix('.md.bak')) if dst.exists() else None); txt = src.read_text(encoding='utf-8').replace('C:\\Users\\info', home).replace('C:/Users/info', home.replace('\\', '/')); dst.write_text(txt, encoding='utf-8'); sz = dst.stat().st_size; print(f'OK: {dst} ({sz} bytes, cap 24576)')"
 > ```
 >
-> - **Skill Globali**: copiare anche la cartella **`%USERPROFILE%\.gemini\config\skills\`** (es. `chrome-browser`, `playwright-headless`) dal PC del manutentore dentro `%USERPROFILE%\.gemini\config\` del PC target. Senza questi file l'agente del cliente perde regole chiave (4 backtick proattivi, Zero-Waste Tooling, porte `3005–3020`, `read_file` multimodale, protocollo `chrome-browser`).
+> - **Skill Globali**: copiare anche la cartella **`%USERPROFILE%\.gemini\config\skills\`** (es. `playwright-headless`) dal PC del manutentore dentro `%USERPROFILE%\.gemini\config\` del PC target. Senza questi file l'agente del cliente perde regole chiave (4 backtick proattivi, Zero-Waste Tooling, porte `3005–3020`, `read_file` multimodale).
 > - **Manutenzione Template (sul PC Manutentore)**: ogni volta che il manutentore aggiorna il proprio `%USERPROFILE%\.gemini\config\AGENTS.md`, riallineare il template nell'Engine prima di pubblicare la release con:
 >   ```powershell
 >   Copy-Item "$env:USERPROFILE\.gemini\config\AGENTS.md" "config\global_agents.template.md" -Force

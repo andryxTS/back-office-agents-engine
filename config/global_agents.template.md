@@ -37,23 +37,10 @@ Procedura ufficiale per leggere file protetti in `%USERPROFILE%\.gemini\config\`
 
 ---
 
-## 3. 🌐 STRATEGIA BROWSER A 3 LIVELLI, PULIZIA REPO & VIEWPORT
-
-- **L1 — Runner Headless (`headless-runner.cjs`)**: smoke check HTTP 200/500 e screenshot invisibili (`--help`):
-  ```powershell
-  node %USERPROFILE%\.antigravity-tools\headless-runner.cjs --url=http://localhost:<porta> --routes="/,/dashboard" --devices=mobile,desktop --outDir="<percorso_output>"
-  ```
-  *Route Chaining*: passa auth/setup come prima rotta (`--routes="/auth,/dest"` + `--skip-screenshots="/auth"`). Per form complessi, modali multi-step o branch condizionali usa L2.
-- **L2 — Playwright Headless (Skill `playwright-headless`)**: script silenziosi in `<appDataDir>/brain/<id>/scratch/<nome>.cjs` importando da `%USERPROFILE%/.antigravity-tools/node_modules/playwright`. **Pulizia repo**: mai `playwright`/`puppeteer` in `package.json` (binari isolati in `%USERPROFILE%\.antigravity-tools\` e `AppData/Local/ms-playwright`).
-- **L3 — Browser Subagent (`TypeName: "browser"` — Skill `chrome-browser`)**: siti autenticati, debug visivo o `/browser`. Invoca TASSATIVAMENTE `TypeName: "browser"` con `Model: "flash"` default (salvo diversa richiesta utente) e Golden Prompt della skill `chrome-browser`.
-  - *Solo MCP `chrome_devtools`*: Chrome utente è già aperto con remote debugging; **divieto assoluto** di comandi shell, `Start-Process chrome.exe` o chiamate HTTP/WS manuali. Prima azione: `mcp_chrome_devtools_list_pages`.
-  - *Multi-Client & No-Kill (`idle`)*: `chrome-devtools-mcp` è multi-client; a fine verifica **NON killare** il subagent browser — lascialo `idle` (evita nuovi consensi DevTools) e riusalo via `send_message` nei cicli fix ➔ re-test.
-  - *Self-Healing MCP Zombie*: su timeout `context deadline exceeded` o `{}` persistente senza banner Chrome, non chiedere riavvii; termina solo il bridge orfano (auto-respawn `< 2s`):
-    ```powershell
-    Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*chrome-devtools-mcp*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-    ```
-  - *Operatività & Video*: sola lettura di default salvo azioni richieste; ispeziona `list_console_messages` e `take_snapshot`; **divieto `recording.webm`** (non registrare o rimuovilo subito).
-- **Monitoraggio Errori & Viewport**: clicca eventuali badge/overlay di errore a schermo e incrocia i log del dev server (`pnpm dev`) per 500/stack trace. Viewport: Mobile `390x844` | Tablet `820x900` | Desktop `1280x800`.
+## 3. 🌐 BROWSER, PULIZIA REPO & VIEWPORT
+- **Routing Browser**: rispetta sempre le regole browser di progetto (es. profili dedicati/CDP o MCP configurati nel workspace).
+- **Pulizia Repo**: mai aggiungere `playwright`/`puppeteer` in `package.json` (se servono script headless isolati via skill `playwright-headless`, usa i binari in `%USERPROFILE%\.antigravity-tools\` e `AppData/Local/ms-playwright`).
+- **Monitoraggio Errori & Viewport (Dev Web)**: nei collaudi web incrocia console browser, badge/overlay a schermo e log del dev server (`pnpm dev`) per 500/stack trace; viewport di riferimento: Mobile `390x844` | Tablet `820x900` | Desktop `1280x800`.
 
 ---
 
@@ -118,7 +105,6 @@ Racchiudi **proattivamente tra 4 backtick** (`` ```` ``) ogni blocco pronto da c
 
 | Skill Globale | Trigger di Attivazione | Scope Principale |
 | :--- | :--- | :--- |
-| **`chrome-browser`** | Chrome desktop utente, `/browser`, `TypeName: "browser"`. | Golden Prompt MCP `chrome_devtools`, divieto shell, Long-Lived Worker, Self-Healing MCP zombie. |
 | **`playwright-headless`** | Collaudi headless multi-step, form/login silenziosi. | Script `.cjs` in `scratch/`, import `.antigravity-tools`, zero modifiche a `package.json`. |
 | **`opennext-cloudflare-edge`** | Next.js App Router su Cloudflare Workers/OpenNext, D1 SQLite, Error `1101`/`1102`, cache/prefetch Edge. | 10ms CPU Free / 128MB RAM, `withEdgeCache` + Single-Flight, `priorityJump`, VDBE row reads, indici B-Tree, guardia `LIMIT 1`, Zero-Network Auth, O(1). |
 | **`seo-nextjs-cwv`** | SEO tecnica Next.js, CWV (LCP/INP/CLS), metadata, Sitemap/Schema.org, IndexNow/GSC/Bing. | Triple-Source Market Research, BM25F, Ranking vs Conversione, AI Search, cadenza post-deploy, anti-bias SERP. |
