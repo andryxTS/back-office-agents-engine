@@ -546,7 +546,7 @@
   function isEmbedSseDelegated() {
     if (!currentContext || !currentContext.embed) return false;
     var v = String(currentContext.view || '').toLowerCase();
-    return v !== 'docx' && v !== 'gdoc' && v !== 'excel' && v !== 'gsheet';
+    return v !== 'docx' && v !== 'gdoc' && v !== 'excel' && v !== 'gsheet' && v !== 'text';
   }
 
   var watchdogTimer = null;

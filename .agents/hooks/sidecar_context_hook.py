@@ -55,6 +55,7 @@ def _load_state(state_path: Optional[Path]) -> Dict[str, Any]:
         "last_mirror_sel_range": "",
         "last_cursor_key": "",
         "last_sheet_key": "",
+        "last_draft_rev": 0,
         "last_media_step_index": -1,
         "seen_uploads": [],
         "skip_service_chat": None,
@@ -149,6 +150,34 @@ def _fetch_active_context(
         return None
 
 
+def _ensure_text_draft(
+    base_url: str,
+    file_path: str,
+    timeout_sec: float = 0.85,
+) -> Optional[Dict[str, Any]]:
+    url = f"{base_url.rstrip('/')}/api/draft/ensure"
+    body = json.dumps({
+        "file": file_path,
+        "flush": True,
+        "createIfMissing": True,
+    }).encode("utf-8")
+    try:
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            if resp.status != 200:
+                return None
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
 def _select_preview_target(data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
     ac = data.get("activeClient")
     if isinstance(ac, dict) and ac.get("visible") and str(ac.get("view") or "").strip().lower() not in IGNORED_VIEWS:
@@ -187,7 +216,7 @@ def _extract_delta_state(target: Dict[str, Any]) -> Tuple[bool, str, str, Dict[s
     is_cloud = bool(target.get("isCloud") or view in ("gdoc", "gsheet"))
     client_dirty = bool(target.get("clientDirty")) if "clientDirty" in target else bool(target.get("isDirty"))
     draft_updated_by = str(target.get("draftUpdatedBy") or "").strip().lower()
-    user_dirty = view in ("docx", "excel", "gsheet") and client_dirty and draft_updated_by != "agent"
+    user_dirty = view in ("docx", "excel", "gsheet", "text") and client_dirty and draft_updated_by != "agent"
     ed = target.get("editorState") if isinstance(target.get("editorState"), dict) else {}
     sel = ed.get("selection") if isinstance(ed.get("selection"), dict) else {}
     sel_text = str(sel.get("text") or "").strip()
@@ -454,6 +483,20 @@ def _build_delta_message(
                 "Modifiche manuali non salvate su Google Sheets aperto in anteprima: "
                 "usa `POST http://127.0.0.1:3016/api/sheet/ops` (esegue automaticamente il flush della bozza prima di applicare le modifiche)."
             )
+        elif view == "text":
+            working_path = str(target.get("workingPath") or "").strip()
+            draft_rev = int(target.get("draftRevision") or 0)
+            if working_path:
+                lines.append(
+                    f"Modifiche manuali non salvate nell'editor testo/Markdown (rev={draft_rev}): "
+                    f"per rileggere il contenuto aggiornato o applicare modifiche usa ESCLUSIVAMENTE "
+                    f"`read_file` / `edit_file` su `{working_path}` (MAI sul file originale su disco!)."
+                )
+            else:
+                lines.append(
+                    "Modifiche manuali non salvate nell'editor testo/Markdown: "
+                    "esegui prima `python tools/active_context.py --json --flush-draft` e usa `working_path`."
+                )
         else:
             lines.append(
                 "Modifiche manuali non salvate nell'editor sul documento aperto: "
@@ -619,6 +662,34 @@ def _build_system_message(target: Dict[str, Any], source: str) -> str:
             f"(applica le modifiche in bozza sicura con ricalcolo, cronologia Ctrl+Z e anteprima live senza toccare Google Sheets finché l'utente non preme Ctrl+S); "
             f"per ispezioni rapide usa `GET http://127.0.0.1:3016/api/sheet/inspect?sheetId={cid}`."
         )
+    elif view == "text" and not is_cloud:
+        client_dirty = bool(target.get("clientDirty")) if "clientDirty" in target else bool(target.get("isDirty"))
+        draft_rev = int(target.get("draftRevision") or 0)
+        draft_pending = bool(target.get("draftPendingSync"))
+        draft_hist = target.get("draftHistory") if isinstance(target.get("draftHistory"), dict) else {}
+        at_disk = draft_hist.get("atDiskState") is not False
+        if working_path and working_path.lower() != primary_path.lower():
+            if client_dirty or not at_disk:
+                lines.append(f"Stato bozza: modifiche non salvate nell'editor (rev={draft_rev}).")
+            else:
+                lines.append("Stato bozza: sincronizzata con il file su disco.")
+            lines.append(f"Bozza live editabile (workingPath): `{working_path}`")
+            if draft_pending:
+                lines.append(
+                    "ATTENZIONE: flush bozza non completato in tempo; esegui prima "
+                    "`python tools/active_context.py --json --flush-draft` e usa `working_path`."
+                )
+            lines.append(
+                f"Per LEGGERE e MODIFICARE il documento aperto usa SEMPRE `read_file` / `edit_file` / `write_file` "
+                f"ESCLUSIVAMENTE su `{working_path}` (MAI sul file originale su disco `{primary_path}`): "
+                "contiene già le modifiche non salvate dell'utente, e ogni tua modifica aggiorna in diretta "
+                "l'anteprima con supporto Undo (`Ctrl+Z`) e salvataggio definitivo (`Ctrl+S`)."
+            )
+        elif draft_pending:
+            lines.append(
+                "Stato bozza: modifiche non salvate nell'editor in attesa di flush; esegui "
+                "`python tools/active_context.py --json --flush-draft` e usa `working_path`."
+            )
 
     ed = target.get("editorState") if isinstance(target.get("editorState"), dict) else {}
     sel = ed.get("selection") if isinstance(ed.get("selection"), dict) else {}
@@ -724,13 +795,34 @@ def main() -> None:
 
     target, source = _select_preview_target(data) if data else (None, "")
 
+    if isinstance(target, dict) and str(target.get("view") or "").strip().lower() == "text" and not target.get("isCloud"):
+        t_primary = str(target.get("fullPath") or target.get("resolvedPath") or target.get("path") or target.get("file") or "").strip()
+        if t_primary and (bool(target.get("draftPendingSync")) or not target.get("draftPath")):
+            ensured = _ensure_text_draft(base_url, t_primary)
+            if isinstance(ensured, dict) and ensured.get("ok"):
+                if ensured.get("workingPath"):
+                    target["workingPath"] = ensured["workingPath"]
+                if ensured.get("draftPath"):
+                    target["draftPath"] = ensured["draftPath"]
+                    target["hasDraft"] = True
+                target["draftPendingSync"] = False
+                if "revision" in ensured:
+                    target["draftRevision"] = ensured.get("revision")
+                if "updatedBy" in ensured:
+                    target["draftUpdatedBy"] = ensured.get("updatedBy")
+                if isinstance(ensured.get("history"), dict):
+                    target["draftHistory"] = ensured["history"]
+                    if ensured["history"].get("atDiskState") is False:
+                        target["isDirty"] = True
+
     if not new_uploads and not target:
-        if state.get("last_doc_key") is not None or state.get("last_user_dirty") or state.get("last_sel_text") or state.get("last_cursor_key") or state.get("last_sheet_key"):
+        if state.get("last_doc_key") is not None or state.get("last_user_dirty") or state.get("last_sel_text") or state.get("last_cursor_key") or state.get("last_sheet_key") or state.get("last_draft_rev"):
             state["last_doc_key"] = None
             state["last_user_dirty"] = False
             state["last_sel_text"] = ""
             state["last_cursor_key"] = ""
             state["last_sheet_key"] = ""
+            state["last_draft_rev"] = 0
             state_dirty = True
         if state_dirty:
             _save_state(state_path, state)
@@ -772,12 +864,13 @@ def main() -> None:
 
     preview_msg = ""
     if not target:
-        if state.get("last_doc_key") is not None or state.get("last_user_dirty") or state.get("last_sel_text") or state.get("last_cursor_key") or state.get("last_sheet_key"):
+        if state.get("last_doc_key") is not None or state.get("last_user_dirty") or state.get("last_sel_text") or state.get("last_cursor_key") or state.get("last_sheet_key") or state.get("last_draft_rev"):
             state["last_doc_key"] = None
             state["last_user_dirty"] = False
             state["last_sel_text"] = ""
             state["last_cursor_key"] = ""
             state["last_sheet_key"] = ""
+            state["last_draft_rev"] = 0
             state_dirty = True
     else:
         doc_key = _build_doc_key(target)
@@ -786,6 +879,7 @@ def main() -> None:
         _, cursor_key, _ = _extract_cursor_state(target)
         _, sheet_key, _ = _extract_spreadsheet_state(target)
         effective_cursor_key = "" if sel_norm else cursor_key
+        curr_draft_rev = int(target.get("draftRevision") or 0)
 
         if doc_key != state.get("last_doc_key"):
             state["last_doc_key"] = doc_key
@@ -794,6 +888,7 @@ def main() -> None:
             state["last_mirror_sel_range"] = mirror_sel_key
             state["last_cursor_key"] = effective_cursor_key
             state["last_sheet_key"] = sheet_key
+            state["last_draft_rev"] = curr_draft_rev
             state_dirty = True
             preview_msg = _build_system_message(target, source)
         else:
@@ -802,9 +897,16 @@ def main() -> None:
             prev_mirror_sel = str(state.get("last_mirror_sel_range") or "")
             prev_cursor_key = str(state.get("last_cursor_key") or "")
             prev_sheet_key = str(state.get("last_sheet_key") or "")
+            prev_draft_rev = int(state.get("last_draft_rev") or 0)
             last_user_input = str(payload.get("lastUserInput") or "")
             sel_in_prompt = bool(sel_text and sel_text in last_user_input)
             became_user_dirty = user_dirty and not prev_user_dirty
+            if (
+                str(target.get("view") or "").strip().lower() == "text"
+                and curr_draft_rev > prev_draft_rev
+                and str(target.get("draftUpdatedBy") or "").strip().lower() != "agent"
+            ):
+                became_user_dirty = True
             new_selection = bool(sel_norm and sel_norm != prev_sel and not sel_in_prompt)
             new_mirror_sel = bool(mirror_sel_key and mirror_sel_key != prev_mirror_sel and sel_norm != prev_sel)
             new_cursor = bool(effective_cursor_key and effective_cursor_key != prev_cursor_key and not sel_norm)
@@ -816,12 +918,14 @@ def main() -> None:
                 or mirror_sel_key != prev_mirror_sel
                 or effective_cursor_key != prev_cursor_key
                 or sheet_key != prev_sheet_key
+                or curr_draft_rev != prev_draft_rev
             ):
                 state["last_user_dirty"] = user_dirty
                 state["last_sel_text"] = sel_norm
                 state["last_mirror_sel_range"] = mirror_sel_key
                 state["last_cursor_key"] = effective_cursor_key
                 state["last_sheet_key"] = sheet_key
+                state["last_draft_rev"] = curr_draft_rev
                 state_dirty = True
 
             if became_user_dirty or new_selection or new_mirror_sel or new_cursor or new_spreadsheet:

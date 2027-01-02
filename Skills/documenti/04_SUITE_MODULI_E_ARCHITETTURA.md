@@ -45,7 +45,8 @@ description: Architettura Antigravity 2.0 Standalone della Unified Back-Office S
 ## 3. Interfaccia Word A4, SSE `● Live` & Auto-Sync
 - **Header compatto `62px`** (`30px` titlebar `#185abd` con badge `#save-status` blindato + `32px` ribbon con popover `⋯` responsive a `760px`/`600px`/`440px`).
 - **SSE `/api/events`**: eventi `connected` (include `bootId` per auto-reload sicuro delle tab al riavvio di `:3016` se `!draftPendingSync`), `optimistic_ops`, `optimistic_rollback`, `draft_changed`, `file_changed`, `cloud_changed`, `flush_draft_request`, `draft_discarded`.
-- **Debounce watcher bozze**: `60ms` su `%TEMP%/backoffice_docx_drafts`.
+- **Debounce watcher bozze**: `60ms` su `%TEMP%/backoffice_docx_drafts` (Word) e `%TEMP%/backoffice_text_drafts` (Testo/Markdown `.md`/`.markdown`/`.txt`).
+- **Working Draft Testo/Markdown**: autosave live su `/api/text-draft/save` con cronologia server Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), Scarta (`/api/text-draft/discard`), merge 3-vie automatico (`/api/text-draft/merge-client`), SSE `text_draft_changed` / `flush_text_draft_request` e salvataggio atomico definitivo (`Ctrl+S` -> `/api/save-text`).
 
 ## 4. Watchdog Anti-Ghosting (`shared_nav.js`) & API Contesto Live
 - **Presenza**: `requestAnimationFrame` + `IntersectionObserver` + heartbeat `3000ms` (`POST /api/client-presence` con `isDirty`, `hasDraft`, `draftPendingSync`, `editorState`) + eventi Page Lifecycle `freeze`/`resume`.

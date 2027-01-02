@@ -699,6 +699,7 @@
       <span class="status-pill saved" id="saveStatus">✓ Salvato</span>
     </div>
     <div class="titlebar-right">
+      <button type="button" class="tb-btn" id="btnDiscardDraft" style="display:none" title="Scarta modifiche non salvate e ripristina da disco">↺ Scarta</button>
       <button type="button" class="tb-btn primary" id="btnSave" title="Salva modifiche (Ctrl+S)">💾 Salva</button>
       <button type="button" class="tb-btn icon-only" id="btnTheme" title="Cambia tema chiaro/scuro">🌙</button>
       <button type="button" class="tb-btn icon-only" id="btnOpenNative" title="Apri con app predefinita">↗</button>
@@ -725,6 +726,9 @@
       <button type="button" class="tool-btn fmt-btn" data-fmt="hr" title="Separatore (---)">—</button>
     </div>
     <div class="toolbar-group">
+      <button type="button" class="tool-btn" id="btnUndo" title="Annulla (Ctrl+Z)" disabled>↩</button>
+      <button type="button" class="tool-btn" id="btnRedo" title="Ripristina (Ctrl+Y)" disabled>↪</button>
+      <div class="toolbar-divider"></div>
       <button type="button" class="tool-btn" id="btnFind" title="Trova nel testo (Ctrl+F)">🔍 Trova</button>
       <button type="button" class="tool-btn active" id="btnWrap" title="Attiva/disattiva a capo automatico">↩ A capo</button>
       <button type="button" class="tool-btn" id="btnPrint" title="Stampa">🖨 Stampa</button>
@@ -803,8 +807,19 @@
         fullPath: String(initData.fullPath || ''),
         ext: fileExt || '.txt',
         isMarkdown: isMarkdown,
-        isDirty: false,
+        isDirty: Boolean(initData.fromDraft && initData.isDirty),
         isSaving: false,
+        hasActiveDraft: Boolean(initData.hasDraft),
+        draftRevision: Number(initData.revision || 0),
+        draftHistory: initData.history || null,
+        draftPendingSync: false,
+        draftSaveInFlight: false,
+        draftSaveInFlightPromise: null,
+        draftSaveQueued: false,
+        pendingFlushReqId: null,
+        draftAutosaveTimer: null,
+        editSeq: 0,
+        agentReloadChain: Promise.resolve(),
         mode: 'edit',
         wordWrap: true,
         lastSavedContent: typeof initData.content === 'string' ? initData.content : '',
@@ -825,7 +840,10 @@
         docFilename: document.getElementById('docFilename'),
         saveStatus: document.getElementById('saveStatus'),
         btnHome: document.getElementById('btnHome'),
+        btnDiscardDraft: document.getElementById('btnDiscardDraft'),
         btnSave: document.getElementById('btnSave'),
+        btnUndo: document.getElementById('btnUndo'),
+        btnRedo: document.getElementById('btnRedo'),
         btnTheme: document.getElementById('btnTheme'),
         btnOpenNative: document.getElementById('btnOpenNative'),
         btnReveal: document.getElementById('btnReveal'),
@@ -922,20 +940,372 @@
         els.statMode.textContent = 'Markdown';
       }
 
-      // Save state sync
-      function updateSaveBadge(kind, label) {
+      // Save state sync & live draft context
+      function updateSaveBadge(kind, label, titleText) {
         els.saveStatus.className = 'status-pill ' + kind;
         els.saveStatus.textContent = label;
+        if (titleText) els.saveStatus.title = titleText;
       }
 
-      function setDirty(flag) {
+      function updateUndoRedoButtons() {
+        var h = state.draftHistory;
+        if (els.btnUndo) {
+          els.btnUndo.disabled = !(h && h.canUndo);
+        }
+        if (els.btnRedo) {
+          els.btnRedo.disabled = !(h && h.canRedo);
+        }
+        if (els.btnDiscardDraft) {
+          var showDiscard = Boolean(state.isDirty || state.draftPendingSync || (h && h.atDiskState === false));
+          els.btnDiscardDraft.style.display = showDiscard ? 'inline-flex' : 'none';
+        }
+      }
+
+      function buildEditorState() {
+        var ta = els.editorInput;
+        var val = ta ? ta.value : '';
+        var start = ta ? (ta.selectionStart || 0) : 0;
+        var end = ta ? (ta.selectionEnd || 0) : 0;
+        var before = val.slice(0, start);
+        var line = (before.match(/\n/g) || []).length + 1;
+        var lastNl = before.lastIndexOf('\n');
+        var col = start - lastNl;
+        var lineStart = lastNl + 1;
+        var lineEnd = val.indexOf('\n', start);
+        if (lineEnd === -1) lineEnd = val.length;
+        var lineText = val.slice(lineStart, lineEnd);
+        var beforeCaret = val.slice(lineStart, start);
+        var afterCaret = val.slice(start, lineEnd);
+        var wordMatchLeft = beforeCaret.match(/[\p{L}\p{N}_-]+$/u);
+        var wordMatchRight = afterCaret.match(/^[\p{L}\p{N}_-]+/u);
+        var wordAtCaret = (wordMatchLeft ? wordMatchLeft[0] : '') + (wordMatchRight ? wordMatchRight[0] : '');
+
+        var nearestHeading = '';
+        if (state.isMarkdown && before) {
+          var prevLines = before.split('\n');
+          for (var i = prevLines.length - 1; i >= 0; i--) {
+            var hm = prevLines[i].match(/^\s*#{1,6}\s+(.*)$/);
+            if (hm) {
+              nearestHeading = hm[1].trim().slice(0, 120);
+              break;
+            }
+          }
+        }
+
+        var hasSel = end > start;
+        var selText = hasSel ? val.slice(start, end) : '';
+        return {
+          selection: {
+            hasSelection: hasSel,
+            text: selText.slice(0, 4000),
+            length: selText.length,
+            blockIndex: line,
+            blockText: lineText.slice(0, 600),
+            heading: nearestHeading
+          },
+          cursor: {
+            hasCursor: true,
+            blockIndex: line,
+            offsetInBlock: Math.max(0, col - 1),
+            blockText: lineText.slice(0, 600),
+            beforeCaret: beforeCaret.slice(-160),
+            afterCaret: afterCaret.slice(0, 160),
+            wordAtCaret: wordAtCaret.slice(0, 80),
+            heading: nearestHeading
+          }
+        };
+      }
+
+      function syncNavEditorState(opts) {
+        if (!Nav || typeof Nav.setEditorState !== 'function') return;
+        Nav.setEditorState(buildEditorState(), {
+          isDirty: Boolean(state.isDirty),
+          hasDraft: Boolean(state.hasActiveDraft),
+          draftPendingSync: Boolean(state.draftPendingSync),
+          userAction: Boolean(opts && opts.userAction),
+          immediate: Boolean(opts && opts.immediate)
+        });
+      }
+
+      function setDirty(flag, opts) {
         state.isDirty = Boolean(flag);
         if (!state.isSaving) {
-          updateSaveBadge(state.isDirty ? 'dirty' : 'saved', state.isDirty ? '● Non salvato' : '✓ Salvato');
+          if (state.draftPendingSync) {
+            updateSaveBadge('dirty', '● Sincronizzo...', 'Sincronizzazione bozza con l\'assistente in corso...');
+          } else if (state.isDirty) {
+            updateSaveBadge('dirty', '● Bozza non salvata', 'Modifiche sincronizzate in bozza con l\'assistente — Ctrl+S per salvare su disco.');
+          } else {
+            updateSaveBadge('saved', '✓ Salvato', 'Documento allineato al file su disco.');
+          }
         }
-        if (Nav && typeof Nav.setEditorState === 'function') {
-          Nav.setEditorState({ isDirty: state.isDirty });
+        updateUndoRedoButtons();
+        syncNavEditorState(opts);
+      }
+
+      function cancelDraftAutosaveTimer() {
+        if (state.draftAutosaveTimer) {
+          clearTimeout(state.draftAutosaveTimer);
+          state.draftAutosaveTimer = null;
         }
+      }
+
+      function scheduleDraftAutosave(delayMs) {
+        if (!state.file) return;
+        cancelDraftAutosaveTimer();
+        state.draftAutosaveTimer = setTimeout(function () {
+          state.draftAutosaveTimer = null;
+          if (state.draftPendingSync) {
+            saveDraftNow();
+          }
+        }, typeof delayMs === 'number' ? delayMs : 400);
+      }
+
+      function applyTextPreservingCaret(newContent) {
+        var scrollTop = els.editorScroller.scrollTop;
+        var selStart = els.editorInput.selectionStart || 0;
+        var selEnd = els.editorInput.selectionEnd || 0;
+        els.editorInput.value = String(newContent == null ? '' : newContent);
+        var maxLen = els.editorInput.value.length;
+        try {
+          els.editorInput.setSelectionRange(Math.min(selStart, maxLen), Math.min(selEnd, maxLen));
+        } catch (_) {}
+        els.editorScroller.scrollTop = scrollTop;
+        renderHighlight();
+        schedulePreview();
+        updateStatusBar();
+      }
+
+      function ackDraftFlush(reqId, hasDraftFlag, dirtyFlag) {
+        if (!reqId) return;
+        fetch(getApiUrl('api/draft/ack'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reqId: reqId,
+            hasDraft: Boolean(hasDraftFlag),
+            isDirty: Boolean(dirtyFlag)
+          })
+        }).catch(function () {});
+      }
+
+      function saveDraftNow(flushReqId) {
+        if (!state.file) {
+          if (flushReqId) ackDraftFlush(flushReqId, false, false);
+          return Promise.resolve(false);
+        }
+        cancelDraftAutosaveTimer();
+        if (state.draftSaveInFlight) {
+          state.draftSaveQueued = true;
+          if (flushReqId) state.pendingFlushReqId = flushReqId;
+          return state.draftSaveInFlightPromise || Promise.resolve(true);
+        }
+        var contentSnapshot = els.editorInput.value;
+        var seqBefore = state.editSeq;
+        state.draftSaveInFlight = true;
+        var wasPending = state.draftPendingSync;
+        state.draftPendingSync = false;
+
+        var runPromise = fetch(getApiUrl('api/text-draft/save'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file: state.file,
+            content: contentSnapshot,
+            baseRevision: state.draftRevision,
+            clientId: Nav ? Nav.clientId : null,
+            flushReqId: flushReqId || undefined
+          })
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            if (res.ok && res.data && res.data.success) {
+              state.hasActiveDraft = true;
+              if (typeof res.data.revision === 'number') {
+                state.draftRevision = Math.max(state.draftRevision, res.data.revision);
+              }
+              if (res.data.history) {
+                state.draftHistory = res.data.history;
+              }
+              var atDisk = Boolean(state.draftHistory && state.draftHistory.atDiskState);
+              if (state.editSeq === seqBefore && res.data.needsReload && typeof res.data.content === 'string') {
+                applyTextPreservingCaret(res.data.content);
+                showToast('Modifiche unite con quelle dell\'assistente', false);
+              }
+              setDirty(!atDisk || state.draftPendingSync);
+              return true;
+            }
+            state.draftPendingSync = wasPending || state.draftPendingSync;
+            return false;
+          })
+          .catch(function () {
+            state.draftPendingSync = true;
+            return false;
+          })
+          .finally(function () {
+            state.draftSaveInFlight = false;
+            state.draftSaveInFlightPromise = null;
+            if (state.draftSaveQueued) {
+              var nextReqId = state.pendingFlushReqId;
+              state.draftSaveQueued = false;
+              state.pendingFlushReqId = null;
+              saveDraftNow(nextReqId);
+            }
+          });
+        state.draftSaveInFlightPromise = runPromise;
+        return runPromise;
+      }
+
+      function normalizeMatchPath(p) {
+        return String(p || '').trim().replace(/\\/g, '/').replace(/^\/+(?=[a-zA-Z]:\/)/, '').replace(/\/+/g, '/').toLowerCase();
+      }
+
+      function matchesCurrentFile(data) {
+        if (!data) return false;
+        var ef = normalizeMatchPath(data.fullPath);
+        var er = normalizeMatchPath(data.file);
+        var tf = normalizeMatchPath(state.fullPath);
+        var tr = normalizeMatchPath(state.file);
+        if (ef && tf) return ef === tf;
+        if (ef && tr && (ef === tr || ef.endsWith('/' + tr))) return true;
+        if (er && tf && (tf === er || tf.endsWith('/' + er))) return true;
+        return Boolean(er && tr && er === tr);
+      }
+
+      function handleIncomingTextDraftChange(data) {
+        if (!state.file) return Promise.resolve(false);
+        var isFromHistory = Boolean(data && data.fromHistory);
+        if (!isFromHistory && data && typeof data.revision === 'number' && data.revision <= state.draftRevision) {
+          return Promise.resolve(false);
+        }
+        cancelDraftAutosaveTimer();
+        var waitPrior = state.draftSaveInFlightPromise ? state.draftSaveInFlightPromise.catch(function () {}) : Promise.resolve();
+        return waitPrior.then(function () {
+          function attemptPull(attempt) {
+            if (attempt >= 2) return Promise.resolve(false);
+            if (!isFromHistory && state.draftPendingSync) {
+              var seqBeforeMerge = state.editSeq;
+              var htmlContent = els.editorInput.value;
+              state.draftPendingSync = false;
+              return fetch(getApiUrl('api/text-draft/merge-client'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  file: state.file,
+                  content: htmlContent,
+                  baseRevision: state.draftRevision,
+                  clientId: Nav ? Nav.clientId : null
+                })
+              })
+                .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+                .then(function (res) {
+                  if (res.ok && res.data && res.data.success) {
+                    if (state.editSeq !== seqBeforeMerge) {
+                      state.draftPendingSync = true;
+                      return attemptPull(attempt + 1);
+                    }
+                    state.hasActiveDraft = true;
+                    if (typeof res.data.revision === 'number') state.draftRevision = res.data.revision;
+                    if (res.data.history) state.draftHistory = res.data.history;
+                    if (typeof res.data.content === 'string') {
+                      applyTextPreservingCaret(res.data.content);
+                    }
+                    var atDisk = Boolean(state.draftHistory && state.draftHistory.atDiskState);
+                    setDirty(!atDisk);
+                    showToast('Modifiche unite con quelle dell\'assistente', false);
+                    return true;
+                  }
+                  state.draftPendingSync = true;
+                  return false;
+                })
+                .catch(function () {
+                  state.draftPendingSync = true;
+                  return false;
+                });
+            }
+            var seqBefore = state.editSeq;
+            return fetch(getApiUrl('api/text-data?file=' + encodeURIComponent(state.file) + '&preferDraft=1&_t=' + Date.now()), { cache: 'no-store' })
+              .then(function (r) { return r.json(); })
+              .then(function (d) {
+                if (!d || !d.success) return false;
+                if (!isFromHistory && state.editSeq !== seqBefore) {
+                  state.draftPendingSync = true;
+                  return attemptPull(attempt + 1);
+                }
+                state.hasActiveDraft = Boolean(d.hasDraft);
+                if (typeof d.revision === 'number') state.draftRevision = d.revision;
+                if (d.history) state.draftHistory = d.history;
+                state.draftPendingSync = false;
+                applyTextPreservingCaret(d.content || '');
+                var atDisk = Boolean(state.draftHistory && state.draftHistory.atDiskState);
+                setDirty(!atDisk);
+                showToast(isFromHistory ? 'Cronologia ripristinata' : 'Aggiornato dall\'assistente', false);
+                return true;
+              })
+              .catch(function () { return false; });
+          }
+          return attemptPull(0);
+        });
+      }
+
+      function stepServerHistory(direction) {
+        if (!state.file) return Promise.resolve(false);
+        var endpoint = direction === 'redo' ? 'api/text-draft/redo' : 'api/text-draft/undo';
+        var waitFlush = state.draftPendingSync ? saveDraftNow() : Promise.resolve(true);
+        return waitFlush.then(function () {
+          return fetch(getApiUrl(endpoint), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              file: state.file,
+              clientId: Nav ? Nav.clientId : null
+            })
+          });
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            if (!res.ok || !res.data || !res.data.success) return false;
+            if (res.data.noop) {
+              if (res.data.history) state.draftHistory = res.data.history;
+              updateUndoRedoButtons();
+              return false;
+            }
+            if (typeof res.data.revision === 'number') state.draftRevision = res.data.revision;
+            if (res.data.history) state.draftHistory = res.data.history;
+            state.draftPendingSync = false;
+            if (typeof res.data.content === 'string') {
+              applyTextPreservingCaret(res.data.content);
+            }
+            var atDisk = Boolean(state.draftHistory && state.draftHistory.atDiskState);
+            setDirty(!atDisk);
+            return true;
+          })
+          .catch(function () { return false; });
+      }
+
+      function discardDraftChanges() {
+        if (!state.file) return Promise.resolve(false);
+        if (!confirm('Scartare le modifiche non salvate e ripristinare il file originale su disco?')) {
+          return Promise.resolve(false);
+        }
+        cancelDraftAutosaveTimer();
+        return fetch(getApiUrl('api/text-draft/discard'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file: state.file,
+            clientId: Nav ? Nav.clientId : null
+          })
+        })
+          .then(function () {
+            state.draftPendingSync = false;
+            state.draftRevision = 0;
+            return reloadFromDisk(true, { forceDisk: true });
+          })
+          .then(function () {
+            showToast('Modifiche scartate: ripristinato da disco', false);
+            return true;
+          })
+          .catch(function () { return false; });
       }
 
       // Single-pass Markdown inline syntax highlighter (exact 1:1 char fidelity!)
@@ -1409,9 +1779,10 @@
       // Save via POST api/save-text
       function saveFile() {
         if (!state.file || state.isSaving) return Promise.resolve(false);
+        cancelDraftAutosaveTimer();
         state.isSaving = true;
         els.btnSave.disabled = true;
-        updateSaveBadge('saving', 'Salvataggio...');
+        updateSaveBadge('saving', 'Salvataggio...', 'Salvataggio definitivo su disco...');
         var content = els.editorInput.value;
         return fetch(getApiUrl('api/save-text'), {
           method: 'POST',
@@ -1419,6 +1790,7 @@
           body: JSON.stringify({
             file: state.file,
             content: content,
+            baseRevision: state.draftRevision,
             clientId: Nav ? Nav.clientId : null
           })
         })
@@ -1427,7 +1799,15 @@
             state.isSaving = false;
             els.btnSave.disabled = false;
             if (res.ok && res.data && res.data.success) {
+              if (res.data.mergedWithAgent && typeof res.data.content === 'string') {
+                applyTextPreservingCaret(res.data.content);
+                content = res.data.content;
+              }
               state.lastSavedContent = content;
+              state.draftPendingSync = false;
+              state.hasActiveDraft = true;
+              state.draftRevision = typeof res.data.revision === 'number' ? res.data.revision : 0;
+              state.draftHistory = res.data.history || null;
               if (typeof res.data.mtime === 'number') state.mtimeMs = res.data.mtime;
               if (typeof res.data.size === 'number') state.size = res.data.size;
               if (textFileWatcher) {
@@ -1440,37 +1820,45 @@
               }
               setDirty(false);
               els.extBanner.classList.remove('visible');
-              showToast('File salvato correttamente', false);
+              showToast(res.data.mergedWithAgent ? 'Salvato e unito con le modifiche dell\'assistente' : 'File salvato correttamente', false);
               return true;
             }
             var errMsg = (res.data && res.data.error) || 'Errore durante il salvataggio';
-            updateSaveBadge('error', 'Errore');
+            updateSaveBadge('error', 'Errore', errMsg);
             showToast(errMsg, true);
             return false;
           })
           .catch(function (err) {
             state.isSaving = false;
             els.btnSave.disabled = false;
-            updateSaveBadge('error', 'Errore');
+            updateSaveBadge('error', 'Errore', err.message);
             showToast('Errore di rete: ' + err.message, true);
             return false;
           });
       }
 
-      // Reload from disk via GET api/text-data
+      // Reload from disk/draft via GET api/text-data
       function reloadFromDisk(silent, opts) {
         if (!state.file) return Promise.resolve(false);
-        return fetch(getApiUrl('api/text-data?file=' + encodeURIComponent(state.file) + '&_t=' + Date.now()), { cache: 'no-store' })
+        var forceDisk = Boolean(opts && opts.forceDisk);
+        var qs = 'file=' + encodeURIComponent(state.file) + (forceDisk ? '&forceDisk=1' : '&preferDraft=1') + '&_t=' + Date.now();
+        return fetch(getApiUrl('api/text-data?' + qs), { cache: 'no-store' })
           .then(function (r) { return r.json(); })
           .then(function (d) {
             if (!d || !d.success) return false;
             var scrollTop = els.editorScroller.scrollTop;
             var selStart = els.editorInput.selectionStart;
             els.editorInput.value = d.content || '';
-            state.lastSavedContent = els.editorInput.value;
+            if (forceDisk || !d.fromDraft) {
+              state.lastSavedContent = els.editorInput.value;
+            }
             if (d.fullPath) state.fullPath = String(d.fullPath);
             if (typeof d.mtime === 'number') state.mtimeMs = d.mtime;
             if (typeof d.size === 'number') state.size = d.size;
+            state.hasActiveDraft = Boolean(d.hasDraft);
+            if (typeof d.revision === 'number') state.draftRevision = d.revision;
+            if (d.history) state.draftHistory = d.history;
+            state.draftPendingSync = false;
             if (textFileWatcher) {
               textFileWatcher.markLoaded({
                 file: state.file,
@@ -1479,7 +1867,8 @@
                 size: state.size
               });
             }
-            setDirty(false);
+            var nextDirty = Boolean(d.fromDraft && d.history && d.history.atDiskState === false);
+            setDirty(nextDirty);
             els.extBanner.classList.remove('visible');
             renderHighlight();
             schedulePreview();
@@ -1584,7 +1973,10 @@
       // Editor events
       function onEditorInput() {
         var val = els.editorInput.value;
-        setDirty(val !== state.lastSavedContent);
+        state.editSeq += 1;
+        state.draftPendingSync = true;
+        setDirty(val !== state.lastSavedContent || Boolean(state.draftHistory && state.draftHistory.atDiskState === false), { userAction: true });
+        scheduleDraftAutosave(400);
         if (state.findOpen && state.findQuery) {
           recomputeFind(false);
         } else {
@@ -1595,17 +1987,36 @@
       }
 
       els.editorInput.addEventListener('input', onEditorInput);
-      els.editorInput.addEventListener('click', updateStatusBar);
-      els.editorInput.addEventListener('keyup', updateStatusBar);
-      els.editorInput.addEventListener('select', updateStatusBar);
+      els.editorInput.addEventListener('click', function () { updateStatusBar(); syncNavEditorState({ userAction: true }); });
+      els.editorInput.addEventListener('keyup', function () { updateStatusBar(); syncNavEditorState(); });
+      els.editorInput.addEventListener('select', function () { updateStatusBar(); syncNavEditorState(); });
+      els.editorInput.addEventListener('blur', function () {
+        if (state.draftPendingSync) saveDraftNow();
+      });
+      window.addEventListener('blur', function () {
+        if (state.draftPendingSync) saveDraftNow();
+      });
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden && state.draftPendingSync) saveDraftNow();
+      });
 
-      // Keyboard shortcuts (Ctrl+S, Ctrl+F, Ctrl+B, Ctrl+I, Tab/Shift+Tab)
+      // Keyboard shortcuts (Ctrl+S, Ctrl+Z, Ctrl+Y, Ctrl+F, Ctrl+B, Ctrl+I, Tab/Shift+Tab)
       document.addEventListener('keydown', function (e) {
         var ctrl = e.ctrlKey || e.metaKey;
         var k = e.key.toLowerCase();
         if (ctrl && k === 's') {
           e.preventDefault();
           saveFile();
+        } else if (ctrl && k === 'z' && !e.shiftKey) {
+          if (!state.draftPendingSync && state.draftHistory && state.draftHistory.canUndo) {
+            e.preventDefault();
+            stepServerHistory('undo');
+          }
+        } else if ((ctrl && k === 'y') || (ctrl && e.shiftKey && k === 'z')) {
+          if (!state.draftPendingSync && state.draftHistory && state.draftHistory.canRedo) {
+            e.preventDefault();
+            stepServerHistory('redo');
+          }
         } else if (ctrl && k === 'f') {
           e.preventDefault();
           openFindBar();
@@ -1652,6 +2063,9 @@
 
       // Buttons
       els.btnSave.addEventListener('click', saveFile);
+      if (els.btnDiscardDraft) els.btnDiscardDraft.addEventListener('click', discardDraftChanges);
+      if (els.btnUndo) els.btnUndo.addEventListener('click', function () { stepServerHistory('undo'); });
+      if (els.btnRedo) els.btnRedo.addEventListener('click', function () { stepServerHistory('redo'); });
       els.btnTheme.addEventListener('click', function () {
         var cur = document.documentElement.getAttribute('data-theme') || 'light';
         applyTheme(cur === 'dark' ? 'light' : 'dark');
@@ -1678,7 +2092,18 @@
       els.btnDownload.addEventListener('click', function () {
         if (Nav && typeof Nav.downloadFile === 'function') Nav.downloadFile(state.file);
       });
-      els.btnExtReload.addEventListener('click', function () { reloadFromDisk(false); });
+      els.btnExtReload.addEventListener('click', function () {
+        cancelDraftAutosaveTimer();
+        fetch(getApiUrl('api/text-draft/discard'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file: state.file, clientId: Nav ? Nav.clientId : null })
+        }).catch(function () {}).finally(function () {
+          state.draftPendingSync = false;
+          state.draftRevision = 0;
+          reloadFromDisk(false, { forceDisk: true });
+        });
+      });
       els.btnExtDismiss.addEventListener('click', function () { els.extBanner.classList.remove('visible'); });
 
       // Warn before unload if unsaved
@@ -1714,10 +2139,48 @@
         }
       }
 
+      // Live Co-Working SSE events (flush, agent draft updates, discard)
+      if (Nav && typeof Nav.onSse === 'function') {
+        Nav.onSse('flush_text_draft_request', function (data) {
+          if (!matchesCurrentFile(data)) return;
+          if (!data.reqId) return;
+          if (state.draftPendingSync || (state.isDirty && !state.hasActiveDraft)) {
+            saveDraftNow(data.reqId);
+          } else {
+            ackDraftFlush(data.reqId, state.hasActiveDraft, state.isDirty);
+          }
+        });
+        Nav.onSse('text_draft_changed', function (data) {
+          if (!matchesCurrentFile(data)) return;
+          if (data.originClientId && Nav.clientId && data.originClientId === Nav.clientId) return;
+          state.agentReloadChain = state.agentReloadChain
+            .then(function () { return handleIncomingTextDraftChange(data); })
+            .catch(function () {});
+        });
+        Nav.onSse('text_draft_discarded', function (data) {
+          if (!matchesCurrentFile(data)) return;
+          if (data.originClientId && Nav.clientId && data.originClientId === Nav.clientId) return;
+          state.draftPendingSync = false;
+          state.draftRevision = 0;
+          if (data.reason === 'target_deleted') {
+            state.hasActiveDraft = false;
+            setDirty(false);
+            updateUndoRedoButtons();
+            return;
+          }
+          reloadFromDisk(true, { forceDisk: true });
+        });
+      }
+
       // Initial render (0ms from inline data)
       els.editorInput.value = state.lastSavedContent;
       renderHighlight();
       updateStatusBar();
+      if (initData.fromDraft && initData.isDirty) {
+        setDirty(true);
+      } else {
+        updateUndoRedoButtons();
+      }
       if (typeof initData.content !== 'string' && state.file) {
         reloadFromDisk(true);
       }

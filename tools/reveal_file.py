@@ -26,9 +26,34 @@ def get_windows_downloads_dir() -> str:
     return os.path.join(os.path.expanduser("~"), "Downloads")
 
 
+HOST_APP_ENV_EXACT = (
+    "ELECTRON_RUN_AS_NODE",
+    "ELECTRON_NO_ATTACH_CONSOLE",
+    "ELECTRON_NO_ASAR",
+    "NODE_OPTIONS",
+    "NODE_INSPECT",
+    "NODE_DEBUG",
+    "CHROME_CRASHPAD_PIPE_NAME",
+)
+HOST_APP_ENV_PREFIXES = ("VSCODE_",)
+
+
+def sanitize_native_env() -> list[str]:
+    """Rimuove variabili d'ambiente ereditate da host Electron/VS Code prima di aprire app native."""
+    exact_upper = {k.upper() for k in HOST_APP_ENV_EXACT}
+    removed: list[str] = []
+    for key in list(os.environ.keys()):
+        upper = key.upper()
+        if upper in exact_upper or any(upper.startswith(p) for p in HOST_APP_ENV_PREFIXES):
+            os.environ.pop(key, None)
+            removed.append(key)
+    return removed
+
+
 def reveal_in_explorer(abs_path: str) -> None:
     if sys.platform != "win32":
         return
+    sanitize_native_env()
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen(
         f'explorer.exe /select,"{abs_path}"',
@@ -41,6 +66,7 @@ def reveal_in_explorer(abs_path: str) -> None:
 
 
 def open_native(abs_path: str) -> None:
+    sanitize_native_env()
     os.startfile(abs_path)
 
 
@@ -131,11 +157,24 @@ def main() -> None:
         sys.exit(2)
 
     if action == "reveal":
-        reveal_in_explorer(abs_path)
-        print(json.dumps({"ok": True, "action": action, "path": abs_path}, ensure_ascii=False))
+        try:
+            reveal_in_explorer(abs_path)
+            print(json.dumps({"ok": True, "action": action, "path": abs_path}, ensure_ascii=False))
+        except OSError as exc:
+            msg = str(exc)
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+            sys.exit(3)
     elif action == "open":
-        open_native(abs_path)
-        print(json.dumps({"ok": True, "action": action, "path": abs_path}, ensure_ascii=False))
+        try:
+            open_native(abs_path)
+            print(json.dumps({"ok": True, "action": action, "path": abs_path}, ensure_ascii=False))
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1155:
+                msg = "Nessuna applicazione predefinita associata a questo tipo di file."
+            else:
+                msg = str(exc)
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+            sys.exit(3)
     elif action == "copy-downloads":
         res = copy_to_downloads(abs_path)
         print(json.dumps(res, ensure_ascii=False))

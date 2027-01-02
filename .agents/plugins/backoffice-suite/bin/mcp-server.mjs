@@ -983,15 +983,35 @@ function resolvePythonCommand() {
   return _cachedPythonCmd;
 }
 
+const HOST_APP_ENV_EXACT = new Set([
+  'ELECTRON_RUN_AS_NODE',
+  'ELECTRON_NO_ATTACH_CONSOLE',
+  'ELECTRON_NO_ASAR',
+  'NODE_OPTIONS',
+  'NODE_INSPECT',
+  'NODE_DEBUG',
+  'CHROME_CRASHPAD_PIPE_NAME',
+]);
+
+function buildCleanExternalEnv(extra = {}) {
+  const clean = { ...process.env, ...extra };
+  for (const key of Object.keys(clean)) {
+    const upper = key.toUpperCase();
+    if (HOST_APP_ENV_EXACT.has(upper) || upper.startsWith('VSCODE_')) {
+      delete clean[key];
+    }
+  }
+  return clean;
+}
+
 function runBridge(action, payload = {}, timeoutMs = 25000, scriptPath = BRIDGE_PY_PATH) {
   return new Promise((resolve) => {
     const { bin, prefix } = resolvePythonCommand();
     const args = [...prefix, '-u', scriptPath, action, '--stdin'];
-    const env = {
-      ...process.env,
+    const env = buildCleanExternalEnv({
       PYTHONUTF8: '1',
       PYTHONIOENCODING: 'utf-8',
-    };
+    });
 
     let settled = false;
     const finish = (obj) => {
@@ -1545,20 +1565,36 @@ async function handleToolCall(name, rawArgs) {
       };
     }
     const action = name === 'bo_app_reveal_file' ? 'reveal' : 'open';
+    const { bin, prefix } = resolvePythonCommand();
+    const env = buildCleanExternalEnv({ PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' });
     return await new Promise((resolvePromise) => {
-      execFile('python', [REVEAL_PY_PATH, action, resolved], { windowsHide: true, timeout: 10000 }, (err, stdout, stderr) => {
-        if (err) {
+      execFile(bin, [...prefix, REVEAL_PY_PATH, action, resolved], { windowsHide: true, timeout: 10000, env }, (err, stdout, stderr) => {
+        let parsed = null;
+        const trimmedOut = (stdout || '').trim();
+        if (trimmedOut) {
+          try {
+            parsed = JSON.parse(trimmedOut);
+          } catch {
+            parsed = null;
+          }
+        }
+        if (err || (parsed && parsed.ok === false)) {
+          const errMsg =
+            (parsed && typeof parsed.error === 'string' && parsed.error.trim()) ||
+            stderr?.trim() ||
+            trimmedOut ||
+            (err ? err.message : 'Operazione non riuscita.');
           resolvePromise({
             isError: true,
-            content: [{ type: 'text', text: stderr?.trim() || err.message }],
-            structuredContent: { ok: false, error: stderr?.trim() || err.message },
+            content: [{ type: 'text', text: errMsg }],
+            structuredContent: { ok: false, error: errMsg },
           });
           return;
         }
         resolvePromise({
           isError: false,
-          content: [{ type: 'text', text: stdout?.trim() || 'OK' }],
-          structuredContent: { ok: true, action, path: resolved },
+          content: [{ type: 'text', text: trimmedOut || 'OK' }],
+          structuredContent: parsed && typeof parsed === 'object' ? { ...parsed, ok: true, action, path: resolved } : { ok: true, action, path: resolved },
         });
       });
     });
@@ -1582,8 +1618,10 @@ async function handleToolCall(name, rawArgs) {
         },
       };
     }
+    const { bin, prefix } = resolvePythonCommand();
+    const env = buildCleanExternalEnv({ PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' });
     return await new Promise((resolvePromise) => {
-      execFile('python', [REVEAL_PY_PATH, 'copy-downloads', resolved], { windowsHide: true, timeout: 60000 }, (err, stdout, stderr) => {
+      execFile(bin, [...prefix, REVEAL_PY_PATH, 'copy-downloads', resolved], { windowsHide: true, timeout: 60000, env }, (err, stdout, stderr) => {
         if (err) {
           resolvePromise({
             isError: true,
