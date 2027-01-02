@@ -88,6 +88,9 @@ _PREVIEWABLE_EXTENSIONS = {
     ".eml",
     ".ics",
     ".vcf",
+    ".md",
+    ".markdown",
+    ".txt",
     ".html",
     ".htm",
 }
@@ -232,6 +235,8 @@ def _sidecar_link(file_path: Path) -> Optional[str]:
         label = f"Visualizza Evento Calendario {name}"
     elif suffix == ".vcf":
         label = f"Esplora Rubrica {name}"
+    elif suffix in (".md", ".markdown", ".txt"):
+        label = name
     else:
         label = f"Visualizza {name}"
     norm = str(file_path.resolve()).replace("\\", "/")

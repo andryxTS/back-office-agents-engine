@@ -33,7 +33,7 @@ if str(ENGINE_ROOT) not in sys.path:
 DEFAULT_SIDECAR_URL = "http://127.0.0.1:3016"
 SUITE_SUPPORTED_EXTS = frozenset({
     ".docx", ".xlsx", ".csv", ".pdf", ".xml", ".p7m",
-    ".sqlite", ".db", ".eml", ".ics", ".vcf", ".html", ".htm",
+    ".sqlite", ".db", ".eml", ".ics", ".vcf", ".md", ".markdown", ".txt", ".html", ".htm",
 })
 PENALIZED_DIR_SEGMENTS = frozenset({
     "_ref_renders", "backups", "temp", "tmp", ".user_uploaded",
@@ -251,6 +251,8 @@ def build_preview_link(
         label = f"Visualizza Evento Calendario {name}"
     elif ext == ".vcf":
         label = f"Esplora Rubrica {name}"
+    elif ext in (".md", ".markdown", ".txt"):
+        label = name
     else:
         label = f"Visualizza {name}"
 

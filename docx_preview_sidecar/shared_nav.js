@@ -543,6 +543,12 @@
     } catch (_) {}
   }
 
+  function isEmbedSseDelegated() {
+    if (!currentContext || !currentContext.embed) return false;
+    var v = String(currentContext.view || '').toLowerCase();
+    return v !== 'docx' && v !== 'gdoc' && v !== 'excel' && v !== 'gsheet';
+  }
+
   var watchdogTimer = null;
   function startWatchdog() {
     if (watchdogTimer) return;
@@ -567,10 +573,14 @@
         currentContext.visible = true;
         currentContext.focused = hasFocusNow();
         sendPresence('update', { visible: true, rafAlive: true, focused: currentContext.focused });
-        if (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2) {
+        if (!isEmbedSseDelegated() && (!global.__AGY_SSE || global.__AGY_SSE.readyState === 2)) {
           getSse();
         }
         notifyWakeListeners('watchdog_visible');
+      }
+
+      if (isEmbedSseDelegated()) {
+        return;
       }
 
       if (now - lastHeartbeatSentAt >= HEARTBEAT_INTERVAL_MS) {
@@ -1135,6 +1145,10 @@
       return null;
     }
 
+    if (isEmbedSseDelegated()) {
+      return null;
+    }
+
     if (!isCurrentlyVisible()) {
       return null;
     }
@@ -1197,6 +1211,26 @@
       sse.addEventListener('navigate_to', function (event) {
         var data = parseSsePayload(event && event.data);
         handleNavigatePayload(data);
+      });
+
+      sse.addEventListener('sse_closed', function (event) {
+        var data = parseSsePayload(event && event.data) || {};
+        var reason = String(data.reason || '');
+        clearSseReconnectTimer();
+        try {
+          sse.close();
+        } catch (_) {}
+        if (global.__AGY_SSE === sse) {
+          global.__AGY_SSE = null;
+        }
+        setSseStatus('offline');
+        if (!isCurrentlyVisible() || reason === 'hidden') {
+          pauseSse(isRafAlive());
+          return;
+        }
+        if (reason === 'evicted' && hasFocusNow()) {
+          scheduleSseReconnect();
+        }
       });
 
       sse.addEventListener('error', function () {
@@ -1697,7 +1731,7 @@
 
     // Safety-net polling ONLY while visible and SSE is NOT connected (0 overhead while SSE is healthy)
     fallbackPollTimer = global.setInterval(function () {
-      if (destroyed || !isCurrentlyVisible()) return;
+      if (destroyed || !isCurrentlyVisible() || isEmbedSseDelegated()) return;
       if (getSseStatus() !== 'connected') {
         checkNow('sse_offline_fallback', { force: false });
       }

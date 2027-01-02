@@ -35,6 +35,7 @@ description: Architettura Antigravity 2.0 Standalone della Unified Back-Office S
 | Email / PEC (`.eml`) | `eml_viewer.html` | `👉 **[Visualizza Email/PEC <nome.eml>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` |
 | Calendario (`.ics`) | `ics_viewer.html` | `👉 **[Visualizza Evento Calendario <nome.ics>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` |
 | Rubrica (`.vcf`) | `vcf_viewer.html` | `👉 **[Esplora Rubrica <nome.vcf>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` |
+| Testo / Markdown (`.md`, `.markdown`, `.txt`) | `text_editor.html` | `👉 **[<nome.md>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` |
 | HTML Interattivo (`.html`, `.htm`) | nativo + bridge SSE | `👉 **[Visualizza <nome.html>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` |
 | Split-View | `split_viewer.html` | `👉 **[Apri Confronto Split-View: <A> vs <B>](sidecar://backoffice-suite/docx_preview/?left=<A>&right=<B>)**` |
 | Google Docs Cloud A4 | `/?gdoc=<ID>` | `👉 **[Apri e Modifica su Google Docs Cloud A4](sidecar://backoffice-suite/docx_preview/?gdoc=<ID>)**` |

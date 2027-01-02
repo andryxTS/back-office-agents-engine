@@ -334,25 +334,37 @@ const bridgeServer = http.createServer(async (req, res) => {
             if (typeof res.flushHeaders === 'function') {
                 res.flushHeaders();
             }
+            let downstreamFinished = false;
+            const finishDownstream = () => {
+                if (downstreamFinished) return;
+                downstreamFinished = true;
+                if (!res.writableEnded && !res.destroyed) {
+                    try { res.end(); } catch (_) {}
+                }
+            };
             proxyRes.on('data', (chunk) => {
                 if (!res.writableEnded && !res.destroyed) {
                     try {
                         res.write(chunk);
                     } catch (_) {
                         destroyUpstream();
+                        finishDownstream();
                     }
                 }
             });
             proxyRes.on('end', () => {
-                if (!res.writableEnded) {
-                    res.end();
-                }
+                finishDownstream();
+            });
+            proxyRes.on('aborted', () => {
+                destroyUpstream();
+                finishDownstream();
+            });
+            proxyRes.on('close', () => {
+                finishDownstream();
             });
             proxyRes.on('error', () => {
                 destroyUpstream();
-                if (!res.writableEnded) {
-                    res.end();
-                }
+                finishDownstream();
             });
         } else {
             proxyRes.pipe(res);

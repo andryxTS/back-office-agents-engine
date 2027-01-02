@@ -1181,9 +1181,13 @@ const HOST = '127.0.0.1';
 
 // Client attivi per hot-reload e tracking presenze (clientId -> clientEntry)
 const activeClients = new Map();
-// Pool connessioni SSE attive (res -> { clientId, res, connectedAt })
+// Pool connessioni SSE attive (res -> { clientId, res, connectedAt, viaBridge, embed })
 const sseClients = new Map();
-const MAX_SSE_CLIENTS = 12;
+const MAX_SSE_CLIENTS = 6;
+const MAX_BRIDGE_SSE_CLIENTS = 3; // Electron/Antigravity gateway HTTP/1.1 limit = 6 per origin -> lascia sempre >=3 slot liberi
+const MAX_DIRECT_SSE_CLIENTS = 4; // Browser diretto :3016 -> lascia sempre >=2 slot liberi
+const SSE_BRIDGE_STALE_REAP_MS = 25000; // shared_nav heartbeat 3s, html bridge 5s -> 25s = >8 heartbeat mancati
+const SSE_DIRECT_STALE_REAP_MS = 45000;
 const ACTIVE_PING_TTL_MS = 10000;
 const DIRECT_AGY_BROWSER_IDLE_MS = Math.max(1000, parseInt(process.env.BACKOFFICE_DIRECT_BROWSER_IDLE_MS, 10) || 120000);
 const DOCK_CONTROL_PATH = path.join(ENGINE_ROOT, 'tools', 'dock_control.py');
@@ -1287,21 +1291,35 @@ function notifyDockExpandIfFocused() {
     launch('pythonw', true);
 }
 
-function closeSseStream(res) {
+function closeSseStream(res, { reason = null, immediateDestroy = false } = {}) {
     if (!res) return;
+    if (reason && !res.writableEnded && !res.destroyed) {
+        try {
+            res.write(`event: sse_closed\ndata: ${JSON.stringify({ event: 'sse_closed', reason })}\n\n`);
+        } catch (_) {}
+    }
     try {
         if (!res.writableEnded) res.end();
     } catch (_) {}
-    try {
-        if (!res.destroyed) res.destroy();
-    } catch (_) {}
+    if (immediateDestroy) {
+        try {
+            if (!res.destroyed) res.destroy();
+        } catch (_) {}
+    } else if (!res.destroyed) {
+        const timer = setTimeout(() => {
+            try {
+                if (!res.destroyed) res.destroy();
+            } catch (_) {}
+        }, 250);
+        if (timer.unref) timer.unref();
+    }
 }
 
-function removeSseEntry(entry, { destroyStream = false, removeActiveIfSame = true } = {}) {
+function removeSseEntry(entry, { destroyStream = false, removeActiveIfSame = true, reason = null, immediateDestroy = false } = {}) {
     if (!entry) return;
     sseClients.delete(entry.res);
     if (destroyStream) {
-        closeSseStream(entry.res);
+        closeSseStream(entry.res, { reason, immediateDestroy });
     }
     if (removeActiveIfSame && entry.clientId) {
         const current = activeClients.get(entry.clientId);
@@ -1311,19 +1329,19 @@ function removeSseEntry(entry, { destroyStream = false, removeActiveIfSame = tru
     }
 }
 
-function closeSseByClientId(clientId, { removeActive = false } = {}) {
+function closeSseByClientId(clientId, { removeActive = false, reason = null } = {}) {
     if (!clientId) return 0;
     let closedCount = 0;
     for (const entry of [...sseClients.values()]) {
         if (entry.clientId === clientId) {
-            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: !removeActive });
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: !removeActive, reason });
             closedCount += 1;
         }
     }
     const active = activeClients.get(clientId);
     if (active) {
         if (active.res) {
-            closeSseStream(active.res);
+            closeSseStream(active.res, { reason });
             sseClients.delete(active.res);
         }
         if (removeActive) {
@@ -1335,18 +1353,36 @@ function closeSseByClientId(clientId, { removeActive = false } = {}) {
     return closedCount;
 }
 
-const HEARTBEAT_INTERVAL_MS = 12000;
+const HEARTBEAT_INTERVAL_MS = 10000;
 const heartbeatTimer = setInterval(() => {
     const now = Date.now();
     for (const entry of [...sseClients.values()]) {
         if (!entry.res || entry.res.destroyed || entry.res.writableEnded) {
-            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true });
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true, immediateDestroy: true });
+            continue;
+        }
+        const c = activeClients.get(entry.clientId);
+        if (!c) {
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true, reason: 'orphan' });
+            continue;
+        }
+        if (c.visible === false) {
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: false, reason: 'hidden' });
+            if (c.res === entry.res) c.res = null;
+            continue;
+        }
+        const lastActivity = Math.max(Number(c.lastActivePingAt) || 0, Number(entry.connectedAt) || 0);
+        const staleLimit = entry.viaBridge ? SSE_BRIDGE_STALE_REAP_MS : SSE_DIRECT_STALE_REAP_MS;
+        if ((now - lastActivity) > staleLimit) {
+            console.log(`[SSE REAPER] Chiudo stream stale ${entry.clientId} (${Math.round((now - lastActivity) / 1000)}s, viaBridge=${Boolean(entry.viaBridge)})`);
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: false, reason: 'stale' });
+            if (c.res === entry.res) c.res = null;
             continue;
         }
         try {
             entry.res.write(': ping\n\n');
         } catch (_) {
-            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true });
+            removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true, immediateDestroy: true });
         }
     }
     for (const [id, client] of [...activeClients.entries()]) {
@@ -5748,6 +5784,7 @@ const server = http.createServer(async (req, res) => {
                     entry.visible = false;
                     entry.lastHiddenAt = now;
                     entry.rafAlive = rafAlive !== undefined ? Boolean(rafAlive) : false;
+                    closeSseByClientId(clientId, { removeActive: false, reason: 'hidden' });
                 } else {
                     entry.lastActivePingAt = now;
                     entry.rafAlive = rafAlive !== undefined ? Boolean(rafAlive) : true;
@@ -5936,14 +5973,50 @@ const server = http.createServer(async (req, res) => {
         const clientId = (params.get('clientId') || '').trim() ||
             `client_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
+        const view = (params.get('view') || '').trim() || null;
+        const fileParam = (params.get('file') || '').trim() || null;
+        const docIdParam = (params.get('docId') || params.get('gdoc') || '').trim() || null;
+        const sheetIdParam = (params.get('sheetId') || params.get('gsheet') || '').trim() || null;
+        const isCloudParam = params.get('isCloud');
+        const titleParam = (params.get('title') || '').trim() || null;
+        const leftParam = (params.get('left') || '').trim() || null;
+        const rightParam = (params.get('right') || '').trim() || null;
+        const tableParam = (params.get('table') || '').trim() || null;
+        const embedParam = params.get('embed');
+        const isEmbed = embedParam === '1' || embedParam === 'true';
+        const visibleParam = params.get('visible');
+        const isVisible = visibleParam === null ? true : (visibleParam === '1' || visibleParam === 'true');
+        const focusedParam = params.get('focused');
+        const isFocused = focusedParam === null ? true : (focusedParam === '1' || focusedParam === 'true');
+
+        const existing = activeClients.get(clientId);
+        const now = Date.now();
+        const bornAtParam = parseInt(params.get('bornAt') || '', 10);
+        const validBornAtParam = Number.isFinite(bornAtParam) && bornAtParam > 0 ? Math.min(now, bornAtParam) : null;
+        const transport = detectClientTransport(req.headers, existing);
+        let clientVisible = visibleParam !== null ? isVisible : (existing ? existing.visible !== false : true);
+        let clientFocused = focusedParam !== null ? isFocused : (existing ? existing.focused !== false : true);
+        // Guardia anti-race su reconnect SSE stale: se il client e' stato marcato nascosto negli ultimi 5s, non promuoverlo a live
+        if (existing && existing.visible === false && existing.lastHiddenAt && (now - existing.lastHiddenAt) < 5000) {
+            clientVisible = false;
+            clientFocused = false;
+        }
+
+        // HTTP 204 chiude definitivamente EventSource lato browser (spec WHATWG) senza loop di riconnessione
+        if (clientVisible === false) {
+            closeSseByClientId(clientId, { removeActive: false, reason: 'hidden' });
+            res.writeHead(204, { 'Cache-Control': 'no-store' });
+            res.end();
+            return;
+        }
+
         // Chiudi subito eventuali stream precedenti dello stesso clientId per evitare accumulo di slot TCP
         closeSseByClientId(clientId, { removeActive: false });
 
-        // Limita il pool SSE a MAX_SSE_CLIENTS (4): sfratta prima client nascosti/idle/stale senza cancellare i metadati in activeClients
-        while (sseClients.size >= MAX_SSE_CLIENTS) {
-            const evictNow = Date.now();
+        const evictOneSseClient = (candidates, evictNow) => {
+            if (!candidates.length) return false;
             let victim = null;
-            for (const item of sseClients.values()) {
+            for (const item of candidates) {
                 const c = activeClients.get(item.clientId);
                 const isInactive = !c || c.visible === false || isClientBackgroundIdle(c, evictNow) || !c.lastActivePingAt || (evictNow - c.lastActivePingAt) > ACTIVE_PING_TTL_MS;
                 if (isInactive && (!victim || item.connectedAt < victim.connectedAt)) {
@@ -5951,19 +6024,41 @@ const server = http.createServer(async (req, res) => {
                 }
             }
             if (!victim) {
-                for (const item of sseClients.values()) {
+                for (const item of candidates) {
+                    if (item.embed && (!victim || item.connectedAt < victim.connectedAt)) {
+                        victim = item;
+                    }
+                }
+            }
+            if (!victim) {
+                for (const item of candidates) {
                     if (!victim || item.connectedAt < victim.connectedAt) {
                         victim = item;
                     }
                 }
             }
-            if (!victim) break;
-            console.log(`[SSE POOL] Limite ${MAX_SSE_CLIENTS} stream attivi raggiunto: chiudo ${victim.clientId}`);
+            if (!victim) return false;
+            console.log(`[SSE POOL] Eviction stream ${victim.clientId} (viaBridge=${Boolean(victim.viaBridge)}, embed=${Boolean(victim.embed)})`);
             const victimActive = activeClients.get(victim.clientId);
-            removeSseEntry(victim, { destroyStream: true, removeActiveIfSame: false });
+            removeSseEntry(victim, { destroyStream: true, removeActiveIfSame: false, reason: 'evicted' });
             if (victimActive && victimActive.res === victim.res) {
                 victimActive.res = null;
             }
+            return true;
+        };
+
+        // Limita gli stream per transport (gateway bridge = 3, diretto :3016 = 4) per non saturare il cap HTTP/1.1 di 6 connessioni per origine
+        const transportLimit = transport.viaBridge ? MAX_BRIDGE_SSE_CLIENTS : MAX_DIRECT_SSE_CLIENTS;
+        while (true) {
+            const bucket = [];
+            for (const item of sseClients.values()) {
+                if (Boolean(item.viaBridge) === Boolean(transport.viaBridge)) bucket.push(item);
+            }
+            if (bucket.length < transportLimit) break;
+            if (!evictOneSseClient(bucket, now)) break;
+        }
+        while (sseClients.size >= MAX_SSE_CLIENTS) {
+            if (!evictOneSseClient([...sseClients.values()], now)) break;
         }
 
         if (req.socket) {
@@ -5992,23 +6087,6 @@ const server = http.createServer(async (req, res) => {
         }
         res.write(`: connected\nretry: 2000\ndata: ${JSON.stringify({ event: 'connected', clientId, bootId: SERVER_BOOT_ID, timestamp: Date.now() })}\n\n`);
 
-        const view = (params.get('view') || '').trim() || null;
-        const fileParam = (params.get('file') || '').trim() || null;
-        const docIdParam = (params.get('docId') || params.get('gdoc') || '').trim() || null;
-        const sheetIdParam = (params.get('sheetId') || params.get('gsheet') || '').trim() || null;
-        const isCloudParam = params.get('isCloud');
-        const titleParam = (params.get('title') || '').trim() || null;
-        const leftParam = (params.get('left') || '').trim() || null;
-        const rightParam = (params.get('right') || '').trim() || null;
-        const tableParam = (params.get('table') || '').trim() || null;
-        const embedParam = params.get('embed');
-        const isEmbed = embedParam === '1' || embedParam === 'true';
-        const visibleParam = params.get('visible');
-        const isVisible = visibleParam === null ? true : (visibleParam === '1' || visibleParam === 'true');
-        const focusedParam = params.get('focused');
-        const isFocused = focusedParam === null ? true : (focusedParam === '1' || focusedParam === 'true');
-
-        const existing = activeClients.get(clientId);
         const effectiveView = view || (existing ? existing.view : null) || (docIdParam ? 'gdoc' : (sheetIdParam ? 'gsheet' : null));
         const isCloudClient = isCloudParam !== null
             ? (isCloudParam === '1' || isCloudParam === 'true')
@@ -6048,17 +6126,6 @@ const server = http.createServer(async (req, res) => {
             if (rp) seedActiveFileStatIfMissing(rp);
         }
 
-        const now = Date.now();
-        const bornAtParam = parseInt(params.get('bornAt') || '', 10);
-        const validBornAtParam = Number.isFinite(bornAtParam) && bornAtParam > 0 ? Math.min(now, bornAtParam) : null;
-        const transport = detectClientTransport(req.headers, existing);
-        let clientVisible = visibleParam !== null ? isVisible : (existing ? existing.visible !== false : true);
-        let clientFocused = focusedParam !== null ? isFocused : (existing ? existing.focused !== false : true);
-        // Guardia anti-race su reconnect SSE stale: se il client e' stato marcato nascosto negli ultimi 5s, non promuoverlo a live
-        if (existing && existing.visible === false && existing.lastHiddenAt && (now - existing.lastHiddenAt) < 5000) {
-            clientVisible = false;
-            clientFocused = false;
-        }
         const isNewTarget = !existing ||
             existing.file !== effectiveFile ||
             existing.docId !== effectiveDocId ||
@@ -6105,7 +6172,9 @@ const server = http.createServer(async (req, res) => {
         const sseEntry = {
             clientId,
             res,
-            connectedAt: now
+            connectedAt: now,
+            viaBridge: Boolean(transport.viaBridge),
+            embed: Boolean(clientEntry.embed)
         };
         sseClients.set(res, sseEntry);
         activeClients.set(clientId, clientEntry);
@@ -10026,7 +10095,7 @@ const server = http.createServer(async (req, res) => {
                         size: htmlCtx.size,
                         embed: Boolean(htmlCtx.embed)
                     }));
-                    const sseBridge = `<script>(function(){try{var CFG=${htmlBridgeCfg};var GW_RE=/^(\\/gateway\\/v\\d+\\/sidecars\\/(?:[^\\/]+%2f[^\\/]+|[^\\/]+(?:\\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|text|split)(?:\\/|$))[^\\/.]+(?=\\/|$))?))(?=\\/|$)/i;function basePath(){var p=(location&&location.pathname)||'/';var m=p.match(GW_RE);if(m)return m[1].replace(/\\/+$/,'');if(!p.endsWith('/')){var i=p.lastIndexOf('/');if(i>=0&&p.slice(i+1).indexOf('.')!==-1)p=p.slice(0,i+1);}return p.replace(/\\/+$/,'');}function apiUrl(r){var o=(location&&location.origin&&location.origin!=='null')?location.origin:'';var b=basePath();return o+b+'/'+String(r||'').replace(/^\\/+/, '');}function norm(p){return String(p||'').trim().replace(/\\\\/g,'/').replace(/^\\/+(?=[a-zA-Z]:\\/)/,'').replace(/\\/+/g,'/').replace(/^\\.\\//,'').toLowerCase();}function matches(d){if(!d)return false;var ef=norm(d.fullPath),er=norm(d.file),tf=norm(CFG.fullPath),tr=norm(CFG.resolvedPath||CFG.file),tc=norm(CFG.file);if(ef&&tf)return ef===tf;if(ef&&(tr&&(ef===tr||ef.endsWith('/'+tr))||tc&&(ef===tc||ef.endsWith('/'+tc))))return true;if(er&&(tr&&er===tr||tc&&er===tc||tf&&(tf===er||tf.endsWith('/'+er))))return true;return false;}var cid='h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,7);var scrollKey='agy_html_scroll_'+norm(CFG.fullPath||CFG.file);try{var sv=sessionStorage.getItem(scrollKey);if(sv){sessionStorage.removeItem(scrollKey);var sp=JSON.parse(sv);if(sp&&Date.now()-(sp.ts||0)<8000){var restore=function(){try{window.scrollTo(sp.x||0,sp.y||0);}catch(_){}};if(document.readyState==='complete')restore();else window.addEventListener('load',restore,{once:true});}}}catch(_){}var reloading=false;function triggerReload(){if(reloading)return;reloading=true;try{sessionStorage.setItem(scrollKey,JSON.stringify({x:window.scrollX||0,y:window.scrollY||0,ts:Date.now()}));}catch(_){}location.reload();}var lastCheckAt=0,checkInFlight=false,debounceT=null;function checkStat(force){if(reloading||checkInFlight||!CFG.file)return;var now=Date.now();if(!force&&now-lastCheckAt<800)return;checkInFlight=true;lastCheckAt=now;fetch(apiUrl('api/file-stat?file='+encodeURIComponent(CFG.file)+'&_t='+now),{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){if(!st||!st.ok||!st.exists)return;if(CFG.mtimeMs==null&&CFG.size==null){CFG.mtimeMs=st.mtimeMs;CFG.size=st.size;return;}if(st.mtimeMs!==CFG.mtimeMs||st.size!==CFG.size){triggerReload();}}).catch(function(){}).finally(function(){checkInFlight=false;});}window.__AGY_HTML_BRIDGE_REFRESH=function(force){checkStat(Boolean(force));};var es=null,reconnT=null,everOpen=false,attempts=0,bornAt=Date.now();function isVis(){return !(document.hidden||document.visibilityState==='hidden')&&(window.innerWidth>10&&window.innerHeight>10);}function sendPres(act){try{var payload=JSON.stringify({action:act,clientId:cid,clientBornAt:bornAt,view:'html',file:CFG.file,embed:CFG.embed,visible:isVis(),focused:typeof document.hasFocus==='function'?document.hasFocus():false,timestamp:Date.now()});var u=apiUrl('api/client-presence');if(act==='leave'&&navigator.sendBeacon){navigator.sendBeacon(u,new Blob([payload],{type:'application/json'}));return;}fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:payload,keepalive:true}).catch(function(){});}catch(_){}}function connect(){if(!isVis()||typeof EventSource==='undefined')return;if(reconnT){clearTimeout(reconnT);reconnT=null;}if(es&&es.readyState!==2)return;var qs='clientId='+encodeURIComponent(cid)+'&view=html&file='+encodeURIComponent(CFG.file)+'&embed='+(CFG.embed?'1':'0')+'&visible=1&focused='+(document.hasFocus&&document.hasFocus()?'1':'0')+'&bornAt='+bornAt;es=new EventSource(apiUrl('api/events?'+qs));es.addEventListener('open',function(){var wasRe=everOpen;everOpen=true;attempts=0;if(wasRe||(Date.now()-bornAt>300))checkStat(true);});es.addEventListener('navigate_to',function(e){try{var d=JSON.parse(e.data);if(d&&d.url){location.assign(apiUrl(d.url));}}catch(_){}});es.addEventListener('message',function(e){try{var d=JSON.parse(e.data);if(!d)return;if(d.event==='navigate_to'&&d.url){location.assign(apiUrl(d.url));return;}if(d.event==='file_changed'&&matches(d)){if(d.mtimeMs!=null&&d.size!=null&&d.mtimeMs===CFG.mtimeMs&&d.size===CFG.size)return;clearTimeout(debounceT);debounceT=setTimeout(function(){checkStat(true);},220);}}catch(_){}});es.addEventListener('error',function(){try{if(es)es.close();}catch(_){}es=null;if(!isVis())return;var delay=[1500,3000,5000,8000][Math.min(attempts++,3)];reconnT=setTimeout(connect,delay);});}function disconnect(leave){if(reconnT){clearTimeout(reconnT);reconnT=null;}if(es){try{es.close();}catch(_){}es=null;}sendPres(leave?'leave':'update');}document.addEventListener('visibilitychange',function(){if(document.hidden){disconnect(false);}else{connect();sendPres('update');checkStat(false);}});window.addEventListener('focus',function(){if(isVis()){connect();sendPres('update');checkStat(false);}});window.addEventListener('pageshow',function(){if(isVis()){connect();checkStat(false);}});window.addEventListener('message',function(e){if(e&&e.data&&e.data.type==='agy-check-freshness'){checkStat(Boolean(e.data.force));}});window.addEventListener('pagehide',function(){disconnect(true);});window.addEventListener('beforeunload',function(){disconnect(true);});setInterval(function(){if(!isVis())return;sendPres('heartbeat');if(!es||es.readyState===2){connect();checkStat(false);}},5000);if(isVis()){connect();}}catch(_){}})();</script>`;
+                    const sseBridge = `<script>(function(){try{var CFG=${htmlBridgeCfg};var GW_RE=/^(\\/gateway\\/v\\d+\\/sidecars\\/(?:[^\\/]+%2f[^\\/]+|[^\\/]+(?:\\/(?!(?:api|assets|static|vendor|launcher|excel|pdf|fatturapa|sepa|sqlite|eml|ics|vcf|text|split)(?:\\/|$))[^\\/.]+(?=\\/|$))?))(?=\\/|$)/i;function basePath(){var p=(location&&location.pathname)||'/';var m=p.match(GW_RE);if(m)return m[1].replace(/\\/+$/,'');if(!p.endsWith('/')){var i=p.lastIndexOf('/');if(i>=0&&p.slice(i+1).indexOf('.')!==-1)p=p.slice(0,i+1);}return p.replace(/\\/+$/,'');}function apiUrl(r){var o=(location&&location.origin&&location.origin!=='null')?location.origin:'';var b=basePath();return o+b+'/'+String(r||'').replace(/^\\/+/, '');}function norm(p){return String(p||'').trim().replace(/\\\\/g,'/').replace(/^\\/+(?=[a-zA-Z]:\\/)/,'').replace(/\\/+/g,'/').replace(/^\\.\\//,'').toLowerCase();}function matches(d){if(!d)return false;var ef=norm(d.fullPath),er=norm(d.file),tf=norm(CFG.fullPath),tr=norm(CFG.resolvedPath||CFG.file),tc=norm(CFG.file);if(ef&&tf)return ef===tf;if(ef&&(tr&&(ef===tr||ef.endsWith('/'+tr))||tc&&(ef===tc||ef.endsWith('/'+tc))))return true;if(er&&(tr&&er===tr||tc&&er===tc||tf&&(tf===er||tf.endsWith('/'+er))))return true;return false;}var cid='h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,7);var scrollKey='agy_html_scroll_'+norm(CFG.fullPath||CFG.file);try{var sv=sessionStorage.getItem(scrollKey);if(sv){sessionStorage.removeItem(scrollKey);var sp=JSON.parse(sv);if(sp&&Date.now()-(sp.ts||0)<8000){var restore=function(){try{window.scrollTo(sp.x||0,sp.y||0);}catch(_){}};if(document.readyState==='complete')restore();else window.addEventListener('load',restore,{once:true});}}}catch(_){}var reloading=false;function triggerReload(){if(reloading)return;reloading=true;try{sessionStorage.setItem(scrollKey,JSON.stringify({x:window.scrollX||0,y:window.scrollY||0,ts:Date.now()}));}catch(_){}location.reload();}var lastCheckAt=0,checkInFlight=false,debounceT=null;function checkStat(force){if(reloading||checkInFlight||!CFG.file)return;var now=Date.now();if(!force&&now-lastCheckAt<800)return;checkInFlight=true;lastCheckAt=now;fetch(apiUrl('api/file-stat?file='+encodeURIComponent(CFG.file)+'&_t='+now),{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){if(!st||!st.ok||!st.exists)return;if(CFG.mtimeMs==null&&CFG.size==null){CFG.mtimeMs=st.mtimeMs;CFG.size=st.size;return;}if(st.mtimeMs!==CFG.mtimeMs||st.size!==CFG.size){triggerReload();}}).catch(function(){}).finally(function(){checkInFlight=false;});}window.__AGY_HTML_BRIDGE_REFRESH=function(force){checkStat(Boolean(force));};var es=null,reconnT=null,everOpen=false,attempts=0,bornAt=Date.now();function isVis(){return !(document.hidden||document.visibilityState==='hidden')&&(window.innerWidth>10&&window.innerHeight>10);}function sendPres(act){try{var payload=JSON.stringify({action:act,clientId:cid,clientBornAt:bornAt,view:'html',file:CFG.file,embed:CFG.embed,visible:isVis(),focused:typeof document.hasFocus==='function'?document.hasFocus():false,timestamp:Date.now()});var u=apiUrl('api/client-presence');if(act==='leave'&&navigator.sendBeacon){navigator.sendBeacon(u,new Blob([payload],{type:'application/json'}));return;}fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:payload,keepalive:true}).catch(function(){});}catch(_){}}function connect(){if(CFG.embed||!isVis()||typeof EventSource==='undefined')return;if(reconnT){clearTimeout(reconnT);reconnT=null;}if(es&&es.readyState!==2)return;var qs='clientId='+encodeURIComponent(cid)+'&view=html&file='+encodeURIComponent(CFG.file)+'&embed='+(CFG.embed?'1':'0')+'&visible=1&focused='+(document.hasFocus&&document.hasFocus()?'1':'0')+'&bornAt='+bornAt;es=new EventSource(apiUrl('api/events?'+qs));es.addEventListener('open',function(){var wasRe=everOpen;everOpen=true;attempts=0;if(wasRe||(Date.now()-bornAt>300))checkStat(true);});es.addEventListener('navigate_to',function(e){try{var d=JSON.parse(e.data);if(d&&d.url){location.assign(apiUrl(d.url));}}catch(_){}});es.addEventListener('message',function(e){try{var d=JSON.parse(e.data);if(!d)return;if(d.event==='navigate_to'&&d.url){location.assign(apiUrl(d.url));return;}if(d.event==='file_changed'&&matches(d)){if(d.mtimeMs!=null&&d.size!=null&&d.mtimeMs===CFG.mtimeMs&&d.size===CFG.size)return;clearTimeout(debounceT);debounceT=setTimeout(function(){checkStat(true);},220);}}catch(_){}});es.addEventListener('error',function(){try{if(es)es.close();}catch(_){}es=null;if(!isVis())return;var delay=[1500,3000,5000,8000][Math.min(attempts++,3)];reconnT=setTimeout(connect,delay);});}function disconnect(leave){if(reconnT){clearTimeout(reconnT);reconnT=null;}if(es){try{es.close();}catch(_){}es=null;}sendPres(leave?'leave':'update');}document.addEventListener('visibilitychange',function(){if(document.hidden){disconnect(false);}else{connect();sendPres('update');checkStat(false);}});window.addEventListener('focus',function(){if(isVis()){connect();sendPres('update');checkStat(false);}});window.addEventListener('pageshow',function(){if(isVis()){connect();checkStat(false);}});window.addEventListener('message',function(e){if(e&&e.data&&e.data.type==='agy-check-freshness'){checkStat(Boolean(e.data.force));}});window.addEventListener('pagehide',function(){disconnect(true);});window.addEventListener('beforeunload',function(){disconnect(true);});setInterval(function(){if(!isVis())return;sendPres('heartbeat');if(!es||es.readyState===2){connect();checkStat(false);}},5000);if(isVis()){connect();}}catch(_){}})();</script>`;
                     const servedHtml = /<\/body>/i.test(rawHtml)
                         ? rawHtml.replace(/<\/body>/i, `${sseBridge}\n</body>`)
                         : `${rawHtml}\n${sseBridge}`;
@@ -10395,11 +10464,11 @@ function gracefulShutdown(signal) {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (cloudPollTimer) clearInterval(cloudPollTimer);
     for (const entry of [...sseClients.values()]) {
-        removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true });
+        removeSseEntry(entry, { destroyStream: true, removeActiveIfSame: true, immediateDestroy: true });
     }
     for (const client of activeClients.values()) {
         if (client.res) {
-            closeSseStream(client.res);
+            closeSseStream(client.res, { immediateDestroy: true });
         }
     }
     sseClients.clear();

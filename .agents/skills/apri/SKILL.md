@@ -1,7 +1,7 @@
 ---
 name: apri
 description: >-
-  Apre automaticamente un file locale o il launcher della Unified Back-Office Suite (`sidecar://backoffice-suite/docx_preview/` / `:3016`) nella Finestra di anteprima in Antigravity. Usa questa skill quando l'utente invoca /apri o chiede di aprire, visualizzare o ispezionare file .docx, .xlsx, .csv, .pdf, .xml, .xml.p7m, .sqlite, .db, .eml, .ics, .vcf, .html o .htm.
+  Apre automaticamente un file locale o il launcher della Unified Back-Office Suite (`sidecar://backoffice-suite/docx_preview/` / `:3016`) nella Finestra di anteprima in Antigravity. Usa questa skill quando l'utente invoca /apri o chiede di aprire, visualizzare o ispezionare file .docx, .xlsx, .csv, .pdf, .xml, .xml.p7m, .sqlite, .db, .eml, .ics, .vcf, .md, .txt, .html o .htm.
 ---
 
 # Apri Documento nella Back-Office Suite (`sidecar://` & `:3016`)
@@ -31,6 +31,7 @@ schtasks /run /tn "AntigravityWordServer"
   - **Email / PEC (`.eml`)**: `👉 **[Visualizza Email/PEC <nome.eml>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` *(usa `Visualizza Bozza Email` per bozze `X-Unsent: 1`)*
   - **Calendario (`.ics`)**: `👉 **[Visualizza Evento Calendario <nome.ics>](sidecar://backoffice-suite/docx_preview/?file=<path>)**`
   - **Rubrica (`.vcf`)**: `👉 **[Esplora Rubrica <nome.vcf>](sidecar://backoffice-suite/docx_preview/?file=<path>)**`
+  - **Markdown / Testo (`.md`, `.markdown`, `.txt`)**: `👉 **[<nome.md>](sidecar://backoffice-suite/docx_preview/?file=<path>)**`
   - **Pagine / Guide HTML (`.html`, `.htm`)**: `👉 **[Visualizza <nome.html>](sidecar://backoffice-suite/docx_preview/?file=<path>)**` *(per consegnare anche azioni OS rapide, abbina `bo_file_card`)*
   - **Google Docs / Sheets**: `👉 **[Apri su Google Docs Cloud A4](sidecar://backoffice-suite/docx_preview/?gdoc=<ID>)**` | `👉 **[Apri su Google Sheets Cloud Grid](sidecar://backoffice-suite/docx_preview/?gsheet=<ID>)**`
   - **Confronto Split-View**: `👉 **[Apri Confronto Split-View: <fileA> vs <fileB>](sidecar://backoffice-suite/docx_preview/?left=<pathA>&right=<pathB>)**`
